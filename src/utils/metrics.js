@@ -59,6 +59,7 @@
 const { metrics: otelMetrics } = require('@opentelemetry/api');
 const { fhirSchemaValidator } = require('./fhirSchemaValidator');
 const { DELEGATED_ACCESS_REASON } = require('./delegatedAccessDecision');
+const { CLUSTER_CONNECTION_DROP_REASON } = require('./cluster/clusterDispatchConstants');
 
 const LABEL = Object.freeze({
     OUTCOME: 'outcome',
@@ -215,13 +216,6 @@ const DELEGATED_ACCESS_OPERATION = Object.freeze({
 });
 
 const DELEGATED_ACCESS_NO_REASON = 'none';
-
-// Why the cluster primary closed a connection instead of handing it to a worker
-// (CLUSTER_SCHEDULING=least_busy only).
-const CLUSTER_CONNECTION_DROP_REASON = Object.freeze({
-    NO_WORKER: 'no_worker',
-    SEND_FAILED: 'send_failed'
-});
 
 const UNKNOWN = 'unknown';
 
@@ -1048,7 +1042,7 @@ function recordClusterConnectionDispatched (workerScore) {
 
 /**
  * Emit fhir_cluster_connections_dropped_total.
- * @param {string} reason one of CLUSTER_CONNECTION_DROP_REASON
+ * @param {string} reason one of CLUSTER_CONNECTION_DROP_REASON (cluster/clusterDispatchConstants.js)
  */
 function recordClusterConnectionDropped (reason) {
     clusterConnectionsDroppedCounter.add(1, {
@@ -1156,7 +1150,6 @@ module.exports = {
     DELEGATED_ACCESS_DECISION,
     DELEGATED_ACCESS_OPERATION,
     DELEGATED_ACCESS_NO_REASON,
-    CLUSTER_CONNECTION_DROP_REASON,
     IMPORT_RANGE_OUTCOME,
     IMPORT_TASK_STATUS,
     GROUP_MEMBER_MERGE_OUTCOME,
