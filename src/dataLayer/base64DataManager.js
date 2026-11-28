@@ -499,15 +499,17 @@ class Base64DataManager {
      * @param {Object} finalResource - mutated in place.
      * @param {{dataPath: string, blobMetaPath: string}} entry
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {number[]} [leafIndices] - the array indices of the one leaf to clear (none for a
+     *        leaf that is not in an array); every other leaf of the entry is left as it is
      * @returns {void}
      */
-    clearExternalizedLeaf (finalResource, entry, requestInfo) {
+    clearExternalizedLeaf (finalResource, entry, requestInfo, leafIndices = []) {
         const dataSegments = this._parseJsonPointer(entry.dataPath);
         const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
         const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
         this._processPathsSync(finalResource, dataSegments, [], ({ parent, indices }) => {
             const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
-            if (!blobMeta) {
+            if (!blobMeta || !this._sameIndices(indices, leafIndices)) {
                 return;
             }
             if (blobMeta.lastUpdated) {
@@ -597,7 +599,7 @@ class Base64DataManager {
                 }
                 // Omitted: no literal value anywhere to hand _processEntry.
                 if (!smartMerge && externalizes) {
-                    this.clearExternalizedLeaf(finalResource, entry, requestInfo);
+                    this.clearExternalizedLeaf(finalResource, entry, requestInfo, indices);
                     patches.push({ op: 'remove', path: resolvedPath });
                     return;
                 }
@@ -624,6 +626,16 @@ class Base64DataManager {
             });
         }
         return patches;
+    }
+
+    /**
+     * @param {number[]} left
+     * @param {number[]} right
+     * @returns {boolean} true if both hold the same indices in the same order
+     * @private
+     */
+    _sameIndices (left, right) {
+        return left.length === right.length && left.every((index, at) => index === right[at]);
     }
 
     /**
@@ -969,7 +981,10 @@ class Base64DataManager {
                     // else fall through to upload — self-heal under a fresh key.
                 } else if (unchanged) {
                     // Unchanged with no sidecar to self-heal against — true no-op.
-                    this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, { hash, changed: false });
+                    // with the bytes: a retry after a concurrent change re-asserts them
+                    this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
+                        hash, content: value, changed: false
+                    });
                     return;
                 }
             }
