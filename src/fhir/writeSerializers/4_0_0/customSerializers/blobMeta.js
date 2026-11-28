@@ -9,7 +9,8 @@ class BlobMetaSerializer extends BaseSerializer {
     fhirPropertyToSerializerMap = {
         hash: null,
         rawSize: null,
-        lastUpdated: null
+        lastUpdated: null,
+        path: null
     };
 
     allPropertyToSerializerMap = this.fhirPropertyToSerializerMap;

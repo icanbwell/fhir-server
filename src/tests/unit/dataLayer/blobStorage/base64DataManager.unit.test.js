@@ -162,7 +162,10 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         // Leaf 0 diverged → R's data wins: re-uploaded to a fresh key (R's own was gone), sidecar
         // now carries R's hash.
         expect(result.content[0].attachment._blobMeta.hash).toBe('r0');
-        const freshKey = `DocRefFake_4_0_0/${uuid}/${result.content[0].attachment._blobMeta.lastUpdated.getTime()}`;
+        // stored under the attachment it is the object of
+        expect(result.content[0].attachment._blobMeta.path).toBe('content/0/attachment');
+        const freshKey = `DocRefFake_4_0_0/${uuid}/content/0/attachment/` +
+            `${result.content[0].attachment._blobMeta.lastUpdated.getTime()}`;
         expect(ctx.client.uploadedData[freshKey]).toBe('R-bytes-0');
         // Leaf 1 matched the current version → untouched (no re-upload, keeps current's sidecar).
         expect(result.content[1].attachment._blobMeta.hash).toBe('same1');

@@ -11,8 +11,11 @@ const { CloudStorageClient } = require('../utils/cloudStorageClient');
 const { computeContentHashAsync } = require('../utils/contentHash');
 const {
     InvalidLiveObjectPathError,
+    buildAttachmentFolderKey,
     buildLiveFolderKey,
-    buildLiveKey
+    buildLiveKey,
+    parseLiveKey,
+    resolveLeafPath
 } = require('../utils/liveObjectKey');
 const deepEqual = require('fast-deep-equal');
 const deepcopy = require('deepcopy');
@@ -31,6 +34,11 @@ const CURRENT_DATA_CACHE_NAME = 'base64DataManager.currentData';
 // bytes are available and none are needed; _processEntry must skip it rather than infer a removal
 // from mere absence.
 const UNCHANGED_LEAF_CACHE_NAME = 'base64DataManager.unchangedLeaf';
+
+// The scope of a listing that is deleted from: every key of a resource, which only deleting the
+// resource itself asks for. Anything else names the one attachment (or the earlier key form) whose
+// keys may go, as `{ path }`.
+const WHOLE_RESOURCE = Object.freeze({ wholeResource: true });
 
 /**
  * @classdesc Offloads large base64 payloads (e.g. `Binary.data`) out of MongoDB into cloud storage
@@ -504,7 +512,8 @@ class Base64DataManager {
             }
             if (blobMeta.lastUpdated) {
                 this._stashOriginalData(requestInfo, finalResource._uuid, dataSegments, indices, {
-                    changed: false, previousLastUpdated: blobMeta.lastUpdated
+                    changed: false, previousLastUpdated: blobMeta.lastUpdated,
+                    previousPath: blobMeta.path
                 });
             }
             this._clearField(parent, blobMetaLeaf);
@@ -775,21 +784,73 @@ class Base64DataManager {
         if (!this.enableBase64FieldCloudStorage || !lastUpdated) { return; }
         const ms = this._toEpochMs(lastUpdated);
         if (!ms) { return; }
-        await this._deleteLiveKeysAsync(resourceType, uuid, (keyMs) => keyMs <= ms);
+        await this._deleteLiveKeysAsync(
+            resourceType, uuid, (keyMs) => keyMs <= ms, WHOLE_RESOURCE
+        );
     }
 
-    async _sweepSupersededLiveObjectsAsync (resourceType, uuid, initialLastUpdated, committedLastUpdated) {
+    /**
+     * @param {string} resourceType
+     * @param {string} uuid
+     * @param {Date|string|number} initialLastUpdated - the replaced object's timestamp
+     * @param {Date|string|number|undefined} committedLastUpdated - the object now committed
+     * @param {string|null|undefined} path - the attachment the replaced object belonged to; null
+     *        (or none) for the earlier key form (`{uuid}/{ms}`). Keys of any other attachment are
+     *        never swept.
+     * @param {Set<string>} [referencedKeys] - keys the written document points to; never swept
+     * @returns {Promise<void>}
+     * @private
+     */
+    async _sweepSupersededLiveObjectsAsync (
+        resourceType, uuid, initialLastUpdated, committedLastUpdated, path, referencedKeys
+    ) {
         if (!this.enableBase64FieldCloudStorage || !initialLastUpdated) { return; }
         const initialMs = this._toEpochMs(initialLastUpdated);
         if (!initialMs) { return; }
         const committedMs = committedLastUpdated ? this._toEpochMs(committedLastUpdated) : null;
         await this._deleteLiveKeysAsync(
-            resourceType, uuid, (keyMs) => keyMs < initialMs && keyMs !== committedMs
+            resourceType, uuid, (keyMs) => keyMs < initialMs && keyMs !== committedMs,
+            { path: path === undefined ? null : path }, referencedKeys
         );
     }
 
-    async _deleteLiveKeysAsync (resourceType, uuid, isDeletable) {
-        const prefix = this._buildLiveFolderKey(resourceType, uuid);
+    /**
+     * Lists the live keys of a resource and deletes those `isDeletable` accepts, by timestamp.
+     * @param {string} resourceType
+     * @param {string} uuid
+     * @param {(ms: number) => boolean} isDeletable
+     * @param {{wholeResource: true}|{path: string|null}} scope - `WHOLE_RESOURCE`: every key of
+     *        the resource (it is being deleted); `{ path: null }`: only keys of the earlier form
+     *        `{uuid}/{ms}`; `{ path }`: only the keys of that attachment. Anything else deletes
+     *        nothing.
+     * @param {Set<string>} [protectedKeys] - keys that are never deleted
+     * @returns {Promise<void>}
+     * @private
+     */
+    async _deleteLiveKeysAsync (resourceType, uuid, isDeletable, scope, protectedKeys) {
+        const wholeResource = scope === WHOLE_RESOURCE;
+        const path = wholeResource || !scope ? undefined : scope.path;
+        if (!wholeResource && path !== null && typeof path !== 'string') {
+            logWarn('A live object listing has no scope; nothing is deleted', {
+                resourceType, uuid, reason: 'NoScope'
+            });
+            return;
+        }
+        let prefix;
+        try {
+            prefix = typeof path === 'string'
+                ? buildAttachmentFolderKey({ resourceType, uuid, path }, this.resourcePaths)
+                : this._buildLiveFolderKey(resourceType, uuid);
+        } catch (err) {
+            if (!(err instanceof InvalidLiveObjectPathError)) {
+                throw err;
+            }
+            logWarn('No live object folder can be built; nothing is deleted', {
+                resourceType, uuid, reason: err.message,
+                path: typeof path === 'string' ? path.slice(0, 100) : undefined
+            });
+            return;
+        }
         let keys;
         logInfo('S3 listObjects', { source: 'Base64DataManager', resourceType, uuid, prefix });
         try {
@@ -801,8 +862,9 @@ class Base64DataManager {
             return;
         }
         const keysToDelete = keys.filter((key) => {
-            const keyMs = this._parseLiveKeyTimestamp(key, prefix);
-            return keyMs !== null && isDeletable(keyMs);
+            const parsed = this._parseLiveKey(key, resourceType, uuid);
+            return parsed !== null && (wholeResource || parsed.path === path) &&
+                !(protectedKeys && protectedKeys.has(key)) && isDeletable(parsed.ms);
         });
         if (keysToDelete.length === 0) {
             return;
@@ -842,6 +904,9 @@ class Base64DataManager {
         const thresholdBytes = this.base64FieldDataThresholdKB * 1024;
 
         await this._processPaths(resource, dataSegments, [], async ({ parent, key, value, indices }) => {
+            // where an object uploaded now is stored: the attachment, not a position that a later
+            // write may move it from (null for a value that is not in an array)
+            const leafPath = resolveLeafPath(dataSegments, indices);
             if (this._readUnchangedLeafMarker(requestInfo, resource._uuid, dataSegments, indices)) {
                 return; // explicitly marked untouched this request — see reconcileLeavesAsync /
                          // prepareForPatchAsync. No value to act on, and none needed.
@@ -856,7 +921,8 @@ class Base64DataManager {
                 if (priorBlobMeta !== undefined && priorBlobMeta !== null) {
                     if (priorBlobMeta.lastUpdated) {
                         this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
-                            changed: false, previousLastUpdated: priorBlobMeta.lastUpdated
+                            changed: false, previousLastUpdated: priorBlobMeta.lastUpdated,
+                            previousPath: priorBlobMeta.path
                         });
                     }
                     this._clearField(parent, blobMetaLeaf);
@@ -877,18 +943,25 @@ class Base64DataManager {
                     // Content unchanged, but confirm the live object our sidecar references still
                     // exists — a stale read can look "unchanged" after another writer superseded it.
                     const priorMs = this._toEpochMs(priorBlobMeta.lastUpdated);
-                    const priorKey = this._buildLiveKey(resource.resourceType, resource._uuid, priorMs);
-                    logInfo('S3 exists', {
-                        source: 'Base64DataManager', resourceType: resource.resourceType,
-                        uuid: resource._uuid, key: priorKey
-                    });
-                    const stillExists = await this.base64FieldCloudStorageClient.existsAsync(priorKey);
+                    // a stored path that is not one gives no key: the object is taken as gone
+                    const priorKey = this._buildLiveKeyOrNull(
+                        resource.resourceType, resource._uuid, priorMs, priorBlobMeta.path
+                    );
+                    if (priorKey !== null) {
+                        logInfo('S3 exists', {
+                            source: 'Base64DataManager', resourceType: resource.resourceType,
+                            uuid: resource._uuid, key: priorKey
+                        });
+                    }
+                    const stillExists = priorKey !== null &&
+                        await this.base64FieldCloudStorageClient.existsAsync(priorKey);
                     if (stillExists) {
                         // True no-op: strip the inline `data` (Mongo keeps only the sidecar) and stash
                         // our key info so a later conflict reconciliation can reuse it.
                         this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
                             hash, content: value, changed: false,
-                            lastUpdated: priorBlobMeta.lastUpdated, rawSize: priorBlobMeta.rawSize
+                            lastUpdated: priorBlobMeta.lastUpdated, rawSize: priorBlobMeta.rawSize,
+                            path: priorBlobMeta.path
                         });
                         this._clearField(parent, key);
                         return;
@@ -903,7 +976,9 @@ class Base64DataManager {
             // alwaysCreateNew (PUT/PATCH): update.js/patch.js only call when a real change is being
             // persisted, so upload unconditionally.
 
-            const candidateMs = await this._uploadFreshLiveObjectAsync(resource, value, entry.dataPath);
+            const candidateMs = await this._uploadFreshLiveObjectAsync(
+                resource, value, entry.dataPath, leafPath
+            );
             const rawSize = Math.ceil(byteLength / 1024);
 
             // Stash our key info + bytes so conflict reconciliation can reuse or re-upload without
@@ -911,13 +986,28 @@ class Base64DataManager {
             // key so the post-commit cleanup deletes it
             this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
                 hash, content: value, changed: true, lastUpdated: new Date(candidateMs), rawSize,
-                previousLastUpdated: priorBlobMeta ? priorBlobMeta.lastUpdated : undefined
+                path: leafPath,
+                previousLastUpdated: priorBlobMeta ? priorBlobMeta.lastUpdated : undefined,
+                previousPath: priorBlobMeta ? priorBlobMeta.path : undefined
             });
             // Plain sidecar object, never a `BlobMeta`: the $merge flow uses plain objects, and the
             // class flow's `_blobMeta` setter wraps this into a `BlobMeta` itself.
-            parent[blobMetaLeaf] = { hash, rawSize, lastUpdated: new Date(candidateMs) };
+            parent[blobMetaLeaf] = this._buildBlobMeta({
+                hash, rawSize, lastUpdated: new Date(candidateMs), path: leafPath
+            });
             this._clearField(parent, key);
         });
+    }
+
+    /**
+     * The sidecar of a leaf. `path` is where the object is stored (see `resolveLeafPath`) and is
+     * left out for a value that is not in an array, so a Binary sidecar keeps its shape.
+     * @param {{hash: string, rawSize: number, lastUpdated: Date, path: string|null|undefined}} meta
+     * @returns {{hash: string, rawSize: number, lastUpdated: Date, path?: string}}
+     * @private
+     */
+    _buildBlobMeta ({ hash, rawSize, lastUpdated, path }) {
+        return path ? { hash, rawSize, lastUpdated, path } : { hash, rawSize, lastUpdated };
     }
 
     /**
@@ -928,13 +1018,16 @@ class Base64DataManager {
      * @param {Object} resource
      * @param {string} value - the base64 payload bytes
      * @param {string} dataPath - JSON-Pointer of the leaf, for error diagnostics
+     * @param {string|null} path - the attachment the object is stored for (null: not in an array).
+     *        A collision is only with a key of the same path, so each attachment has its own
+     *        retry budget.
      * @returns {Promise<number>} epoch-ms the object was stored under
      * @private
      */
-    async _uploadFreshLiveObjectAsync (resource, value, dataPath) {
+    async _uploadFreshLiveObjectAsync (resource, value, dataPath, path) {
         const normalizedStamp = this._normalizeStamp(resource.meta && resource.meta.lastUpdated);
         let candidateMs = normalizedStamp ? normalizedStamp.getTime() : Date.now();
-        let liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs);
+        let liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs, path);
         let uploadResponse;
         const MAX_ATTEMPTS = 5;
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -958,7 +1051,7 @@ class Base64DataManager {
             }
             // Collision: another writer claimed this exact millisecond for this uuid. Bump and retry.
             candidateMs += 1;
-            liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs);
+            liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs, path);
         }
         if (uploadResponse === null) {
             throw new RethrownError({
@@ -990,6 +1083,9 @@ class Base64DataManager {
         if (!entries) {
             return;
         }
+        // An object an attachment of the written document points to is never swept, wherever the
+        // attachment sits now: a pointer can follow an element to another position
+        const referencedKeys = this._collectReferencedLiveKeys(resource);
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
@@ -1003,13 +1099,45 @@ class Base64DataManager {
                 const previousMs = this._toEpochMs(stashed.previousLastUpdated);
                 const currentMs = currentBlobMeta ? this._toEpochMs(currentBlobMeta.lastUpdated) : null;
                 if (previousMs !== currentMs) {
+                    // Only the keys of the attachment the replaced object belonged to: those of
+                    // another attachment are not superseded by this write. No path is the earlier
+                    // key form.
                     await this._sweepSupersededLiveObjectsAsync(
                         resource.resourceType, resource._uuid, stashed.previousLastUpdated,
-                        currentBlobMeta ? currentBlobMeta.lastUpdated : undefined
+                        currentBlobMeta ? currentBlobMeta.lastUpdated : undefined,
+                        stashed.previousPath === undefined ? null : stashed.previousPath,
+                        referencedKeys
                     );
                 }
             });
         }
+    }
+
+    /**
+     * The live keys the pointers of `resource` lead to, every configured leaf.
+     * @param {Object} resource
+     * @returns {Set<string>}
+     * @private
+     */
+    _collectReferencedLiveKeys (resource) {
+        const referenced = new Set();
+        for (const entry of this.resourcePaths[resource.resourceType] || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            this._processPathsSync(resource, dataSegments, [], ({ parent }) => {
+                const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
+                if (blobMeta && blobMeta.lastUpdated) {
+                    const key = this._buildLiveKeyOrNull(
+                        resource.resourceType, resource._uuid, blobMeta.lastUpdated, blobMeta.path
+                    );
+                    if (key !== null) {
+                        referenced.add(key);
+                    }
+                }
+            });
+        }
+        return referenced;
     }
 
     getLiveObjectRefsOrResourceLastUpdated (resource) {
@@ -1064,7 +1192,9 @@ class Base64DataManager {
                 const stashed = this._readStashedOriginalData(requestInfo, resource._uuid, dataSegments, indices);
                 const blobMeta = parent[blobMetaLeaf];
                 if (stashed && stashed.changed && blobMeta && blobMeta.lastUpdated) {
-                    await this._deleteExactLiveObjectAsync(resource.resourceType, resource._uuid, blobMeta.lastUpdated);
+                    await this._deleteExactLiveObjectAsync(
+                        resource.resourceType, resource._uuid, blobMeta.lastUpdated, blobMeta.path
+                    );
                 }
             });
         }
@@ -1082,11 +1212,12 @@ class Base64DataManager {
      * @returns {Promise<void>}
      * @private
      */
-    async _deleteExactLiveObjectAsync (resourceType, uuid, lastUpdated) {
+    async _deleteExactLiveObjectAsync (resourceType, uuid, lastUpdated, path) {
         if (!this.enableBase64FieldCloudStorage || !lastUpdated) { return; }
         const ms = this._toEpochMs(lastUpdated);
         if (!ms) { return; }
-        const key = this._buildLiveKey(resourceType, uuid, ms);
+        const key = this._buildLiveKeyOrNull(resourceType, uuid, ms, path);
+        if (key === null) { return; }
         logInfo('S3 delete', { source: 'Base64DataManager', resourceType, uuid, key });
         try {
             await this.base64FieldCloudStorageClient.deleteAsync(key);
@@ -1179,9 +1310,14 @@ class Base64DataManager {
                         dataSegments, blobMetaLeaf, indices,
                         incomingHash: stashed.hash,
                         incomingLastUpdated: stashed.lastUpdated,
+                        incomingPath: stashed.path,
                         incomingRawSize: stashed.rawSize,
                         previousBlobMeta: currentBlobMeta,
-                        initialLastUpdated: stashed.previousLastUpdated || (stashed.changed ? undefined : stashed.lastUpdated)
+                        initialLastUpdated: stashed.previousLastUpdated ||
+                            (stashed.changed ? undefined : stashed.lastUpdated),
+                        initialPath: stashed.previousLastUpdated
+                            ? stashed.previousPath
+                            : (stashed.changed ? undefined : stashed.path)
                     });
                 }
             });
@@ -1196,12 +1332,20 @@ class Base64DataManager {
      * @private
      */
     async _reconcileDivergedLeafAsync (docToWrite, leaf, requestInfo) {
-        const { dataSegments, blobMetaLeaf, indices, incomingHash, incomingLastUpdated, incomingRawSize, previousBlobMeta, initialLastUpdated } = leaf;
+        const {
+            dataSegments, blobMetaLeaf, indices, incomingHash, incomingLastUpdated, incomingPath,
+            incomingRawSize, previousBlobMeta, initialLastUpdated, initialPath
+        } = leaf;
         const targetParent = this._parentAt(docToWrite, dataSegments, indices);
         if (!targetParent) {
             return;
         }
-        const previousLastUpdated = initialLastUpdated || (previousBlobMeta ? previousBlobMeta.lastUpdated : undefined);
+        const previousLastUpdated = initialLastUpdated ||
+            (previousBlobMeta ? previousBlobMeta.lastUpdated : undefined);
+        // the path the superseded object sits under goes with its timestamp
+        const previousPath = initialLastUpdated
+            ? initialPath
+            : (previousBlobMeta ? previousBlobMeta.path : undefined);
         // Bytes (for the re-upload and the history write) come from the stash — originalData for a
         // changed leaf, else the currentData captured at RETRIEVE.
         const bytes = this._readRequestContent(requestInfo, docToWrite._uuid, dataSegments, indices);
@@ -1217,29 +1361,42 @@ class Base64DataManager {
         // version's key that a concurrent supersede may have deleted.
         let lastUpdatedMs;
         let rawSize = incomingRawSize;
+        // the object keeps the path it was stored under, wherever the leaf is now
+        let storedPath = incomingPath;
         if (incomingLastUpdated) {
             const incomingMs = this._toEpochMs(incomingLastUpdated);
-            const incomingKey = this._buildLiveKey(docToWrite.resourceType, docToWrite._uuid, incomingMs);
-            logInfo('S3 exists', {
-                source: 'Base64DataManager', resourceType: docToWrite.resourceType,
-                uuid: docToWrite._uuid, key: incomingKey
-            });
-            if (await this.base64FieldCloudStorageClient.existsAsync(incomingKey)) {
+            const incomingKey = this._buildLiveKeyOrNull(
+                docToWrite.resourceType, docToWrite._uuid, incomingMs, incomingPath
+            );
+            if (incomingKey !== null) {
+                logInfo('S3 exists', {
+                    source: 'Base64DataManager', resourceType: docToWrite.resourceType,
+                    uuid: docToWrite._uuid, key: incomingKey
+                });
+            }
+            if (incomingKey !== null &&
+                await this.base64FieldCloudStorageClient.existsAsync(incomingKey)) {
                 lastUpdatedMs = incomingMs;
             }
         }
         if (lastUpdatedMs === undefined) {
-            lastUpdatedMs = await this._uploadFreshLiveObjectAsync(docToWrite, bytes, this._substituteIndices(dataSegments, indices));
+            storedPath = resolveLeafPath(dataSegments, indices);
+            lastUpdatedMs = await this._uploadFreshLiveObjectAsync(
+                docToWrite, bytes, this._substituteIndices(dataSegments, indices), storedPath
+            );
             rawSize = Math.ceil(Buffer.byteLength(bytes, 'utf8') / 1024);
         }
 
         // Plain sidecar object (see `_processEntry`).
-        targetParent[blobMetaLeaf] = { hash: incomingHash, rawSize, lastUpdated: new Date(lastUpdatedMs) };
+        targetParent[blobMetaLeaf] = this._buildBlobMeta({
+            hash: incomingHash, rawSize, lastUpdated: new Date(lastUpdatedMs), path: storedPath
+        });
         this._clearField(targetParent, dataSegments[dataSegments.length - 1]);
         // Re-stash: bytes for the history write, the new key, and the superseded key for cleanup.
         this._stashOriginalData(requestInfo, docToWrite._uuid, dataSegments, indices, {
             hash: incomingHash, content: bytes, changed: true,
-            lastUpdated: new Date(lastUpdatedMs), rawSize, previousLastUpdated
+            lastUpdated: new Date(lastUpdatedMs), rawSize, path: storedPath,
+            previousLastUpdated, previousPath
         });
     }
 
@@ -1307,7 +1464,8 @@ class Base64DataManager {
                     const s3Key = historyRead
                         ? this._buildHistoryKey(resource.resourceType, resource._uuid, blobMeta.hash)
                         : this._buildLiveKeyOrNull(
-                            resource.resourceType, resource._uuid, blobMeta.lastUpdated
+                            resource.resourceType, resource._uuid, blobMeta.lastUpdated,
+                            blobMeta.path
                         );
                     const client = historyRead
                         ? this.historyResourceCloudStorageClient
@@ -1404,7 +1562,7 @@ class Base64DataManager {
                         return value;
                     }
                     const liveKey = this._buildLiveKeyOrNull(
-                        resource.resourceType, resource._uuid, blobMeta.lastUpdated
+                        resource.resourceType, resource._uuid, blobMeta.lastUpdated, blobMeta.path
                     );
                     if (liveKey === null) {
                         return null; // no key to read: the same as an object that is gone
@@ -1573,8 +1731,8 @@ class Base64DataManager {
      * @returns {string} the live-bucket object key.
      * @private
      */
-    _buildLiveKey (resourceType, uuid, lastUpdatedMs) {
-        return buildLiveKey({ resourceType, uuid, ms: lastUpdatedMs }, this.resourcePaths);
+    _buildLiveKey (resourceType, uuid, lastUpdatedMs, path) {
+        return buildLiveKey({ resourceType, uuid, path, ms: lastUpdatedMs }, this.resourcePaths);
     }
 
     /**
@@ -1584,12 +1742,13 @@ class Base64DataManager {
      * @param {string} resourceType
      * @param {string} uuid
      * @param {Date|string|number|null|undefined} lastUpdated - `_blobMeta.lastUpdated`
+     * @param {string|null|undefined} [path] - `_blobMeta.path`; none is the earlier key form
      * @returns {string|null}
      * @private
      */
-    _buildLiveKeyOrNull (resourceType, uuid, lastUpdated) {
+    _buildLiveKeyOrNull (resourceType, uuid, lastUpdated, path) {
         try {
-            return this._buildLiveKey(resourceType, uuid, this._toEpochMs(lastUpdated));
+            return this._buildLiveKey(resourceType, uuid, this._toEpochMs(lastUpdated), path);
         } catch (err) {
             if (!(err instanceof InvalidLiveObjectPathError)) {
                 throw err;
@@ -1615,24 +1774,17 @@ class Base64DataManager {
     }
 
     /**
-     * Parse the trailing timestamp segment off a live-bucket key listed under a folder prefix.
-     * Returns null for anything that isn't a pure non-negative integer after the prefix — defends
-     * against a foreign key ever landing under the same prefix; such a key is never deleted.
+     * Read a key listed under a resource's folder, in either form (`{uuid}/{ms}` or
+     * `{uuid}/{path}/{ms}`). Null for anything else, including a key of another resource or a path
+     * that is not configured: such a key is never deleted.
      * @param {string} key - a full object key returned by `listObjectsAsync`.
-     * @param {string} prefix - the folder prefix (from `_buildLiveFolderKey`) this key was listed under.
-     * @returns {number|null}
+     * @param {string} resourceType
+     * @param {string} uuid
+     * @returns {{path: string|null, ms: number}|null}
      * @private
      */
-    _parseLiveKeyTimestamp (key, prefix) {
-        if (!key.startsWith(prefix)) {
-            return null;
-        }
-        const remainder = key.slice(prefix.length);
-        if (!/^\d+$/.test(remainder)) {
-            return null;
-        }
-        const ms = parseInt(remainder, 10);
-        return Number.isSafeInteger(ms) ? ms : null;
+    _parseLiveKey (key, resourceType, uuid) {
+        return parseLiveKey(key, { resourceType, uuid }, this.resourcePaths);
     }
 
     /**
