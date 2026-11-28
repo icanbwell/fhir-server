@@ -159,10 +159,9 @@ describe.each(WRITE_MODES)('DocumentReference pointer safety with the flag off [
         expect((await getMongoDocument(id)).content[0].attachment._blobMeta).toBeUndefined();
     });
 
-    // known limitation: identity by index. A PUT that swaps two stored attachments (without data)
-    // finds a different element at each index, so both pointers are dropped. The bytes are not
-    // returned under the wrong metadata, and both objects stay in storage with no pointer.
-    test('PUT that swaps two externalized attachments drops both pointers and leaves both objects', async () => {
+    // A PUT that swaps two stored attachments (without data): each pointer goes with its
+    // attachment, so each attachment reads its own bytes when the flag is on again.
+    test('PUT that swaps two externalized attachments moves each pointer along', async () => {
         const on = await createRequestAsync(ENV_ON);
         const created = await WRITES.post(on, buildDocumentReference({
             content: [
@@ -189,11 +188,14 @@ describe.each(WRITE_MODES)('DocumentReference pointer safety with the flag off [
         expect(written.status).toBeLessThan(300);
         const after = (await getMongoDocument(id)).content;
         expect(after.map((item) => item.attachment.title)).toEqual(['second', 'first']);
-        expect(after.map((item) => item.attachment._blobMeta)).toEqual([undefined, undefined]);
+        expect(after.map((item) => item.attachment._blobMeta)).toEqual([
+            stored.content[1].attachment._blobMeta, stored.content[0].attachment._blobMeta
+        ]);
         expect(getLiveObjects(stored._uuid)).toHaveLength(2);
         const flagOn = await createRequestAsync(ENV_ON, { carryOverS3: true });
         const read = (await getById(flagOn, id)).body;
-        expect(read.content.map((item) => item.attachment.data)).toEqual([undefined, undefined]);
+        expect(read.content.map((item) => item.attachment.data))
+            .toEqual([OTHER_LARGE_DATA, LARGE_DATA]);
     });
 
     test('$merge of other data adds the attachment and keeps the stored pointer element', async () => {

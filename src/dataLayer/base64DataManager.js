@@ -587,11 +587,18 @@ class Base64DataManager {
      *        the merged result, not from `resourceToMerge` at the same index; a leaf with none (a
      *        scalar leaf, or an array the merge did not keep in place) takes it from
      *        `resourceToMerge`, as it always has.
+     * @param {Map<string, {storedToFinal: Array<number|null>,
+     *        finalValues: Array<string|undefined>}>|null} [arrayIdentities]
+     *        - what `captureArrayIdentitiesAsync` returned. For an array in it,
+     *        a stored attachment is the one at the position `storedToFinal` gives in the
+     *        result (none: it is gone), takes its data from `finalValues`, and the pointers of
+     *        that array in `finalResource` are put on the attachments they belong to. Any other
+     *        array is read by position, as it always was.
      * @returns {Promise<Array<{op: string, path: string, value?: *}>>}
      */
     async reconcileLeavesAsync (
         finalResource, currentResource, resourceToMerge, smartMerge, requestInfo,
-        mergedLeafValues = null
+        mergedLeafValues = null, arrayIdentities = null
     ) {
         if (!finalResource || !this.enableBase64FieldCloudStorage) {
             return [];
@@ -610,14 +617,35 @@ class Base64DataManager {
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
             const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
             const leafKey = dataSegments[dataSegments.length - 1];
-            await this._processPaths(currentResource, dataSegments, [], async ({ parent, indices }) => {
+            const identity = arrayIdentities &&
+                arrayIdentities.get(this._mergedLeafKey(entryIndex, []));
+            if (identity) {
+                this._placePointersByIdentity({
+                    finalResource, currentResource, dataSegments, blobMetaLeaf, identity
+                });
+            }
+            await this._processPaths(currentResource, dataSegments, [], async ({
+                parent, indices: storedIndices
+            }) => {
                 const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
                 if (!blobMeta || !blobMeta.hash) {
                     return; // not externalized — nothing to reconcile
                 }
+                // where this attachment is in the result: at its own position, or (for an array
+                // with an identity) where it was found; gone from the result when nowhere
+                let indices = storedIndices;
+                if (identity) {
+                    const found = identity.storedToFinal[storedIndices[0]];
+                    if (found === null || found === undefined) {
+                        return;
+                    }
+                    indices = [found];
+                }
                 const mergedKey = this._mergedLeafKey(entryIndex, indices);
                 let incomingValue;
-                if (mergedLeafValues && mergedLeafValues.has(mergedKey)) {
+                if (identity) {
+                    incomingValue = identity.finalValues[indices[0]];
+                } else if (mergedLeafValues && mergedLeafValues.has(mergedKey)) {
                     incomingValue = mergedLeafValues.get(mergedKey);
                 } else {
                     const incomingParent = this._parentAt(resourceToMerge, dataSegments, indices);
@@ -653,7 +681,7 @@ class Base64DataManager {
                 // Flag off, PUT: the pointer stays only on the element the body still holds, equal
                 // to the stored one apart from data and pointer. Another element must not inherit
                 // it. The object is not recorded for cleanup and stays in storage.
-                if (!smartMerge && !this._holdsStoredElementAt({
+                if (!smartMerge && !identity && !this._holdsStoredElementAt({
                     currentResource, resourceToMerge, dataSegments, indices, blobMetaLeaf
                 })) {
                     const finalParent = this._parentAt(finalResource, dataSegments, indices);
@@ -683,6 +711,157 @@ class Base64DataManager {
      */
     _sameIndices (left, right) {
         return left.length === right.length && left.every((index, at) => index === right[at]);
+    }
+
+    /**
+     * For an array where a stored attachment can no longer be found at its own position, finds
+     * each stored attachment in the merged array: first by the `id` of its element, else by the
+     * fingerprint of its body (see `_fingerprintLeafElementAsync`), pairing alike bodies in their
+     * order. Covered are an array that is not merged in place (a merge that takes an element out
+     * by an id ending in -delete) and, with the DocumentReference flag off, the array of a PUT
+     * (which keeps the pointers of attachments whose data it leaves out). With the flag on a PUT
+     * carries the data of every attachment and is read by position. In a merge, alike bodies
+     * whose stored bytes differ cannot be told apart: Base64LeafConflict.
+     * @param {Object} mergedObject - the merged result, with the data of its elements
+     * @param {Object} currentResource - the stored resource
+     * @param {Object} resourceToMerge - the incoming resource
+     * @param {boolean} smartMerge
+     * @returns {Promise<Map<string, {storedToFinal: Array<number|null>,
+     *          finalValues: Array<string|undefined>}>>} per array, keyed as `_mergedLeafKey` does
+     */
+    async captureArrayIdentitiesAsync ({
+        mergedObject, currentResource, resourceToMerge, smartMerge
+    }) {
+        const identities = new Map();
+        if (
+            !mergedObject || !currentResource || !this.enableBase64FieldCloudStorage ||
+            !this.resourcePaths[currentResource.resourceType]
+        ) {
+            return identities;
+        }
+        const externalizes = !!this.externalizationPaths[currentResource.resourceType];
+        const isElement = (element) => element !== null && typeof element === 'object';
+        for (const [entryIndex, entry] of
+            this.resourcePaths[currentResource.resourceType].entries()) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const lastArraySegment = dataSegments.lastIndexOf('[]');
+            const arraySegments = dataSegments.slice(0, lastArraySegment);
+            if (lastArraySegment === -1 || arraySegments.includes('[]')) {
+                continue; // not in an array, or in one inside another
+            }
+            const storedArray = this._parentAt(currentResource, [...arraySegments, 'array'], []);
+            const mergedArray = this._parentAt(mergedObject, [...arraySegments, 'array'], []);
+            if (!Array.isArray(storedArray) || !Array.isArray(mergedArray)) {
+                continue;
+            }
+            const covered = smartMerge
+                ? !this._isArrayMergedInPlace({
+                    arraySegments, arrayIndices: [], mergedObject, currentResource, resourceToMerge
+                })
+                : !externalizes;
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const leafSegments = dataSegments.slice(lastArraySegment + 1);
+            const pointerOf = (element) => {
+                const holder = leafSegments.slice(0, -1).reduce(
+                    (node, segment) => (node ? node[segment] : undefined), element
+                );
+                return holder ? holder[blobMetaLeaf] : undefined;
+            };
+            if (
+                !covered ||
+                !storedArray.some((element) => isElement(element) && pointerOf(element))
+            ) {
+                continue;
+            }
+            const fingerprints = async (resource, array) => {
+                const found = [];
+                for (let index = 0; index < array.length; index++) {
+                    found.push(isElement(array[index])
+                        ? await this._fingerprintLeafElementAsync(
+                            resource, dataSegments, [index], blobMetaLeaf
+                        )
+                        : null);
+                }
+                return found;
+            };
+            const storedPrints = await fingerprints(currentResource, storedArray);
+            const mergedPrints = await fingerprints(mergedObject, mergedArray);
+            const storedToFinal = storedArray.map(() => null);
+            const taken = new Set();
+            const hasId = (element) => isElement(element) && typeof element.id === 'string';
+            mergedArray.forEach((element, finalIndex) => {
+                if (!hasId(element)) {
+                    return;
+                }
+                const storedIndex = storedArray.findIndex((stored, index) =>
+                    !taken.has(index) && hasId(stored) && stored.id === element.id);
+                if (storedIndex !== -1) {
+                    taken.add(storedIndex);
+                    storedToFinal[storedIndex] = finalIndex;
+                }
+            });
+            const waiting = new Map();
+            mergedArray.forEach((element, finalIndex) => {
+                if (isElement(element) && !hasId(element) && !storedToFinal.includes(finalIndex)) {
+                    waiting.set(mergedPrints[finalIndex], [
+                        ...(waiting.get(mergedPrints[finalIndex]) || []), finalIndex
+                    ]);
+                }
+            });
+            for (const [fingerprint, finalIndexes] of waiting) {
+                const storedIndexes = storedArray.map((_, index) => index).filter((index) =>
+                    !taken.has(index) && storedPrints[index] === fingerprint);
+                const pointers = storedIndexes.map((index) => pointerOf(storedArray[index]));
+                if (smartMerge && storedIndexes.length > 1 &&
+                    !pointers.every((pointer) => pointer && pointer.hash === pointers[0].hash)) {
+                    throw new Base64LeafConflict(
+                        'Attachments of the stored version with the same body cannot be told apart',
+                        { resourceType: currentResource.resourceType, reason: 'AlikeBodies' }
+                    );
+                }
+                finalIndexes.slice(0, storedIndexes.length).forEach((finalIndex, at) => {
+                    storedToFinal[storedIndexes[at]] = finalIndex;
+                });
+            }
+            const leafOf = (element) => {
+                const value = leafSegments.reduce(
+                    (node, segment) => (node ? node[segment] : undefined), element
+                );
+                return typeof value === 'string' ? value : undefined;
+            };
+            identities.set(this._mergedLeafKey(entryIndex, []), {
+                storedToFinal, finalValues: mergedArray.map(leafOf)
+            });
+        }
+        return identities;
+    }
+
+    /**
+     * Puts the pointers of an array of `finalResource` on the attachments they belong to: every
+     * pointer of the array is taken off, then each stored pointer is put on the element the
+     * identity gives for it. A new element and an element whose stored attachment is gone have
+     * none.
+     * @private
+     */
+    _placePointersByIdentity ({
+        finalResource, currentResource, dataSegments, blobMetaLeaf, identity
+    }) {
+        for (let finalIndex = 0; finalIndex < identity.finalValues.length; finalIndex++) {
+            const parent = this._parentAt(finalResource, dataSegments, [finalIndex]);
+            if (parent) {
+                this._clearField(parent, blobMetaLeaf);
+            }
+        }
+        identity.storedToFinal.forEach((finalIndex, storedIndex) => {
+            const stored = this._parentAt(currentResource, dataSegments, [storedIndex]);
+            const target = finalIndex === null
+                ? null
+                : this._parentAt(finalResource, dataSegments, [finalIndex]);
+            if (stored && stored[blobMetaLeaf] && target) {
+                target[blobMetaLeaf] = deepcopy(stored[blobMetaLeaf]);
+            }
+        });
     }
 
     /**

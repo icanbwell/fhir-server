@@ -1,5 +1,6 @@
 const { removeNull } = require('../../utils/nullRemover');
 const { buildOperationOutcome } = require('../../utils/operationOutcomeBuilder');
+const { Base64LeafConflict } = require('../../utils/base64LeafConflict');
 
 // Byte offset rather than a decimal line number: bulk import splits large files into
 // byte ranges processed independently, and a within-range line counter resets to 1 for
@@ -141,7 +142,11 @@ class MergeResultEntry {
                 extension: [{ url: SOURCE_BYTE_OFFSET_EXTENSION_URL, valueInteger: sourceByteOffset }]
             }),
             severity: 'error',
-            code: 'exception',
+            // a write that cannot tell which attachment is which is a conflict, not a failure
+            code: error instanceof Base64LeafConflict ||
+                error.original_error instanceof Base64LeafConflict
+                ? 'conflict'
+                : 'exception',
             details: {
                 text: error.message
             },

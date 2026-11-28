@@ -477,6 +477,15 @@ class ResourceMerger {
             )
             : null;
 
+        // A stored attachment is no longer at its own position in an array where a merge takes an
+        // element out, or where a PUT with the flag off reorders it. Find it again in the merged
+        // array, before excludeExternalizedLeaves takes the data out of it.
+        const arrayIdentities = base64DataManager && hasExternalizedLeaf
+            ? await base64DataManager.captureArrayIdentitiesAsync({
+                mergedObject, currentResource, resourceToMerge, smartMerge
+            })
+            : null;
+
         // now create a patch between the document in db and the incoming document
         // this returns an array of patchecurrentResources
         /**
@@ -520,7 +529,7 @@ class ResourceMerger {
         if (base64DataManager) {
             base64Patches = await base64DataManager.reconcileLeavesAsync(
                 patched_resource_incoming, currentResource, resourceToMerge, smartMerge,
-                requestInfo, mergedLeafValues
+                requestInfo, mergedLeafValues, arrayIdentities
             );
         }
 
