@@ -17,6 +17,7 @@ const {
     parseLiveKey,
     resolveLeafPath
 } = require('../utils/liveObjectKey');
+const { Base64LeafConflict } = require('../utils/base64LeafConflict');
 const deepEqual = require('fast-deep-equal');
 const deepcopy = require('deepcopy');
 
@@ -24,6 +25,10 @@ const deepcopy = require('deepcopy');
 // the history bucket without re-fetching from S3. `changed` marks whether this write uploaded new
 // content or reused an existing object.
 const ORIGINAL_DATA_CACHE_NAME = 'base64DataManager.originalData';
+
+// Request-scoped index of that stash: uuid -> its keys, so the leaves of one resource are found
+// without going through those of every other resource of the request (a $merge of many)
+const ORIGINAL_DATA_INDEX_CACHE_NAME = 'base64DataManager.originalDataIndex';
 
 // Request-scoped stash of the existing DB bytes + hash captured by RETRIEVE, so a later INSERT can
 // detect an unchanged payload and reuse the existing history object.
@@ -238,6 +243,48 @@ class Base64DataManager {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether a merge of a request into `currentResource` should leave the pointers out: the
+     * resource type is externalized (the flag of DocumentReference counts), keeps an attachment in
+     * an array, and `currentResource` has one of them in S3. A value that is not in an array
+     * (`Binary.data`) is not concerned.
+     * @param {Object} currentResource
+     * @returns {boolean}
+     */
+    canMergeWithoutPointers (currentResource) {
+        if (!currentResource || !this.enableBase64FieldCloudStorage) {
+            return false;
+        }
+        const entries = this.externalizationPaths[currentResource.resourceType];
+        if (!entries || !entries.some(
+            (entry) => this._parseJsonPointer(entry.dataPath).includes('[]')
+        )) {
+            return false;
+        }
+        return this.hasExternalizedLeaf(currentResource);
+    }
+
+    /**
+     * A copy of `resource` with the pointer of every configured leaf taken out. The original is
+     * not changed.
+     * @param {Object} resource
+     * @returns {Object}
+     */
+    copyWithoutPointers (resource) {
+        const copy = deepcopy(resource);
+        for (const entry of this.resourcePaths[resource.resourceType] || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            this._processPathsSync(copy, dataSegments, [], ({ parent }) => {
+                if (parent && parent[blobMetaLeaf]) {
+                    this._clearField(parent, blobMetaLeaf);
+                }
+            });
+        }
+        return copy;
     }
 
     /**
@@ -943,6 +990,11 @@ class Base64DataManager {
             }
             const hash = await computeContentHashAsync(value);
             const priorBlobMeta = parent[blobMetaLeaf];
+            // what the attachment is, apart from its bytes and its pointer: a retry over another
+            // version finds it again by this, wherever it sits then
+            const bodyFingerprint = await this._fingerprintLeafElementAsync(
+                resource, dataSegments, indices, blobMetaLeaf
+            );
 
             if (!alwaysCreateNew) {
                 // $merge path: hash-skip unchanged content, self-healing a missing live object.
@@ -973,7 +1025,7 @@ class Base64DataManager {
                         this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
                             hash, content: value, changed: false,
                             lastUpdated: priorBlobMeta.lastUpdated, rawSize: priorBlobMeta.rawSize,
-                            path: priorBlobMeta.path
+                            path: priorBlobMeta.path, bodyFingerprint
                         });
                         this._clearField(parent, key);
                         return;
@@ -983,7 +1035,7 @@ class Base64DataManager {
                     // Unchanged with no sidecar to self-heal against — true no-op.
                     // with the bytes: a retry after a concurrent change re-asserts them
                     this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
-                        hash, content: value, changed: false
+                        hash, content: value, changed: false, bodyFingerprint
                     });
                     return;
                 }
@@ -1001,7 +1053,7 @@ class Base64DataManager {
             // key so the post-commit cleanup deletes it
             this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
                 hash, content: value, changed: true, lastUpdated: new Date(candidateMs), rawSize,
-                path: leafPath,
+                path: leafPath, bodyFingerprint,
                 previousLastUpdated: priorBlobMeta ? priorBlobMeta.lastUpdated : undefined,
                 previousPath: priorBlobMeta ? priorBlobMeta.path : undefined
             });
@@ -1185,8 +1237,9 @@ class Base64DataManager {
 
     /**
      * Delete only the live objects THIS request uploaded for `resource` (per-leaf stash
-     * `changed: true`), path-aware. Used on write failure to reclaim just-created orphans without
-     * touching a leaf whose unchanged sidecar still points at a committed prior version. Never throws.
+     * `changed: true`), by the exact key in the stash. Used on write failure to reclaim
+     * just-created orphans without touching a leaf whose unchanged sidecar still points at a
+     * committed prior version. Never throws.
      * @param {Object} resource
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @returns {Promise<void>}
@@ -1199,19 +1252,19 @@ class Base64DataManager {
         if (!entries) {
             return;
         }
+        // The key comes from the stash, not from the pointer at that position of `resource`: the
+        // matching can move a stash to another position, where `resource` may hold the pointer of
+        // an attachment sent unchanged, whose object is committed
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
-            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
-            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
-            await this._processPaths(resource, dataSegments, [], async ({ parent, indices }) => {
-                const stashed = this._readStashedOriginalData(requestInfo, resource._uuid, dataSegments, indices);
-                const blobMeta = parent[blobMetaLeaf];
-                if (stashed && stashed.changed && blobMeta && blobMeta.lastUpdated) {
+            const stashedLeaves = this._stashedLeavesOf(requestInfo, resource._uuid, dataSegments);
+            for (const { stashed } of stashedLeaves) {
+                if (stashed.changed && stashed.lastUpdated) {
                     await this._deleteExactLiveObjectAsync(
-                        resource.resourceType, resource._uuid, blobMeta.lastUpdated, blobMeta.path
+                        resource.resourceType, resource._uuid, stashed.lastUpdated, stashed.path
                     );
                 }
-            });
+            }
         }
     }
 
@@ -1283,17 +1336,28 @@ class Base64DataManager {
             return mergeResult;
         }
         // Leaves where this request's data diverges (by hash) from the current version must win.
-        const diverged = this._collectDivergedLeaves(entries, currentResource, requestInfo);
+        // A leaf in an array is matched by what the attachment is, not by its position; it may
+        // end in Base64LeafConflict, before anything is written.
+        const matched = await this._matchRequestLeavesAsync(
+            entries, mergeResult || currentResource, requestInfo
+        );
+        const diverged = [
+            ...this._collectDivergedLeaves(entries, currentResource, requestInfo),
+            ...matched.diverged
+        ];
 
         if (!mergeResult) {
             if (diverged.length === 0) {
-                return null; // no field diff and data matches the current version → true no-op
+                // no field diff and data matches the current version → true no-op
+                this._moveStashToMatches(requestInfo, matched.matches);
+                return null;
             }
             mergeResult = forceWriteFactory(currentResource); // force this request's write through
         }
         for (const leaf of diverged) {
             await this._reconcileDivergedLeafAsync(mergeResult, leaf, requestInfo);
         }
+        this._moveStashToMatches(requestInfo, matched.matches);
         return mergeResult;
     }
 
@@ -1317,6 +1381,9 @@ class Base64DataManager {
                     // not externalized by this request, or kept without data of its own: there are
                     // no bytes to re-assert over what a concurrent writer put there
                     return;
+                }
+                if (stashed.bodyFingerprint && dataSegments.includes('[]')) {
+                    return; // matched by what it is, see _matchRequestLeavesAsync
                 }
                 const currentBlobMeta = currentParent ? currentParent[blobMetaLeaf] : undefined;
                 const currentHash = currentBlobMeta ? currentBlobMeta.hash : undefined;
@@ -1363,7 +1430,9 @@ class Base64DataManager {
             : (previousBlobMeta ? previousBlobMeta.path : undefined);
         // Bytes (for the re-upload and the history write) come from the stash — originalData for a
         // changed leaf, else the currentData captured at RETRIEVE.
-        const bytes = this._readRequestContent(requestInfo, docToWrite._uuid, dataSegments, indices);
+        const bytes = this._readRequestContent(
+            requestInfo, docToWrite._uuid, dataSegments, leaf.stashIndices || indices
+        );
         if (!bytes) {
             throw new RethrownError({
                 message: `Cannot reconcile externalized data for ${docToWrite.resourceType}/${docToWrite.id}: bytes unavailable to re-upload`,
@@ -1413,6 +1482,340 @@ class Base64DataManager {
             lastUpdated: new Date(lastUpdatedMs), rawSize, path: storedPath,
             previousLastUpdated, previousPath
         });
+    }
+
+    /**
+     * What the attachment is, apart from its bytes and its pointer: the hash of the canonical JSON
+     * of the array element that holds the leaf, without the leaf and its pointer. Two attachments
+     * with the same fingerprint have the same metadata. Null for a leaf that is not in an array.
+     * Done once per element, on the element itself (nothing is copied).
+     * @param {Object} resource
+     * @param {string[]} dataSegments - the parsed `dataPath`
+     * @param {number[]} indices - the array indices of the leaf
+     * @param {string} blobMetaLeaf - the key of the pointer next to the leaf
+     * @returns {Promise<string|null>}
+     * @private
+     */
+    async _fingerprintLeafElementAsync (resource, dataSegments, indices, blobMetaLeaf) {
+        const lastArraySegment = dataSegments.lastIndexOf('[]');
+        if (lastArraySegment === -1) {
+            return null;
+        }
+        const element = this._parentAt(
+            resource, [...dataSegments.slice(0, lastArraySegment + 1), 'element'], indices
+        );
+        if (element === null || element === undefined) {
+            return null;
+        }
+        const leafSegments = dataSegments.slice(lastArraySegment + 1);
+        const plain = typeof element.toJSON === 'function' ? element.toJSON() : element;
+        return computeContentHashAsync(this._canonicalJson(
+            plain, [], leafSegments.slice(0, -1).join('/'),
+            [leafSegments[leafSegments.length - 1], blobMetaLeaf]
+        ));
+    }
+
+    /**
+     * JSON with the keys in order, a date as its ISO text, and `skipKeys` left out at the object
+     * that is `skipAt` (a path below the element, '' for the element itself).
+     * @private
+     */
+    _canonicalJson (node, path, skipAt, skipKeys) {
+        if (node instanceof Date) {
+            return JSON.stringify(node.toISOString());
+        }
+        if (node === null || typeof node !== 'object') {
+            return JSON.stringify(node === undefined ? null : node);
+        }
+        if (Array.isArray(node)) {
+            return `[${node
+                .map((item) => this._canonicalJson(item, path, skipAt, skipKeys))
+                .join(',')}]`;
+        }
+        const skipHere = path.join('/') === skipAt;
+        const parts = [];
+        for (const key of Object.keys(node).sort()) {
+            if ((skipHere && skipKeys.includes(key)) || node[key] === undefined) {
+                continue;
+            }
+            parts.push(`${JSON.stringify(key)}:${this._canonicalJson(
+                node[key], [...path, key], skipAt, skipKeys
+            )}`);
+        }
+        return `{${parts.join(',')}}`;
+    }
+
+    /**
+     * What this request stashed for the leaves of one configured path: the stash is keyed by
+     * `{uuid}|{path with the indices}`, so the indices come back out of the key.
+     * @returns {Array<{key: string, indices: number[], stashed: Object}>}
+     * @private
+     */
+    _stashedLeavesOf (requestInfo, uuid, dataSegments) {
+        if (!requestInfo || !requestInfo.requestId) {
+            return [];
+        }
+        const map = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: ORIGINAL_DATA_CACHE_NAME
+        });
+        const pattern = new RegExp(`^${dataSegments
+            .map((segment) => (segment === '[]'
+                ? '(\\d+)'
+                : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+            .join('/')}$`);
+        const prefix = `${uuid}|`;
+        const found = [];
+        const keys = this._stashIndexOf(requestInfo).get(uuid) || [];
+        for (const key of keys) {
+            const stashed = map.get(key);
+            const match = stashed !== undefined ? pattern.exec(key.slice(prefix.length)) : null;
+            if (match) {
+                found.push({ key, indices: match.slice(1).map(Number), stashed });
+            }
+        }
+        // by the indices as numbers, in document order (as text, 10 would come before 2)
+        const byIndices = (left, right) => {
+            for (let at = 0; at < Math.max(left.length, right.length); at++) {
+                const difference = (left[at] ?? -1) - (right[at] ?? -1);
+                if (difference !== 0) {
+                    return difference;
+                }
+            }
+            return 0;
+        };
+        return found.sort((left, right) => byIndices(left.indices, right.indices));
+    }
+
+    /**
+     * @param {Object|undefined} pointer
+     * @param {string|null|undefined} path
+     * @param {Date|string|number|null|undefined} lastUpdated
+     * @returns {boolean} true if `pointer` leads to the object stored under `path` at `lastUpdated`
+     * @private
+     */
+    _pointsTo (pointer, path, lastUpdated) {
+        const ms = this._toEpochMs(lastUpdated);
+        return !!pointer && ms !== null && this._toEpochMs(pointer.lastUpdated) === ms &&
+            (pointer.path || null) === (path || null);
+    }
+
+    /**
+     * Matches each attachment this request wrote (in an array, with a fingerprint in the stash) to
+     * an attachment of `docToWrite`, by these rules in this order:
+     *  1. a pointer to the object of this request: it is ours, nothing to do;
+     *  2. the pointer the request read, still on exactly one attachment: that one is edited;
+     *  3. a copy of the attachment with no pointer and no data (the merge added what the request
+     *     says): exactly one copy for each such attachment of the request gets the pointer, else
+     *     Base64LeafConflict;
+     *  4. by what the attachment is (fingerprint): none is a conflict; one other attachment with
+     *     other bytes is written over when the request edits an attachment it had read, and is a
+     *     conflict when the attachment of the request is new; several are no conflict only when
+     *     all have the bytes of the request.
+     * Throws Base64LeafConflict, before anything is written. Nothing is guessed.
+     * @returns {Promise<{diverged: Object[], matches: Object[]}>} the leaves to put the bytes of
+     *          the request on, and every match (to move what is stashed to the new position)
+     * @private
+     */
+    async _matchRequestLeavesAsync (entries, docToWrite, requestInfo) {
+        const diverged = [];
+        const matches = [];
+        const uuid = docToWrite._uuid;
+        for (const entry of entries) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            if (!dataSegments.includes('[]')) {
+                continue;
+            }
+            const requestLeaves = this._stashedLeavesOf(requestInfo, uuid, dataSegments).filter(
+                ({ stashed }) => stashed.hash && !stashed.omitted && stashed.bodyFingerprint
+            );
+            if (requestLeaves.length === 0) {
+                continue;
+            }
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const leafKey = dataSegments[dataSegments.length - 1];
+            const leaves = [];
+            this._processPathsSync(docToWrite, dataSegments, [], ({ parent, indices }) => {
+                const pointer = parent ? parent[blobMetaLeaf] : undefined;
+                leaves.push({
+                    indices, pointer: pointer && pointer.hash ? pointer : undefined,
+                    hasData: !!parent && typeof parent[leafKey] === 'string' &&
+                        parent[leafKey] !== ''
+                });
+            });
+            for (const leaf of leaves) {
+                leaf.fingerprint = await this._fingerprintLeafElementAsync(
+                    docToWrite, dataSegments, leaf.indices, blobMetaLeaf
+                );
+            }
+            const taken = new Set();
+            const conflict = (reason, leaf) => new Base64LeafConflict(
+                'An attachment of this request cannot be matched to one of the stored version',
+                { resourceType: docToWrite.resourceType, reason, path: leaf.key.split('|')[1] }
+            );
+            const settle = (requestLeaf, target, act) => {
+                const targetKey = target.indices.join();
+                if (act && taken.has(targetKey)) {
+                    throw conflict('TargetTaken', requestLeaf);
+                }
+                if (act) {
+                    taken.add(targetKey);
+                }
+                matches.push({ dataSegments, requestLeaf, target, act });
+                if (act) {
+                    diverged.push({
+                        dataSegments, blobMetaLeaf, indices: target.indices,
+                        stashIndices: requestLeaf.indices,
+                        incomingHash: requestLeaf.stashed.hash,
+                        incomingLastUpdated: requestLeaf.stashed.lastUpdated,
+                        incomingPath: requestLeaf.stashed.path,
+                        incomingRawSize: requestLeaf.stashed.rawSize,
+                        previousBlobMeta: target.pointer,
+                        initialLastUpdated: requestLeaf.stashed.previousLastUpdated ||
+                            (requestLeaf.stashed.changed
+                                ? undefined
+                                : requestLeaf.stashed.lastUpdated),
+                        initialPath: requestLeaf.stashed.previousLastUpdated
+                            ? requestLeaf.stashed.previousPath
+                            : (requestLeaf.stashed.changed ? undefined : requestLeaf.stashed.path)
+                    });
+                }
+            };
+            const unresolved = [];
+            for (const requestLeaf of requestLeaves) {
+                const { stashed } = requestLeaf;
+                const own = stashed.lastUpdated
+                    ? leaves.find(
+                        (leaf) => this._pointsTo(leaf.pointer, stashed.path, stashed.lastUpdated)
+                    )
+                    : undefined;
+                if (own) {
+                    settle(requestLeaf, own, false);
+                    continue;
+                }
+                const read = stashed.previousLastUpdated
+                    ? leaves.filter((leaf) => this._pointsTo(
+                        leaf.pointer, stashed.previousPath, stashed.previousLastUpdated
+                    ))
+                    : [];
+                if (read.length === 1) {
+                    settle(requestLeaf, read[0], read[0].pointer.hash !== stashed.hash);
+                    continue;
+                }
+                unresolved.push(requestLeaf);
+            }
+            const byFingerprint = new Map();
+            for (const requestLeaf of unresolved) {
+                const group = byFingerprint.get(requestLeaf.stashed.bodyFingerprint) || [];
+                group.push(requestLeaf);
+                byFingerprint.set(requestLeaf.stashed.bodyFingerprint, group);
+            }
+            for (const [fingerprint, group] of byFingerprint) {
+                const copies = leaves.filter(
+                    (leaf) => leaf.fingerprint === fingerprint && !leaf.pointer && !leaf.hasData
+                );
+                if (copies.length > 0) {
+                    if (copies.length !== group.length) {
+                        throw conflict('CopiesDoNotMatch', group[0]);
+                    }
+                    group.forEach((requestLeaf, at) => settle(requestLeaf, copies[at], true));
+                    continue;
+                }
+                const candidates = leaves.filter(
+                    (leaf) => leaf.fingerprint === fingerprint && leaf.pointer
+                );
+                for (const requestLeaf of group) {
+                    const { stashed } = requestLeaf;
+                    if (candidates.length === 0) {
+                        throw conflict('NoAttachmentOfThatBody', requestLeaf);
+                    }
+                    if (candidates.every((leaf) => leaf.pointer.hash === stashed.hash)) {
+                        settle(requestLeaf, candidates[0], false);
+                        continue;
+                    }
+                    // an attachment of the request that kept its stored bytes, or replaced others,
+                    // is one the request had read; any other is new
+                    const hadPrior = !stashed.changed || !!stashed.previousLastUpdated;
+                    if (!hadPrior || candidates.length !== 1) {
+                        throw conflict(
+                            hadPrior ? 'SeveralAttachmentsOfThatBody' : 'NewAttachmentIsNotUnique',
+                            requestLeaf
+                        );
+                    }
+                    settle(requestLeaf, candidates[0], true);
+                }
+            }
+        }
+        return { diverged, matches };
+    }
+
+    /**
+     * After the matching: what this request stashed for a leaf moves to the position the leaf has
+     * in the document that is written, because the history write and the clean-up look it up
+     * there. What is stashed for a position no attachment of the request is matched to goes.
+     * @private
+     */
+    _moveStashToMatches (requestInfo, matches) {
+        if (!requestInfo || !requestInfo.requestId || matches.length === 0) {
+            return;
+        }
+        const map = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: ORIGINAL_DATA_CACHE_NAME
+        });
+        const keyAt = (match, indices) => `${match.requestLeaf.key.split('|')[0]}|` +
+            `${this._substituteIndices(match.dataSegments, indices)}`;
+        // where the bytes of the request were put on a leaf, that leaf has its own stash entry now
+        const owned = new Set(matches.filter((match) => match.act)
+            .map((match) => keyAt(match, match.target.indices)));
+        const moves = matches.filter((match) => !match.act).map((match) => ({
+            to: keyAt(match, match.target.indices),
+            stashed: map.get(match.requestLeaf.key) || match.requestLeaf.stashed
+        }));
+        const index = this._stashIndexOf(requestInfo);
+        const uuidOf = (key) => key.split('|')[0];
+        for (const match of matches) {
+            if (!owned.has(match.requestLeaf.key)) {
+                map.delete(match.requestLeaf.key);
+                const keys = index.get(uuidOf(match.requestLeaf.key));
+                if (keys) {
+                    keys.delete(match.requestLeaf.key);
+                }
+            }
+        }
+        for (const move of moves) {
+            if (!owned.has(move.to)) {
+                map.set(move.to, move.stashed);
+                this._addToStashIndex(index, uuidOf(move.to), move.to);
+            }
+        }
+    }
+
+    /**
+     * The index of the stash of a request: uuid -> the keys stashed for that resource.
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @returns {Map<string, Set<string>>}
+     * @private
+     */
+    _stashIndexOf (requestInfo) {
+        return this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: ORIGINAL_DATA_INDEX_CACHE_NAME
+        });
+    }
+
+    /**
+     * @param {Map<string, Set<string>>} index
+     * @param {string} uuid
+     * @param {string} key
+     * @private
+     */
+    _addToStashIndex (index, uuid, key) {
+        if (!index.has(uuid)) {
+            index.set(uuid, new Set());
+        }
+        index.get(uuid).add(key);
     }
 
     /**
@@ -2085,7 +2488,9 @@ class Base64DataManager {
             requestId: requestInfo.requestId,
             name: ORIGINAL_DATA_CACHE_NAME
         });
-        map.set(this._stashKey(uuid, dataSegments, indices), value);
+        const key = this._stashKey(uuid, dataSegments, indices);
+        map.set(key, value);
+        this._addToStashIndex(this._stashIndexOf(requestInfo), uuid, key);
     }
 
     /**

@@ -52,8 +52,16 @@ async function storedDocument() {
     return {
         resourceType: 'DocumentReference', id: 'd1', _uuid: UUID, meta: { lastUpdated: STAMP },
         content: [
-            { attachment: { contentType: 'text/plain', _blobMeta: await sidecar(FIRST, 0) } },
-            { attachment: { contentType: 'text/plain', _blobMeta: await sidecar(SECOND, 1) } }
+            {
+                attachment: {
+                    contentType: 'text/plain', title: 'first', _blobMeta: await sidecar(FIRST, 0)
+                }
+            },
+            {
+                attachment: {
+                    contentType: 'text/plain', title: 'second', _blobMeta: await sidecar(SECOND, 1)
+                }
+            }
         ]
     };
 }
@@ -91,8 +99,8 @@ describe('Base64DataManager clears the sidecar of one attachment, not of every o
         const incoming = {
             resourceType: 'DocumentReference',
             content: [
-                { attachment: { contentType: 'text/plain' } },
-                { attachment: { contentType: 'text/plain', data: SECOND } }
+                { attachment: { contentType: 'text/plain', title: 'first' } },
+                { attachment: { contentType: 'text/plain', title: 'second', data: SECOND } }
             ]
         };
 
@@ -110,7 +118,7 @@ describe('Base64DataManager clears the sidecar of one attachment, not of every o
     });
 });
 
-describe('Base64DataManager keeps the bytes of unchanged data under a sidecar with no timestamp', () => {
+describe('Base64DataManager keeps the bytes of unchanged data, sidecar without timestamp', () => {
     test('the unchanged branch stashes the bytes', async () => {
         const { manager } = makeManager();
         const document = await storedDocument();

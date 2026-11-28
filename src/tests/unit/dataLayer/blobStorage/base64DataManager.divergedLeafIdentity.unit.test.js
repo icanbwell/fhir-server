@@ -1,8 +1,9 @@
 'use strict';
 
-// A version-conflict retry matches the stash of a request to a leaf of the re-read version by
-// index only. The first test shows the pairing, the second pins its consequence as a known
-// limitation.
+// A stash entry with no fingerprint of the body of its attachment is matched to the leaf of the
+// re-read version at the same index (the first test). An entry with one is matched by what the
+// attachment is, and ends in Base64LeafConflict where the version has no such attachment (the
+// second test).
 
 const { afterEach, describe, expect, test } = require('@jest/globals');
 const { Base64DataManager } = require('../../../../dataLayer/base64DataManager');
@@ -72,8 +73,8 @@ const setup = async () => {
     return { manager, live, requestInfo, pointerB, pointerC, reread };
 };
 
-describe('a version-conflict retry matches the stash of the request to the re-read leaf by index', () => {
-    test('the leaf at the same index is marked as diverged, whatever element sits there', async () => {
+describe('a version-conflict retry matches the stash of the request to a re-read leaf', () => {
+    test('an entry with no fingerprint: the leaf at the same index is diverged', async () => {
         const { manager, requestInfo, pointerB, reread } = await setup();
 
         const diverged = manager._collectDivergedLeaves(
@@ -85,19 +86,25 @@ describe('a version-conflict retry matches the stash of the request to the re-re
         expect(diverged[0].incomingHash).toBe(pointerB.hash);
     });
 
-    // known limitation: a diverged leaf is paired with the element at the same index, so the
-    // pointer and bytes of the request land on another element when the re-read version holds a
-    // different attachment there. test.failing passes while this holds and fails once it is fixed.
-    test.failing('the pointer of the request does not land on a different element of the re-read version', async () => {
-        const { manager, requestInfo, pointerC, reread } = await setup();
+    test('the pointer of the request does not land on another element of the version', async () => {
+        const { manager, requestInfo, pointerB, pointerC, reread } = await setup();
+        // the request wrote an attachment titled B; the version it meets holds only C
+        manager._stashOriginalData(requestInfo, 'uuid-d1', DATA_SEGMENTS, [0], {
+            hash: pointerB.hash, content: BYTES_B, changed: true,
+            lastUpdated: pointerB.lastUpdated, rawSize: 2,
+            bodyFingerprint: await manager._fingerprintLeafElementAsync(
+                { content: [{ attachment: { contentType: 'text/plain', title: 'B' } }] },
+                DATA_SEGMENTS, [0], '_blobMeta'
+            )
+        });
         // what the retry merge returned: the re-read version, its element C kept in place
         const mergeResult = deepcopy(reread);
 
-        const written = await manager.resolveWriteForExternalizedDataChange(
+        await expect(manager.resolveWriteForExternalizedDataChange(
             mergeResult, reread, requestInfo, (current) => deepcopy(current)
-        );
+        )).rejects.toMatchObject({ name: 'Base64LeafConflict', statusCode: 409 });
 
-        const element = written.content[0].attachment;
+        const element = mergeResult.content[0].attachment;
         expect({ title: element.title, hash: element._blobMeta.hash })
             .toEqual({ title: 'C', hash: pointerC.hash });
     });
