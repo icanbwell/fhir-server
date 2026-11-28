@@ -5,10 +5,15 @@ const { PreSaveManager } = require('../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../preSaveHandlers/preSaveOptions');
 const { RethrownError } = require('../utils/rethrownError');
 const { BLOB_OP, BINARY_DATA_VALUE_PLACEHOLDER } = require('../constants');
-const { logError, logInfo } = require('../operations/common/logging');
+const { logError, logInfo, logWarn } = require('../operations/common/logging');
 const base64DataResources = require('./base64DataResources.json');
 const { CloudStorageClient } = require('../utils/cloudStorageClient');
 const { computeContentHashAsync } = require('../utils/contentHash');
+const {
+    InvalidLiveObjectPathError,
+    buildLiveFolderKey,
+    buildLiveKey
+} = require('../utils/liveObjectKey');
 const deepEqual = require('fast-deep-equal');
 const deepcopy = require('deepcopy');
 
@@ -1301,17 +1306,23 @@ class Base64DataManager {
                     // history bucket at the content-hash key `transformHistoryAsync` wrote.
                     const s3Key = historyRead
                         ? this._buildHistoryKey(resource.resourceType, resource._uuid, blobMeta.hash)
-                        : this._buildLiveKey(resource.resourceType, resource._uuid, this._toEpochMs(blobMeta.lastUpdated));
+                        : this._buildLiveKeyOrNull(
+                            resource.resourceType, resource._uuid, blobMeta.lastUpdated
+                        );
                     const client = historyRead
                         ? this.historyResourceCloudStorageClient
                         : this.base64FieldCloudStorageClient;
-                    let downloaded;
-                    logInfo('S3 download', {
-                        source: 'Base64DataManager', resourceType: resource.resourceType,
-                        uuid: resource._uuid, key: s3Key
-                    });
+                    let downloaded = null;
+                    if (s3Key !== null) {
+                        logInfo('S3 download', {
+                            source: 'Base64DataManager', resourceType: resource.resourceType,
+                            uuid: resource._uuid, key: s3Key
+                        });
+                    }
                     try {
-                        downloaded = await client.downloadAsync(s3Key);
+                        if (s3Key !== null) {
+                            downloaded = await client.downloadAsync(s3Key);
+                        }
                     } catch (err) {
                         throw new RethrownError({
                             message: `Failed to download base64 payload for ${resource.resourceType}/${resource.id} at ${entry.dataPath}: ${err.message}`,
@@ -1392,9 +1403,12 @@ class Base64DataManager {
                     if (typeof value === 'string' && value.length > 0) {
                         return value;
                     }
-                    const liveKey = this._buildLiveKey(
-                        resource.resourceType, resource._uuid, this._toEpochMs(blobMeta.lastUpdated)
+                    const liveKey = this._buildLiveKeyOrNull(
+                        resource.resourceType, resource._uuid, blobMeta.lastUpdated
                     );
+                    if (liveKey === null) {
+                        return null; // no key to read: the same as an object that is gone
+                    }
                     logInfo('S3 download', {
                         source: 'Base64DataManager', resourceType: resource.resourceType,
                         uuid: resource._uuid, key: liveKey
@@ -1560,7 +1574,31 @@ class Base64DataManager {
      * @private
      */
     _buildLiveKey (resourceType, uuid, lastUpdatedMs) {
-        return `${resourceType}_4_0_0/${uuid}/${lastUpdatedMs}`;
+        return buildLiveKey({ resourceType, uuid, ms: lastUpdatedMs }, this.resourcePaths);
+    }
+
+    /**
+     * The key of the live object a `_blobMeta.lastUpdated` stands for, for a read: null, with a
+     * warning, when no key can be built from it (no or unreadable timestamp), so that leaf is read
+     * without its data as an object that is gone, and the rest of the resource is read as usual.
+     * @param {string} resourceType
+     * @param {string} uuid
+     * @param {Date|string|number|null|undefined} lastUpdated - `_blobMeta.lastUpdated`
+     * @returns {string|null}
+     * @private
+     */
+    _buildLiveKeyOrNull (resourceType, uuid, lastUpdated) {
+        try {
+            return this._buildLiveKey(resourceType, uuid, this._toEpochMs(lastUpdated));
+        } catch (err) {
+            if (!(err instanceof InvalidLiveObjectPathError)) {
+                throw err;
+            }
+            logWarn('No live object key can be built for a base64 leaf; reading it without data', {
+                source: 'Base64DataManager', resourceType, uuid, reason: err.message
+            });
+            return null;
+        }
     }
 
     /**
@@ -1573,7 +1611,7 @@ class Base64DataManager {
      * @private
      */
     _buildLiveFolderKey (resourceType, uuid) {
-        return `${resourceType}_4_0_0/${uuid}/`;
+        return buildLiveFolderKey({ resourceType, uuid }, this.resourcePaths);
     }
 
     /**
