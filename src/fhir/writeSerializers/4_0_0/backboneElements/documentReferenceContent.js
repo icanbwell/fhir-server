@@ -65,6 +65,18 @@ class DocumentReferenceContentSerializer extends BaseSerializer {
     };
 
     allPropertyToSerializerMap = this.fhirPropertyToSerializerMap;
+
+    constructor () {
+        super();
+        // the attachment keeps its `_blobMeta` sidecar when written to the database
+        this.allPropertyToSerializerMap = {
+            ...this.fhirPropertyToSerializerMap,
+            attachment: () => ({
+                serializeFunction: 'serialize',
+                serializerClass: require('../customSerializers/documentReferenceAttachment.js')
+            })
+        };
+    }
 }
 
 module.exports = new DocumentReferenceContentSerializer();
