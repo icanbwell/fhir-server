@@ -1,4 +1,6 @@
+const deepcopy = require('deepcopy');
 const { assertTypeEquals } = require('../utils/assertType');
+const { RETRIEVE } = require('../constants').GRIDFS;
 const { ConfigManager } = require('../utils/configManager');
 const { logInfo, logWarn, logError } = require('../operations/common/logging');
 const metrics = require('../utils/metrics');
@@ -15,10 +17,14 @@ class AttachmentScanManager {
      * @param {Object} params
      * @param {ConfigManager} params.configManager
      * @param {{scanAsync: function(Object): Promise<Object>}} params.attachmentScanner
+     * @param {import('../dataLayer/databaseAttachmentManager').DatabaseAttachmentManager} [params.databaseAttachmentManager]
+     *        reads a stored attachment back from GridFS so unchanged bytes are not scanned again;
+     *        without it such bytes are scanned
      */
-    constructor ({ configManager, attachmentScanner }) {
+    constructor ({ configManager, attachmentScanner, databaseAttachmentManager = null }) {
         assertTypeEquals(configManager, ConfigManager);
         this.attachmentScanner = attachmentScanner;
+        this.databaseAttachmentManager = databaseAttachmentManager;
         // An invalid value is only an error when scanning is on, so a deployment that leaves the
         // feature off never needs a scanner setting.
         const mode = configManager.attachmentScanMode;
@@ -48,7 +54,15 @@ class AttachmentScanManager {
         if (!this._applies({ resource, requestInfo })) {
             return;
         }
-        const leaves = await collectLeavesAsync({ resource, storedResource });
+        const leaves = await collectLeavesAsync({
+            resource,
+            storedResource,
+            hydrateStoredAsync: this.databaseAttachmentManager
+                ? async (stored) => await this.databaseAttachmentManager.transformAttachments(
+                    deepcopy(stored), RETRIEVE
+                )
+                : undefined
+        });
         if (leaves.length === 0) {
             return;
         }

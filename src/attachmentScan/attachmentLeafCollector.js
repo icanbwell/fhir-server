@@ -72,27 +72,46 @@ function valueAt (root, path) {
  * @param {Object} params
  * @param {Object} params.resource the incoming resource
  * @param {Object} [params.storedResource] the stored version, if any
+ * @param {function(Object): Promise<Object>} [params.hydrateStoredAsync] returns a copy of the stored
+ *        resource with its attachment bytes read back in; called at most once, and only when an
+ *        incoming leaf could not otherwise be compared (the stored attachment keeps only a file id)
  * @returns {Promise<Array<{path: string, base64: string}>>}
  */
-async function collectLeavesAsync ({ resource, storedResource }) {
+async function collectLeavesAsync ({ resource, storedResource, hydrateStoredAsync }) {
     const pointers = DATA_PATHS[resource?.resourceType];
     if (!pointers) {
         return [];
     }
     const leaves = [];
+    let comparedWith = storedResource;
     for (const pointer of pointers) {
         for (const { path, parent, key } of walk(resource, pointer)) {
             const base64 = parent[key];
             if (typeof base64 !== 'string' || base64.length === 0) {
                 continue;
             }
-            if (storedResource && await isUnchangedAsync({ base64, path, resource, storedResource })) {
+            if (comparedWith && await isUnchangedAsync({ base64, path, resource, storedResource: comparedWith })) {
                 continue;
+            }
+            if (
+                hydrateStoredAsync && comparedWith === storedResource &&
+                hasStoredFileAt({ storedResource, path })
+            ) {
+                // the stored bytes are in GridFS: read them once and compare with those
+                comparedWith = await hydrateStoredAsync(storedResource);
+                if (await isUnchangedAsync({ base64, path, resource, storedResource: comparedWith })) {
+                    continue;
+                }
             }
             leaves.push({ path, base64 });
         }
     }
     return leaves;
+}
+
+function hasStoredFileAt ({ storedResource, path }) {
+    const dataParent = valueAt(storedResource, path.replace(/\/data$/, ''));
+    return !!dataParent && typeof dataParent === 'object' && dataParent._file_id !== undefined;
 }
 
 async function isUnchangedAsync ({ base64, path, resource, storedResource }) {

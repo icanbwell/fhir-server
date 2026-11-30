@@ -54,6 +54,7 @@ const { WritePipelineSwitch } = require('../../../../operations/writePipeline/wr
 const { WritePipeline } = require('../../../../operations/writePipeline/writePipeline');
 const { CreateResponder } = require('../../../../operations/writePipeline/operations/create/responder');
 const { GroupMemberMerger } = require('../../../../operations/common/groupMemberMerger');
+const { buildDisabledAttachmentScanManager } = require('../../attachmentScan/disabledAttachmentScanManager');
 
 BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
 
@@ -85,6 +86,7 @@ describe('CreateOperation', () => {
             configManager: createMockInstance(ConfigManager),
             databaseAttachmentManager: createMockInstance(DatabaseAttachmentManager),
             base64DataManager: createMockInstance(Base64DataManager),
+            attachmentScanManager: buildDisabledAttachmentScanManager(),
             identifierEnrichmentProvider: createMockInstance(IdentifierEnrichmentProvider),
             writePipelineSwitch: createMockInstance(WritePipelineSwitch),
             writePipeline: createMockInstance(WritePipeline),

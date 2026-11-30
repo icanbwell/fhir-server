@@ -16,6 +16,7 @@ const { parseIfMatchVersionIds, normalizeETag } = require('../../utils/ifMatchHe
 const { ParsedArgs } = require('../query/parsedArgs');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
+const { AttachmentScanManager } = require('../../attachmentScan/attachmentScanManager');
 const { IdParser } = require('../../utils/idParser');
 const { GRIDFS: { RETRIEVE }, ACCESS_LOGS_ENTRY_DATA, BLOB_OP } = require('../../constants');
 const { isUuid } = require('../../utils/uid.util');
@@ -53,6 +54,7 @@ class UpdateOperation {
      * @param {ResourceMerger} resourceMerger
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
+     * @param {AttachmentScanManager} attachmentScanManager
      * @param {SourceAssigningAuthorityColumnHandler} sourceAssigningAuthorityColumnHandler
      * @param {UuidColumnHandler} uuidColumnHandler
      * @param {import('../../dataLayer/postSaveHandlers/postSaveHandlerFactory').PostSaveHandlerFactory} postSaveHandlerFactory
@@ -75,6 +77,7 @@ class UpdateOperation {
             resourceMerger,
             databaseAttachmentManager,
             base64DataManager,
+            attachmentScanManager,
             sourceAssigningAuthorityColumnHandler,
             uuidColumnHandler,
             postSaveHandlerFactory,
@@ -140,6 +143,11 @@ class UpdateOperation {
          */
         this.base64DataManager = base64DataManager;
         assertTypeEquals(base64DataManager, Base64DataManager);
+        /**
+         * @type {AttachmentScanManager}
+         */
+        this.attachmentScanManager = attachmentScanManager;
+        assertTypeEquals(attachmentScanManager, AttachmentScanManager);
 
         /**
          * @type {SourceAssigningAuthorityColumnHandler}
@@ -460,6 +468,11 @@ class UpdateOperation {
                         throw precondition_failed_error;
                     }
                 }
+                // Scan before the merge: the merge deactivates the stored files the body replaces,
+                // which a rejected write must not do.
+                await this.attachmentScanManager.scanAsync({
+                    resource: resource_incoming, storedResource: foundResource, requestInfo
+                });
                 ({ updatedResource } = await this.resourceMerger.fastMergeResourceAsync({
                     requestInfo,
                     currentResource: foundResource,
@@ -531,7 +544,8 @@ class UpdateOperation {
                     this.scopesValidator.isAccessTagChangeAllowedByAccessScopes({
                         requestInfo, currentResource: null, updatedResource: doc, accessRequested: 'u'
                     });
-                    // Update attachments after all validations and access checks
+                    // Scan, then update attachments, after all validations and access checks
+                    await this.attachmentScanManager.scanAsync({ resource: doc, requestInfo });
                     doc = await this.writeAttachmentsAsync({ doc, requestInfo });
                     // A Group that lists a member more than once is stored with one entry for it; a
                     // PUT over a stored Group is merged in ResourceMerger.fastMergeResourceAsync

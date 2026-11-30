@@ -73,6 +73,34 @@ describe('collectLeavesAsync', () => {
         expect(different).toHaveLength(1);
     });
 
+    test('a stored attachment that only has a file id is read back once and compared', async () => {
+        const resource = {
+            resourceType: 'DocumentReference',
+            content: [{ attachment: { data: B64 } }, { attachment: { data: B64_OTHER } }]
+        };
+        const storedResource = {
+            resourceType: 'DocumentReference',
+            content: [{ attachment: { _file_id: 'a' } }, { attachment: { _file_id: 'b' } }]
+        };
+        const hydrated = {
+            resourceType: 'DocumentReference',
+            content: [{ attachment: { data: B64 } }, { attachment: { data: B64 } }]
+        };
+        const calls = [];
+
+        const leaves = await collectLeavesAsync({
+            resource,
+            storedResource,
+            hydrateStoredAsync: async (stored) => {
+                calls.push(stored);
+                return hydrated;
+            }
+        });
+
+        expect(calls).toHaveLength(1);
+        expect(leaves.map((leaf) => leaf.path)).toEqual(['/content/1/attachment/data']);
+    });
+
     test('a leaf that cannot be compared with the stored value is scanned', async () => {
         const leaves = await collectLeavesAsync({
             resource: { resourceType: 'DocumentReference', content: [{ attachment: { data: B64 } }] },

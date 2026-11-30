@@ -648,6 +648,7 @@ const createContainer = function () {
 
     container.register('mergeManager', (c) => new MergeManager(
             {
+                attachmentScanManager: c.attachmentScanManager,
                 databaseQueryFactory: c.databaseQueryFactory,
                 auditLogger: c.auditLogger,
                 databaseBulkInserter: c.fastDatabaseBulkInserter,
@@ -795,6 +796,7 @@ const createContainer = function () {
     container.register('adminBuilder', (c) => new AdminBuilder({
         insertBuilder: new InsertBuilder({ groupMemberMerger: c.groupMemberMerger }),
         smartMergeBuilder: new SmartMergeBuilder({
+            attachmentScanManager: c.attachmentScanManager,
             preSaveManager: c.preSaveManager,
             resourceMerger: c.resourceMerger,
             configManager: c.configManager,
@@ -803,6 +805,7 @@ const createContainer = function () {
             groupMemberMerger: c.groupMemberMerger
         }),
         replaceBuilder: new ReplaceBuilder({
+            attachmentScanManager: c.attachmentScanManager,
             resourceMerger: c.resourceMerger,
             databaseAttachmentManager: c.databaseAttachmentManager,
             base64DataManager: c.base64DataManager,
@@ -846,6 +849,7 @@ const createContainer = function () {
         }),
         buildDocumentStep: new BuildDocumentStep({
             builder: new SmartMergeBuilder({
+                attachmentScanManager: c.attachmentScanManager,
                 preSaveManager: c.preSaveManager,
                 resourceMerger: c.resourceMerger,
                 configManager: c.configManager,
@@ -863,6 +867,7 @@ const createContainer = function () {
             accessChecker: new AccessTagChangeChecker({ scopesValidator: c.scopesValidator })
         }),
         attachmentsStep: new AttachmentsStep({
+            attachmentScanManager: c.attachmentScanManager,
             preSaveManager: c.preSaveManager,
             databaseAttachmentManager: c.databaseAttachmentManager,
             base64DataManager: c.base64DataManager,
@@ -906,6 +911,7 @@ const createContainer = function () {
                 }),
                 replace: new BuildDocumentStep({
                     builder: new ReplaceBuilder({
+                        attachmentScanManager: c.attachmentScanManager,
                         resourceMerger: c.resourceMerger,
                         databaseAttachmentManager: c.databaseAttachmentManager,
                         base64DataManager: c.base64DataManager,
@@ -947,6 +953,7 @@ const createContainer = function () {
             },
             attachments: {
                 alwaysCreateNew: new AttachmentsStep({
+                    attachmentScanManager: c.attachmentScanManager,
                     preSaveManager: c.preSaveManager,
                     databaseAttachmentManager: c.databaseAttachmentManager,
                     base64DataManager: c.base64DataManager,
@@ -1203,6 +1210,7 @@ const createContainer = function () {
     ));
     container.register('createOperation', (c) => new CreateOperation(
             {
+                attachmentScanManager: c.attachmentScanManager,
                 postRequestProcessor: c.postRequestProcessor,
                 auditLogger: c.auditLogger,
                 fhirLoggingManager: c.fhirLoggingManager,
@@ -1221,6 +1229,7 @@ const createContainer = function () {
     );
     container.register('updateOperation', (c) => new UpdateOperation(
             {
+                attachmentScanManager: c.attachmentScanManager,
                 postRequestProcessor: c.postRequestProcessor,
                 auditLogger: c.auditLogger,
                 databaseQueryFactory: c.databaseQueryFactory,
@@ -1370,6 +1379,7 @@ const createContainer = function () {
     ));
     container.register('patchOperation', (c) => new PatchOperation(
         {
+            attachmentScanManager: c.attachmentScanManager,
             databaseQueryFactory: c.databaseQueryFactory,
             postRequestProcessor: c.postRequestProcessor,
             preSaveManager: c.preSaveManager,
@@ -1879,7 +1889,8 @@ const createContainer = function () {
 
     container.register('attachmentScanManager', (c) => new AttachmentScanManager({
         configManager: c.configManager,
-        attachmentScanner: c.attachmentScanner
+        attachmentScanner: c.attachmentScanner,
+        databaseAttachmentManager: c.databaseAttachmentManager
     }));
 
     container.register('customTracer', () => new CustomTracer());
