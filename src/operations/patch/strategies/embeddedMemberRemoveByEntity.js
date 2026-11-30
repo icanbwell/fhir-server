@@ -223,12 +223,14 @@ function resolveRemoveByEntityOps({
     );
 
     const resolvedPatchContent = [];
+    // the copy as it stands after each op so far; an op on the root path replaces the object
+    let workingGroup = group;
     for (let opIndex = 0; opIndex < patchContent.length; opIndex++) {
         const op = patchContent[opIndex];
         if (!isRemoveByEntityOp(op)) {
             resolvedPatchContent.push(op);
-            group = applyStandardOp(group, op);
-            if (!group) {
+            workingGroup = applyStandardOp(workingGroup, op);
+            if (!workingGroup) {
                 resolvedPatchContent.push(...patchContent.slice(opIndex + 1));
                 break;
             }
@@ -238,7 +240,7 @@ function resolveRemoveByEntityOps({
         const reference = referenceOfRemoveByEntityOp(op);
         counts.removeByEntityOpsCount++;
         const matchingIndexes = indexesOfMember(
-            group.member,
+            workingGroup.member,
             reference,
             memberUuidOfEntry,
             sourceAssigningAuthority
@@ -253,7 +255,7 @@ function resolveRemoveByEntityOps({
                 path: `${PATCH_PATHS.MEMBER_PATH}${index}`
             };
             resolvedPatchContent.push(removeOp);
-            group = applyStandardOp(group, removeOp);
+            workingGroup = applyStandardOp(workingGroup, removeOp);
         }
         counts.removedEntriesCount += matchingIndexes.length;
     }
