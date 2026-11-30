@@ -1,0 +1,135 @@
+const { describe, test, expect } = require('@jest/globals');
+const crypto = require('crypto');
+const { collectLeavesAsync, decodeLeaf } = require('../../../attachmentScan/attachmentLeafCollector');
+const { computeContentHashAsync } = require('../../../utils/contentHash');
+const { AttachmentScanError } = require('../../../attachmentScan/attachmentScanError');
+
+const B64 = Buffer.from('synthetic content one').toString('base64');
+const B64_OTHER = Buffer.from('synthetic content two').toString('base64');
+
+describe('collectLeavesAsync', () => {
+    test('Binary.data is a leaf', async () => {
+        const leaves = await collectLeavesAsync({ resource: { resourceType: 'Binary', data: B64 } });
+
+        expect(leaves).toEqual([{ path: '/data', base64: B64 }]);
+    });
+
+    test('every scanned DocumentReference path is a leaf', async () => {
+        const resource = {
+            resourceType: 'DocumentReference',
+            content: [{ attachment: { data: B64 } }, { attachment: { data: B64_OTHER } }],
+            extension: [{ url: 'x', valueAttachment: { data: B64 } }],
+            modifierExtension: [{ url: 'y', valueAttachment: { data: B64_OTHER } }]
+        };
+
+        const leaves = await collectLeavesAsync({ resource });
+
+        expect(leaves.map((leaf) => leaf.path)).toEqual([
+            '/content/0/attachment/data',
+            '/content/1/attachment/data',
+            '/extension/0/valueAttachment/data',
+            '/modifierExtension/0/valueAttachment/data'
+        ]);
+    });
+
+    test.each([
+        ['another resource type', { resourceType: 'Communication', payload: [{ contentAttachment: { data: B64 } }] }],
+        ['a url-only attachment', { resourceType: 'DocumentReference', content: [{ attachment: { url: 'Binary/1' } }] }],
+        ['a missing data field', { resourceType: 'DocumentReference', content: [{ attachment: { title: 'a' } }] }],
+        ['an empty data string', { resourceType: 'DocumentReference', content: [{ attachment: { data: '' } }] }],
+        ['no content at all', { resourceType: 'DocumentReference' }]
+    ])('%s gives no leaf', async (_name, resource) => {
+        expect(await collectLeavesAsync({ resource })).toEqual([]);
+    });
+
+    test('a DocumentReference leaf whose stored bytes are identical is skipped, a changed one is kept', async () => {
+        const resource = {
+            resourceType: 'DocumentReference',
+            content: [{ attachment: { data: B64 } }, { attachment: { data: B64_OTHER } }]
+        };
+        const storedResource = {
+            resourceType: 'DocumentReference',
+            content: [{ attachment: { data: B64 } }, { attachment: { data: B64 } }]
+        };
+
+        const leaves = await collectLeavesAsync({ resource, storedResource });
+
+        expect(leaves.map((leaf) => leaf.path)).toEqual(['/content/1/attachment/data']);
+    });
+
+    test('a Binary whose stored content hash matches is skipped', async () => {
+        const hash = await computeContentHashAsync(B64);
+
+        const same = await collectLeavesAsync({
+            resource: { resourceType: 'Binary', data: B64 },
+            storedResource: { resourceType: 'Binary', _blobMeta: { hash } }
+        });
+        const different = await collectLeavesAsync({
+            resource: { resourceType: 'Binary', data: B64_OTHER },
+            storedResource: { resourceType: 'Binary', _blobMeta: { hash } }
+        });
+
+        expect(same).toEqual([]);
+        expect(different).toHaveLength(1);
+    });
+
+    test('a leaf that cannot be compared with the stored value is scanned', async () => {
+        const leaves = await collectLeavesAsync({
+            resource: { resourceType: 'DocumentReference', content: [{ attachment: { data: B64 } }] },
+            storedResource: { resourceType: 'DocumentReference', content: [{ attachment: { _file_id: 'abc' } }] }
+        });
+
+        expect(leaves).toHaveLength(1);
+    });
+});
+
+describe('decodeLeaf', () => {
+    test('decodes the bytes and returns their sha256', async () => {
+        const { bytes, sha256 } = await decodeLeaf(B64);
+
+        expect(bytes.toString()).toBe('synthetic content one');
+        expect(sha256).toBe(crypto.createHash('sha256').update(bytes).digest('hex'));
+    });
+
+    test('strips whitespace before decoding', async () => {
+        const spaced = `${B64.slice(0, 4)}\n ${B64.slice(4)}`;
+
+        expect((await decodeLeaf(spaced)).bytes.toString()).toBe('synthetic content one');
+    });
+
+    test.each([
+        ['characters outside the alphabet', '!!!!'],
+        ['url-safe characters', 'ab-_'],
+        ['a length that is not a multiple of four', 'abcde'],
+        ['padding in the middle', 'ab==cdef'],
+        ['too much padding', 'a==='],
+        ['only whitespace', ' \n ']
+    ])('rejects %s as ATTACHMENT_INVALID', async (_name, value) => {
+        await expect(decodeLeaf(value)).rejects.toMatchObject({
+            statusCode: 400,
+            issue: [expect.objectContaining({ details: expect.objectContaining({
+                coding: [{ system: 'urn:bwell:attachment-scan', code: 'ATTACHMENT_INVALID' }]
+            }) })]
+        });
+        await expect(decodeLeaf(value)).rejects.toBeInstanceOf(AttachmentScanError);
+    });
+
+    test('decodes and hashes a 25 MiB attachment without blocking the event loop for long', async () => {
+        const big = Buffer.alloc(25 * 1024 * 1024, 7).toString('base64');
+        let maxGapMs = 0;
+        let last = Date.now();
+        const ticker = setInterval(() => {
+            const now = Date.now();
+            maxGapMs = Math.max(maxGapMs, now - last);
+            last = now;
+        }, 5);
+
+        const { bytes } = await decodeLeaf(big);
+        clearInterval(ticker);
+
+        expect(bytes.length).toBe(25 * 1024 * 1024);
+        // Measured on a development machine: the longest event-loop gap while decoding and
+        // hashing 25 MiB; the bound is loose so the test is stable on a loaded CI runner.
+        expect(maxGapMs).toBeLessThan(500);
+    });
+});

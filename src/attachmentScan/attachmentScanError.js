@@ -82,6 +82,8 @@ class AttachmentScanError extends ServerError {
                 }
             ]
         });
+        // ServerError resets the prototype to its own; restore it so instanceof works for callers.
+        Object.setPrototypeOf(this, AttachmentScanError.prototype);
         this.name = 'AttachmentScanError';
         this.logLevel = 'info';
         /** @type {Object<string, string>} */
