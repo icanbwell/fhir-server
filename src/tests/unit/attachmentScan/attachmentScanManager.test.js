@@ -288,6 +288,38 @@ describe('AttachmentScanManager', () => {
         expect(logging.logError).toHaveBeenCalledWith('Attachment shadow scan failed', expect.any(Object));
     });
 
+    test('a failure reading the stored version in enforce mode fails closed with 503 and keeps the body out of the access log', async () => {
+        const set = jest.spyOn(httpContext, 'set');
+        const rejected = jest.spyOn(metrics.attachmentScanRejectedCounter, 'add');
+        const { manager, scanner } = build();
+        manager.databaseAttachmentManager = {
+            transformAttachments: async () => {
+                throw new Error('GridFS file is missing');
+            }
+        };
+        const stored = { resourceType: 'Binary', _file_id: 'f1' };
+
+        await expect(manager.scanAsync({ resource: binary(), storedResource: stored, requestInfo: requestInfo() }))
+            .rejects.toMatchObject({ statusCode: 503 });
+
+        expect(scanner.requests).toHaveLength(0);
+        expect(set).toHaveBeenCalledWith('skip-access-log-body', true);
+        expect(rejected).toHaveBeenCalledWith(1, { reason: 'SCANNER_UNAVAILABLE' });
+    });
+
+    test('a shadow scan scans the bytes the request carried even when the write changes the resource first', async () => {
+        const { manager, scanner } = build({ env: { ATTACHMENT_SCAN_MODE: 'shadow' } });
+        const resource = binary('synthetic one');
+
+        await manager.scanAsync({ resource, requestInfo: requestInfo() });
+        delete resource.data; // what the write does when it moves the bytes to GridFS
+        resource._file_id = 'f1';
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        expect(scanner.requests).toHaveLength(1);
+        expect(scanner.requests[0].sha256).toBe(sha('synthetic one'));
+    });
+
     test('shadow mode drops scans beyond twice the concurrency limit instead of holding every attachment in memory', async () => {
         const dropped = jest.spyOn(metrics.attachmentScanCounter, 'add');
         const { manager, scanner } = build({

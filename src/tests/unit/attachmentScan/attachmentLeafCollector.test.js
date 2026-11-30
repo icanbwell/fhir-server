@@ -1,6 +1,6 @@
 const { describe, test, expect } = require('@jest/globals');
 const crypto = require('crypto');
-const { collectLeavesAsync, decodeLeaf } = require('../../../attachmentScan/attachmentLeafCollector');
+const { collectLeavesAsync, listLeaves, decodeLeaf } = require('../../../attachmentScan/attachmentLeafCollector');
 const { computeContentHashAsync } = require('../../../utils/contentHash');
 const { AttachmentScanError } = require('../../../attachmentScan/attachmentScanError');
 
@@ -77,6 +77,39 @@ describe('collectLeavesAsync', () => {
         const leaves = await collectLeavesAsync({ resource });
 
         expect(leaves.map((leaf) => leaf.path)).toEqual(expectedPaths);
+    });
+
+    test.each([
+        [
+            'an extension inside a valueAttachment',
+            { resourceType: 'DocumentReference', extension: [{ url: 'x', valueAttachment: { extension: [{ url: 'y', valueBase64Binary: B64 }] } }] },
+            ['/extension/0/valueAttachment/extension/0/valueBase64Binary']
+        ],
+        [
+            'a valueSignature in an extension',
+            { resourceType: 'DocumentReference', extension: [{ url: 'x', valueSignature: { data: B64 } }] },
+            ['/extension/0/valueSignature/data']
+        ],
+        [
+            'Signature.data of a contained Provenance',
+            { resourceType: 'DocumentReference', contained: [{ resourceType: 'Provenance', signature: [{ data: B64 }] }] },
+            ['/contained/0/signature/0/data']
+        ]
+    ])('%s is a leaf', async (_name, resource, expectedPaths) => {
+        const leaves = await collectLeavesAsync({ resource });
+
+        expect(leaves.map((leaf) => leaf.path)).toEqual(expectedPaths);
+    });
+
+    test('a list taken earlier stays valid when the resource is changed afterwards', async () => {
+        const resource = { resourceType: 'Binary', data: B64 };
+        const candidates = listLeaves(resource);
+
+        delete resource.data;
+        resource._file_id = 'f1';
+
+        const leaves = await collectLeavesAsync({ resource, candidates });
+        expect(leaves).toEqual([{ path: '/data', base64: B64 }]);
     });
 
     test('a data element of another type (SampledData.data in a contained Observation) is not a leaf', async () => {

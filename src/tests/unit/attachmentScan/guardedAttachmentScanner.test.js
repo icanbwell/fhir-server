@@ -11,7 +11,7 @@ const { ScannerCircuitBreaker } = require('../../../attachmentScan/scannerCircui
 const build = (scanAsync, { max = 1, failures = 2 } = {}) => new GuardedAttachmentScanner({
     scanner: { scanAsync },
     limiter: new ConcurrencyLimiter({ max }),
-    breaker: new ScannerCircuitBreaker({ failures, openMs: 30000 })
+    breaker: new ScannerCircuitBreaker({ failures, openMs: 30000, minDistinctKeys: 1 })
 });
 
 describe('GuardedAttachmentScanner', () => {
@@ -146,5 +146,16 @@ describe('GuardedAttachmentScanner', () => {
 
         expect(result).toEqual({ outcome: 'timeout', signal: 'neutral' });
         expect(scanAsync).not.toHaveBeenCalled();
+    });
+
+    test('with the breaker open it does not decode the attachment', async () => {
+        const scanner = build(async () => ({ outcome: 'unavailable', signal: 'failure' }), { failures: 1 });
+        await scanner.scanAsync({});
+        const decodeAsync = jest.fn(async () => ({ bytes: Buffer.from('x'), sha256: 'abc' }));
+
+        const result = await scanner.scanAsync({ decodeAsync, timeoutMs: 1000 });
+
+        expect(result.outcome).toBe('unavailable');
+        expect(decodeAsync).not.toHaveBeenCalled();
     });
 });

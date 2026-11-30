@@ -49,12 +49,16 @@ Do not set `enforce` until the follow-ups in the design are done (see "Before `e
 | `ATTACHMENT_SCAN_MAX_CONCURRENT` | integer | `4` | Scans in flight per process. A scan beyond it waits for a slot within the resource's time budget (so a `$merge` with many attachment entries still scans them all) and is rejected with 503 only if none frees in time or the line is full |
 | `ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER` | integer | `2` | Scans in flight for one user per process, so one user cannot take every slot (that user's other scans wait) |
 | `ATTACHMENT_SCAN_MAX_QUEUED` | integer | `100` | Scans that may wait for a slot at once per process; one user may have at most its per-user share of them waiting. More is rejected with 503 |
-| `ATTACHMENT_SCAN_BREAKER_FAILURES` | integer | `5` | Consecutive scanner failures before the circuit opens |
+| `ATTACHMENT_SCAN_BREAKER_FAILURES` | integer | `5` | Consecutive scanner failures before the circuit opens. The failures must come from at least two different users, so one user whose files make the scanner fail cannot shut it for everyone on the process |
 | `ATTACHMENT_SCAN_BREAKER_OPEN_MS` | integer | `30000` | How long the circuit stays open before one probe call |
 
 Every number must be a positive integer within an upper bound (for example the timeout is at most
 120000, concurrency at most 64); an invalid value stops startup and names the variable. The scanner
 URL is rebuilt from its origin and path.
+
+A scanner response of 401 or 403 (for example a token-audience mismatch) is reported to the client as 503
+`SCANNER_UNAVAILABLE` under `enforce`; `fhir_attachment_scanner_response_total` by status tells it apart from
+an outage. Scope `patient` leaves writes with `user/...` scopes and system tokens unscanned.
 
 Roll out `shadow` first. The effective mode, scope and scanner host are logged at startup and
 counted in `fhir_attachment_scan_mode_info`, so a deployment left at `off` can be found.

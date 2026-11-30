@@ -70,7 +70,9 @@ class DocumentScannerClient {
             response = await call.send(bytes);
         } catch (e) {
             const timedOut = e.timeout === true || e.code === 'ECONNABORTED';
-            logWarn('Attachment scanner call failed', { requestId, reason: timedOut ? 'timeout' : 'connection' });
+            logWarn('Attachment scanner call failed', {
+                requestId, reason: timedOut ? 'timeout' : 'connection', cause: e.code ?? e.name
+            });
             return { outcome: timedOut ? 'timeout' : 'unavailable', signal: 'failure' };
         }
         return this._interpret({ response, sha256, requestId });
@@ -119,6 +121,9 @@ class DocumentScannerClient {
         if (body.clean === false && body.status === 'unsupported') {
             return { ...base, outcome: 'unsupported', signal: 'success' };
         }
+        logWarn('Attachment scanner returned a verdict that is not understood', {
+            requestId, status: body.status, clean: body.clean === true
+        });
         return { ...base, outcome: 'unavailable' };
     }
 }

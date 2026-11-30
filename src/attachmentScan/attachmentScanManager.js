@@ -7,7 +7,7 @@ const { ConfigManager } = require('../utils/configManager');
 const { logInfo, logWarn, logError } = require('../operations/common/logging');
 const metrics = require('../utils/metrics');
 const { AttachmentScanError, ATTACHMENT_SCAN_CODES } = require('./attachmentScanError');
-const { collectLeavesAsync, decodeLeaf, SCANNED_RESOURCE_TYPES } = require('./attachmentLeafCollector');
+const { collectLeavesAsync, listLeaves, decodeLeaf, SCANNED_RESOURCE_TYPES } = require('./attachmentLeafCollector');
 
 /** How attachment scanning is configured to run. */
 const ScanMode = Object.freeze({ OFF: 'off', SHADOW: 'shadow', ENFORCE: 'enforce' });
@@ -101,7 +101,7 @@ class AttachmentScanManager {
             this._startShadowScan({ resource, storedResource, requestInfo });
             return;
         }
-        const leaves = await this._collectAsync({ resource, storedResource });
+        const leaves = await this._collectOrFailClosedAsync({ resource, storedResource, requestInfo });
         if (leaves.length === 0) {
             return;
         }
@@ -115,6 +115,29 @@ class AttachmentScanManager {
         }
     }
 
+    /**
+     * Collects the leaves for an enforce scan. Reading the stored version can fail (for example a
+     * missing GridFS file); that is a scan that could not be done, so it is counted and fails closed
+     * with SCANNER_UNAVAILABLE instead of surfacing as a raw 500.
+     * @returns {Promise<Array<{path: string, base64: string}>>}
+     * @throws {AttachmentScanError}
+     */
+    async _collectOrFailClosedAsync ({ resource, storedResource, requestInfo }) {
+        try {
+            return await this._collectAsync({ resource, storedResource });
+        } catch (e) {
+            logError('Attachment scan could not collect the attachments', {
+                requestId: requestInfo?.requestId, error: `${e.name}: ${e.message}`
+            });
+            metrics.recordAttachmentScan({
+                outcome: ScanOutcome.UNAVAILABLE, mode: this.mode, resourceType: resource.resourceType, durationMs: 0, bytes: 0
+            });
+            metrics.recordAttachmentScanRejected(ATTACHMENT_SCAN_CODES.SCANNER_UNAVAILABLE);
+            httpContext.set(SKIP_ACCESS_LOG_BODY, true);
+            throw AttachmentScanError.fromOutcome(ScanOutcome.UNAVAILABLE);
+        }
+    }
+
     _applies ({ resource, requestInfo }) {
         if (this.mode === ScanMode.OFF || !SCANNED_RESOURCE_TYPES.includes(resource?.resourceType)) {
             return false;
@@ -123,14 +146,15 @@ class AttachmentScanManager {
     }
 
     /**
-     * @param {{resource: Object, storedResource: (Object|undefined)}} params
+     * @param {{resource: Object, storedResource: (Object|undefined), candidates: (Array<{path: string, base64: string}>|undefined)}} params
      * @returns {Promise<Array<{path: string, base64: string}>>}
      */
-    async _collectAsync ({ resource, storedResource }) {
+    async _collectAsync ({ resource, storedResource, candidates }) {
         const started = Date.now();
         const leaves = await collectLeavesAsync({
             resource,
             storedResource,
+            candidates,
             maxBytes: this.config.maxBytes,
             maxLeaves: this.config.maxLeaves,
             hydrateStoredAsync: this.databaseAttachmentManager
@@ -175,10 +199,16 @@ class AttachmentScanManager {
             return;
         }
         this.pendingShadowScans += 1;
+        // The write goes on to change the resource (GridFS replaces `data` with a file id), so take the
+        // leaf strings now: a cheap walk with no I/O. The task compares them with the stored version later.
+        const candidates = listLeaves(resource);
         setImmediate(() => {
-            this._runShadowScanAsync({ resource, storedResource, requestInfo })
+            this._runShadowScanAsync({ resource, storedResource, requestInfo, candidates })
                 .catch((e) => {
                     logError('Attachment shadow scan failed', { requestId: requestInfo?.requestId, error: e.message });
+                    metrics.recordAttachmentScan({
+                        outcome: 'error', mode: this.mode, resourceType: resource.resourceType, durationMs: 0, bytes: 0
+                    });
                 })
                 .finally(() => {
                     this.pendingShadowScans -= 1;
@@ -186,8 +216,8 @@ class AttachmentScanManager {
         });
     }
 
-    async _runShadowScanAsync ({ resource, storedResource, requestInfo }) {
-        const leaves = await this._collectAsync({ resource, storedResource });
+    async _runShadowScanAsync ({ resource, storedResource, requestInfo, candidates }) {
+        const leaves = await this._collectAsync({ resource, storedResource, candidates });
         if (leaves.length === 0) {
             return;
         }

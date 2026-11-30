@@ -18,14 +18,15 @@ const EXTENSION_KEYS = Object.freeze(['extension', 'modifierExtension']);
 
 /**
  * Whether the element at a FHIR path (for example `DocumentReference.content.attachment`) is an
- * Attachment or a base64Binary, according to the generated field types. Selecting by type means a
+ * Attachment (or Signature) or a base64Binary, according to the generated field types. Selecting by type means a
  * `data` element of another type (`SampledData.data`) is not mistaken for attachment bytes.
  * @param {string} fhirPath
  * @returns {{isAttachment: boolean, isBase64: boolean}}
  */
 function typeOfPath (fhirPath) {
     const code = fieldTypes[fhirPath]?.code;
-    return { isAttachment: code === 'Attachment', isBase64: code === 'base64Binary' };
+    // a Signature has its bytes in `data`, like an Attachment
+    return { isAttachment: code === 'Attachment' || code === 'Signature', isBase64: code === 'base64Binary' };
 }
 
 /**
@@ -48,8 +49,12 @@ function * walkExtensions (extensions, path) {
         if (typeof extension.valueBase64Binary === 'string') {
             yield { path: `${here}/valueBase64Binary`, parent: extension, key: 'valueBase64Binary' };
         }
-        if (typeof extension.valueAttachment?.data === 'string') {
-            yield { path: `${here}/valueAttachment/data`, parent: extension.valueAttachment, key: 'data' };
+        for (const valueKey of ['valueAttachment', 'valueSignature']) {
+            const value = extension[valueKey];
+            if (typeof value?.data === 'string') {
+                yield { path: `${here}/${valueKey}/data`, parent: value, key: 'data' };
+            }
+            yield * walkExtensions(value?.extension, `${here}/${valueKey}/extension`);
         }
         yield * walkExtensions(extension.extension, `${here}/extension`);
     }
@@ -124,6 +129,20 @@ function valueAt (root, path) {
 }
 
 /**
+ * Lists every inline byte string of a resource with its JSON pointer. Synchronous and free of I/O:
+ * the strings are immutable, so the list stays valid when the resource is changed afterwards (for
+ * example when its bytes are moved to GridFS).
+ * @param {Object} resource
+ * @returns {Array<{path: string, base64: string}>}
+ */
+function listLeaves (resource) {
+    if (!SCANNED_RESOURCE_TYPES.includes(resource?.resourceType)) {
+        return [];
+    }
+    return Array.from(walk(resource, resource.resourceType), ({ path, parent, key }) => ({ path, base64: parent[key] }));
+}
+
+/**
  * Finds the inline attachment bytes of a resource that have to be scanned. A leaf is skipped when
  * the stored version has the same bytes at the same path: a Binary whose `_blobMeta.hash` equals the
  * content hash of the incoming value, or any leaf whose stored `data` string is identical. A leaf
@@ -132,6 +151,8 @@ function valueAt (root, path) {
  * @param {Object} params
  * @param {Object} params.resource the incoming resource
  * @param {Object} [params.storedResource] the stored version, if any
+ * @param {Array<{path: string, base64: string}>} [params.candidates] the leaves as `listLeaves` returned them earlier
+ *        (so a resource that is changed afterwards is not read again); by default read from `resource` now
  * @param {number} [params.maxBytes] a leaf whose decoded size is over this is never compared with a stored read
  * @param {number} [params.maxLeaves] once this many leaves are kept, no stored read is made
  * @param {function(Object): Promise<Object>} [params.hydrateStoredAsync] returns a copy of the stored
@@ -139,15 +160,16 @@ function valueAt (root, path) {
  *        incoming leaf could not otherwise be compared (the stored attachment keeps only a file id)
  * @returns {Promise<Array<{path: string, base64: string}>>}
  */
-async function collectLeavesAsync ({ resource, storedResource, hydrateStoredAsync, maxBytes = Infinity, maxLeaves = Infinity }) {
+async function collectLeavesAsync ({
+    resource, storedResource, hydrateStoredAsync, maxBytes = Infinity, maxLeaves = Infinity, candidates
+}) {
     if (!SCANNED_RESOURCE_TYPES.includes(resource?.resourceType)) {
         return [];
     }
     const leaves = [];
     let comparedWith = storedResource;
     {
-        for (const { path, parent, key } of walk(resource, resource.resourceType)) {
-            const base64 = parent[key];
+        for (const { path, base64 } of candidates ?? listLeaves(resource)) {
             if (typeof base64 !== 'string' || base64.length === 0) {
                 continue;
             }
@@ -248,4 +270,4 @@ async function decodeLeaf (base64) {
     return { bytes, sha256: hash.digest('hex') };
 }
 
-module.exports = { collectLeavesAsync, decodeLeaf, SCANNED_RESOURCE_TYPES };
+module.exports = { collectLeavesAsync, listLeaves, decodeLeaf, SCANNED_RESOURCE_TYPES };

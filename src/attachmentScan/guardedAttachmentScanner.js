@@ -37,6 +37,10 @@ class GuardedAttachmentScanner {
                         // the caller's own budget ran out while it waited: nothing about the scanner
                         return { outcome: 'timeout', signal: 'neutral' };
                     }
+                    if (!this.breaker.allowsCall()) {
+                        // decoding up to 25 MiB for a call the breaker will refuse only burns CPU during an outage
+                        return { outcome: 'unavailable', signal: 'neutral' };
+                    }
                     const { bytes, sha256 } = request.decodeAsync ? await request.decodeAsync() : request;
                     const { decodeAsync, ...rest } = request;
                     return await this.breaker.execute(() => this.scanner.scanAsync({
@@ -44,7 +48,7 @@ class GuardedAttachmentScanner {
                         bytes,
                         sha256,
                         ...(remainingMs === undefined ? {} : { timeoutMs: remainingMs })
-                    }));
+                    }), request.fairnessKey);
                 },
                 request.fairnessKey,
                 budgetMs

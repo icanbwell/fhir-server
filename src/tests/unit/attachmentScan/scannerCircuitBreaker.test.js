@@ -8,7 +8,7 @@ const neutral = async () => ({ signal: 'neutral' });
 describe('ScannerCircuitBreaker', () => {
     const build = () => {
         const clock = { now: 1000 };
-        const breaker = new ScannerCircuitBreaker({ failures: 3, openMs: 30000, now: () => clock.now });
+        const breaker = new ScannerCircuitBreaker({ failures: 3, openMs: 30000, now: () => clock.now, minDistinctKeys: 1 });
         return { breaker, clock };
     };
 
@@ -89,5 +89,34 @@ describe('ScannerCircuitBreaker', () => {
         }
 
         await expect(breaker.execute(success)).rejects.toBeInstanceOf(BreakerOpenError);
+    });
+
+    test('one caller whose calls keep failing cannot open the breaker for everyone', async () => {
+        const breaker = new ScannerCircuitBreaker({ failures: 3, openMs: 30000 });
+        for (let i = 0; i < 10; i++) {
+            await breaker.execute(failure, 'user-a');
+        }
+
+        expect(breaker.state).toBe('closed');
+        await expect(breaker.execute(success, 'user-b')).resolves.toEqual({ signal: 'success' });
+    });
+
+    test('failures from two different callers open it', async () => {
+        const breaker = new ScannerCircuitBreaker({ failures: 3, openMs: 30000 });
+        await breaker.execute(failure, 'user-a');
+        await breaker.execute(failure, 'user-a');
+        await breaker.execute(failure, 'user-b');
+
+        expect(breaker.state).toBe('open');
+    });
+
+    test('allowsCall is false while open and true when closed', async () => {
+        const { breaker } = build();
+        expect(breaker.allowsCall()).toBe(true);
+        for (let i = 0; i < 3; i++) {
+            await breaker.execute(failure);
+        }
+
+        expect(breaker.allowsCall()).toBe(false);
     });
 });

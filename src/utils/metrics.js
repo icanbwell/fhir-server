@@ -448,7 +448,7 @@ const attachmentScannerResponseCounter = meter.createCounter('fhir_attachment_sc
 });
 
 const attachmentScanBreakerTransitionCounter = meter.createCounter('fhir_attachment_scan_breaker_transition_total', {
-    description: 'Attachment scanner circuit breaker transitions by new state (open|half-open|closed).'
+    description: 'Attachment scanner circuit breaker transitions by new state (open|closed); half-open is time-based and not a transition.'
 });
 
 const mongoPoolCheckoutFailedCounter = meter.createCounter('fhir_mongo_pool_checkout_failed_total', {
