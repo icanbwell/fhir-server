@@ -1,4 +1,9 @@
-const { describe, test, expect } = require('@jest/globals');
+const { describe, test, expect, jest } = require('@jest/globals');
+
+jest.mock('../../../operations/common/logging', () => ({ logError: jest.fn() }));
+
+const logging = require('../../../operations/common/logging');
+
 const { GuardedAttachmentScanner } = require('../../../attachmentScan/guardedAttachmentScanner');
 const { ConcurrencyLimiter } = require('../../../attachmentScan/concurrencyLimiter');
 const { ScannerCircuitBreaker } = require('../../../attachmentScan/scannerCircuitBreaker');
@@ -56,5 +61,9 @@ describe('GuardedAttachmentScanner', () => {
         });
 
         await expect(scanner.scanAsync({})).resolves.toMatchObject({ outcome: 'unavailable' });
+        expect(logging.logError).toHaveBeenCalledWith(
+            'Attachment scanner failed unexpectedly',
+            { error: 'Error: boom' }
+        );
     });
 });

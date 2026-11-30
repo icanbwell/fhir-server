@@ -1,5 +1,6 @@
 const { BreakerOpenError } = require('./scannerCircuitBreaker');
 const { SaturatedError } = require('./concurrencyLimiter');
+const { logError } = require('../operations/common/logging');
 
 /**
  * The `AttachmentScanner` used by the server: a scanner behind a concurrency limiter and a circuit
@@ -32,6 +33,8 @@ class GuardedAttachmentScanner {
             if (e instanceof SaturatedError || e instanceof BreakerOpenError) {
                 return { outcome: 'unavailable', signal: 'neutral' };
             }
+            // an unexpected defect: say so (name and message only, never content), then fail closed
+            logError('Attachment scanner failed unexpectedly', { error: `${e.name}: ${e.message}` });
             return { outcome: 'unavailable', signal: 'failure' };
         }
     }

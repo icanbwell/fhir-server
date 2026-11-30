@@ -1649,6 +1649,9 @@ class ConfigManager {
         } catch {
             throw new Error('ATTACHMENT_SCAN_URL must be set to the document scanner URL');
         }
+        if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+            throw new Error('ATTACHMENT_SCAN_URL must not contain credentials, a query or a fragment');
+        }
         const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
         const allowed = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && loopback);
         if (!allowed) {

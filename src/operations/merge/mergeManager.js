@@ -277,13 +277,6 @@ class MergeManager {
     }
 
     /**
-     * merge insert
-     * @param {string} base_version
-     * @param {FhirRequestInfo} requestInfo
-     * @param {Object} resourceToMerge
-     * @returns {Promise<OperationOutcome|null>}
-     */
-    /**
      * Has the attachment bytes of an entry scanned. A rejection is returned as the entry's
      * OperationOutcome so the other entries of the request go on.
      * @param {Object} params
@@ -304,6 +297,13 @@ class MergeManager {
         }
     }
 
+    /**
+     * merge insert
+     * @param {string} base_version
+     * @param {FhirRequestInfo} requestInfo
+     * @param {Object} resourceToMerge
+     * @returns {Promise<OperationOutcome|null>}
+     */
     async mergeInsertAsync ({
         base_version,
         requestInfo,

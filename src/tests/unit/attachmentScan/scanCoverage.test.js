@@ -45,7 +45,7 @@ describe('attachment scan coverage', () => {
 
     test('every insert-time writer calls the scan manager or is listed with a reason', () => {
         const unscanned = insertWriters()
-            .filter(({ file, text }) => !text.includes('attachmentScanManager') && !Object.hasOwn(NOT_SCANNED, file))
+            .filter(({ file, text }) => !text.includes('attachmentScanManager.scanAsync(') && !Object.hasOwn(NOT_SCANNED, file))
             .map(({ file }) => file);
 
         expect(unscanned).toEqual([]);

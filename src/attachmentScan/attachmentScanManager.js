@@ -4,8 +4,14 @@ const { RETRIEVE } = require('../constants').GRIDFS;
 const { ConfigManager } = require('../utils/configManager');
 const { logInfo, logWarn, logError } = require('../operations/common/logging');
 const metrics = require('../utils/metrics');
-const { AttachmentScanError } = require('./attachmentScanError');
+const { AttachmentScanError, ATTACHMENT_SCAN_CODES } = require('./attachmentScanError');
 const { collectLeavesAsync, decodeLeaf, SCANNED_RESOURCE_TYPES } = require('./attachmentLeafCollector');
+
+/** A scan id the scanner returned is logged only when it looks like an id. */
+const SAFE_SCAN_ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Shadow scans that may wait at once, as a multiple of the scans that may run at once. */
+const SHADOW_PENDING_FACTOR = 2;
 
 /**
  * Decides whether a write has to be scanned and has the scanner clear its attachment bytes before
@@ -76,7 +82,7 @@ class AttachmentScanManager {
         };
         if (this.mode === 'shadow') {
             // Pending shadow scans hold their attachment bytes after the response; bound them.
-            if (this.pendingShadowScans >= 2 * this.config.maxConcurrent) {
+            if (this.pendingShadowScans >= SHADOW_PENDING_FACTOR * this.config.maxConcurrent) {
                 metrics.recordAttachmentScan({
                     outcome: 'dropped', mode: this.mode, resourceType: context.resourceType, durationMs: 0, bytes: 0
                 });
@@ -135,7 +141,7 @@ class AttachmentScanManager {
             result = await this._scanWithinLimitsAsync({ leaves, context, started, onBytes: (n) => { bytesScanned += n; } });
         } catch (e) {
             result = e instanceof AttachmentScanError
-                ? { outcome: e.issue[0].details.coding[0].code === 'ATTACHMENT_INVALID' ? 'invalid' : 'unavailable' }
+                ? { outcome: e.issue[0].details.coding[0].code === ATTACHMENT_SCAN_CODES.ATTACHMENT_INVALID ? 'invalid' : 'unavailable' }
                 : { outcome: 'unavailable' };
             if (!(e instanceof AttachmentScanError)) {
                 logError('Attachment scan failed unexpectedly', { requestId: context.requestId, error: e.message });
@@ -151,7 +157,7 @@ class AttachmentScanManager {
             resourceType: context.resourceType,
             outcome: result.outcome,
             status: result.status,
-            scanId: result.scanId,
+            scanId: SAFE_SCAN_ID.test(result.scanId ?? '') ? result.scanId : undefined,
             durationMs,
             bytes: bytesScanned,
             mode: this.mode

@@ -1,6 +1,6 @@
 const { commonBeforeEach, commonAfterEach, getHeaders, createTestRequest, getTestContainer } = require('../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
-const { PATHS, REPLACEMENT, documentReference, countGridFsFilesAsync, useWritePath, resetScanner } = require('./attachmentScanTestHelpers');
+const { PATHS, REPLACEMENT, documentReference, useWritePath, resetScanner } = require('./attachmentScanTestHelpers');
 
 // The app, and so the scanner settings, are built once per test file.
 process.env.ATTACHMENT_SCAN_MODE = 'enforce';

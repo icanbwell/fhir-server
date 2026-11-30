@@ -1,4 +1,12 @@
 const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
+
+jest.mock('../../../operations/common/logging', () => ({
+    logInfo: jest.fn(),
+    logWarn: jest.fn(),
+    logError: jest.fn(),
+    logDebug: jest.fn()
+}));
+
 const crypto = require('crypto');
 const httpContext = require('express-http-context');
 const { ConfigManager } = require('../../../utils/configManager');
@@ -246,18 +254,26 @@ describe('AttachmentScanManager', () => {
     });
 
     test('neither the logs nor the metric labels contain the attachment or the token', async () => {
-        const logged = ['logInfo', 'logWarn', 'logError', 'logDebug']
-            .filter((name) => typeof logging[name] === 'function')
-            .map((name) => jest.spyOn(logging, name).mockImplementation(() => {}));
         const add = jest.spyOn(metrics.attachmentScanCounter, 'add');
         const { manager } = build({ script: () => ({ outcome: 'infected', scanId: 'scan-9' }) });
 
         await manager.scanAsync({ resource: binary('very secret words'), requestInfo: requestInfo() }).catch(() => {});
 
-        const everything = JSON.stringify([...logged.flatMap((spy) => spy.mock.calls), ...add.mock.calls]);
+        const logged = ['logInfo', 'logWarn', 'logError', 'logDebug'].flatMap((name) => logging[name].mock.calls);
+        expect(logged.length).toBeGreaterThan(0); // the scan is logged, so this proves the check can fail
+        const everything = JSON.stringify([...logged, ...add.mock.calls]);
         expect(everything).not.toContain(b64('very secret words'));
         expect(everything).not.toContain('very secret words');
         expect(everything).not.toContain('caller.token.value');
+    });
+
+    test('a scan id that does not look like an id is not logged', async () => {
+        const { manager } = build({ script: () => ({ outcome: 'clean', scanId: 'x\ninjected "line"' }) });
+
+        await manager.scanAsync({ resource: binary(), requestInfo: requestInfo() });
+
+        const logged = JSON.stringify(logging.logInfo.mock.calls);
+        expect(logged).not.toContain('injected');
     });
 
     test('a rejected enforce write keeps the body out of the access log', async () => {

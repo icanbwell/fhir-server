@@ -1,4 +1,12 @@
 const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
+
+jest.mock('../../../operations/common/logging', () => ({
+    logInfo: jest.fn(),
+    logWarn: jest.fn(),
+    logError: jest.fn(),
+    logDebug: jest.fn()
+}));
+
 const crypto = require('crypto');
 const { DocumentScannerClient } = require('../../../attachmentScan/documentScannerClient');
 const { FakeScannerServer } = require('./fakeScannerServer');
@@ -136,14 +144,12 @@ describe('DocumentScannerClient', () => {
     });
 
     test('the caller token never appears in any log call', async () => {
-        const spies = ['logInfo', 'logWarn', 'logError', 'logDebug']
-            .filter((name) => typeof logging[name] === 'function')
-            .map((name) => jest.spyOn(logging, name).mockImplementation(() => {}));
         respond = () => ({ status: 403, body: {} });
 
         await scanAsync(buildClient());
 
-        const logged = JSON.stringify(spies.flatMap((spy) => spy.mock.calls));
-        expect(logged).not.toContain(TOKEN);
+        const calls = ['logInfo', 'logWarn', 'logError', 'logDebug'].flatMap((name) => logging[name].mock.calls);
+        expect(calls.length).toBeGreaterThan(0); // the 403 is logged, so this proves the check can fail
+        expect(JSON.stringify(calls)).not.toContain(TOKEN);
     });
 });

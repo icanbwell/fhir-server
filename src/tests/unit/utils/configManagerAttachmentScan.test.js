@@ -90,6 +90,9 @@ describe('ConfigManager attachment scan settings', () => {
         ['not a url'],
         ['http://example.com'],
         ['http://localhost.example.com'],
+        ['https://user:pass@document-scanner.example.com'],
+        ['https://document-scanner.example.com?x=1'],
+        ['https://document-scanner.example.com#frag'],
         ['ftp://localhost']
     ])('mode enforce with URL %s throws without echoing the value', (url) => {
         process.env.ATTACHMENT_SCAN_MODE = 'enforce';
