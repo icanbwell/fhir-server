@@ -152,6 +152,14 @@ const GROUP_MEMBER_MERGE_OUTCOME = Object.freeze({
     REJECTED: 'rejected'
 });
 
+// What a remove-by-entity PATCH op did on an embedded Group.
+const GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME = Object.freeze({
+    // an entry the op removed
+    REMOVED: 'removed',
+    // an op that matched no entry
+    NOT_FOUND: 'not_found'
+});
+
 // What the data view control lookup did for one subject in one request. hidden: the Consent hides
 // at least one resource. no_consent: an enrolled owner with nothing hidden. not_enrolled: the
 // owner is not in clientsWithDataConnectionViewControl, so no Consent was searched. no_person:
@@ -383,6 +391,10 @@ const kafkaConsumerGroupJoinsCounter = meter.createCounter('fhir_kafka_consumer_
 
 const groupMemberMergeEntriesCounter = meter.createCounter('fhir_group_member_merge_entries_total', {
     description: 'Group member entries a write did not store as sent, by outcome: merged_away (merged into the first entry of the same member), left_as_is (not merged, entity.reference is not a relative Type/id reference; counted only when the same write merged other entries), no_change (an extended Group add equal to the stored member, so nothing was written) and rejected (sent for a member over the per-member entry limit, so the write was rejected).'
+});
+
+const groupMemberRemoveByEntityCounter = meter.createCounter('fhir_group_member_remove_by_entity_total', {
+    description: 'Group member remove-by-entity PATCH ops on embedded Groups, by outcome: removed (entries a remove-by-entity removed) and not_found (remove-by-entity ops that matched no entry).'
 });
 
 const mongoPoolCheckoutDurationHistogram = meter.createHistogram('fhir_mongo_pool_checkout_duration_seconds', {
@@ -722,6 +734,21 @@ function recordGroupMemberMergeEntries (outcome, count = 1) {
 }
 
 /**
+ * Emit fhir_group_member_remove_by_entity_total. An outcome outside
+ * GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME collapses to UNKNOWN so a typo cannot widen label
+ * cardinality.
+ * @param {string} outcome - one of GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME
+ * @param {number} [count]
+ */
+function recordGroupMemberRemoveByEntity (outcome, count = 1) {
+    if (!(count > 0)) {
+        return;
+    }
+    const isKnown = Object.values(GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME).includes(outcome);
+    groupMemberRemoveByEntityCounter.add(count, { [LABEL.OUTCOME]: isKnown ? outcome : UNKNOWN });
+}
+
+/**
  * Emit fhir_mongo_pool_checkout_duration_seconds. The driver reports the wait in
  * milliseconds; the instrument is in seconds to match the other duration histograms here.
  * @param {string} pool
@@ -843,6 +870,7 @@ module.exports = {
     importTaskDurationHistogram,
     kafkaConsumerGroupJoinsCounter,
     groupMemberMergeEntriesCounter,
+    groupMemberRemoveByEntityCounter,
     mongoPoolCheckoutDurationHistogram,
     mongoPoolCheckoutFailedCounter,
     mongoPoolClearedCounter,
@@ -870,6 +898,7 @@ module.exports = {
     recordImportTaskFinished,
     recordKafkaConsumerGroupJoin,
     recordGroupMemberMergeEntries,
+    recordGroupMemberRemoveByEntity,
     recordMongoPoolCheckoutDuration,
     recordMongoPoolCheckoutFailed,
     recordMongoPoolCleared,
@@ -899,5 +928,6 @@ module.exports = {
     IMPORT_RANGE_OUTCOME,
     IMPORT_TASK_STATUS,
     GROUP_MEMBER_MERGE_OUTCOME,
+    GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME,
     UNKNOWN
 };

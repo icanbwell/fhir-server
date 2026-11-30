@@ -1,7 +1,9 @@
-const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
+const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
+const deepcopy = require('deepcopy');
 const { GroupMemberPatchStrategy } = require('../../../../../operations/patch/strategies/groupMemberPatchStrategy');
 const { USE_EXTERNAL_STORAGE_HEADER } = require('../../../../../utils/contextDataBuilder');
 const { generateUUIDv5 } = require('../../../../../utils/uid.util');
+const { groupMemberRemoveByEntityCounter } = require('../../../../../utils/metrics');
 
 const requestInfoWithHeader = { headers: { [USE_EXTERNAL_STORAGE_HEADER]: 'true' } };
 const SOURCE_AUTHORITY = 'test-owner';
@@ -547,6 +549,92 @@ describe('GroupMemberPatchStrategy', () => {
                 securityTags: extendedFoundResource.meta.security,
                 resolvedMemberWrites
             });
+        });
+    });
+
+    describe('resolveEmbeddedRemoveByEntityOps', () => {
+        const embeddedFoundResource = () => ({
+            resourceType: 'Group',
+            id: 'group-1',
+            _uuid: 'group-1-uuid',
+            _sourceAssigningAuthority: SOURCE_AUTHORITY,
+            member: [{ entity: { reference: 'Patient/a' } }]
+        });
+        let removeByEntityCounted;
+
+        beforeEach(() => {
+            removeByEntityCounted = jest.spyOn(groupMemberRemoveByEntityCounter, 'add').mockImplementation(() => {});
+        });
+
+        afterEach(() => {
+            removeByEntityCounted.mockRestore();
+        });
+
+        test('returns patchContent itself when it has no remove-by-entity op', () => {
+            const patchContent = [{ op: 'remove', path: '/member/0' }];
+
+            const result = strategy.resolveEmbeddedRemoveByEntityOps({ patchContent, foundResource: embeddedFoundResource() });
+
+            expect(result).toBe(patchContent);
+            expect(removeByEntityCounted).not.toHaveBeenCalled();
+        });
+
+        test('rewrites a remove-by-entity and records removed', () => {
+            const result = strategy.resolveEmbeddedRemoveByEntityOps({
+                patchContent: [{ op: 'remove', path: '/member/-', value: { entity: { reference: 'Patient/a' } } }],
+                foundResource: embeddedFoundResource()
+            });
+
+            expect(result).toEqual([{ op: 'remove', path: '/member/0' }]);
+            expect(removeByEntityCounted).toHaveBeenCalledTimes(1);
+            expect(removeByEntityCounted).toHaveBeenCalledWith(1, { outcome: 'removed' });
+        });
+
+        test('records not_found for a remove-by-entity matching nothing', () => {
+            const result = strategy.resolveEmbeddedRemoveByEntityOps({
+                patchContent: [{ op: 'remove', path: '/member/-', value: { entity: { reference: 'Patient/absent' } } }],
+                foundResource: embeddedFoundResource()
+            });
+
+            expect(result).toEqual([]);
+            expect(removeByEntityCounted).toHaveBeenCalledTimes(1);
+            expect(removeByEntityCounted).toHaveBeenCalledWith(1, { outcome: 'not_found' });
+        });
+
+        test.each([
+            ['Patient/y', []],
+            ['Patient/y|other-owner', [{ op: 'remove', path: '/member/0' }]]
+        ])('%s resolves a stored entry with the owner preSave stamped on it', (reference, expected) => {
+            const foundResource = {
+                ...embeddedFoundResource(),
+                member: [{
+                    entity: {
+                        reference: 'Patient/y',
+                        _uuid: `Patient/${generateUUIDv5('y|other-owner')}`,
+                        _sourceId: 'Patient/y',
+                        _sourceAssigningAuthority: 'other-owner'
+                    }
+                }]
+            };
+
+            const result = strategy.resolveEmbeddedRemoveByEntityOps({
+                patchContent: [{ op: 'remove', path: '/member/-', value: { entity: { reference } } }],
+                foundResource
+            });
+
+            expect(result).toEqual(expected);
+        });
+
+        test('does not modify foundResource', () => {
+            const foundResource = embeddedFoundResource();
+            const before = deepcopy(foundResource);
+
+            strategy.resolveEmbeddedRemoveByEntityOps({
+                patchContent: [{ op: 'remove', path: '/member/-', value: { entity: { reference: 'Patient/a' } } }],
+                foundResource
+            });
+
+            expect(foundResource).toEqual(before);
         });
     });
 });
