@@ -219,6 +219,22 @@ class UpdateOperation {
     }
 
     /**
+     * Writes the attachment bytes of a resource that is about to be stored (GridFS, then cloud
+     * storage). Runs only after the caller is known to be allowed to write the resource.
+     * @param {Object} params
+     * @param {Object} params.doc
+     * @param {FhirRequestInfo} params.requestInfo
+     * @returns {Promise<Object>}
+     */
+    async writeAttachmentsAsync ({ doc, requestInfo }) {
+        doc = await this.databaseAttachmentManager.transformAttachments(doc);
+        // TODO: remove alwaysCreateNew when this operation is updated to be version aware
+        return await this.base64DataManager.transformAsync(
+            doc, BLOB_OP.INSERT, requestInfo, { alwaysCreateNew: true }
+        );
+    }
+
+    /**
      * does a FHIR Update (PUT)
      * When the write pipeline switch is on for `update`, the request goes to
      * `WritePipeline.runAsync` with the update profile and responder.
@@ -480,11 +496,6 @@ class UpdateOperation {
             if (doc) {
                 // Validating resource meta tags
                 this.throwIfMetaNotValid(doc, this.resourceValidator.validateResourceMetaSync(doc));
-                // Update attachments after all validations
-                doc = await this.databaseAttachmentManager.transformAttachments(doc);
-                // TODO: remove alwaysCreateNew when this operation is updated to be version aware
-                doc = await this.base64DataManager.transformAsync(doc, BLOB_OP.INSERT, requestInfo, { alwaysCreateNew: true });
-
                 if (data && data.meta) {
                     // the pre-merge check above ran against foundResource as stored, so the
                     // access tags the merge (smartMerge: false, so a full replace) took from the incoming
@@ -492,6 +503,9 @@ class UpdateOperation {
                     this.scopesValidator.isAccessTagChangeAllowedByAccessScopes({
                         requestInfo, currentResource: foundResource, updatedResource: doc, accessRequested: 'u'
                     });
+
+                    // Update attachments after all validations and access checks
+                    doc = await this.writeAttachmentsAsync({ doc, requestInfo });
 
                     const contextData = buildContextDataForHybridStorage(resourceType, doc, requestInfo);
 
@@ -517,6 +531,8 @@ class UpdateOperation {
                     this.scopesValidator.isAccessTagChangeAllowedByAccessScopes({
                         requestInfo, currentResource: null, updatedResource: doc, accessRequested: 'u'
                     });
+                    // Update attachments after all validations and access checks
+                    doc = await this.writeAttachmentsAsync({ doc, requestInfo });
                     // A Group that lists a member more than once is stored with one entry for it; a
                     // PUT over a stored Group is merged in ResourceMerger.fastMergeResourceAsync
                     doc = this.groupMemberMerger.mergeMembers({ resource: doc, requestInfo });
