@@ -113,4 +113,19 @@ describe('ConcurrencyLimiter', () => {
         await expect(limiter.run(async () => { throw new Error('boom'); })).rejects.toThrow('boom');
         await expect(limiter.run(async () => 'ok')).resolves.toBe('ok');
     });
+
+    test('one key cannot fill the line of waiters and starve other keys', async () => {
+        const limiter = new ConcurrencyLimiter({ max: 1, maxPerKey: 1, maxQueued: 10, maxQueuedPerKey: 1 });
+        const hold = deferred();
+        const running = limiter.run(() => hold.promise, 'a');
+        const waiting = limiter.run(async () => 'a2', 'a', 1000);
+
+        await expect(limiter.run(async () => 'a3', 'a', 1000)).rejects.toBeInstanceOf(SaturatedError);
+        const other = limiter.run(async () => 'b', 'b', 1000);
+
+        hold.resolve();
+        await running;
+        await expect(waiting).resolves.toBe('a2');
+        await expect(other).resolves.toBe('b');
+    });
 });

@@ -80,6 +80,8 @@ async function createServer (fnGetContainer) {
     // Resolve eagerly so an invalid ClickPipe config (e.g. KAFKA_PRODUCER_COMPRESSION
     // typo) fails startup instead of the first write.
     container.kafkaClickPipeBulkWriteExecutor;
+    // Same for the attachment scan settings: an invalid ATTACHMENT_SCAN_* value stops startup here.
+    container.attachmentScanManager;
 
     const app = createApp({ fnGetContainer });
 

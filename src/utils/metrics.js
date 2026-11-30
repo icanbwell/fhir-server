@@ -434,6 +434,23 @@ const attachmentScanModeUpDownCounter = meter.createUpDownCounter('fhir_attachme
     description: 'Processes by effective attachment scanning mode and scope, counted once at startup, so a deployment left at off shows up.'
 });
 
+const attachmentScanBearingWriteCounter = meter.createCounter('fhir_attachment_scan_bearing_write_total', {
+    description: 'Writes of a scanned resource type that carry inline attachment bytes, by mode and resource type; the rate the scan has to keep up with.'
+});
+
+const attachmentScanStageDurationHistogram = meter.createHistogram('fhir_attachment_scan_stage_duration_seconds', {
+    description: 'Time spent in one stage of an attachment scan (collect|decode|scan).',
+    unit: 's'
+});
+
+const attachmentScannerResponseCounter = meter.createCounter('fhir_attachment_scanner_response_total', {
+    description: 'document-scanner responses by HTTP status, so a scanner that rejects member tokens (401|403) is told apart from an outage.'
+});
+
+const attachmentScanBreakerTransitionCounter = meter.createCounter('fhir_attachment_scan_breaker_transition_total', {
+    description: 'Attachment scanner circuit breaker transitions by new state (open|half-open|closed).'
+});
+
 const mongoPoolCheckoutFailedCounter = meter.createCounter('fhir_mongo_pool_checkout_failed_total', {
     description: 'MongoDB connection checkout failures by pool and reason (timeout|poolClosed|connectionError|unknown).'
 });
@@ -949,6 +966,34 @@ function recordAttachmentScanShadowWouldReject (outcome) {
 }
 
 /**
+ * @param {{mode: string, resourceType: string}} params
+ */
+function recordAttachmentScanBearingWrite ({ mode, resourceType }) {
+    attachmentScanBearingWriteCounter.add(1, { mode, [LABEL.RESOURCE_TYPE]: resourceType });
+}
+
+/**
+ * @param {{stage: string, durationMs: number}} params
+ */
+function recordAttachmentScanStage ({ stage, durationMs }) {
+    attachmentScanStageDurationHistogram.record(durationMs / 1000, { stage });
+}
+
+/**
+ * @param {number} status HTTP status of a document-scanner response
+ */
+function recordAttachmentScannerResponse (status) {
+    attachmentScannerResponseCounter.add(1, { status: String(status) });
+}
+
+/**
+ * @param {string} state the breaker's new state
+ */
+function recordAttachmentScanBreakerTransition (state) {
+    attachmentScanBreakerTransitionCounter.add(1, { state });
+}
+
+/**
  * @param {{mode: string, scope: string}} params
  */
 function setAttachmentScanMode ({ mode, scope }) {
@@ -964,6 +1009,14 @@ module.exports = {
     attachmentScanRejectedCounter,
     attachmentScanShadowWouldRejectCounter,
     attachmentScanModeUpDownCounter,
+    attachmentScanBearingWriteCounter,
+    attachmentScanStageDurationHistogram,
+    attachmentScannerResponseCounter,
+    attachmentScanBreakerTransitionCounter,
+    recordAttachmentScanBearingWrite,
+    recordAttachmentScanStage,
+    recordAttachmentScannerResponse,
+    recordAttachmentScanBreakerTransition,
     recordAttachmentScan,
     recordAttachmentScanRejected,
     recordAttachmentScanShadowWouldReject,

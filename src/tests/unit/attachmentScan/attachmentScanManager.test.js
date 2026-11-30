@@ -188,16 +188,31 @@ describe('AttachmentScanManager', () => {
         expect(scanner.requests[0].authorization).toBe(expected);
     });
 
-    test('a write with no token that is not a patient write is not scanned and is counted as skipped', async () => {
+    test('a write marked as an internal job is not scanned and is counted as skipped', async () => {
         const counter = jest.spyOn(metrics.attachmentScanCounter, 'add');
         const { manager, scanner } = build({ env: { ATTACHMENT_SCAN_SCOPE: 'all' } });
 
         await expect(manager.scanAsync({
-            resource: binary(), requestInfo: requestInfo({ isUser: false, headers: {} })
+            resource: binary(), requestInfo: requestInfo({ isUser: false, headers: {}, skipAttachmentScan: true })
         })).resolves.toBeUndefined();
 
         expect(scanner.requests).toHaveLength(0);
         expect(counter.mock.calls.map(([, labels]) => labels.outcome)).toContain('skipped');
+    });
+
+    test.each([
+        ['a non-patient write', { isUser: false, headers: {} }],
+        ['a patient write', { isUser: true, headers: {} }],
+        ['a non-Bearer Authorization header', { headers: { authorization: 'Basic abc' } }],
+        ['an empty jwt cookie', { headers: { cookie: 'jwt=' } }],
+        ['a jwt cookie that is not valid percent-encoding', { headers: { cookie: 'jwt=%E0%A4%A' } }]
+    ])('%s with no usable token fails closed instead of being skipped', async (_name, overrides) => {
+        const { manager, scanner } = build({ env: { ATTACHMENT_SCAN_SCOPE: 'all' } });
+
+        await expect(manager.scanAsync({ resource: binary(), requestInfo: requestInfo(overrides) }))
+            .rejects.toMatchObject({ statusCode: 503 });
+
+        expect(scanner.requests).toHaveLength(0);
     });
 
     test('the leaves of one resource share one time budget', async () => {
@@ -243,6 +258,34 @@ describe('AttachmentScanManager', () => {
         await manager.scanAsync({ resource: binary(), requestInfo: requestInfo({ user: 'someone@example.com' }) });
 
         expect(scanner.requests[0].fairnessKey).toBe('someone@example.com');
+    });
+
+    test.each([
+        ['the user', { user: 'someone@example.com' }, 'someone@example.com'],
+        ['the alternate user id when there is no user', { alternateUserId: 'alt-1' }, 'alt-1'],
+        ['one shared key when the caller has no identity', {}, 'unidentified-caller']
+    ])('the fairness key is %s', async (_name, overrides, expected) => {
+        const { manager, scanner } = build();
+
+        await manager.scanAsync({ resource: binary(), requestInfo: requestInfo(overrides) });
+
+        expect(scanner.requests[0].fairnessKey).toBe(expected);
+    });
+
+    test('a shadow scan whose token or leaf collection throws neither fails the write nor escapes', async () => {
+        const unhandled = jest.fn();
+        process.on('unhandledRejection', unhandled);
+        const { manager } = build({ env: { ATTACHMENT_SCAN_MODE: 'shadow' } });
+        manager._collectAsync = async () => {
+            throw new Error('hydrate failed');
+        };
+
+        await expect(manager.scanAsync({ resource: binary(), requestInfo: requestInfo() })).resolves.toBeUndefined();
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        process.off('unhandledRejection', unhandled);
+
+        expect(unhandled).not.toHaveBeenCalled();
+        expect(logging.logError).toHaveBeenCalledWith('Attachment shadow scan failed', expect.any(Object));
     });
 
     test('shadow mode drops scans beyond twice the concurrency limit instead of holding every attachment in memory', async () => {

@@ -1,7 +1,6 @@
 const { describe, test, expect, jest } = require('@jest/globals');
 const httpContext = require('express-http-context');
 const { AttachmentScanError, ATTACHMENT_SCAN_CODES } = require('../../../attachmentScan/attachmentScanError');
-const { SKIP_ACCESS_LOG_BODY } = require('../../../constants');
 
 describe('AttachmentScanError', () => {
     test.each([
@@ -48,12 +47,12 @@ describe('AttachmentScanError', () => {
         expect(JSON.stringify(error.issue)).not.toMatch(/base64|data:/i);
     });
 
-    test('creating the error keeps the request body out of the access log', () => {
+    test('creating the error does not touch the request context', () => {
         const set = jest.spyOn(httpContext, 'set');
 
         AttachmentScanError.fromOutcome('infected');
 
-        expect(set).toHaveBeenCalledWith(SKIP_ACCESS_LOG_BODY, true);
+        expect(set).not.toHaveBeenCalled();
         set.mockRestore();
     });
 });

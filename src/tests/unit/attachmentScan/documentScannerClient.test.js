@@ -152,4 +152,31 @@ describe('DocumentScannerClient', () => {
         expect(calls.length).toBeGreaterThan(0); // the 403 is logged, so this proves the check can fail
         expect(JSON.stringify(calls)).not.toContain(TOKEN);
     });
+
+    test.each([
+        ['zero', 0],
+        ['negative', -5],
+        ['not a number', Number.NaN]
+    ])('a timeout that is %s is a neutral timeout and makes no call', async (_name, timeoutMs) => {
+        const client = buildClient();
+
+        const result = await client.scanAsync({
+            bytes: BYTES, sha256: SHA256, requestId: 'req-1', authorization: `Bearer ${TOKEN}`, timeoutMs
+        });
+
+        expect(result).toEqual({ outcome: 'timeout', signal: 'neutral' });
+        expect(server.requests ?? []).toHaveLength(0);
+    });
+
+    test.each([
+        ['a huge value is capped', '999999', 3600],
+        ['a negative value is dropped', '-4', undefined],
+        ['text is dropped', 'soon', undefined]
+    ])('Retry-After: %s', async (_name, header, expected) => {
+        respond = () => ({ status: 429, headers: { 'Retry-After': header }, body: {} });
+
+        const result = await scanAsync(buildClient());
+
+        expect(result.retryAfterSeconds).toBe(expected);
+    });
 });

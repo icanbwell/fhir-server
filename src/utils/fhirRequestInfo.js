@@ -41,6 +41,8 @@ class FhirRequestInfo {
      * @param {import('content-type').ContentType|null} params.contentTypeFromHeader
      * @param {JwtActor|null} [params.actor]
      * @param {string[]|null} [params.purposeOfUse]
+     * @param {boolean} [params.skipAttachmentScan] set only by an internal job that has no caller token (bulk
+     *        import); the write is then not scanned for malware. Any other write without a token fails closed
      */
     constructor (
         {
@@ -65,7 +67,8 @@ class FhirRequestInfo {
             contentTypeFromHeader,
             alternateUserId,
             actor,
-            purposeOfUse
+            purposeOfUse,
+            skipAttachmentScan = false
         }
     ) {
         assertIsValid(!user || typeof user === 'string', `user is of type: ${typeof user} but should be string.`);
@@ -145,6 +148,10 @@ class FhirRequestInfo {
          * @type {string}
          */
         this.method = method;
+        /**
+         * @type {boolean}
+         */
+        this.skipAttachmentScan = skipAttachmentScan === true;
 
         /**
          * @type {import('content-type').ContentType|null}

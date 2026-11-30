@@ -1,12 +1,18 @@
 const superagent = require('superagent');
 const { logWarn } = require('../operations/common/logging');
+const metrics = require('../utils/metrics');
 
 const SCAN_PATH = '/v1/scans';
+
+/** Longest Retry-After the server passes on to a client, in seconds. */
+const MAX_RETRY_AFTER_SECONDS = 3600;
 
 /**
  * @typedef {Object} ScanRequest
  * @property {Buffer} bytes decoded attachment bytes
  * @property {string} sha256 hex sha256 of bytes
+ * @property {function(): Promise<{bytes: Buffer, sha256: string}>} [decodeAsync] decodes the bytes once a scan slot is
+ *           held (the guarded scanner calls it); the client itself only receives the decoded `bytes`
  * @property {string} requestId correlation id only, no PHI
  * @property {string} [traceparent]
  * @property {string} authorization the caller's own `Authorization` header value; never logged
@@ -17,7 +23,7 @@ const SCAN_PATH = '/v1/scans';
 
 /**
  * @typedef {Object} ScanResult
- * @property {'clean'|'infected'|'unsupported'|'unavailable'|'timeout'|'too_large'|'invalid'|'dropped'} outcome
+ * @property {'clean'|'infected'|'unsupported'|'unavailable'|'timeout'|'too_large'} outcome the scanner's verdict; the manager adds `invalid` (bad base64) and `dropped` (a shadow scan not run) itself
  * @property {string} [status] the scanner's own status
  * @property {string} [scanId]
  * @property {number} [retryAfterSeconds]
@@ -44,6 +50,10 @@ class DocumentScannerClient {
      * @returns {Promise<ScanResult>}
      */
     async scanAsync ({ bytes, sha256, requestId, traceparent, authorization, timeoutMs = this.timeoutMs }) {
+        if (!(timeoutMs >= 1)) {
+            // a timeout of 0 means no timer to superagent: never call without one
+            return { outcome: 'timeout', signal: 'neutral' };
+        }
         let response;
         try {
             let call = superagent
@@ -68,12 +78,15 @@ class DocumentScannerClient {
 
     _interpret ({ response, sha256, requestId }) {
         const status = response.status;
+        metrics.recordAttachmentScannerResponse(status);
         if (status === 429) {
             const retryAfter = parseInt(response.headers['retry-after'], 10);
             return {
                 outcome: 'unavailable',
                 signal: 'neutral',
-                ...(Number.isInteger(retryAfter) ? { retryAfterSeconds: retryAfter } : {})
+                ...(Number.isInteger(retryAfter) && retryAfter >= 0
+                    ? { retryAfterSeconds: Math.min(retryAfter, MAX_RETRY_AFTER_SECONDS) }
+                    : {})
             };
         }
         if (status === 413) {

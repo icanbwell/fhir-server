@@ -1,6 +1,4 @@
-const httpContext = require('express-http-context');
 const { ServerError } = require('../middleware/fhir/utils/server.error');
-const { SKIP_ACCESS_LOG_BODY } = require('../constants');
 
 const ATTACHMENT_SCAN_CODING_SYSTEM = 'urn:bwell:attachment-scan';
 
@@ -88,8 +86,6 @@ class AttachmentScanError extends ServerError {
         this.logLevel = 'info';
         /** @type {Object<string, string>} */
         this.headers = retryAfterSeconds === undefined ? {} : { 'Retry-After': String(retryAfterSeconds) };
-        // The rejected request carries the attachment bytes; do not keep them in the access log.
-        httpContext.set(SKIP_ACCESS_LOG_BODY, true);
     }
 
     /**

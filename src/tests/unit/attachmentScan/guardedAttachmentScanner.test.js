@@ -89,4 +89,62 @@ describe('GuardedAttachmentScanner', () => {
             { error: 'Error: boom' }
         );
     });
+
+    test('decodes only once it holds a slot, and gives the scanner the decoded bytes', async () => {
+        const decodeAsync = jest.fn(async () => ({ bytes: Buffer.from('x'), sha256: 'abc' }));
+        const received = [];
+        const scanner = build(async (request) => {
+            received.push(request);
+            return { outcome: 'clean', signal: 'success' };
+        });
+
+        await scanner.scanAsync({ decodeAsync, timeoutMs: 1000 });
+
+        expect(decodeAsync).toHaveBeenCalledTimes(1);
+        expect(received[0].bytes.toString()).toBe('x');
+        expect(received[0].sha256).toBe('abc');
+        expect(received[0].decodeAsync).toBeUndefined();
+    });
+
+    test('a scan that waits for a slot has not decoded yet', async () => {
+        let release;
+        const scanner = build(() => new Promise((resolve) => {
+            release = () => resolve({ outcome: 'clean', signal: 'success' });
+        }));
+        const decodeAsync = jest.fn(async () => ({ bytes: Buffer.from('x'), sha256: 'abc' }));
+        const first = scanner.scanAsync({ decodeAsync, timeoutMs: 1000 });
+        await new Promise((resolve) => setImmediate(resolve));
+        const waiting = jest.fn(async () => ({ bytes: Buffer.from('y'), sha256: 'def' }));
+
+        const second = scanner.scanAsync({ decodeAsync: waiting, timeoutMs: 1000 });
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(waiting).not.toHaveBeenCalled();
+        release();
+        await first;
+        release();
+        await second;
+        expect(waiting).toHaveBeenCalledTimes(1);
+    });
+
+    test('an invalid attachment is reported to the caller, not turned into a scanner failure', async () => {
+        const { AttachmentScanError } = require('../../../attachmentScan/attachmentScanError');
+        const scanner = build(async () => ({ outcome: 'clean', signal: 'success' }));
+
+        await expect(scanner.scanAsync({
+            decodeAsync: async () => {
+                throw AttachmentScanError.fromOutcome('invalid');
+            }
+        })).rejects.toBeInstanceOf(AttachmentScanError);
+    });
+
+    test('a budget used up while waiting is a neutral timeout and never calls the scanner', async () => {
+        const scanAsync = jest.fn();
+        const scanner = build(scanAsync);
+
+        const result = await scanner.scanAsync({ timeoutMs: 0, decodeAsync: async () => ({ bytes: Buffer.from(''), sha256: '' }) });
+
+        expect(result).toEqual({ outcome: 'timeout', signal: 'neutral' });
+        expect(scanAsync).not.toHaveBeenCalled();
+    });
 });

@@ -623,7 +623,9 @@ class BulkImportHandler {
             contentTypeFromHeader: null,
             alternateUserId: alternateUserId || null,
             actor: null,
-            purposeOfUse: null
+            purposeOfUse: null,
+            // a bulk import runs from a Kafka task with no caller token to forward to the scanner
+            skipAttachmentScan: true
         });
     }
 

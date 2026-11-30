@@ -1,3 +1,6 @@
+const { logWarn } = require('../operations/common/logging');
+const metrics = require('../utils/metrics');
+
 class BreakerOpenError extends Error {
     constructor () {
         super('The attachment scanner circuit is open');
@@ -66,8 +69,12 @@ class ScannerCircuitBreaker {
         if (result.signal === 'failure') {
             this._recordFailure(isProbe);
         } else if (result.signal === 'success') {
+            const wasOpen = this.openedAt !== null;
             this.consecutiveFailures = 0;
             this.openedAt = null;
+            if (wasOpen) {
+                this._transition('closed');
+            }
         } else if (isProbe) {
             // a neutral probe says nothing about the scanner; allow another probe
             this.openedAt = this.now() - this.openMs;
@@ -75,10 +82,19 @@ class ScannerCircuitBreaker {
         return result;
     }
 
+    _transition (state) {
+        metrics.recordAttachmentScanBreakerTransition(state);
+        logWarn('Attachment scanner circuit breaker changed state', { state });
+    }
+
     _recordFailure (isProbe) {
         this.consecutiveFailures += 1;
         if (isProbe || this.consecutiveFailures >= this.failures) {
+            const wasClosed = this.openedAt === null;
             this.openedAt = this.now();
+            if (wasClosed || isProbe) {
+                this._transition('open');
+            }
         }
     }
 }

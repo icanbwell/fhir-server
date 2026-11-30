@@ -1881,7 +1881,8 @@ const createContainer = function () {
             scanner: new DocumentScannerClient({ config }),
             limiter: new ConcurrencyLimiter({
                 max: config.maxConcurrent,
-                maxPerKey: Math.min(config.maxConcurrentPerUser, config.maxConcurrent)
+                maxPerKey: Math.min(config.maxConcurrentPerUser, config.maxConcurrent),
+                maxQueued: config.maxQueued
             }),
             breaker: new ScannerCircuitBreaker({
                 failures: config.breakerFailures,

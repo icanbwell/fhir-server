@@ -17,7 +17,10 @@ class FakeAttachmentScanner {
      * @param {Object} request
      * @returns {Promise<Object>}
      */
-    async scanAsync (request) {
+    async scanAsync (original) {
+        // like the guarded scanner, decode once the scan "has a slot"
+        const { decodeAsync, ...rest } = original;
+        const request = decodeAsync ? { ...rest, ...(await decodeAsync()) } : original;
         this.requests.push(request);
         const scripted = typeof this.script === 'function' ? this.script(request) : this.script[request.sha256];
         if (scripted?.delayMs) {

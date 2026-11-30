@@ -16,11 +16,14 @@ class ConcurrencyLimiter {
      * @param {number} params.max scans in flight at once
      * @param {number} [params.maxPerKey] scans in flight for one key (a user); defaults to max
      * @param {number} [params.maxQueued] calls that may wait for a slot at once
+     * @param {number} [params.maxQueuedPerKey] calls one key may have waiting; defaults to maxPerKey, so one
+     *        user cannot fill the line and starve the others
      */
-    constructor ({ max, maxPerKey = max, maxQueued = 100 }) {
+    constructor ({ max, maxPerKey = max, maxQueued = 100, maxQueuedPerKey = maxPerKey }) {
         this.max = max;
         this.maxPerKey = maxPerKey;
         this.maxQueued = maxQueued;
+        this.maxQueuedPerKey = maxQueuedPerKey;
         this.running = 0;
         /** @type {Map<string, number>} */
         this.runningByKey = new Map();
@@ -39,7 +42,7 @@ class ConcurrencyLimiter {
         if (this._canRun(key)) {
             this._take(key);
         } else {
-            if (waitMs <= 0 || this.waiters.length >= this.maxQueued) {
+            if (waitMs <= 0 || this.waiters.length >= this.maxQueued || this._queuedFor(key) >= this.maxQueuedPerKey) {
                 throw new SaturatedError();
             }
             await this._waitForSlot(key, waitMs);
@@ -57,6 +60,10 @@ class ConcurrencyLimiter {
             return false;
         }
         return !this._isKeyed(key) || (this.runningByKey.get(key) ?? 0) < this.maxPerKey;
+    }
+
+    _queuedFor (key) {
+        return this._isKeyed(key) ? this.waiters.filter((waiter) => waiter.key === key).length : 0;
     }
 
     _isKeyed (key) {

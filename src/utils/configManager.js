@@ -9,6 +9,19 @@ const { DEFAULT_ASSURANCE_MINIMUM_LEVEL } = require('./personLinkAssuranceLevel'
 
 const env = process.env;
 
+/** Largest value each ATTACHMENT_SCAN_* number may take, so a typo cannot disable a limit. */
+const ATTACHMENT_SCAN_UPPER_BOUNDS = Object.freeze({
+    timeoutMs: 120000,
+    maxBytes: 104857600,
+    maxLeaves: 100,
+    maxResourceBytes: 209715200,
+    maxConcurrent: 64,
+    maxConcurrentPerUser: 64,
+    maxQueued: 1000,
+    breakerFailures: 1000,
+    breakerOpenMs: 3600000
+});
+
 class ConfigManager {
     /**
      * Helper method to parse comma-separated environment variables
@@ -1569,6 +1582,11 @@ class ConfigManager {
         return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER', 2);
     }
 
+    /** @returns {number} ATTACHMENT_SCAN_MAX_QUEUED (scans that may wait for a slot per process), default 100 */
+    get attachmentScanMaxQueued() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_QUEUED', 100);
+    }
+
     /** @returns {number} ATTACHMENT_SCAN_BREAKER_FAILURES, default 5 */
     get attachmentScanBreakerFailures() {
         return this._attachmentScanNumber('ATTACHMENT_SCAN_BREAKER_FAILURES', 5);
@@ -1601,6 +1619,7 @@ class ConfigManager {
      * loopback addresses).
      * @returns {Readonly<{mode: string, scope: string, url: string|undefined, timeoutMs: number,
      *     maxBytes: number, maxLeaves: number, maxResourceBytes: number, maxConcurrent: number,
+     *     maxConcurrentPerUser: number, maxQueued: number,
      *     breakerFailures: number, breakerOpenMs: number}>}
      */
     get attachmentScanConfig() {
@@ -1621,6 +1640,7 @@ class ConfigManager {
             maxConcurrentPerUser: [
                 'ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER', this.attachmentScanMaxConcurrentPerUser
             ],
+            maxQueued: ['ATTACHMENT_SCAN_MAX_QUEUED', this.attachmentScanMaxQueued],
             breakerFailures: ['ATTACHMENT_SCAN_BREAKER_FAILURES', this.attachmentScanBreakerFailures],
             breakerOpenMs: ['ATTACHMENT_SCAN_BREAKER_OPEN_MS', this.attachmentScanBreakerOpenMs]
         };
@@ -1628,6 +1648,9 @@ class ConfigManager {
         for (const [key, [name, value]] of Object.entries(numbers)) {
             if (!Number.isInteger(value) || value <= 0) {
                 throw new Error(`${name} must be a positive integer`);
+            }
+            if (value > ATTACHMENT_SCAN_UPPER_BOUNDS[key]) {
+                throw new Error(`${name} must not be more than ${ATTACHMENT_SCAN_UPPER_BOUNDS[key]}`);
             }
             values[key] = value;
         }
@@ -1657,7 +1680,7 @@ class ConfigManager {
         if (!allowed) {
             throw new Error('ATTACHMENT_SCAN_URL must use https (http only for localhost)');
         }
-        return raw.replace(/\/+$/, '');
+        return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
     }
 
     /**

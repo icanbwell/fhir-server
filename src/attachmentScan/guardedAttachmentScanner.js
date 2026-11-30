@@ -1,6 +1,7 @@
 const { BreakerOpenError } = require('./scannerCircuitBreaker');
 const { SaturatedError } = require('./concurrencyLimiter');
 const { logError } = require('../operations/common/logging');
+const { AttachmentScanError } = require('./attachmentScanError');
 
 /**
  * The `AttachmentScanner` used by the server: a scanner behind a concurrency limiter and a circuit
@@ -25,17 +26,34 @@ class GuardedAttachmentScanner {
      */
     async scanAsync (request) {
         try {
-            // wait for a slot within the request's own time budget, then give the scan what is left
+            // wait for a slot within the request's own time budget, then decode (so a waiting scan holds
+            // no decoded copy of its bytes) and give the scan what is left
             const started = Date.now();
             const budgetMs = request.timeoutMs;
             return await this.limiter.run(
-                () => this.breaker.execute(() => this.scanner.scanAsync(
-                    budgetMs === undefined ? request : { ...request, timeoutMs: budgetMs - (Date.now() - started) }
-                )),
+                async () => {
+                    const remainingMs = budgetMs === undefined ? undefined : budgetMs - (Date.now() - started);
+                    if (remainingMs !== undefined && remainingMs <= 0) {
+                        // the caller's own budget ran out while it waited: nothing about the scanner
+                        return { outcome: 'timeout', signal: 'neutral' };
+                    }
+                    const { bytes, sha256 } = request.decodeAsync ? await request.decodeAsync() : request;
+                    const { decodeAsync, ...rest } = request;
+                    return await this.breaker.execute(() => this.scanner.scanAsync({
+                        ...rest,
+                        bytes,
+                        sha256,
+                        ...(remainingMs === undefined ? {} : { timeoutMs: remainingMs })
+                    }));
+                },
                 request.fairnessKey,
                 budgetMs
             );
         } catch (e) {
+            if (e instanceof AttachmentScanError) {
+                // the attachment itself is not valid: the caller reports it
+                throw e;
+            }
             if (e instanceof SaturatedError || e instanceof BreakerOpenError) {
                 return { outcome: 'unavailable', signal: 'neutral' };
             }

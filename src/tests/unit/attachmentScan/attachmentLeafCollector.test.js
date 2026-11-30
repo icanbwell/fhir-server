@@ -53,6 +53,45 @@ describe('collectLeavesAsync', () => {
     });
 
     test.each([
+        [
+            'an Extension.valueBase64Binary',
+            { resourceType: 'DocumentReference', extension: [{ url: 'x', valueBase64Binary: B64 }] },
+            ['/extension/0/valueBase64Binary']
+        ],
+        [
+            'a modifierExtension valueBase64Binary',
+            { resourceType: 'DocumentReference', modifierExtension: [{ url: 'x', valueBase64Binary: B64 }] },
+            ['/modifierExtension/0/valueBase64Binary']
+        ],
+        [
+            'a nested extension valueBase64Binary',
+            { resourceType: 'DocumentReference', extension: [{ url: 'x', extension: [{ url: 'y', valueBase64Binary: B64 }] }] },
+            ['/extension/0/extension/0/valueBase64Binary']
+        ],
+        [
+            'an extension inside a contained resource',
+            { resourceType: 'DocumentReference', contained: [{ resourceType: 'Basic', extension: [{ url: 'x', valueBase64Binary: B64 }] }] },
+            ['/contained/0/extension/0/valueBase64Binary']
+        ]
+    ])('%s is a leaf', async (_name, resource, expectedPaths) => {
+        const leaves = await collectLeavesAsync({ resource });
+
+        expect(leaves.map((leaf) => leaf.path)).toEqual(expectedPaths);
+    });
+
+    test('a data element of another type (SampledData.data in a contained Observation) is not a leaf', async () => {
+        const resource = {
+            resourceType: 'DocumentReference',
+            contained: [{
+                resourceType: 'Observation',
+                valueSampledData: { data: '1 2 3 E U', period: 1, dimensions: 1 }
+            }]
+        };
+
+        expect(await collectLeavesAsync({ resource })).toEqual([]);
+    });
+
+    test.each([
         ['another resource type', { resourceType: 'Communication', payload: [{ contentAttachment: { data: B64 } }] }],
         ['a url-only attachment', { resourceType: 'DocumentReference', content: [{ attachment: { url: 'Binary/1' } }] }],
         ['a missing data field', { resourceType: 'DocumentReference', content: [{ attachment: { title: 'a' } }] }],
