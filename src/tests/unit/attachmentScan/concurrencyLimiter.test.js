@@ -26,6 +26,30 @@ describe('ConcurrencyLimiter', () => {
         await running2;
     });
 
+    test('one key cannot take more than its share of the slots', async () => {
+        const limiter = new ConcurrencyLimiter({ max: 4, maxPerKey: 2 });
+        const held = [deferred(), deferred()];
+        const running = held.map((d) => limiter.run(() => d.promise, 'user-a'));
+
+        await expect(limiter.run(async () => 'third', 'user-a')).rejects.toBeInstanceOf(SaturatedError);
+        await expect(limiter.run(async () => 'other user', 'user-b')).resolves.toBe('other user');
+
+        held.forEach((d) => d.resolve());
+        await Promise.all(running);
+        await expect(limiter.run(async () => 'again', 'user-a')).resolves.toBe('again');
+    });
+
+    test('a call without a key is only held to the total limit', async () => {
+        const limiter = new ConcurrencyLimiter({ max: 3, maxPerKey: 1 });
+        const held = [deferred(), deferred(), deferred()];
+        const running = held.map((d) => limiter.run(() => d.promise));
+
+        await expect(limiter.run(async () => 'fourth')).rejects.toBeInstanceOf(SaturatedError);
+
+        held.forEach((d) => d.resolve());
+        await Promise.all(running);
+    });
+
     test('frees the slot when the call throws', async () => {
         const limiter = new ConcurrencyLimiter({ max: 1 });
 

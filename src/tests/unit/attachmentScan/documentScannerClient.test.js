@@ -99,6 +99,17 @@ describe('DocumentScannerClient', () => {
         expect(result.signal).toBe(signal);
     });
 
+    test('a redirect is not followed, so the caller token goes nowhere else', async () => {
+        respond = ({ headers }) => (headers.authorization
+            ? { status: 302, headers: { Location: `${baseUrl}/elsewhere` }, body: {} }
+            : { status: 201, body: outcomeBody() });
+
+        const result = await scanAsync(buildClient());
+
+        expect(result.outcome).toBe('unavailable');
+        expect(server.requests).toHaveLength(1);
+    });
+
     test('a 429 is unavailable with its Retry-After and does not count against the breaker', async () => {
         respond = () => ({ status: 429, headers: { 'Retry-After': '5' }, body: {} });
 

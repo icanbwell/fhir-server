@@ -3,10 +3,12 @@
 const { describe, test, expect, jest: jestObj } = require('@jest/globals');
 
 jestObj.mock('express-http-context', () => ({
-    get: jestObj.fn(() => 'req-id-123')
+    get: jestObj.fn(() => 'req-id-123'),
+    set: jestObj.fn()
 }));
 
 const { handleServerError } = require('../../../routeHandlers/handleError');
+const { AttachmentScanError } = require('../../../attachmentScan/attachmentScanError');
 
 describe('handleServerError', () => {
     const makeRes = (overrides = {}) => {
@@ -32,14 +34,21 @@ describe('handleServerError', () => {
         );
     });
 
-    test('sends the headers an error carries, such as Retry-After', () => {
-        const err = new Error('Busy');
-        err.statusCode = 503;
-        err.headers = { 'Retry-After': '5' };
+    test('sends Retry-After of an attachment scan error', () => {
+        const err = AttachmentScanError.fromOutcome('unavailable', { retryAfterSeconds: 5 });
         const res = makeRes();
         handleServerError(err, { id: 'r1' }, res, jestObj.fn());
         expect(res.set).toHaveBeenCalledWith({ 'Retry-After': '5' });
         expect(res.status).toHaveBeenCalledWith(503);
+    });
+
+    test('does not copy the headers of any other error to the response', () => {
+        const err = new Error('Upstream');
+        err.statusCode = 502;
+        err.headers = { 'Set-Cookie': 'a=b', 'X-Internal': 'host-1' };
+        const res = makeRes();
+        handleServerError(err, { id: 'r1' }, res, jestObj.fn());
+        expect(res.set).not.toHaveBeenCalled();
     });
 
     test('uses error.statusCode when available', () => {

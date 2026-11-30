@@ -1,7 +1,7 @@
 const { commonBeforeEach, commonAfterEach, getHeaders, createTestRequest, getTestContainer } = require('../common');
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 const {
-    PATHS, ORIGINAL, REPLACEMENT, ID, OPERATIONS, sha, documentReference, gridFsStateAsync, storedDataAsync,
+    PATHS, ORIGINAL, REPLACEMENT, ID, OPERATIONS, b64, sha, documentReference, gridFsStateAsync, storedDataAsync,
     seedAsync, useWritePath, resetScanner
 } = require('./attachmentScanTestHelpers');
 
@@ -118,6 +118,19 @@ describe('attachment scanning in enforce mode on every write path', () => {
 
             expect(response.status).toBeLessThan(300);
             expect(getTestContainer().attachmentScanner.requests).toHaveLength(0);
+        });
+
+        test('bytes in a contained Binary of a DocumentReference are scanned too', async () => {
+            const request = await createTestRequest();
+            resetScanner();
+            getTestContainer().attachmentScanner.script = { [sha('hidden payload')]: { outcome: 'infected' } };
+            const resource = documentReference(ORIGINAL);
+            resource.contained = [{ resourceType: 'Binary', id: 'hidden', contentType: 'text/plain', data: b64('hidden payload') }];
+
+            const response = await request.post('/4_0_0/DocumentReference').send(resource).set(getHeaders());
+
+            expect(response.status).toBe(422);
+            expect(JSON.stringify(response.body)).toContain('MALWARE_DETECTED');
         });
 
         test('a write with no attachment bytes makes no scanner call', async () => {

@@ -205,6 +205,31 @@ describe('AttachmentScanManager', () => {
         expect(scanner.requests).toHaveLength(1);
     });
 
+    test('the scanner is told whose write it is so the limiter can be fair', async () => {
+        const { manager, scanner } = build();
+
+        await manager.scanAsync({ resource: binary(), requestInfo: requestInfo({ user: 'someone@example.com' }) });
+
+        expect(scanner.requests[0].fairnessKey).toBe('someone@example.com');
+    });
+
+    test('shadow mode drops scans beyond twice the concurrency limit instead of holding every attachment in memory', async () => {
+        const dropped = jest.spyOn(metrics.attachmentScanCounter, 'add');
+        const { manager, scanner } = build({
+            env: { ATTACHMENT_SCAN_MODE: 'shadow', ATTACHMENT_SCAN_MAX_CONCURRENT: '1' },
+            script: () => ({ outcome: 'clean', delayMs: 100 })
+        });
+
+        for (let i = 0; i < 5; i++) {
+            await manager.scanAsync({ resource: binary(`synthetic ${i}`), requestInfo: requestInfo() });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+
+        expect(scanner.requests).toHaveLength(2);
+        const outcomes = dropped.mock.calls.map(([, labels]) => labels.outcome);
+        expect(outcomes.filter((outcome) => outcome === 'dropped')).toHaveLength(3);
+    });
+
     test('a scanner that throws never fails a shadow write and never escapes as an unhandled rejection', async () => {
         const unhandled = jest.fn();
         process.on('unhandledRejection', unhandled);

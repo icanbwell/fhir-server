@@ -32,6 +32,26 @@ describe('collectLeavesAsync', () => {
         ]);
     });
 
+    test('bytes anywhere in a DocumentReference are leaves, including contained resources and nested extensions', async () => {
+        const resource = {
+            resourceType: 'DocumentReference',
+            contained: [{ resourceType: 'Binary', id: 'b1', contentType: 'text/plain', data: B64 }],
+            content: [{
+                attachment: {
+                    contentType: 'text/plain',
+                    extension: [{ url: 'x', extension: [{ url: 'y', valueAttachment: { data: B64_OTHER } }] }]
+                }
+            }]
+        };
+
+        const leaves = await collectLeavesAsync({ resource });
+
+        expect(leaves.map((leaf) => leaf.path).sort()).toEqual([
+            '/contained/0/data',
+            '/content/0/attachment/extension/0/extension/0/valueAttachment/data'
+        ]);
+    });
+
     test.each([
         ['another resource type', { resourceType: 'Communication', payload: [{ contentAttachment: { data: B64 } }] }],
         ['a url-only attachment', { resourceType: 'DocumentReference', content: [{ attachment: { url: 'Binary/1' } }] }],

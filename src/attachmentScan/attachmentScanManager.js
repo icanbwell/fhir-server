@@ -5,7 +5,7 @@ const { ConfigManager } = require('../utils/configManager');
 const { logInfo, logWarn, logError } = require('../operations/common/logging');
 const metrics = require('../utils/metrics');
 const { AttachmentScanError } = require('./attachmentScanError');
-const { collectLeavesAsync, decodeLeaf, DATA_PATHS } = require('./attachmentLeafCollector');
+const { collectLeavesAsync, decodeLeaf, SCANNED_RESOURCE_TYPES } = require('./attachmentLeafCollector');
 
 /**
  * Decides whether a write has to be scanned and has the scanner clear its attachment bytes before
@@ -25,6 +25,7 @@ class AttachmentScanManager {
         assertTypeEquals(configManager, ConfigManager);
         this.attachmentScanner = attachmentScanner;
         this.databaseAttachmentManager = databaseAttachmentManager;
+        this.pendingShadowScans = 0;
         // An invalid value is only an error when scanning is on, so a deployment that leaves the
         // feature off never needs a scanner setting.
         const mode = configManager.attachmentScanMode;
@@ -69,14 +70,27 @@ class AttachmentScanManager {
         const context = {
             requestId: requestInfo.requestId,
             resourceType: resource.resourceType,
+            fairnessKey: requestInfo.user ?? requestInfo.clientId,
             authorization: this._header(requestInfo, 'authorization'),
             traceparent: this._header(requestInfo, 'traceparent')
         };
         if (this.mode === 'shadow') {
-            setImmediate(() => {
-                this._scanShadowAsync({ leaves, context }).catch((e) => {
-                    logError('Attachment shadow scan failed', { requestId: context.requestId, error: e.message });
+            // Pending shadow scans hold their attachment bytes after the response; bound them.
+            if (this.pendingShadowScans >= 2 * this.config.maxConcurrent) {
+                metrics.recordAttachmentScan({
+                    outcome: 'dropped', mode: this.mode, resourceType: context.resourceType, durationMs: 0, bytes: 0
                 });
+                return;
+            }
+            this.pendingShadowScans += 1;
+            setImmediate(() => {
+                this._scanShadowAsync({ leaves, context })
+                    .catch((e) => {
+                        logError('Attachment shadow scan failed', { requestId: context.requestId, error: e.message });
+                    })
+                    .finally(() => {
+                        this.pendingShadowScans -= 1;
+                    });
             });
             return;
         }
@@ -89,7 +103,7 @@ class AttachmentScanManager {
     }
 
     _applies ({ resource, requestInfo }) {
-        if (this.mode === 'off' || !Object.hasOwn(DATA_PATHS, resource?.resourceType)) {
+        if (this.mode === 'off' || !SCANNED_RESOURCE_TYPES.includes(resource?.resourceType)) {
             return false;
         }
         return this.config.scope === 'all' || requestInfo?.isUser === true;
@@ -147,7 +161,9 @@ class AttachmentScanManager {
 
     async _scanWithinLimitsAsync ({ leaves, context, started, onBytes }) {
         const { maxLeaves, maxBytes, maxResourceBytes, timeoutMs } = this.config;
-        const estimates = leaves.map((leaf) => Math.floor((leaf.base64.replace(/\s+/g, '').length * 3) / 4));
+        // an estimate of the decoded size that makes no copy of the string; whitespace only
+        // overstates it
+        const estimates = leaves.map((leaf) => Math.floor((leaf.base64.length * 3) / 4));
         const total = estimates.reduce((sum, n) => sum + n, 0);
         if (leaves.length > maxLeaves || estimates.some((n) => n > maxBytes) || total > maxResourceBytes) {
             return { outcome: 'too_large' };
@@ -168,6 +184,7 @@ class AttachmentScanManager {
                 sha256,
                 requestId: context.requestId,
                 traceparent: context.traceparent,
+                fairnessKey: context.fairnessKey,
                 authorization: context.authorization,
                 timeoutMs: remaining
             });

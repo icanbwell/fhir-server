@@ -12,27 +12,44 @@ class SaturatedError extends Error {
 class ConcurrencyLimiter {
     /**
      * @param {Object} params
-     * @param {number} params.max
+     * @param {number} params.max scans in flight at once
+     * @param {number} [params.maxPerKey] scans in flight for one key (a user); defaults to max
      */
-    constructor ({ max }) {
+    constructor ({ max, maxPerKey = max }) {
         this.max = max;
+        this.maxPerKey = maxPerKey;
         this.running = 0;
+        /** @type {Map<string, number>} */
+        this.runningByKey = new Map();
     }
 
     /**
      * @template T
      * @param {function(): Promise<T>} fn
+     * @param {string} [key] whose scan this is; one key cannot hold more than `maxPerKey` slots
      * @returns {Promise<T>}
      */
-    async run (fn) {
-        if (this.running >= this.max) {
+    async run (fn, key) {
+        const keyed = key !== undefined && key !== null;
+        if (this.running >= this.max || (keyed && (this.runningByKey.get(key) ?? 0) >= this.maxPerKey)) {
             throw new SaturatedError();
         }
         this.running += 1;
+        if (keyed) {
+            this.runningByKey.set(key, (this.runningByKey.get(key) ?? 0) + 1);
+        }
         try {
             return await fn();
         } finally {
             this.running -= 1;
+            if (keyed) {
+                const left = this.runningByKey.get(key) - 1;
+                if (left > 0) {
+                    this.runningByKey.set(key, left);
+                } else {
+                    this.runningByKey.delete(key);
+                }
+            }
         }
     }
 }

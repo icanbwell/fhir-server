@@ -1564,6 +1564,11 @@ class ConfigManager {
         return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_CONCURRENT', 4);
     }
 
+    /** @returns {number} ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER (scans in flight per user per process), default 2 */
+    get attachmentScanMaxConcurrentPerUser() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER', 2);
+    }
+
     /** @returns {number} ATTACHMENT_SCAN_BREAKER_FAILURES, default 5 */
     get attachmentScanBreakerFailures() {
         return this._attachmentScanNumber('ATTACHMENT_SCAN_BREAKER_FAILURES', 5);
@@ -1613,6 +1618,9 @@ class ConfigManager {
             maxLeaves: ['ATTACHMENT_SCAN_MAX_LEAVES', this.attachmentScanMaxLeaves],
             maxResourceBytes: ['ATTACHMENT_SCAN_MAX_RESOURCE_BYTES', this.attachmentScanMaxResourceBytes],
             maxConcurrent: ['ATTACHMENT_SCAN_MAX_CONCURRENT', this.attachmentScanMaxConcurrent],
+            maxConcurrentPerUser: [
+                'ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER', this.attachmentScanMaxConcurrentPerUser
+            ],
             breakerFailures: ['ATTACHMENT_SCAN_BREAKER_FAILURES', this.attachmentScanBreakerFailures],
             breakerOpenMs: ['ATTACHMENT_SCAN_BREAKER_OPEN_MS', this.attachmentScanBreakerOpenMs]
         };

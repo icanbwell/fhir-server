@@ -10,6 +10,7 @@ const SCAN_PATH = '/v1/scans';
  * @property {string} requestId correlation id only, no PHI
  * @property {string} [traceparent]
  * @property {string} authorization the caller's own `Authorization` header value; never logged
+ * @property {string} [fairnessKey] whose write this is (the user); bounds one user's share of the scan slots
  * @property {number} [timeoutMs] overrides the configured timeout for this call (the time left in the budget)
  */
 
@@ -49,6 +50,7 @@ class DocumentScannerClient {
                 .set('Authorization', authorization)
                 .set('Content-Type', 'application/octet-stream')
                 .set('X-Content-SHA256', sha256)
+                .redirects(0)
                 .ok(() => true)
                 .timeout({ response: timeoutMs, deadline: timeoutMs });
             if (traceparent) {

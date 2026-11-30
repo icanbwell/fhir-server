@@ -7,12 +7,13 @@ bytes or is rejected.
 
 ## What is scanned
 
-- `Binary.data`, and on `DocumentReference` the inline `data` of `content[].attachment`,
-  `extension[].valueAttachment` and `modifierExtension[].valueAttachment`.
+- `Binary.data`, and on `DocumentReference` every inline `data` string at any depth: attachments,
+  `valueAttachment` of extensions (nested ones too) and `contained` resources.
 - Not scanned: other resource types, `Attachment.url`, bytes already stored and sent again unchanged,
   `$import`, and the bulk write paths that bypass create, update, patch and `$merge`.
 - Scanned writes are those with a patient token (`requestInfo.isUser`, any scope starting with
-  `patient/`). `ATTACHMENT_SCAN_SCOPE=all` also scans service-token writes.
+  `patient/`). A user-scoped app (`user/...` scopes only) is not scanned under scope `patient`;
+  `ATTACHMENT_SCAN_SCOPE=all` scans every write, service tokens included.
 
 ## Configuration
 
@@ -26,6 +27,7 @@ bytes or is rejected.
 | `ATTACHMENT_SCAN_MAX_LEAVES` | integer | `20` | Most scanned attachments in one resource |
 | `ATTACHMENT_SCAN_MAX_RESOURCE_BYTES` | integer | `52428800` | Most decoded bytes scanned in one resource |
 | `ATTACHMENT_SCAN_MAX_CONCURRENT` | integer | `4` | Scans in flight per process; beyond it the write is rejected with 503 at once |
+| `ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER` | integer | `2` | Scans in flight for one user per process, so one user cannot take every slot |
 | `ATTACHMENT_SCAN_BREAKER_FAILURES` | integer | `5` | Consecutive scanner failures before the circuit opens |
 | `ATTACHMENT_SCAN_BREAKER_OPEN_MS` | integer | `30000` | How long the circuit stays open before one probe call |
 
@@ -35,7 +37,10 @@ counted in `fhir_attachment_scan_mode_info`, so a deployment left at `off` can b
 ## Authentication
 
 fhir-server forwards the caller's own bearer token to document-scanner; it holds no scanner
-credential. The scanner must accept that token: its audience, a `client_id` claim and a tenant claim
+credential. The token is taken from the request's `Authorization` header: a request that
+authenticates with the `jwt` cookie or the `token` query parameter has no header and fails closed
+with `SCANNER_UNAVAILABLE` when it carries attachment bytes. Redirects from the scanner are not
+followed. The scanner must accept that token: its audience, a `client_id` claim and a tenant claim
 (`AUTH_TENANT_CLAIM`, default `tenant_id`). Until member tokens are accepted, every patient write
 that carries attachment bytes fails closed in `enforce` with `SCANNER_UNAVAILABLE`.
 

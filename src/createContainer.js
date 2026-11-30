@@ -1879,7 +1879,10 @@ const createContainer = function () {
         }
         return new GuardedAttachmentScanner({
             scanner: new DocumentScannerClient({ config }),
-            limiter: new ConcurrencyLimiter({ max: config.maxConcurrent }),
+            limiter: new ConcurrencyLimiter({
+                max: config.maxConcurrent,
+                maxPerKey: Math.min(config.maxConcurrentPerUser, config.maxConcurrent)
+            }),
             breaker: new ScannerCircuitBreaker({
                 failures: config.breakerFailures,
                 openMs: config.breakerOpenMs

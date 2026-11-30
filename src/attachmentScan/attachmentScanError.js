@@ -104,4 +104,19 @@ class AttachmentScanError extends ServerError {
     }
 }
 
-module.exports = { AttachmentScanError, ATTACHMENT_SCAN_CODES, ATTACHMENT_SCAN_CODING_SYSTEM };
+/**
+ * The response headers an error may set: only `Retry-After` of an attachment scan error. Headers of
+ * any other error are never copied to a response.
+ * @param {Error} error
+ * @returns {Object<string, string>}
+ */
+function responseHeadersForError (error) {
+    return error instanceof AttachmentScanError ? error.headers : {};
+}
+
+module.exports = {
+    AttachmentScanError,
+    ATTACHMENT_SCAN_CODES,
+    ATTACHMENT_SCAN_CODING_SYSTEM,
+    responseHeadersForError
+};

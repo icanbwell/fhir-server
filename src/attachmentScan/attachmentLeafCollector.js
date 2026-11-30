@@ -3,51 +3,38 @@ const { AttachmentScanError } = require('./attachmentScanError');
 const { computeContentHashAsync } = require('../utils/contentHash');
 
 /**
- * The inline `data` fields that are scanned, per resource type, as JSON pointers where `[]` means
- * every element of an array. These are the same attachment paths DocumentReference stores in GridFS
- * (`generated.databaseAttachmentResources.json`) plus Binary's `/data` (`base64DataResources.json`).
+ * The resource types whose attachment bytes are scanned.
  */
-const DATA_PATHS = Object.freeze({
-    Binary: ['/data'],
-    DocumentReference: [
-        '/content/[]/attachment/data',
-        '/extension/[]/valueAttachment/data',
-        '/modifierExtension/[]/valueAttachment/data'
-    ]
-});
+const SCANNED_RESOURCE_TYPES = Object.freeze(['Binary', 'DocumentReference']);
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 const HASH_CHUNK_BYTES = 1024 * 1024;
 
 /**
- * Yields every value found at a pointer, with the concrete pointer (array indexes filled in).
- * @param {Object} root
- * @param {string} pointer
+ * Yields every string-valued `data` property anywhere in a resource, with its concrete JSON
+ * pointer: `Binary.data`, `Attachment.data` at any depth (content, extensions, nested extensions)
+ * and `data` of contained resources. In these resource types no other element is called `data`.
+ * @param {*} node
+ * @param {string} path
  * @returns {Generator<{path: string, parent: Object, key: string}>}
  */
-function * walk (root, pointer) {
-    const segments = pointer.split('/').filter((segment) => segment.length > 0);
-    function * step (node, index, path) {
-        const segment = segments[index];
-        if (node === null || typeof node !== 'object') {
-            return;
+function * walk (node, path = '') {
+    if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i++) {
+            yield * walk(node[i], `${path}/${i}`);
         }
-        if (index === segments.length - 1) {
-            yield { path: `${path}/${segment}`, parent: node, key: segment };
-            return;
-        }
-        if (segments[index + 1] === '[]') {
-            const array = node[segment];
-            if (Array.isArray(array)) {
-                for (let i = 0; i < array.length; i++) {
-                    yield * step(array[i], index + 2, `${path}/${segment}/${i}`);
-                }
-            }
-            return;
-        }
-        yield * step(node[segment], index + 1, `${path}/${segment}`);
+        return;
     }
-    yield * step(root, 0, '');
+    if (node === null || typeof node !== 'object') {
+        return;
+    }
+    for (const key of Object.keys(node)) {
+        if (key === 'data' && typeof node[key] === 'string') {
+            yield { path: `${path}/${key}`, parent: node, key };
+        } else {
+            yield * walk(node[key], `${path}/${key}`);
+        }
+    }
 }
 
 /**
@@ -78,14 +65,13 @@ function valueAt (root, path) {
  * @returns {Promise<Array<{path: string, base64: string}>>}
  */
 async function collectLeavesAsync ({ resource, storedResource, hydrateStoredAsync }) {
-    const pointers = DATA_PATHS[resource?.resourceType];
-    if (!pointers) {
+    if (!SCANNED_RESOURCE_TYPES.includes(resource?.resourceType)) {
         return [];
     }
     const leaves = [];
     let comparedWith = storedResource;
-    for (const pointer of pointers) {
-        for (const { path, parent, key } of walk(resource, pointer)) {
+    {
+        for (const { path, parent, key } of walk(resource)) {
             const base64 = parent[key];
             if (typeof base64 !== 'string' || base64.length === 0) {
                 continue;
@@ -147,4 +133,4 @@ async function decodeLeaf (base64) {
     return { bytes, sha256: hash.digest('hex') };
 }
 
-module.exports = { collectLeavesAsync, decodeLeaf, DATA_PATHS };
+module.exports = { collectLeavesAsync, decodeLeaf, SCANNED_RESOURCE_TYPES };

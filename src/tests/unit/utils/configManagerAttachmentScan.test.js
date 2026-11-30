@@ -9,6 +9,7 @@ const ENV_KEYS = [
     'ATTACHMENT_SCAN_MAX_BYTES',
     'ATTACHMENT_SCAN_MAX_LEAVES',
     'ATTACHMENT_SCAN_MAX_RESOURCE_BYTES',
+    'ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER',
     'ATTACHMENT_SCAN_MAX_CONCURRENT',
     'ATTACHMENT_SCAN_BREAKER_FAILURES',
     'ATTACHMENT_SCAN_BREAKER_OPEN_MS'
@@ -39,6 +40,7 @@ describe('ConfigManager attachment scan settings', () => {
         ['attachmentScanMaxLeaves', 20],
         ['attachmentScanMaxResourceBytes', 52428800],
         ['attachmentScanMaxConcurrent', 4],
+        ['attachmentScanMaxConcurrentPerUser', 2],
         ['attachmentScanBreakerFailures', 5],
         ['attachmentScanBreakerOpenMs', 30000]
     ])('%s defaults to %s', (getter, expected) => {

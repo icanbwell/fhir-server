@@ -24,7 +24,10 @@ class GuardedAttachmentScanner {
      */
     async scanAsync (request) {
         try {
-            return await this.limiter.run(() => this.breaker.execute(() => this.scanner.scanAsync(request)));
+            return await this.limiter.run(
+                () => this.breaker.execute(() => this.scanner.scanAsync(request)),
+                request.fairnessKey
+            );
         } catch (e) {
             if (e instanceof SaturatedError || e instanceof BreakerOpenError) {
                 return { outcome: 'unavailable', signal: 'neutral' };
