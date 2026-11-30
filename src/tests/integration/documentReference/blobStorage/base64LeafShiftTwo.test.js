@@ -68,7 +68,12 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
 
     // another writer, after the request has read the document and before it writes: `change`
     // gives its content from the stored one (new attachments carry data and get their own objects)
-    const writeBetween = (id, change) => {
+    const liveKeys = () => Object
+        .keys(getTestContainer().base64FieldCloudStorageClient.uploadedData).sort();
+    // the live objects as the other writer left them, before the request uploads anything
+    let keysAfterOtherWriter = null;
+    const writeBetween = (id, change, changeDoc) => {
+        keysAfterOtherWriter = null;
         const container = getTestContainer();
         const manager = container.base64DataManager;
         const original = manager.transformAsync.bind(manager);
@@ -81,14 +86,28 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
                 const stored = await collection.findOne({ id });
                 const other = deepcopy(stored);
                 other.content = change(deepcopy(stored.content));
+                if (changeDoc) {
+                    changeDoc(other);
+                }
                 const otherRequest = makeRequestInfo('other-writer');
+                // it uploads only what it sends data for; a stored attachment it sends as it is
+                // keeps its pointer
+                const kept = other.content.map(({ attachment }) => (
+                    typeof attachment.data === 'string' ? null : attachment._blobMeta
+                ));
                 await original(other, BLOB_OP.INSERT, otherRequest);
+                other.content.forEach(({ attachment }, index) => {
+                    if (kept[index]) {
+                        attachment._blobMeta = kept[index];
+                    }
+                });
                 // as its write does after it: the bytes of its version go to the history bucket
                 await manager.transformHistoryAsync({ resource: deepcopy(other) }, otherRequest);
                 other.meta.versionId = String(Number(stored.meta.versionId) + 1);
                 // the replacement keeps the stored _id (a deep copy does not keep its type)
                 delete other._id;
                 await collection.replaceOne({ _id: stored._id }, other);
+                keysAfterOtherWriter = liveKeys();
             }
             return original(...args);
         });
@@ -106,16 +125,19 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
 
     const SCENARIOS = [
         {
-            name: 'two, no element ids, another writer inserts one at the start',
+            // without element ids the merge adds both again, after the stored ones they are alike;
+            // in the version of the other writer such a pair cannot be told apart: it is refused
+            name: '$merge, two, no element ids, another writer inserts one at the start: conflict',
             make: item,
             stored: [['a', 0], ['b', 1]],
             requested: [['a', 5], ['b', 6]],
             change: (content) => [item('x', 3), ...content],
-            expected: [['x', 3], ['a', 5], ['b', 6]],
-            acts: 2
+            conflict: true,
+            expected: [['x', 3], ['a', 0], ['b', 1]],
+            acts: 0
         },
         {
-            name: 'two with ids, another writer inserts one at the start',
+            name: '$merge, two with ids, another writer inserts one at the start',
             make: withId,
             stored: [['a', 0], ['b', 1]],
             requested: [['a', 5], ['b', 6]],
@@ -124,7 +146,7 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
             acts: 2
         },
         {
-            name: 'three with ids, another writer inserts one at the start',
+            name: '$merge, three with ids, another writer inserts one at the start',
             make: withId,
             stored: [['a', 0], ['b', 1], ['c', 2]],
             requested: [['a', 5], ['b', 6], ['c', 7]],
@@ -133,29 +155,82 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
             acts: 3
         },
         {
-            name: 'two with ids, only the first changed, another writer inserts one at the start',
+            name: '$merge, two with ids, only the first changed, ' +
+                'another writer inserts one at the start',
             make: withId,
             stored: [['a', 0], ['b', 1]],
             requested: [['a', 5], ['b', 1]],
             change: (content) => [withId('x', 3), ...content],
             expected: [['x', 3], ['a', 5], ['b', 1]],
-            // b is sent as it was read; its data is put back on it too
-            acts: 2
+            // b is sent as it was read: it keeps its object and only moves
+            acts: 1
         },
         {
-            name: 'two with ids, the second changed, another writer swaps them',
+            // a PUT is merged by position: it can not tell where the other writer moved an
+            // attachment, so it is refused rather than written over the wrong one
+            name: 'PUT, two with ids, the second changed, another writer swaps them: conflict',
             write: 'put',
             make: withId,
             stored: [['a', 0], ['b', 1]],
             requested: [['a', 0], ['b', 2]],
             change: (content) => [content[1], content[0]],
-            // a PUT writes the attachments in its own order
+            conflict: true,
+            expected: [['b', 1], ['a', 0]],
+            acts: 0
+        },
+        {
+            name: 'PUT, two with ids, the second changed, another writer appends one at the end',
+            write: 'put',
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 0], ['b', 2]],
+            change: (content) => [...content, withId('x', 3)],
+            // a PUT writes what it sends, in its order: the appended one is not in it
             expected: [['a', 0], ['b', 2]],
-            // a PUT sends both; the data of each is put back on it where the other writer left it
+            acts: 1
+        },
+        {
+            name: 'PUT, two with ids, another writer changes the data of both in place',
+            write: 'put',
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 0], ['b', 2]],
+            change: (content) => rewritten(rewritten(content, 'a', 8), 'b', 9),
+            // the request wins: its data goes back on both
+            expected: [['a', 0], ['b', 2]],
             acts: 2
         },
         {
-            name: 'two with ids, another writer inserts one at the start and changes both',
+            name: 'PUT, two with ids, the second changed, another writer changes another field',
+            write: 'put',
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 0], ['b', 2]],
+            change: (content) => content,
+            changeDoc: (other) => {
+                other.description = 'changed by the other writer';
+            },
+            // the attachments are where they were: the request wins
+            expected: [['a', 0], ['b', 2]],
+            acts: 1
+        },
+        {
+            // the fingerprint of an attachment is its body: another title at the same position
+            // reads as another attachment there, and the PUT is refused
+            name: 'PUT, two with ids, the second changed, another writer renames it: conflict',
+            write: 'put',
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 0], ['b', 2]],
+            change: (content) => content.map((element) => (element.attachment.title === 'b'
+                ? { ...element, attachment: { ...element.attachment, title: 'renamed' } }
+                : element)),
+            conflict: true,
+            expected: [['a', 0], ['renamed', 1]],
+            acts: 0
+        },
+        {
+            name: '$merge, two with ids, another writer inserts one at the start and changes both',
             make: withId,
             stored: [['a', 0], ['b', 1]],
             requested: [['a', 5], ['b', 6]],
@@ -166,7 +241,7 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
             acts: 2
         },
         {
-            name: 'three with ids, another writer removes the first (a shift down)',
+            name: '$merge, three with ids, another writer removes the first (a shift down)',
             make: withId,
             stored: [['x', 3], ['a', 0], ['b', 1]],
             requested: [['x', 3], ['a', 5], ['b', 6]],
@@ -178,16 +253,17 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
     ];
 
     test.each(SCENARIOS)(
-        '$merge, $name: each attachment keeps the data of the request',
+        '$name',
         async ({
-            write = 'merge', make, stored, requested, change, expected, acts
+            write = 'merge', make, stored, requested, change, changeDoc, conflict = false,
+            expected, acts
         }) => {
             const created = await WRITES.merge(request, buildDocumentReference({
                 id: 'shift', content: stored.map(([title, n]) => make(title, n))
             }));
             await settle(requestId);
             const id = created.body.id;
-            writeBetween(id, change);
+            writeBetween(id, change, changeDoc);
             // a request id of its own: the clean-up of the requests before it clears the request
             // cache of their id when it ends, which can be while this one runs
             requestId = mockHttpContext({ systemGeneratedRequestId: 'shifting-request' });
@@ -201,13 +277,26 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
             });
             const response = write === 'put'
                 ? await request.put(`/4_0_0/DocumentReference/${id}`).send(body).set(getHeaders())
-                : await WRITES.merge(request, body);
+                : await request.post('/4_0_0/DocumentReference/$merge').send(body)
+                    .set(getHeaders());
             await settle(requestId);
 
             // the bulk write met the version of the other writer and the write was retried, putting
             // the data of the request on each changed attachment
             expect(retry).toHaveBeenCalledTimes(1);
             expect(reconcile).toHaveBeenCalledTimes(acts);
+            if (conflict) {
+                expect(response.status).toBe(409);
+                expect(response.body.issue[0].code).toBe('conflict');
+                // the live objects are those the other writer left (what the request uploaded is
+                // gone again), and the version of the other writer is as it wrote it
+                expect(keysAfterOtherWriter).not.toBeNull();
+                expect(liveKeys()).toStrictEqual(keysAfterOtherWriter);
+                const kept = (await request
+                    .get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+                expect(contentOf(kept)).toStrictEqual(expected);
+                return;
+            }
             const { matches } = await matching.mock.results[matching.mock.results.length - 1].value;
             expect(matches.filter((match) => match.act)).toHaveLength(acts);
             expect(response.status).toBeLessThan(300);

@@ -1530,13 +1530,18 @@ class Base64DataManager {
      * @returns {Promise<Object|null>} the resource
      *        to persist, or null.
      */
-    async resolveWriteForExternalizedDataChange (mergeResult, currentResource, requestInfo, forceWriteFactory) {
+    async resolveWriteForExternalizedDataChange (
+        mergeResult, currentResource, requestInfo, forceWriteFactory, smartMerge = true
+    ) {
         if (!this.enableBase64FieldCloudStorage) {
             return mergeResult;
         }
         const entries = this.resourcePaths[currentResource.resourceType];
         if (!entries) {
             return mergeResult;
+        }
+        if (!smartMerge) {
+            await this._refuseMovedArrayLeavesAsync(entries, currentResource, requestInfo);
         }
         // Leaves where this request's data diverges (by hash) from the current version must win.
         // A leaf in an array is matched by what the attachment is, not by its position; it may
@@ -1571,6 +1576,37 @@ class Base64DataManager {
         }
         this._moveStashToMatches(requestInfo, matched.matches);
         return mergeResult;
+    }
+
+    /**
+     * A PUT is merged by position, so the pointers of the version it meets stay where that version
+     * has them. Where that version holds another attachment at the position of one this request
+     * externalized (another writer moved, removed or replaced it), the write can not tell where
+     * the attachment went: Base64LeafConflict, before anything is written.
+     * @private
+     */
+    async _refuseMovedArrayLeavesAsync (entries, currentResource, requestInfo) {
+        for (const entry of entries) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const requestLeaves = this
+                ._stashedLeavesOf(requestInfo, currentResource._uuid, dataSegments)
+                .filter(({ stashed }) => stashed.hash && !stashed.omitted &&
+                    stashed.bodyFingerprint);
+            for (const { key, indices, stashed } of requestLeaves) {
+                const found = await this._fingerprintLeafElementAsync(
+                    currentResource, dataSegments, indices, blobMetaLeaf
+                );
+                if (found !== stashed.bodyFingerprint) {
+                    throw new Base64LeafConflict(
+                        'An attachment of this request is not where it was in the stored version',
+                        { resourceType: currentResource.resourceType, reason: 'PositionChanged',
+                            path: key.split('|')[1] }
+                    );
+                }
+            }
+        }
     }
 
     /**
