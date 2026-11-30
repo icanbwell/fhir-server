@@ -28,31 +28,20 @@ class InvalidLiveObjectPathError extends Error {
 }
 
 /**
- * The shapes of a path per resource type, built once per configuration from its entries: a
- * `dataPath` with a "[]" in it gives the path of its leaf's parent, with "[]" standing for an
- * index. A type with no "[]" in any path (Binary) has no shape, so it has no path.
- * @type {WeakMap<Object, Map<string, RegExp[]>>}
- */
-const PATTERNS_BY_CONFIG = new WeakMap();
-
-/**
+ * The shapes of a path per resource type, from the configured entries: a `dataPath` with a "[]" in
+ * it gives the path of its leaf's parent, with "[]" standing for an index. A type with no "[]" in
+ * any path (Binary) has no shape, so it has no path.
  * @param {Object} resources - `resourceType -> [{ dataPath, blobMetaPath }]`
  * @returns {Map<string, RegExp[]>}
  */
 function allowedPatternsOf (resources) {
-    if (!PATTERNS_BY_CONFIG.has(resources)) {
-        const INDEX = '(?:0|[1-9]\\d*)';
-        const toSource = (segment) => (segment === '[]' ? INDEX : escapeRegExp(segment));
-        const patternsOf = (entries) => entries
-            .map((entry) => entry.dataPath.split('/').filter((segment) => segment !== ''))
-            .filter((segments) => segments.includes('[]'))
-            .map((segments) => new RegExp(`^${segments.slice(0, -1).map(toSource).join('/')}$`));
-        PATTERNS_BY_CONFIG.set(
-            resources,
-            new Map(Object.entries(resources).map(([type, entries]) => [type, patternsOf(entries)]))
-        );
-    }
-    return PATTERNS_BY_CONFIG.get(resources);
+    const INDEX = '(?:0|[1-9]\\d*)';
+    const toSource = (segment) => (segment === '[]' ? INDEX : escapeRegExp(segment));
+    const patternsOf = (entries) => entries
+        .map((entry) => entry.dataPath.split('/').filter((segment) => segment !== ''))
+        .filter((segments) => segments.includes('[]'))
+        .map((segments) => new RegExp(`^${segments.slice(0, -1).map(toSource).join('/')}$`));
+    return new Map(Object.entries(resources).map(([type, entries]) => [type, patternsOf(entries)]));
 }
 
 /**
@@ -80,8 +69,18 @@ function escapeRegExp (text) {
  * @returns {boolean} true if `path` is the path of an attachment of a configured shape
  */
 function isValidLeafPath (resourceType, path, resources = base64DataResources) {
-    const patterns = allowedPatternsOf(resources).get(resourceType);
-    return typeof path === 'string' && !!patterns && patterns.some((pattern) => pattern.test(path));
+    return createLiveObjectKeys(resources).isValidLeafPath(resourceType, path);
+}
+
+/**
+ * @param {Map<string, RegExp[]>} patterns - see `allowedPatternsOf`
+ * @param {string} resourceType
+ * @param {string} path
+ * @returns {boolean}
+ */
+function isValidLeafPathIn (patterns, resourceType, path) {
+    const shapes = patterns.get(resourceType);
+    return typeof path === 'string' && !!shapes && shapes.some((shape) => shape.test(path));
 }
 
 /**
@@ -92,7 +91,16 @@ function isValidLeafPath (resourceType, path, resources = base64DataResources) {
  * @throws {InvalidLiveObjectPathError} for a type that is not configured or a uuid that is not one
  */
 function buildLiveFolderKey ({ resourceType, uuid }, resources = base64DataResources) {
-    if (!allowedPatternsOf(resources).has(resourceType)) {
+    return createLiveObjectKeys(resources).buildLiveFolderKey({ resourceType, uuid });
+}
+
+/**
+ * @param {Map<string, RegExp[]>} patterns
+ * @param {{resourceType: string, uuid: string}} args
+ * @returns {string}
+ */
+function liveFolderKeyIn (patterns, { resourceType, uuid }) {
+    if (!patterns.has(resourceType)) {
         throw new InvalidLiveObjectPathError(
             'Resource type has no live objects', { resourceType }
         );
@@ -113,8 +121,17 @@ function buildLiveFolderKey ({ resourceType, uuid }, resources = base64DataResou
  * @throws {InvalidLiveObjectPathError}
  */
 function buildAttachmentFolderKey ({ resourceType, uuid, path }, resources = base64DataResources) {
-    const folder = buildLiveFolderKey({ resourceType, uuid }, resources);
-    if (!isValidLeafPath(resourceType, path, resources)) {
+    return createLiveObjectKeys(resources).buildAttachmentFolderKey({ resourceType, uuid, path });
+}
+
+/**
+ * @param {Map<string, RegExp[]>} patterns
+ * @param {{resourceType: string, uuid: string, path: string}} args
+ * @returns {string}
+ */
+function attachmentFolderKeyIn (patterns, { resourceType, uuid, path }) {
+    const folder = liveFolderKeyIn(patterns, { resourceType, uuid });
+    if (!isValidLeafPathIn(patterns, resourceType, path)) {
         throw new InvalidLiveObjectPathError(
             'Live object path is not a configured attachment path', { resourceType, path }
         );
@@ -132,9 +149,18 @@ function buildAttachmentFolderKey ({ resourceType, uuid, path }, resources = bas
  *         one, or ms that is not a non-negative integer
  */
 function buildLiveKey ({ resourceType, uuid, path, ms }, resources = base64DataResources) {
+    return createLiveObjectKeys(resources).buildLiveKey({ resourceType, uuid, path, ms });
+}
+
+/**
+ * @param {Map<string, RegExp[]>} patterns
+ * @param {{resourceType: string, uuid: string, path?: string|null, ms: number}} args
+ * @returns {string}
+ */
+function liveKeyIn (patterns, { resourceType, uuid, path, ms }) {
     const folder = path === undefined || path === null
-        ? buildLiveFolderKey({ resourceType, uuid }, resources)
-        : buildAttachmentFolderKey({ resourceType, uuid, path }, resources);
+        ? liveFolderKeyIn(patterns, { resourceType, uuid })
+        : attachmentFolderKeyIn(patterns, { resourceType, uuid, path });
     if (typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms < 0) {
         throw new InvalidLiveObjectPathError('Live object key needs a timestamp in milliseconds', {
             resourceType
@@ -153,9 +179,19 @@ function buildLiveKey ({ resourceType, uuid, path, ms }, resources = base64DataR
  * @returns {{path: string|null, ms: number}|null}
  */
 function parseLiveKey (key, { resourceType, uuid }, resources = base64DataResources) {
+    return createLiveObjectKeys(resources).parseLiveKey(key, { resourceType, uuid });
+}
+
+/**
+ * @param {Map<string, RegExp[]>} patterns
+ * @param {string} key
+ * @param {{resourceType: string, uuid: string}} args
+ * @returns {{path: string|null, ms: number}|null}
+ */
+function parseLiveKeyIn (patterns, key, { resourceType, uuid }) {
     let folder;
     try {
-        folder = buildLiveFolderKey({ resourceType, uuid }, resources);
+        folder = liveFolderKeyIn(patterns, { resourceType, uuid });
     } catch (e) {
         return null;
     }
@@ -171,7 +207,7 @@ function parseLiveKey (key, { resourceType, uuid }, resources = base64DataResour
         return null;
     }
     const path = match[1] === undefined ? null : match[1];
-    if (path !== null && !isValidLeafPath(resourceType, path, resources)) {
+    if (path !== null && !isValidLeafPathIn(patterns, resourceType, path)) {
         return null;
     }
     return { path, ms };
@@ -197,11 +233,38 @@ function resolveLeafPath (dataSegments, indices) {
         .join('/');
 }
 
+/**
+ * The key builders and the parser for one configuration, with the shapes of its paths built once.
+ * A service keeps one and passes it around; the functions above build the shapes on each call.
+ * @param {Object} [resources] - the configured paths; `base64DataResources.json` unless given
+ * @returns {Readonly<{
+ *     isValidLeafPath: (resourceType: string, path: string) => boolean,
+ *     buildLiveFolderKey: (args: {resourceType: string, uuid: string}) => string,
+ *     buildAttachmentFolderKey: (args: {resourceType: string, uuid: string, path: string})
+ *         => string,
+ *     buildLiveKey: (args: {resourceType: string, uuid: string, path?: string|null, ms: number})
+ *         => string,
+ *     parseLiveKey: (key: string, args: {resourceType: string, uuid: string})
+ *         => {path: string|null, ms: number}|null
+ * }>}
+ */
+function createLiveObjectKeys (resources = base64DataResources) {
+    const patterns = allowedPatternsOf(resources);
+    return Object.freeze({
+        isValidLeafPath: (resourceType, path) => isValidLeafPathIn(patterns, resourceType, path),
+        buildLiveFolderKey: (args) => liveFolderKeyIn(patterns, args),
+        buildAttachmentFolderKey: (args) => attachmentFolderKeyIn(patterns, args),
+        buildLiveKey: (args) => liveKeyIn(patterns, args),
+        parseLiveKey: (key, args) => parseLiveKeyIn(patterns, key, args)
+    });
+}
+
 module.exports = {
     InvalidLiveObjectPathError,
     buildAttachmentFolderKey,
     buildLiveFolderKey,
     buildLiveKey,
+    createLiveObjectKeys,
     isValidLeafPath,
     parseLiveKey,
     resolveLeafPath

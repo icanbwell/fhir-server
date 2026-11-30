@@ -11,10 +11,7 @@ const { CloudStorageClient } = require('../utils/cloudStorageClient');
 const { computeContentHashAsync } = require('../utils/contentHash');
 const {
     InvalidLiveObjectPathError,
-    buildAttachmentFolderKey,
-    buildLiveFolderKey,
-    buildLiveKey,
-    parseLiveKey,
+    createLiveObjectKeys,
     resolveLeafPath
 } = require('../utils/liveObjectKey');
 const { Base64LeafConflict } = require('../utils/base64LeafConflict');
@@ -120,6 +117,19 @@ class Base64DataManager {
             : Object.fromEntries(
                 Object.entries(base64DataResources).filter(([type]) => type !== 'DocumentReference')
             );
+    }
+
+    /**
+     * The key builders for `resourcePaths`, with the shapes of the paths built once; built again
+     * only when `resourcePaths` is replaced.
+     * @returns {ReturnType<typeof createLiveObjectKeys>}
+     */
+    get liveObjectKeys () {
+        if (this._liveObjectKeysPaths !== this.resourcePaths) {
+            this._liveObjectKeys = createLiveObjectKeys(this.resourcePaths);
+            this._liveObjectKeysPaths = this.resourcePaths;
+        }
+        return this._liveObjectKeys;
     }
 
     /**
@@ -1077,7 +1087,7 @@ class Base64DataManager {
         let prefix;
         try {
             prefix = typeof path === 'string'
-                ? buildAttachmentFolderKey({ resourceType, uuid, path }, this.resourcePaths)
+                ? this.liveObjectKeys.buildAttachmentFolderKey({ resourceType, uuid, path })
                 : this._buildLiveFolderKey(resourceType, uuid);
         } catch (err) {
             if (!(err instanceof InvalidLiveObjectPathError)) {
@@ -1960,6 +1970,8 @@ class Base64DataManager {
         // since hold what another leaf of the request was re-stashed with
         const moves = matches.filter((match) => !match.act).map((match) => ({
             to: keyAt(match, match.target.indices),
+            // a re-stash replaces the entry with a new object (map.set), so this reference is
+            // still the one taken at the matching
             stashed: match.requestLeaf.stashed
         }));
         const index = this._stashIndexOf(requestInfo);
@@ -2339,7 +2351,7 @@ class Base64DataManager {
      * @private
      */
     _buildLiveKey (resourceType, uuid, lastUpdatedMs, path) {
-        return buildLiveKey({ resourceType, uuid, path, ms: lastUpdatedMs }, this.resourcePaths);
+        return this.liveObjectKeys.buildLiveKey({ resourceType, uuid, path, ms: lastUpdatedMs });
     }
 
     /**
@@ -2377,7 +2389,7 @@ class Base64DataManager {
      * @private
      */
     _buildLiveFolderKey (resourceType, uuid) {
-        return buildLiveFolderKey({ resourceType, uuid }, this.resourcePaths);
+        return this.liveObjectKeys.buildLiveFolderKey({ resourceType, uuid });
     }
 
     /**
@@ -2391,7 +2403,7 @@ class Base64DataManager {
      * @private
      */
     _parseLiveKey (key, resourceType, uuid) {
-        return parseLiveKey(key, { resourceType, uuid }, this.resourcePaths);
+        return this.liveObjectKeys.parseLiveKey(key, { resourceType, uuid });
     }
 
     /**
