@@ -5,6 +5,22 @@ bytes to the document-scanner service (`POST /v1/scans`), waits for the verdict 
 bytes only when the scanner says they are clean. Nothing is kept pending: a write either stores the
 bytes or is rejected.
 
+## Turning it on and off
+
+One environment variable switches the feature: `ATTACHMENT_SCAN_MODE`.
+
+| Value | Effect |
+| --- | --- |
+| `off` (default, also when unset) | No scanning. No other scanner setting is needed and nothing is called |
+| `shadow` | Scans in the background after the write is stored. Never rejects a write and adds no latency; counts what would have been rejected. Run this first |
+| `enforce` | Rejects a write whose attachment the scanner does not clear |
+
+For `shadow` and `enforce` also set `ATTACHMENT_SCAN_URL` (the document-scanner base URL); a missing
+or invalid value stops startup and names the variable. Settings are read once when the server starts,
+so changing one needs a restart. To turn the feature off again, set the mode to `off` (or remove
+the variable) and restart. `ATTACHMENT_SCAN_SCOPE` chooses whose writes are scanned (see below).
+Do not set `enforce` until the follow-ups in the design are done (see "Before `enforce`").
+
 ## What is scanned
 
 - `Binary.data`, and on `DocumentReference` every inline `data` string at any depth: attachments,
@@ -33,6 +49,14 @@ bytes or is rejected.
 
 Roll out `shadow` first. The effective mode, scope and scanner host are logged at startup and
 counted in `fhir_attachment_scan_mode_info`, so a deployment left at `off` can be found.
+
+## Before `enforce`
+
+- document-scanner accepts the caller's token: its audience, a `client_id` claim and a tenant claim
+  on member tokens (and its change that drops the `scan:create` scope check is merged).
+- health-data-service maps the new error codes; today it turns every errored `$merge` entry into a
+  400.
+- The EA exception for the behavior change (writes that succeed today fail) is documented and linked.
 
 ## Authentication
 
