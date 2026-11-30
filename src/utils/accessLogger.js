@@ -199,7 +199,11 @@ class AccessLogger {
         // for this logging-only pass.
         if (resourceType) {
             let combined_args = get_all_args(req, req.sanitized_args);
-            combined_args = this.fhirOperationsManager.parseParametersFromBody({ req, combined_args });
+            if (!skipBody) {
+                // Parameters and form bodies carry values that parseParametersFromBody copies into the
+                // args; a request that keeps its body out of the log must not log them either.
+                combined_args = this.fhirOperationsManager.parseParametersFromBody({ req, combined_args });
+            }
 
             const params = {};
             Object.entries(combined_args)
