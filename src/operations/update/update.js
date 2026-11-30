@@ -227,10 +227,10 @@ class UpdateOperation {
      * @returns {Promise<Object>}
      */
     async writeAttachmentsAsync ({ doc, requestInfo }) {
-        doc = await this.databaseAttachmentManager.transformAttachments(doc);
+        const withGridFsFiles = await this.databaseAttachmentManager.transformAttachments(doc);
         // TODO: remove alwaysCreateNew when this operation is updated to be version aware
         return await this.base64DataManager.transformAsync(
-            doc, BLOB_OP.INSERT, requestInfo, { alwaysCreateNew: true }
+            withGridFsFiles, BLOB_OP.INSERT, requestInfo, { alwaysCreateNew: true }
         );
     }
 

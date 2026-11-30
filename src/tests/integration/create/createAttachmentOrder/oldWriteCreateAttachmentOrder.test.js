@@ -1,12 +1,10 @@
 const documentReferenceData = require('../create_with_gridfs_test/fixtures/document_reference/document_reference1.json');
 const deepcopy = require('deepcopy');
 
-const {
-    commonBeforeEach, commonAfterEach, createTestRequest, getHeaders, getTestContainer
-} = require('../../common');
+const { commonBeforeEach, commonAfterEach, createTestRequest, getHeaders } = require('../../common');
 const { createTestContainer } = require('../../createTestContainer');
 
-const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
+const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
 // These tests cover the old write path (create.js); the write pipeline is the default in jest.
 process.env.WRITE_PIPELINE_OPERATIONS = '';
@@ -48,31 +46,6 @@ describe('create checks access before it stores attachments', () => {
         await commonAfterEach();
     });
 
-    test('create checks access before it transforms attachments', async () => {
-        const request = await createTestRequest();
-        const { scopesValidator, databaseAttachmentManager, base64DataManager } = getTestContainer();
-        /** @type {string[]} */
-        const calls = [];
-        const record = (target, method, label) => {
-            const original = target[method].bind(target);
-            return jest.spyOn(target, method).mockImplementation(async (...args) => {
-                calls.push(label);
-                return original(...args);
-            });
-        };
-        record(scopesValidator, 'isAccessToResourceAllowedByAccessAndPatientScopes', 'access');
-        record(databaseAttachmentManager, 'transformAttachments', 'gridfs');
-        record(base64DataManager, 'transformAsync', 'base64');
-
-        await request
-            .post('/4_0_0/DocumentReference/')
-            .send(documentReferenceData)
-            .set(getHeaders())
-            .expect(201);
-        expect(calls[0]).toBe('access');
-        expect(calls).toContain('gridfs');
-    });
-
     test('a create refused by the access check leaves no GridFS file', async () => {
         const request = await createTestRequest();
         const filesBefore = await countGridFsFilesAsync();
@@ -82,6 +55,22 @@ describe('create checks access before it stores attachments', () => {
             .send(ownedByOtherClient())
             .set(clientOnlyHeaders)
             .expect(403);
+
+        expect(await countGridFsFilesAsync()).toBe(filesBefore);
+    });
+
+    test('a create refused by the access tag check leaves no GridFS file', async () => {
+        const request = await createTestRequest();
+        const filesBefore = await countGridFsFilesAsync();
+        const resource = deepcopy(documentReferenceData);
+        // the caller may write the `client` tenant only; the extra access tag is what is refused
+        resource.meta.security = [
+            { system: 'https://www.icanbwell.com/access', code: 'client' },
+            { system: 'https://www.icanbwell.com/access', code: 'other-client' },
+            { system: 'https://www.icanbwell.com/owner', code: 'client' }
+        ];
+
+        await request.post('/4_0_0/DocumentReference/').send(resource).set(clientOnlyHeaders).expect(403);
 
         expect(await countGridFsFilesAsync()).toBe(filesBefore);
     });
