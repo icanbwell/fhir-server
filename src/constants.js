@@ -267,6 +267,8 @@ module.exports = {
     MCP_REQUEST_INFO_CONTEXT_KEY: 'mcpFhirRequestInfo',
     ACCESS_LOGS_COLLECTION_NAME: 'access-logs',
     ACCESS_LOGS_ENTRY_DATA: 'access-logs-entry-data',
+    // Set to true on the request context to keep the request body out of the access log entry.
+    SKIP_ACCESS_LOG_BODY: 'skip-access-log-body',
     // Collection names are derived by ResourceLocator as `${resourceType}_${base_version}` --
     // these must stay in sync with GROUP_MEMBER_RESOURCE_TYPE, not be renamed independently.
     GROUP_MEMBER_RESOURCE_TYPE: 'GroupMember',

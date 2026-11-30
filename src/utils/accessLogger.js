@@ -131,6 +131,7 @@ class AccessLogger {
      * @property {string|undefined} [streamRequestBody]
      * @property {boolean} [streamingMerge]
      * @property {string|undefined} [authorizationHeader]
+     * @property {boolean} [skipBody] leave the request body out of the entry (metadata and status are still logged)
      *
      * @param {logAccessLogAsyncParams}
      */
@@ -142,7 +143,8 @@ class AccessLogger {
         streamRequestBody,
         streamingMerge,
         operationResult,
-        authorizationHeader
+        authorizationHeader,
+        skipBody = false
     }) {
         if (!this.enableAccessLogs) {
             return;
@@ -246,7 +248,7 @@ class AccessLogger {
             }
         }
 
-        if (requestInfo.body) {
+        if (requestInfo.body && !skipBody) {
             // Resolve the body string. Prefer the raw Buffer captured by the
             // express.json verify hook (avoids re-stringifying a parsed object).
             // Falls back to streamRequestBody (ndjson) or a JSON.stringify of

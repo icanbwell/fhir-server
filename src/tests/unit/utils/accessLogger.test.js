@@ -278,6 +278,37 @@ describe('AccessLogger', () => {
             expect(accessLogger.queue[0].doc.details.body).toBe('{"resourceType":"Patient"}');
         });
 
+        test.each([
+            ['rawBodyBuffer', { rawBodyBuffer: Buffer.from('{"resourceType":"Patient"}') }, undefined],
+            ['streamRequestBody', {}, '{"resourceType":"Patient"}'],
+            ['the parsed body', {}, undefined]
+        ])('should leave out the body when skipBody is set (%s)', async (_name, reqExtra, streamRequestBody) => {
+            mockFhirOperationsManager.getRequestInfo.mockReturnValue({
+                user: 'user-1',
+                remoteIpAddress: '10.0.0.1',
+                originalUrl: '/Patient',
+                method: 'POST',
+                scope: null,
+                userRequestId: 'user-req-1',
+                body: { resourceType: 'Patient' },
+                contentTypeFromHeader: null,
+                accept: null
+            });
+            const req = {
+                resourceType: 'Patient',
+                method: 'POST',
+                url: '/Patient',
+                headers: {},
+                ...reqExtra
+            };
+            await accessLogger.logAccessLogAsync({
+                req, statusCode: 422, startTime: Date.now() - 100, streamRequestBody, skipBody: true
+            });
+            const { details } = accessLogger.queue[0].doc;
+            expect(details.body).toBeUndefined();
+            expect(details.bodyTruncated).toBeUndefined();
+        });
+
         test('should truncate large rawBodyBuffer', async () => {
             mockFhirOperationsManager.getRequestInfo.mockReturnValue({
                 user: 'user-1',
