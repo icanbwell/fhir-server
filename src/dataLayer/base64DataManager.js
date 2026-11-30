@@ -37,6 +37,10 @@ const CURRENT_DATA_CACHE_NAME = 'base64DataManager.currentData';
 // from mere absence.
 const UNCHANGED_LEAF_CACHE_NAME = 'base64DataManager.unchangedLeaf';
 
+// Request-scoped fingerprints of the array elements of the version a PUT read, by position, so a
+// retry can tell whether another writer moved an attachment (see _refuseMovedArrayLeavesAsync)
+const READ_ELEMENT_CACHE_NAME = 'base64DataManager.readElement';
+
 // The scope of a listing that is deleted from: every key of a resource, which only deleting the
 // resource itself asks for. Anything else names the one attachment (or the earlier key form) whose
 // keys may go, as `{ path }`.
@@ -1582,10 +1586,18 @@ class Base64DataManager {
      * A PUT is merged by position, so the pointers of the version it meets stay where that version
      * has them. Where that version holds another attachment at the position of one this request
      * externalized (another writer moved, removed or replaced it), the write can not tell where
-     * the attachment went: Base64LeafConflict, before anything is written.
+     * the attachment went: Base64LeafConflict, before anything is written. It is compared with
+     * what the request read there (see rememberReadElementsAsync), not with what it sends: a
+     * position the read version did not have can not have been moved.
      * @private
      */
     async _refuseMovedArrayLeavesAsync (entries, currentResource, requestInfo) {
+        if (!requestInfo?.requestId) {
+            return;
+        }
+        const read = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId, name: READ_ELEMENT_CACHE_NAME
+        });
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
@@ -1594,17 +1606,59 @@ class Base64DataManager {
                 ._stashedLeavesOf(requestInfo, currentResource._uuid, dataSegments)
                 .filter(({ stashed }) => stashed.hash && !stashed.omitted &&
                     stashed.bodyFingerprint);
-            for (const { key, indices, stashed } of requestLeaves) {
+            for (const { key, indices } of requestLeaves) {
+                if (!read.has(key)) {
+                    continue;
+                }
                 const found = await this._fingerprintLeafElementAsync(
                     currentResource, dataSegments, indices, blobMetaLeaf
                 );
-                if (found !== stashed.bodyFingerprint) {
+                if (found !== read.get(key)) {
                     throw new Base64LeafConflict(
                         'An attachment of this request is not where it was in the stored version',
                         { resourceType: currentResource.resourceType, reason: 'PositionChanged',
                             path: key.split('|')[1] }
                     );
                 }
+            }
+        }
+    }
+
+    /**
+     * Remember, for this request, the fingerprint of each array element of a configured path of
+     * the version a PUT read, by position. No-op for a type that is not externalized
+     * (DocumentReference, flag off) or without a requestId.
+     * @param {Object} stored - the version the request read
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @returns {Promise<void>}
+     */
+    async rememberReadElementsAsync (stored, requestInfo) {
+        const entries = this.externalizationPaths[stored.resourceType];
+        if (!this.enableBase64FieldCloudStorage || !entries || !requestInfo?.requestId) {
+            return;
+        }
+        const read = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId, name: READ_ELEMENT_CACHE_NAME
+        });
+        for (const entry of entries) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const lastArraySegment = dataSegments.lastIndexOf('[]');
+            if (lastArraySegment === -1) {
+                continue;
+            }
+            const positions = [];
+            // each element of the last array, whatever it holds below it
+            this._processPathsSync(
+                stored, [...dataSegments.slice(0, lastArraySegment + 1), 'element'], [],
+                ({ indices }) => positions.push(indices)
+            );
+            for (const indices of positions) {
+                read.set(this._stashKey(stored._uuid, dataSegments, indices),
+                    await this._fingerprintLeafElementAsync(
+                        stored, dataSegments, indices, blobMetaLeaf
+                    ));
             }
         }
     }

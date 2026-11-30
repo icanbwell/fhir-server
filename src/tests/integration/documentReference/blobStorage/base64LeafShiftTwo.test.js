@@ -72,8 +72,11 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
         .keys(getTestContainer().base64FieldCloudStorageClient.uploadedData).sort();
     // the live objects as the other writer left them, before the request uploads anything
     let keysAfterOtherWriter = null;
+    // the version the other writer wrote: its versionId and description
+    let otherWriterVersion = null;
     const writeBetween = (id, change, changeDoc) => {
         keysAfterOtherWriter = null;
+        otherWriterVersion = null;
         const container = getTestContainer();
         const manager = container.base64DataManager;
         const original = manager.transformAsync.bind(manager);
@@ -108,6 +111,9 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
                 delete other._id;
                 await collection.replaceOne({ _id: stored._id }, other);
                 keysAfterOtherWriter = liveKeys();
+                otherWriterVersion = {
+                    versionId: other.meta.versionId, description: other.description
+                };
             }
             return original(...args);
         });
@@ -122,6 +128,15 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
             ? { ...element, attachment: { ...item(title, n).attachment } }
             : element
     ));
+    // another writer changes a field outside the attachments
+    const changeDescription = (other) => {
+        other.description = 'changed by the other writer';
+    };
+    // the request renames its own b, sending the data of n
+    const renameOwnB = (n) => () => [
+        withId('a', 0),
+        { ...withId('b', n), attachment: { ...withId('b', n).attachment, title: 'renamed' } }
+    ];
 
     const SCENARIOS = [
         {
@@ -230,6 +245,58 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
             acts: 0
         },
         {
+            // the request is compared with the version it read, not with its own body
+            name: 'PUT, the request renames its own b with other data, ' +
+                'another writer changes another field',
+            write: 'put',
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            body: renameOwnB(2),
+            change: (content) => content,
+            changeDoc: changeDescription,
+            expected: [['a', 0], ['renamed', 2]],
+            acts: 1
+        },
+        {
+            name: 'PUT, the request renames its own b with the same data, ' +
+                'another writer changes another field',
+            write: 'put',
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            body: renameOwnB(1),
+            change: (content) => content,
+            changeDoc: changeDescription,
+            expected: [['a', 0], ['renamed', 1]],
+            acts: 0
+        },
+        {
+            // a position the read version did not have can not have been moved
+            name: 'PUT, the request adds c at the end, another writer changes another field',
+            write: 'put',
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 0], ['b', 1], ['c', 2]],
+            change: (content) => content,
+            changeDoc: changeDescription,
+            expected: [['a', 0], ['b', 1], ['c', 2]],
+            acts: 1
+        },
+        {
+            // a known limit: the added one is alike the stored one, and a retry can not tell
+            // which of the two the request had read; nothing of either writer is lost
+            name: '$merge, no element ids, adds one alike the stored one, ' +
+                'another writer changes another field: conflict',
+            make: item,
+            stored: [['a', 0]],
+            requested: [['a', 5]],
+            change: (content) => content,
+            changeDoc: changeDescription,
+            conflict: true,
+            reason: 'NewAttachmentIsNotUnique',
+            expected: [['a', 0]],
+            acts: 0
+        },
+        {
             name: '$merge, two with ids, another writer inserts one at the start and changes both',
             make: withId,
             stored: [['a', 0], ['b', 1]],
@@ -255,8 +322,8 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
     test.each(SCENARIOS)(
         '$name',
         async ({
-            write = 'merge', make, stored, requested, change, changeDoc, conflict = false,
-            expected, acts
+            write = 'merge', make, stored, requested, body: bodyContent, change, changeDoc,
+            conflict = false, reason, expected, acts
         }) => {
             const created = await WRITES.merge(request, buildDocumentReference({
                 id: 'shift', content: stored.map(([title, n]) => make(title, n))
@@ -271,9 +338,13 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
             const manager = getTestContainer().base64DataManager;
             const reconcile = jest.spyOn(manager, '_reconcileDivergedLeafAsync');
             const matching = jest.spyOn(manager, '_matchRequestLeavesAsync');
+            const refuse = jest.spyOn(manager, '_refuseMovedArrayLeavesAsync');
 
             const body = buildDocumentReference({
-                id, content: requested.map(([title, n]) => make(title, n))
+                id,
+                content: bodyContent
+                    ? bodyContent()
+                    : requested.map(([title, n]) => make(title, n))
             });
             const response = write === 'put'
                 ? await request.put(`/4_0_0/DocumentReference/${id}`).send(body).set(getHeaders())
@@ -285,6 +356,8 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
             // the data of the request on each changed attachment
             expect(retry).toHaveBeenCalledTimes(1);
             expect(reconcile).toHaveBeenCalledTimes(acts);
+            // a PUT is checked for moved attachments once, a $merge is not
+            expect(refuse).toHaveBeenCalledTimes(write === 'put' ? 1 : 0);
             if (conflict) {
                 expect(response.status).toBe(409);
                 expect(response.body.issue[0].code).toBe('conflict');
@@ -295,6 +368,14 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
                 const kept = (await request
                     .get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
                 expect(contentOf(kept)).toStrictEqual(expected);
+                if (reason) {
+                    const results = [...refuse.mock.results, ...matching.mock.results];
+                    const reasons = await Promise.all(results.map(({ value }) => value
+                        .then(() => null, (error) => error.reason)));
+                    expect(reasons).toContain(reason);
+                    expect(kept.meta.versionId).toBe(otherWriterVersion.versionId);
+                    expect(kept.description).toBe(otherWriterVersion.description);
+                }
                 return;
             }
             const { matches } = await matching.mock.results[matching.mock.results.length - 1].value;
