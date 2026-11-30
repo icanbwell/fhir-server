@@ -23,6 +23,7 @@ const observation4Resource = require('./fixtures/Observation/observation4.json')
 const activeConsent = require('./fixtures/Consent/consentWithSensitiveCategoriesExcluded.json');
 const inactiveConsent = require('./fixtures/Consent/inactiveConsent.json');
 const expiredConsent = require('./fixtures/Consent/expiredConsent.json');
+const sourceIdConsent = require('./fixtures/Consent/consentWithSourceId.json');
 const expectedSearchResponse = require('./fixtures/expected/delegated_operations/search.json');
 const expectedSearchByIdResponse = require('./fixtures/expected/delegated_operations/searchById.json');
 const expectedGraphqlV1Response = require('./fixtures/expected/delegated_operations/graphqlV1.json');
@@ -43,6 +44,7 @@ const practitioner1Resource = require('./fixtures/Practitioner/practitioner1.jso
 const { ConfigManager } = require('../../../../utils/configManager');
 const { DatabaseCursor } = require('../../../../dataLayer/databaseCursor');
 const { MongoNetworkTimeoutError } = require('mongodb');
+const { generateUUIDv5 } = require('../../../../utils/uid.util');
 
 
 class MockConfigManager extends ConfigManager {
@@ -428,6 +430,43 @@ describe('Delegated Access Operations Tests', () => {
         const resp = await request.get('/4_0_0/Observation/').set(getHeadersWithCustomPayload(payload));
 
         expect(resp).toHaveStatusCode(403);
+    });
+
+    // A valid Consent stored with a non-uuid id. The server stores it under
+    // _uuid = uuidv5('<id>|<sourceAssigningAuthority>'), and the by-id read would find it by
+    // _sourceId or by that derived uuid, so only the uuid-only rule refuses the first two rows.
+    // The last row reads the same Consent by its uuid and shows it grants access.
+    const sourceIdConsentAuthority = 'bwell';
+    test.each([
+        ['its sourceId', `Consent/${sourceIdConsent.id}`, 403],
+        [
+            'its sourceId with an authority',
+            `Consent/${sourceIdConsent.id}|${sourceIdConsentAuthority}`,
+            403
+        ],
+        [
+            'its uuid',
+            `Consent/${generateUUIDv5(`${sourceIdConsent.id}|${sourceIdConsentAuthority}`)}`,
+            200
+        ]
+    ])('delegated search naming a Consent by %s returns %i', async (_label, consentReference, expectedStatus) => {
+        const request = await createTestRequest((c) => {
+            c.register('configManager', () => new MockConfigManager());
+            return c;
+        });
+        await seedData(request);
+        const mergeResp = await request
+            .post('/4_0_0/Consent/$merge?validate=true')
+            .send(sourceIdConsent)
+            .set(getHeaders());
+        // noinspection JSUnresolvedFunction
+        expect(mergeResp).toHaveMergeResponse({ created: true });
+
+        const resp = await request
+            .get('/4_0_0/Observation/')
+            .set(getHeadersWithCustomPayload({ ...delegatedPayload, entitlements: [consentReference, 'FAMRQT'] }));
+
+        expect(resp).toHaveStatusCode(expectedStatus);
     });
 
     // ─── CONSENT READ FAILURE ────────────────────────────────────────
