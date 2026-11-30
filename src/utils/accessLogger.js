@@ -131,7 +131,8 @@ class AccessLogger {
      * @property {string|undefined} [streamRequestBody]
      * @property {boolean} [streamingMerge]
      * @property {string|undefined} [authorizationHeader]
-     * @property {boolean} [skipBody] leave the request body out of the entry (metadata and status are still logged)
+     * @property {boolean} [skipBody] leave the request body out of the entry (metadata, status and operationResult are
+     *           still logged; this gates the access log only, not other loggers)
      *
      * @param {logAccessLogAsyncParams}
      */
