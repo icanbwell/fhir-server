@@ -502,7 +502,9 @@ class ResourceMerger {
 
         if (base64DataManager) {
             base64DataManager.excludeExternalizedLeaves(currentResourceWithAttachmentData, currentResource);
-            base64DataManager.excludeExternalizedLeaves(mergedObject, currentResource);
+            base64DataManager.excludeExternalizedLeaves(
+                mergedObject, currentResource, arrayIdentities
+            );
         }
 
         const patchContent = this.compareObjects({

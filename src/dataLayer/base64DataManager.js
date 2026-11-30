@@ -306,9 +306,13 @@ class Base64DataManager {
      * values, at zero download cost.
      * @param {Object} view - mutated in place.
      * @param {Object} currentResource
+     * @param {Map<string, {storedToFinal: Array<number|null>}>|null} [arrayIdentities] - what
+     *        `captureArrayIdentitiesAsync` returned, for a `view` that is the merged result. In an
+     *        array in it a stored attachment sits where `storedToFinal` says, so the leaf is taken
+     *        out there; the position it had may now hold another attachment, whose data stays.
      * @returns {void}
      */
-    excludeExternalizedLeaves (view, currentResource) {
+    excludeExternalizedLeaves (view, currentResource, arrayIdentities = null) {
         if (!view || !this.enableBase64FieldCloudStorage) {
             return;
         }
@@ -316,17 +320,27 @@ class Base64DataManager {
         if (!entries) {
             return;
         }
-        for (const entry of entries) {
+        for (const [entryIndex, entry] of entries.entries()) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
             const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
             const leafKey = dataSegments[dataSegments.length - 1];
+            const identity = arrayIdentities &&
+                arrayIdentities.get(this._mergedLeafKey(entryIndex, []));
             this._processPathsSync(currentResource, dataSegments, [], ({ parent, indices }) => {
                 const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
                 if (!blobMeta || !blobMeta.hash) {
                     return;
                 }
-                const viewParent = this._parentAt(view, dataSegments, indices);
+                let viewIndices = indices;
+                if (identity) {
+                    const found = identity.storedToFinal[indices[0]];
+                    if (found === null || found === undefined) {
+                        return; // the stored attachment is not in the result
+                    }
+                    viewIndices = [found];
+                }
+                const viewParent = this._parentAt(view, dataSegments, viewIndices);
                 if (viewParent) {
                     this._clearField(viewParent, leafKey);
                 }
