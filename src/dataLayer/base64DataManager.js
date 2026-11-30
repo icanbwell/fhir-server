@@ -1628,7 +1628,7 @@ class Base64DataManager {
     async _reconcileDivergedLeafAsync (docToWrite, leaf, requestInfo) {
         const {
             dataSegments, blobMetaLeaf, indices, incomingHash, incomingLastUpdated, incomingPath,
-            incomingRawSize, previousBlobMeta, initialLastUpdated, initialPath
+            incomingRawSize, previousBlobMeta, initialLastUpdated, initialPath, bodyFingerprint
         } = leaf;
         const targetParent = this._parentAt(docToWrite, dataSegments, indices);
         if (!targetParent) {
@@ -1688,10 +1688,13 @@ class Base64DataManager {
         });
         this._clearField(targetParent, dataSegments[dataSegments.length - 1]);
         // Re-stash: bytes for the history write, the new key, and the superseded key for cleanup.
+        // The fingerprint goes with it: a write that meets yet another version matches this leaf
+        // again by what the attachment is, not by its position
         this._stashOriginalData(requestInfo, docToWrite._uuid, dataSegments, indices, {
             hash: incomingHash, content: bytes, changed: true,
             lastUpdated: new Date(lastUpdatedMs), rawSize, path: storedPath,
-            previousLastUpdated, previousPath
+            previousLastUpdated, previousPath,
+            ...(bodyFingerprint ? { bodyFingerprint } : {})
         });
     }
 
@@ -1878,6 +1881,7 @@ class Base64DataManager {
                     diverged.push({
                         dataSegments, blobMetaLeaf, indices: target.indices,
                         stashIndices: requestLeaf.indices,
+                        bodyFingerprint: requestLeaf.stashed.bodyFingerprint,
                         incomingHash: requestLeaf.stashed.hash,
                         incomingLastUpdated: requestLeaf.stashed.lastUpdated,
                         incomingPath: requestLeaf.stashed.path,
