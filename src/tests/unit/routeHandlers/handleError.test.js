@@ -13,6 +13,7 @@ describe('handleServerError', () => {
         const res = {
             headersSent: false,
             setHeader: jestObj.fn(),
+            set: jestObj.fn(),
             status: jestObj.fn().mockReturnThis(),
             json: jestObj.fn().mockReturnThis(),
             end: jestObj.fn(),
@@ -29,6 +30,16 @@ describe('handleServerError', () => {
         expect(res.json).toHaveBeenCalledWith(
             expect.objectContaining({ resourceType: 'OperationOutcome' })
         );
+    });
+
+    test('sends the headers an error carries, such as Retry-After', () => {
+        const err = new Error('Busy');
+        err.statusCode = 503;
+        err.headers = { 'Retry-After': '5' };
+        const res = makeRes();
+        handleServerError(err, { id: 'r1' }, res, jestObj.fn());
+        expect(res.set).toHaveBeenCalledWith({ 'Retry-After': '5' });
+        expect(res.status).toHaveBeenCalledWith(503);
     });
 
     test('uses error.statusCode when available', () => {

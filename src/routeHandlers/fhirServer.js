@@ -255,6 +255,9 @@ class MyFHIRServer {
                             if (status >= 400) {
                                 self.logErrorAuditEvent(req, status, err);
                             }
+                            if (err.headers && typeof err.headers === 'object') {
+                                res1.set(err.headers);
+                            }
                             res1.status(status).json(operationOutcome);
                         } else {
                             next();

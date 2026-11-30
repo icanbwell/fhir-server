@@ -25,6 +25,9 @@ const handleServerError = (
          * @type {OperationOutcome}
          */
         const operationOutcome = convertErrorToOperationOutcome({ error: err, internalError: status >= 500 });
+        if (err.headers && typeof err.headers === 'object') {
+            res.set(err.headers);
+        }
         return res.status(status).json(operationOutcome);
     } else {
         return next();
