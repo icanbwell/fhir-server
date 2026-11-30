@@ -403,7 +403,30 @@ describe('Group member PATCH write path', () => {
             expect(patchResp.body.member[0].period).toEqual({ start: '2026-01-01' });
         });
 
-        describe('remove by entity', () => {
+        describe.each([
+            ['write pipeline', true],
+            ['old PATCH path', false]
+        ])('remove by entity (%s)', (_pathName, usesWritePipeline) => {
+            let originalWritePipelineOperations;
+
+            beforeAll(() => {
+                originalWritePipelineOperations = process.env.WRITE_PIPELINE_OPERATIONS;
+                const otherOperations = (originalWritePipelineOperations || '')
+                    .split(',')
+                    .filter((operation) => operation.trim() !== 'patch');
+                process.env.WRITE_PIPELINE_OPERATIONS = (
+                    usesWritePipeline ? [...otherOperations, 'patch'] : otherOperations
+                ).join(',');
+            });
+
+            afterAll(() => {
+                if (originalWritePipelineOperations === undefined) {
+                    delete process.env.WRITE_PIPELINE_OPERATIONS;
+                } else {
+                    process.env.WRITE_PIPELINE_OPERATIONS = originalWritePipelineOperations;
+                }
+            });
+
             const removeByEntity = (reference, extra = {}, path = '/member/-') => ({
                 op: 'remove',
                 path,
