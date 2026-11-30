@@ -1,0 +1,66 @@
+# Attachment malware scanning
+
+fhir-server can have attachment bytes scanned for malware before it stores them. It sends the
+bytes to the document-scanner service (`POST /v1/scans`), waits for the verdict and stores the
+bytes only when the scanner says they are clean. Nothing is kept pending: a write either stores the
+bytes or is rejected.
+
+## What is scanned
+
+- `Binary.data`, and on `DocumentReference` the inline `data` of `content[].attachment`,
+  `extension[].valueAttachment` and `modifierExtension[].valueAttachment`.
+- Not scanned: other resource types, `Attachment.url`, bytes already stored and sent again unchanged,
+  `$import`, and the bulk write paths that bypass create, update, patch and `$merge`.
+- Scanned writes are those with a patient token (`requestInfo.isUser`, any scope starting with
+  `patient/`). `ATTACHMENT_SCAN_SCOPE=all` also scans service-token writes.
+
+## Configuration
+
+| Variable | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `ATTACHMENT_SCAN_MODE` | `off`, `shadow`, `enforce` | `off` | `off`: no scan, no other setting needed. `shadow`: scan in the background after the write, never reject, count what would have been rejected. `enforce`: reject any write whose attachment is not clean |
+| `ATTACHMENT_SCAN_SCOPE` | `patient`, `all` | `patient` | Whose writes are scanned |
+| `ATTACHMENT_SCAN_URL` | URL | none | Base URL of document-scanner. Required when the mode is not `off`. https only, except `localhost` and loopback addresses. An invalid value stops startup, naming the variable |
+| `ATTACHMENT_SCAN_TIMEOUT_MS` | integer | `25000` | Time budget for all scans of one resource. health-data-service waits 30 s for fhir-server, so this stays under that |
+| `ATTACHMENT_SCAN_MAX_BYTES` | integer | `26214400` | Largest decoded attachment (25 MiB, the scanner's own limit); larger is rejected with 413 |
+| `ATTACHMENT_SCAN_MAX_LEAVES` | integer | `20` | Most scanned attachments in one resource |
+| `ATTACHMENT_SCAN_MAX_RESOURCE_BYTES` | integer | `52428800` | Most decoded bytes scanned in one resource |
+| `ATTACHMENT_SCAN_MAX_CONCURRENT` | integer | `4` | Scans in flight per process; beyond it the write is rejected with 503 at once |
+| `ATTACHMENT_SCAN_BREAKER_FAILURES` | integer | `5` | Consecutive scanner failures before the circuit opens |
+| `ATTACHMENT_SCAN_BREAKER_OPEN_MS` | integer | `30000` | How long the circuit stays open before one probe call |
+
+Roll out `shadow` first. The effective mode, scope and scanner host are logged at startup and
+counted in `fhir_attachment_scan_mode_info`, so a deployment left at `off` can be found.
+
+## Authentication
+
+fhir-server forwards the caller's own bearer token to document-scanner; it holds no scanner
+credential. The scanner must accept that token: its audience, a `client_id` claim and a tenant claim
+(`AUTH_TENANT_CLAIM`, default `tenant_id`). Until member tokens are accepted, every patient write
+that carries attachment bytes fails closed in `enforce` with `SCANNER_UNAVAILABLE`.
+
+## Rejections
+
+A rejection is an `OperationOutcome` with a stable code in `issue[0].details.coding[0].code`
+(system `urn:bwell:attachment-scan`). It never contains the attachment, a file name or a title.
+
+| Situation | HTTP | Issue type | Code |
+| --- | --- | --- | --- |
+| malware found | 422 | `invalid` | `MALWARE_DETECTED` |
+| could not be scanned (for example password protected) | 422 | `invalid` | `ATTACHMENT_UNSCANNABLE` |
+| attachment, count or total too large | 413 | `too-long` | `ATTACHMENT_TOO_LARGE` |
+| data is not valid base64 | 400 | `invalid` | `ATTACHMENT_INVALID` |
+| scanner failed, busy, unreachable, circuit open, or refused the token | 503 | `transient` | `SCANNER_UNAVAILABLE` (`Retry-After` passed through on a scanner 429) |
+| no verdict within the time budget | 504 | `timeout` | `SCAN_TIMEOUT` |
+
+In `$merge` each of these is that entry's outcome; the other entries go on. A rejected write does
+not write the request body to the access log, and a rejected replacement leaves the stored
+attachment as it was.
+
+## Metrics
+
+`fhir_attachment_scan_total` (outcome, mode, resource type), `fhir_attachment_scan_duration_seconds`,
+`fhir_attachment_scan_bytes`, `fhir_attachment_scan_rejected_total` (reason code),
+`fhir_attachment_scan_shadow_would_reject_total` and `fhir_attachment_scan_mode_info`.
+
+Design: `docs/specs/attachment-malware-scanning-v1.md`.
