@@ -267,7 +267,11 @@ module.exports = {
     MCP_REQUEST_INFO_CONTEXT_KEY: 'mcpFhirRequestInfo',
     ACCESS_LOGS_COLLECTION_NAME: 'access-logs',
     ACCESS_LOGS_ENTRY_DATA: 'access-logs-entry-data',
-    // Set to true on the request context to keep the request body out of the access log entry.
+    // Set to true on the request context to keep the request body out of the access log entry. It covers
+    // the access log only: other loggers (fhirLoggingManager arguments, the error handler) are not gated by it,
+    // and a request that ends before the code that sets it runs (401, 413, a JSON parse error) still logs its body.
+    // Metadata, status and operationResult are still logged, so a caller that sets it must keep request-derived
+    // values out of the operation outcome.
     SKIP_ACCESS_LOG_BODY: 'skip-access-log-body',
     // Collection names are derived by ResourceLocator as `${resourceType}_${base_version}` --
     // these must stay in sync with GROUP_MEMBER_RESOURCE_TYPE, not be renamed independently.
