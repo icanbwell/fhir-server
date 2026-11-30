@@ -58,6 +58,7 @@
 
 const { metrics: otelMetrics } = require('@opentelemetry/api');
 const { fhirSchemaValidator } = require('./fhirSchemaValidator');
+const { DELEGATED_ACCESS_REASON } = require('./delegatedAccessDecision');
 
 const LABEL = Object.freeze({
     OUTCOME: 'outcome',
@@ -74,7 +75,8 @@ const LABEL = Object.freeze({
     REASON: 'reason',
     STATUS: 'status',
     GROUP_ID: 'group_id',
-    SUBJECT: 'subject'
+    SUBJECT: 'subject',
+    DECISION: 'decision'
 });
 
 const OUTCOME = Object.freeze({
@@ -185,6 +187,20 @@ const CACHE_INVALIDATION_FAILURE = Object.freeze({
     INCREMENT: 'increment',
     LINKED_PATIENT_LOOKUP: 'linked_patient_lookup'
 });
+
+// The outcome of one delegated access check. The reason label is DELEGATED_ACCESS_REASON, or
+// NONE for an allow.
+const DELEGATED_ACCESS_DECISION = Object.freeze({
+    ALLOW: 'allow',
+    REFUSE: 'refuse'
+});
+
+const DELEGATED_ACCESS_OPERATION = Object.freeze({
+    READ: 'read',
+    WRITE: 'write'
+});
+
+const DELEGATED_ACCESS_NO_REASON = 'none';
 
 const UNKNOWN = 'unknown';
 
@@ -438,6 +454,10 @@ const mongoPoolWaitQueueSizeUpDownCounter = meter.createUpDownCounter('fhir_mong
 
 const viewControlOutcomeCounter = meter.createCounter('fhir_view_control_outcome_total', {
     description: 'Data view control lookups, once per subject per request, by outcome (hidden|no_consent|not_enrolled|no_person|fail_closed), subject (user|opt_in) and, for fail_closed, reason. hidden / (hidden + no_consent) is how often the block changes a response; fail_closed is a read refused because the Consent could not be checked; opt_in is service-token use of _applyDataViewControl.'
+});
+
+const delegatedAccessDecisionCounter = meter.createCounter('fhir_delegated_access_decision_total', {
+    description: 'Delegated (RelatedPerson) access decisions by decision (allow/refuse), reason (none for an allow), resource_type and operation (read/write).'
 });
 
 const everythingCacheInvalidationFailedCounter = meter.createCounter('fhir_everything_cache_invalidation_failed_total', {
@@ -844,6 +864,24 @@ function recordMongoPoolWaitQueueSizeChange (pool, delta) {
 }
 
 /**
+ * Emit fhir_delegated_access_decision_total. Decision, reason and operation are bounded: a value
+ * outside its vocabulary collapses to UNKNOWN. An allow has no reason, so it is labelled `none`.
+ * @param {string} decision one of DELEGATED_ACCESS_DECISION
+ * @param {string|null} reason one of DELEGATED_ACCESS_REASON, null for an allow
+ * @param {string|undefined} resourceType a FHIR R4 resource type; anything else is labelled unknown
+ * @param {string} operation one of DELEGATED_ACCESS_OPERATION
+ */
+function recordDelegatedAccessDecisionCount (decision, reason, resourceType, operation) {
+    const known = (vocabulary, value) => (Object.values(vocabulary).includes(value) ? value : UNKNOWN);
+    delegatedAccessDecisionCounter.add(1, {
+        [LABEL.DECISION]: known(DELEGATED_ACCESS_DECISION, decision),
+        [LABEL.REASON]: reason ? known(DELEGATED_ACCESS_REASON, reason) : DELEGATED_ACCESS_NO_REASON,
+        [LABEL.RESOURCE_TYPE]: getValidResourceTypesSet().has(resourceType) ? resourceType : UNKNOWN,
+        [LABEL.OPERATION]: known(DELEGATED_ACCESS_OPERATION, operation)
+    });
+}
+
+/**
  * Emit fhir_view_control_outcome_total. Every label is bounded: a value outside its vocabulary
  * collapses to UNKNOWN.
  * @param {string} outcome one of VIEW_CONTROL_OUTCOME
@@ -928,6 +966,7 @@ module.exports = {
     mongoPoolConnectionsInUseUpDownCounter,
     mongoPoolWaitQueueSizeUpDownCounter,
     viewControlOutcomeCounter,
+    delegatedAccessDecisionCounter,
     everythingCacheInvalidationFailedCounter,
     graphqlErrorsCounter,
     graphqlPartialResponsesCounter,
@@ -960,6 +999,7 @@ module.exports = {
     recordMongoPoolConnectionsInUseChange,
     recordMongoPoolWaitQueueSizeChange,
     recordViewControlOutcome,
+    recordDelegatedAccessDecisionCount,
     recordEverythingCacheInvalidationFailed,
     recordGraphQlError,
     recordGraphQlPartialResponse,
@@ -981,6 +1021,9 @@ module.exports = {
     VIEW_CONTROL_SUBJECT,
     VIEW_CONTROL_FAIL_REASON,
     CACHE_INVALIDATION_FAILURE,
+    DELEGATED_ACCESS_DECISION,
+    DELEGATED_ACCESS_OPERATION,
+    DELEGATED_ACCESS_NO_REASON,
     IMPORT_RANGE_OUTCOME,
     IMPORT_TASK_STATUS,
     GROUP_MEMBER_MERGE_OUTCOME,

@@ -22,6 +22,7 @@ const { isUuid, generateUUIDv5 } = require('./uid.util');
 const { logWarn } = require('../operations/common/logging');
 const { SecurityTagSystem } = require('./securityTagSystem');
 const { CRUDS_LETTERS } = require('../operations/security/smartScopeParser');
+const { allowDecision, refuseDecision, DELEGATED_ACCESS_REASON } = require('./delegatedAccessDecision');
 
 /**
  * @typedef DelegatedAccessFilteringRules
@@ -90,6 +91,22 @@ function sensitiveCategoryCodes({ nestedProvisions, type }) {
  */
 function defineHiddenProperty(target, name, value) {
     Object.defineProperty(target, name, { value, enumerable: false });
+}
+
+/**
+ * Returns the CRUDS letters an access request stands for. The legacy 'read' is r and s, the legacy
+ * 'write' is c and u, and anything else is read as a string of letters, one per character.
+ * @param {string} accessRequested a CRUDS letter, an in-order letter combination, 'read' or 'write'
+ * @return {string[]}
+ */
+function requestedLetters(accessRequested) {
+    if (accessRequested === 'read') {
+        return ['r', 's'];
+    }
+    if (accessRequested === 'write') {
+        return ['c', 'u'];
+    }
+    return String(accessRequested || '').split('');
 }
 
 /**
@@ -261,6 +278,69 @@ class DelegatedAccessRulesManager {
             );
         }
         return rules;
+    }
+
+    /**
+     * Decides whether the Consent's letters for a resource type contain every letter requested.
+     * A resource type without an entry, a missing letter, or rules without resourcePermissions
+     * (extraction is off) all refuse, so the check fails closed.
+     * @param {Object} params
+     * @param {DelegatedAccessFilteringRules|null} params.filteringRules
+     * @param {string} params.resourceType
+     * @param {string} params.accessRequested a CRUDS letter, an in-order letter combination,
+     *  'read' (r and s) or 'write' (c and u)
+     * @return {{allowed: boolean, reason: string|null}}
+     */
+    decideResourceAccess({ filteringRules, resourceType, accessRequested }) {
+        const permissions = filteringRules?.resourcePermissions;
+        const permitted = permissions instanceof Map ? permissions.get(resourceType) : undefined;
+        const letters = requestedLetters(accessRequested);
+        if (!permitted || letters.length === 0 || !letters.every((letter) => permitted.includes(letter))) {
+            return refuseDecision(DELEGATED_ACCESS_REASON.RESOURCE_TYPE_NOT_PERMITTED);
+        }
+        return allowDecision();
+    }
+
+    /**
+     * Decides whether a delegate may write onto a stored resource, from the sensitivity labels it
+     * carries. The labels are the codes of its `meta.security` entries in the sensitivity-category
+     * system. No label allows. For each label in turn, `unclassified` refuses with
+     * `unclassified_stored`, a label the Consent denies refuses with `sensitive_label_denied`, and
+     * a label the Consent does not permit (a missing permitted list counts as empty) refuses with
+     * `sensitive_label_not_permitted`. The first refusing label decides. The resource type does
+     * not matter: on a type that is not tagged `unclassified` on write the update keeps the stored
+     * labels.
+     * @param {Object} params
+     * @param {DelegatedAccessFilteringRules} params.filteringRules
+     * @param {Object} params.storedResource
+     * @return {{allowed: boolean, reason: string|null}}
+     */
+    decideStoredLabels({ filteringRules, storedResource }) {
+        const security = storedResource?.meta?.security;
+        const labels = Array.isArray(security)
+            ? security
+                .filter(
+                    (entry) =>
+                        typeof entry?.system === 'string' &&
+                        entry.system.toLowerCase() === SENSITIVE_CATEGORY.SYSTEM.toLowerCase() &&
+                        typeof entry.code === 'string'
+                )
+                .map((entry) => entry.code)
+            : [];
+        const denied = filteringRules?.deniedSensitiveCategories ?? [];
+        const permitted = filteringRules?.permittedSensitiveCategories ?? [];
+        for (const label of labels) {
+            if (label === SENSITIVE_CATEGORY.UNCLASSIFIED_CODE) {
+                return refuseDecision(DELEGATED_ACCESS_REASON.UNCLASSIFIED_STORED);
+            }
+            if (denied.includes(label)) {
+                return refuseDecision(DELEGATED_ACCESS_REASON.SENSITIVE_LABEL_DENIED);
+            }
+            if (!permitted.includes(label)) {
+                return refuseDecision(DELEGATED_ACCESS_REASON.SENSITIVE_LABEL_NOT_PERMITTED);
+            }
+        }
+        return allowDecision();
     }
 
     /**
@@ -666,5 +746,6 @@ class DelegatedAccessRulesManager {
 }
 
 module.exports = {
-    DelegatedAccessRulesManager
+    DelegatedAccessRulesManager,
+    requestedLetters
 };

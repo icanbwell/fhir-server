@@ -1,0 +1,245 @@
+{
+    "resourceType": "Consent",
+    "id": "e1000000-0000-4000-8000-000000000007",
+    "meta": {
+        "source": "https://www.icanbwell.com/personal-access-relationship-service",
+        "security": [
+            {
+                "system": "https://www.icanbwell.com/owner",
+                "code": "bwell"
+            },
+            {
+                "system": "https://www.icanbwell.com/access",
+                "code": "bwell"
+            }
+        ]
+    },
+    "status": "active",
+    "scope": {
+        "coding": [
+            {
+                "system": "http://terminology.hl7.org/CodeSystem/consentscope",
+                "code": "patient-privacy"
+            }
+        ]
+    },
+    "category": [
+        {
+            "coding": [
+                {
+                    "system": "http://www.icanbwell.com/consent-category",
+                    "code": "dataSharingAccess"
+                }
+            ]
+        }
+    ],
+    "dateTime": "2025-01-01T00:00:00.000Z",
+    "patient": {
+        "reference": "Patient/person.b1000000-0000-4000-8000-000000000002"
+    },
+    "provision": {
+        "type": "permit",
+        "period": {
+            "start": "2025-01-01T00:00:00.000Z",
+            "end": "2099-01-01T00:00:00.000Z"
+        },
+        "actor": [
+            {
+                "role": {
+                    "coding": [
+                        {
+                            "system": "http://terminology.hl7.org/CodeSystem/v3-ParticipationType",
+                            "code": "IRCP"
+                        }
+                    ]
+                },
+                "reference": {
+                    "reference": "RelatedPerson/c1000000-0000-4000-8000-000000000003"
+                }
+            }
+        ],
+        "purpose": [
+            {
+                "system": "http://terminology.hl7.org/CodeSystem/v3-ActReason",
+                "code": "FAMRQT"
+            }
+        ],
+        "provision": [
+            {
+                "type": "deny",
+                "securityLabel": [
+                    {
+                        "system": "https://www.icanbwell.com/sensitivity-category",
+                        "code": "HL-SENS-HIVST"
+                    }
+                ]
+            },
+            {
+                "type": "deny",
+                "securityLabel": [
+                    {
+                        "system": "https://www.icanbwell.com/sensitivity-category",
+                        "code": "HL-SENS-MHSM"
+                    }
+                ]
+            },
+            {
+                "type": "permit",
+                "securityLabel": [
+                    {
+                        "system": "https://www.icanbwell.com/sensitivity-category",
+                        "code": "BWELL-SENS-MAMMO"
+                    },
+                    {
+                        "system": "https://www.icanbwell.com/sensitivity-category",
+                        "code": "HL-SENS-GD"
+                    },
+                    {
+                        "system": "https://www.icanbwell.com/sensitivity-category",
+                        "code": "HL-SENS-STI"
+                    }
+                ]
+            },
+            {
+                "type": "permit",
+                "class": [
+                    {
+                        "system": "http://hl7.org/fhir/resource-types",
+                        "code": "Observation"
+                    }
+                ],
+                "action": [
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "c"
+                            }
+                        ]
+                    },
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "r"
+                            }
+                        ]
+                    },
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "u"
+                            }
+                        ]
+                    },
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "s"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "type": "permit",
+                "class": [
+                    {
+                        "system": "http://hl7.org/fhir/resource-types",
+                        "code": "Composition"
+                    }
+                ],
+                "action": [
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "c"
+                            }
+                        ]
+                    },
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "r"
+                            }
+                        ]
+                    },
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "u"
+                            }
+                        ]
+                    },
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "s"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "type": "permit",
+                "class": [
+                    {
+                        "system": "http://hl7.org/fhir/resource-types",
+                        "code": "Patient"
+                    }
+                ],
+                "action": [
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "r"
+                            }
+                        ]
+                    },
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "s"
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "type": "permit",
+                "class": [
+                    {
+                        "system": "http://hl7.org/fhir/resource-types",
+                        "code": "Person"
+                    }
+                ],
+                "action": [
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "r"
+                            }
+                        ]
+                    },
+                    {
+                        "coding": [
+                            {
+                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "code": "s"
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+}

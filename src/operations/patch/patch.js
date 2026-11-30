@@ -503,13 +503,13 @@ class PatchOperation {
             // side (e.g. a deployment with REQUIRE_META_SOURCE_TAGS=false) able to have those fields
             // freely rewritten via PATCH -- a naming-convention-only blocklist elsewhere isn't enough
             // since none of those fields start with '_'.
+            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
             if (foundResource?.meta) {
                 this.resourceMerger.overWriteNonWritableFields({
-                    currentResource: foundResource, resourceToMerge: resource
+                    currentResource: foundResource, resourceToMerge: resource, preSaveOptions
                 });
             }
 
-            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
             resource = await this.preSaveManager.preSaveAsync({ resource, options: preSaveOptions });
             // Every PATCH of an embedded Group merges its repeated members, stored ones included. The
             // entries the PATCH left as stored are the olderEntries, so an entry it added or edited

@@ -289,7 +289,8 @@ is found.
 
 **c. Delegated-actor consent** — for `userType: 'delegatedUser'` callers (§4); ties a grantor
 Person's Consent to the grantee actor and drives a sensitivity-based (§9) denylist layered on top
-of the §5 patient-scope query. Full model, including the read-only operation restriction: §10.
+of the §5 patient-scope query. With `ENABLE_DELEGATED_ACCESS_WRITES` on, a delegate can also create,
+update, patch and `$merge`, bounded by the same Consent. Full model, including the operation gate: §10.
 
 **d. Patient Data View Control consent** — lets a user hide specific resources with an active
 `dataConnectionViewControl`-category Consent whose `provision.data` references them. It applies to
@@ -356,11 +357,18 @@ sensitivity grounds.
   `ScopesValidator.isAccessToResourceRestrictedForPatientScope` (`scopesValidator.js`) so a
   patient-scoped caller can't write around the same restriction.
 - **`unclassified` sensitivity tag** (`meta.security`, system `.../sensitivity-category`, code
-  `unclassified`; `SENSITIVE_CATEGORY` in `src/constants.js`) — auto-added on write by
-  `unclassifiedSensitivityTagHandler` (`src/preSaveHandlers/handlers/unclassifiedSensitivityTagHandler.js`)
-  for resource types listed in `configManager.resourceTypesForUnclassifiedTagging` (env
-  `UNCLASSIFIED_TAGGING_RESOURCES`); a writer can suppress the auto-tag with the
-  `x-suppress-unclassified-tag` header (`PreSaveOptions.suppressUnclassifiedTag`). On read, it is
+  `unclassified`; `SENSITIVE_CATEGORY` in `src/constants.js`) — for resource types listed in
+  `configManager.resourceTypesForUnclassifiedTagging` (env `UNCLASSIFIED_TAGGING_RESOURCES`),
+  every create and update by any caller is saved with exactly one sensitivity-category label,
+  `unclassified`, by `unclassifiedSensitivityTagHandler`
+  (`src/preSaveHandlers/handlers/unclassifiedSensitivityTagHandler.js`): every other label sent or
+  stored is dropped. A writer can keep its own labels with the `x-suppress-unclassified-tag` header
+  (`PreSaveOptions.suppressUnclassifiedTag`), which `PreSaveOptions.fromRequestInfo` honours only
+  for a non-user, non-delegated token carrying `access/*.*` or `access/*.cruds` and ignores for every other caller (the
+  write goes ahead with only `unclassified`); even then `unclassified` never sits next to another
+  label. On any other type a delegated update keeps the stored labels (§10), and an update by any
+  caller cannot add or remove the stored `unclassified` tag unless the header is honoured
+  (`ResourceMerger.overWriteNonWritableFields`). On read, it is
   hardcoded into the delegated-actor exclusion list (§10) regardless of what that actor's Consent
   otherwise permits — no Consent can override it. See `readme/unclassifiedDataTagging.md`.
 - **Denied sensitive-category list** — not a fixed tag but a per-caller, Consent-derived denylist
@@ -389,9 +397,9 @@ sequenceDiagram
     Auth->>Auth: processForDelegatedActor()<br/>sets userType=delegatedUser, actor
     Auth->>OAM: verifyAccess(operation) — checked first, at the top<br/>of the operation handler, before args are parsed
     Note over OAM: REST entry point only — see §12's<br/>"Open (latent, harmless today)" entry
-    alt write operation (create/update/delete/patch)
-        OAM-->>C: 403 Forbidden — read-only
-    else read operation (search/searchById/everything/graph)
+    alt refused operation (delete, history, GraphQL mutation, $import, Organization-actor write,<br/>or a write with the writes flag off or the operation not on the write pipeline)
+        OAM-->>C: 403 Forbidden
+    else read operation (search/searchById/everything/graph) or an allowed write (create/update/patch/merge)
         OAM->>SV: isScopesValidAsync()
         SV->>DARM: hasValidConsentAsync() via DelegatedAccessScopeManager
         alt no valid grantor-to-actor Consent
@@ -421,12 +429,23 @@ sequenceDiagram
    `DelegatedAccessManager.verifyAccess` (`src/utils/delegatedAccessManager.js`) runs at the top of
    the operation handler in `fhirOperationsManager.js`, before request args are even parsed
    (REST-specific — see §12's "Open (latent, harmless today)" entry for why this doesn't extend to
-   `/mcp`). It allows only `search`, `searchById`, `everything`, and `graph`; any write operation is
-   rejected with `ForbiddenError` immediately — the consent/query logic below never runs for a write.
+   `/mcp`). It always allows `search`, `searchById`, `everything`, and `graph`. It allows `create`,
+   `update`, `patch` and `merge` only when `ENABLE_DELEGATED_ACCESS_WRITES` is on, the operation is
+   listed in `WRITE_PIPELINE_OPERATIONS` (so it runs on the shared write pipeline) and the actor is
+   not an `Organization`. It refuses everything else with `ForbiddenError`, including any request
+   with the `DELETE` method, `remove`, `remove_by_query`, history reads and GraphQL mutations
+   (`$import` stays refused too). The refusals, in order, are
+   `operation_not_allowed`, `delete_refused`, `writes_disabled`, `pipeline_not_enabled` and
+   `organization_actor_write`. A refused request never reaches the consent/query logic below.
 3. **Pre-query consent gate** (alongside the §3 scope check) — `ScopesValidator.isScopesValidAsync`
-   calls `DelegatedAccessScopeManager.isAccessAllowedAsync` →
+   calls `DelegatedAccessScopeManager.decideAccessAsync` →
    `DelegatedAccessRulesManager.hasValidConsentAsync`. No active Consent tying the grantor Person
-   to the actor → `ForbiddenError` before any query is built.
+   to the actor → `ForbiddenError` before any query is built. When the Consent's resource
+   permissions are read, the Consent's letters for the resource type must also contain the
+   requested letters (write letters always, read letters only with the delegated read Consent
+   flag on); an Organization actor is exempt. Both come from one function,
+   `DelegatedAccessRulesManager.decideResourceAccess`, so a read and a write cannot drift apart. A
+   resource type the Consent does not list is `resource_type_not_permitted`.
 4. **Query path** — because the actor holds a `patient/` scope, `SearchManager.constructQueryAsync`
    routes the request through the ordinary patient-scope/identity-graph branch (§5), **not** the
    access-tag branch (§1); reachability is decided exactly as it would be for the grantor Person.
@@ -462,6 +481,25 @@ sequenceDiagram
    explicitly denied. The Composition itself still passed every gate above; only some of its
    sections are removed. This is the one mechanism in this document that shapes resource
    *content* rather than deciding whether the resource is returned at all.
+
+7. **Delegated writes (flag-gated)** — a delegated create, update, patch or `$merge` passes the
+   gate in step 2 and the Consent letters in step 3, then runs the shared write pipeline's
+   `delegatedAccessCheck` step, after `validateNewResource` and before `accessBeforeBuild`. For an
+   item with a stored resource, every sensitivity label on it must be permitted by the Consent and
+   none denied: `unclassified` is refused (`unclassified_stored`), a denied label is refused
+   (`sensitive_label_denied`), a label the Consent neither permits nor denies is refused
+   (`sensitive_label_not_permitted`). A create has no stored resource and skips it, and the step
+   removes the labels the delegate sent on it. A delegate cannot choose the labels it saves: on a
+   tagged type `UnclassifiedSensitivityTagHandler` saves only `unclassified`, as for every caller
+   whose suppress header is not honoured; on any other type an update keeps the stored labels
+   (`ResourceMerger.overWriteNonWritableFields`). The result is that a resource a delegate writes on a
+   tagged type is `unclassified`, so a later delegated update is refused until it is re-tagged.
+8. **Audit, logs and metric** — every delegated write attempt produces an AuditEvent with the two
+   agents (the patient with `requestor: false`, the actor with `requestor: true` and `agent.policy`
+   naming the Consent). Every decision, read or write, allowed or refused, is logged as
+   `Delegated access decision` (a refusal at `info`, an allow at `debug`) and counted in
+   `fhir_delegated_access_decision_total`, labelled `decision`, `reason`, `resource_type` and
+   `operation`.
 
 Full detail: `readme/delegatedActorAccess.md`.
 
@@ -786,7 +824,7 @@ regression tripwire rather than fixed outright).
 
 - **OPEN, latent — delegated-actor operation-name allowlist (`DelegatedAccessManager.verifyAccess`,
   restricting delegated actors to `search`/`searchById`/`everything`/`graph` and rejecting any write
-  operation) is enforced only at the REST entry point (`fhirOperationsManager.js`), not called
+  operation (unless delegated writes are enabled)) is enforced only at the REST entry point (`fhirOperationsManager.js`), not called
   anywhere under `src/mcp/` (§4, §10).** Harmless today only because `/mcp` has zero write-capable
   tools — every registered tool resolves to a read-only search handler
   (`McpToolHandler.registerTools`, `src/mcp/mcpToolHandler.js`). If a write tool is ever added to

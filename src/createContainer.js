@@ -177,6 +177,7 @@ const { AccessFilteredFinder } = require('./operations/writePipeline/steps/load/
 const { AdminTargetLoader } = require('./operations/writePipeline/steps/load/adminTargetLoader');
 const { PrepareBodyStep } = require('./operations/writePipeline/steps/prepareBodyStep');
 const { ValidateIncomingStep } = require('./operations/writePipeline/steps/validateIncomingStep');
+const { DelegatedAccessCheckStep } = require('./operations/writePipeline/steps/delegatedAccessCheckStep');
 const { AccessCheckStep } = require('./operations/writePipeline/steps/accessCheckStep');
 const { IncomingAndStoredAccessChecker } = require('./operations/writePipeline/steps/access/incomingAndStoredAccessChecker');
 const { AccessTagChangeChecker } = require('./operations/writePipeline/steps/access/accessTagChangeChecker');
@@ -350,7 +351,8 @@ const createContainer = function () {
         customTracer: c.customTracer
     }));
     container.register('delegatedAccessScopeManager', (c) => new DelegatedAccessScopeManager({
-        delegatedAccessRulesManager: c.delegatedAccessRulesManager
+        delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+        configManager: c.configManager
     }));
     container.register('scopesValidator', (c) => new ScopesValidator({
         scopesManager: c.scopesManager,
@@ -433,7 +435,8 @@ const createContainer = function () {
         configManager: c.configManager
     }));
     container.register('delegatedAccessManager', (c) => new DelegatedAccessManager({
-        configManager: c.configManager
+        configManager: c.configManager,
+        writePipelineSwitch: c.writePipelineSwitch
     }));
     container.register('resourceOperationAccessProvider', () => new ResourceOperationAccessProvider());
     container.register('accessManager', (c) => new OperationAccessManager({
@@ -829,6 +832,10 @@ const createContainer = function () {
         }),
         validateNewResourceStep: new ValidateNewResourceStep({
             resourceValidator: c.resourceValidator
+        }),
+        delegatedAccessCheckStep: new DelegatedAccessCheckStep({
+            delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+            scopesValidator: c.scopesValidator
         }),
         accessCheckStep: new AccessCheckStep({
             accessChecker: new IncomingAndStoredAccessChecker({

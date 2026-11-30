@@ -1,0 +1,25 @@
+{
+    "resourceType": "Observation",
+    "id": "d1000000-0000-4000-8000-000000000001",
+    "meta": {
+        "source": "https://www.icanbwell.com/synthetic",
+        "security": [
+            {
+                "system": "https://www.icanbwell.com/owner",
+                "code": "client"
+            },
+            {
+                "system": "https://www.icanbwell.com/access",
+                "code": "client"
+            }
+        ]
+    },
+    "status": "final",
+    "code": {
+        "text": "synthetic measurement"
+    },
+    "subject": {
+        "reference": "Patient/a2000000-0000-4000-8000-000000000001"
+    },
+    "valueString": "synthetic value"
+}
