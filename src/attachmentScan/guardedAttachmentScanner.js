@@ -25,9 +25,15 @@ class GuardedAttachmentScanner {
      */
     async scanAsync (request) {
         try {
+            // wait for a slot within the request's own time budget, then give the scan what is left
+            const started = Date.now();
+            const budgetMs = request.timeoutMs;
             return await this.limiter.run(
-                () => this.breaker.execute(() => this.scanner.scanAsync(request)),
-                request.fairnessKey
+                () => this.breaker.execute(() => this.scanner.scanAsync(
+                    budgetMs === undefined ? request : { ...request, timeoutMs: budgetMs - (Date.now() - started) }
+                )),
+                request.fairnessKey,
+                budgetMs
             );
         } catch (e) {
             if (e instanceof SaturatedError || e instanceof BreakerOpenError) {

@@ -118,8 +118,12 @@ async function isUnchangedAsync ({ base64, path, resource, storedResource }) {
  * @returns {Promise<{bytes: Buffer, sha256: string}>}
  */
 async function decodeLeaf (base64) {
-    const compact = base64.replace(/\s+/g, '');
-    if (compact.length === 0 || compact.length % 4 !== 0 || !BASE64_PATTERN.test(compact)) {
+    const stripped = base64.replace(/\s+/g, '');
+    // The server's own schema accepts unpadded standard base64, so add the padding it leaves out. A
+    // length of 1 more than a multiple of four cannot be decoded at all.
+    const padding = stripped.includes('=') ? '' : '='.repeat((4 - (stripped.length % 4)) % 4);
+    const compact = stripped + padding;
+    if (stripped.length === 0 || stripped.length % 4 === 1 || compact.length % 4 !== 0 || !BASE64_PATTERN.test(compact)) {
         throw AttachmentScanError.fromOutcome('invalid');
     }
     const bytes = Buffer.from(compact, 'base64');

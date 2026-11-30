@@ -133,6 +133,22 @@ describe('attachment scanning in enforce mode on every write path', () => {
             expect(JSON.stringify(response.body)).toContain('MALWARE_DETECTED');
         });
 
+        test('a $merge of more attachment entries than there are scan slots scans them all', async () => {
+            const request = await createTestRequest();
+            resetScanner();
+            getTestContainer().attachmentScanner.script = () => ({ outcome: 'clean', delayMs: 30 });
+            const resources = Array.from({ length: 8 }, (_unused, index) => ({
+                ...documentReference(`entry number ${index}`),
+                id: `many-entries-${index}`
+            }));
+
+            const response = await request.post('/4_0_0/DocumentReference/1/$merge').send(resources).set(getHeaders());
+
+            expect(response.status).toBeLessThan(300);
+            expect(JSON.stringify(response.body)).not.toContain('SCANNER_UNAVAILABLE');
+            expect(getTestContainer().attachmentScanner.requests).toHaveLength(8);
+        });
+
         test('a write with no attachment bytes makes no scanner call', async () => {
             const request = await createTestRequest();
             resetScanner();

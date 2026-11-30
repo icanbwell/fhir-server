@@ -40,6 +40,29 @@ describe('GuardedAttachmentScanner', () => {
         await first;
     });
 
+    test('a call beyond the limit waits within its time budget and then runs', async () => {
+        let release;
+        let calls = 0;
+        const scanner = build(() => {
+            calls += 1;
+            if (calls === 1) {
+                return new Promise((resolve) => {
+                    release = () => resolve({ outcome: 'clean', signal: 'success' });
+                });
+            }
+            return Promise.resolve({ outcome: 'clean', signal: 'success' });
+        });
+        const first = scanner.scanAsync({ timeoutMs: 1000 });
+
+        const second = scanner.scanAsync({ timeoutMs: 1000 });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(calls).toBe(1);
+        release();
+
+        await expect(second).resolves.toMatchObject({ outcome: 'clean' });
+        await first;
+    });
+
     test('an open breaker makes the next call unavailable without calling the scanner', async () => {
         let calls = 0;
         const scanner = build(async () => {

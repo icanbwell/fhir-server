@@ -176,6 +176,30 @@ describe('AttachmentScanManager', () => {
         }
     });
 
+    test.each([
+        ['the jwt cookie', { headers: { cookie: 'a=b; jwt=tok-from-cookie; c=d' } }, 'Bearer tok-from-cookie'],
+        ['the token query parameter', { headers: {}, originalUrl: '/4_0_0/DocumentReference?token=tok-from-query' }, 'Bearer tok-from-query'],
+        ['the header over both', { headers: { authorization: TOKEN, cookie: 'jwt=other' }, originalUrl: '/x?token=other' }, TOKEN]
+    ])('forwards the token the request used: %s', async (_name, overrides, expected) => {
+        const { manager, scanner } = build();
+
+        await manager.scanAsync({ resource: binary(), requestInfo: requestInfo(overrides) });
+
+        expect(scanner.requests[0].authorization).toBe(expected);
+    });
+
+    test('a write with no token that is not a patient write is not scanned and is counted as skipped', async () => {
+        const counter = jest.spyOn(metrics.attachmentScanCounter, 'add');
+        const { manager, scanner } = build({ env: { ATTACHMENT_SCAN_SCOPE: 'all' } });
+
+        await expect(manager.scanAsync({
+            resource: binary(), requestInfo: requestInfo({ isUser: false, headers: {} })
+        })).resolves.toBeUndefined();
+
+        expect(scanner.requests).toHaveLength(0);
+        expect(counter.mock.calls.map(([, labels]) => labels.outcome)).toContain('skipped');
+    });
+
     test('the leaves of one resource share one time budget', async () => {
         const { manager } = build({
             env: { ATTACHMENT_SCAN_TIMEOUT_MS: '50' },

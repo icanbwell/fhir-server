@@ -50,6 +50,63 @@ describe('ConcurrencyLimiter', () => {
         await Promise.all(running);
     });
 
+    test('a call beyond the limit waits for a slot and runs when one frees', async () => {
+        const limiter = new ConcurrencyLimiter({ max: 1 });
+        const first = deferred();
+        const running = limiter.run(() => first.promise);
+        const order = [];
+
+        const waiting = limiter.run(async () => {
+            order.push('second');
+            return 'second';
+        }, undefined, 1000);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(order).toEqual([]);
+        first.resolve('first');
+        await running;
+
+        await expect(waiting).resolves.toBe('second');
+        expect(order).toEqual(['second']);
+    });
+
+    test('gives up with SaturatedError when no slot frees within the wait', async () => {
+        const limiter = new ConcurrencyLimiter({ max: 1 });
+        const first = deferred();
+        const running = limiter.run(() => first.promise);
+
+        await expect(limiter.run(async () => 'late', undefined, 30)).rejects.toBeInstanceOf(SaturatedError);
+
+        first.resolve();
+        await running;
+        await expect(limiter.run(async () => 'free again')).resolves.toBe('free again');
+    });
+
+    test('a waiting call of one key waits for its own slot while another key proceeds', async () => {
+        const limiter = new ConcurrencyLimiter({ max: 4, maxPerKey: 1 });
+        const held = deferred();
+        const running = limiter.run(() => held.promise, 'user-a');
+        const waitingA = limiter.run(async () => 'a again', 'user-a', 1000);
+
+        await expect(limiter.run(async () => 'b', 'user-b')).resolves.toBe('b');
+        held.resolve();
+        await running;
+
+        await expect(waitingA).resolves.toBe('a again');
+    });
+
+    test('rejects at once when too many calls are already waiting', async () => {
+        const limiter = new ConcurrencyLimiter({ max: 1, maxQueued: 1 });
+        const first = deferred();
+        const running = limiter.run(() => first.promise);
+        const waiting = limiter.run(async () => 'queued', undefined, 1000);
+
+        await expect(limiter.run(async () => 'one too many', undefined, 1000)).rejects.toBeInstanceOf(SaturatedError);
+
+        first.resolve();
+        await running;
+        await expect(waiting).resolves.toBe('queued');
+    });
+
     test('frees the slot when the call throws', async () => {
         const limiter = new ConcurrencyLimiter({ max: 1 });
 

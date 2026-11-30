@@ -7,6 +7,9 @@ const metrics = require('../utils/metrics');
 const { AttachmentScanError, ATTACHMENT_SCAN_CODES } = require('./attachmentScanError');
 const { collectLeavesAsync, decodeLeaf, SCANNED_RESOURCE_TYPES } = require('./attachmentLeafCollector');
 
+/** Outcomes that let the write go on: scanned clean, or not scannable because the write has no caller token. */
+const ACCEPTED_OUTCOMES = Object.freeze(['clean', 'skipped']);
+
 /** A scan id the scanner returned is logged only when it looks like an id. */
 const SAFE_SCAN_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -77,7 +80,8 @@ class AttachmentScanManager {
             requestId: requestInfo.requestId,
             resourceType: resource.resourceType,
             fairnessKey: requestInfo.user ?? requestInfo.clientId,
-            authorization: this._header(requestInfo, 'authorization'),
+            isUser: requestInfo?.isUser === true,
+            authorization: this._authorization(requestInfo),
             traceparent: this._header(requestInfo, 'traceparent')
         };
         if (this.mode === 'shadow') {
@@ -101,7 +105,7 @@ class AttachmentScanManager {
             return;
         }
         const result = await this._scanLeavesAsync({ leaves, context });
-        if (result.outcome !== 'clean') {
+        if (!ACCEPTED_OUTCOMES.includes(result.outcome)) {
             const error = AttachmentScanError.fromOutcome(result.outcome, { retryAfterSeconds: result.retryAfterSeconds });
             metrics.recordAttachmentScanRejected(error.issue[0].details.coding[0].code);
             throw error;
@@ -115,6 +119,33 @@ class AttachmentScanManager {
         return this.config.scope === 'all' || requestInfo?.isUser === true;
     }
 
+    /**
+     * The bearer token the request authenticated with: the Authorization header, else the `jwt`
+     * cookie, else the `token` query parameter (the three places the server accepts one).
+     * @param {Object} requestInfo
+     * @returns {string|undefined} an Authorization header value
+     */
+    _authorization (requestInfo) {
+        const header = this._header(requestInfo, 'authorization');
+        if (header) {
+            return header;
+        }
+        const cookie = (this._header(requestInfo, 'cookie') ?? '')
+            .split(';')
+            .map((part) => part.trim())
+            .find((part) => part.startsWith('jwt='));
+        if (cookie) {
+            return `Bearer ${decodeURIComponent(cookie.slice('jwt='.length))}`;
+        }
+        let queryToken;
+        try {
+            queryToken = new URL(requestInfo?.originalUrl ?? '', 'http://localhost').searchParams.get('token');
+        } catch {
+            queryToken = null;
+        }
+        return queryToken ? `Bearer ${queryToken}` : undefined;
+    }
+
     _header (requestInfo, name) {
         const headers = requestInfo?.headers ?? {};
         const key = Object.keys(headers).find((candidate) => candidate.toLowerCase() === name);
@@ -123,7 +154,7 @@ class AttachmentScanManager {
 
     async _scanShadowAsync ({ leaves, context }) {
         const result = await this._scanLeavesAsync({ leaves, context });
-        if (result.outcome !== 'clean') {
+        if (!ACCEPTED_OUTCOMES.includes(result.outcome)) {
             metrics.recordAttachmentScanShadowWouldReject(result.outcome);
         }
     }
@@ -151,7 +182,7 @@ class AttachmentScanManager {
         metrics.recordAttachmentScan({
             outcome: result.outcome, mode: this.mode, resourceType: context.resourceType, durationMs, bytes: bytesScanned
         });
-        const log = result.outcome === 'clean' ? logInfo : logWarn;
+        const log = ACCEPTED_OUTCOMES.includes(result.outcome) ? logInfo : logWarn;
         log('Attachment scan finished', {
             requestId: context.requestId,
             resourceType: context.resourceType,
@@ -175,7 +206,13 @@ class AttachmentScanManager {
             return { outcome: 'too_large' };
         }
         if (!context.authorization) {
-            logWarn('Attachment scan skipped: the request has no Authorization header', { requestId: context.requestId });
+            if (!context.isUser) {
+                // An internal job (for example a bulk import) writes with no caller token, and this
+                // phase has no service credential to scan with: not scanned, and counted.
+                logWarn('Attachment scan skipped: the write has no caller token', { requestId: context.requestId });
+                return { outcome: 'skipped' };
+            }
+            logWarn('Attachment scan failed: the patient request has no bearer token', { requestId: context.requestId });
             return { outcome: 'unavailable' };
         }
         for (const leaf of leaves) {

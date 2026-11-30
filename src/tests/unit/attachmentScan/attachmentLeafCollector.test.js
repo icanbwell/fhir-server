@@ -139,6 +139,14 @@ describe('decodeLeaf', () => {
         expect(sha256).toBe(crypto.createHash('sha256').update(bytes).digest('hex'));
     });
 
+    test.each([
+        ['one padding character missing', 'SGVsbG8', 'Hello'],
+        ['two padding characters missing', 'SGVsbA', 'Hell'],
+        ['no padding needed', 'SGVs', 'Hel']
+    ])('accepts unpadded standard base64 (%s)', async (_name, value, expected) => {
+        expect((await decodeLeaf(value)).bytes.toString()).toBe(expected);
+    });
+
     test('strips whitespace before decoding', async () => {
         const spaced = `${B64.slice(0, 4)}\n ${B64.slice(4)}`;
 
