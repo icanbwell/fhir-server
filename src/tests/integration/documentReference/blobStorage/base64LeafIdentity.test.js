@@ -121,6 +121,8 @@ describe('DocumentReference attachments matched across a concurrent write', () =
         return {
             error,
             before,
+            id,
+            requestInfo,
             after: liveKeys().sort(),
             content: body.content
                 .map(({ attachment }) => [attachment.title, numberOf(attachment.data)])
@@ -148,6 +150,34 @@ describe('DocumentReference attachments matched across a concurrent write', () =
         expect(result.error).toBeNull();
         expect(result.content).toStrictEqual([['b', 2], ['a', 0]]);
     });
+
+    // The history write of the version keys each object by the hash of the pointer at a position
+    // and takes its bytes from what the request stashed for that position
+    test('another writer reorders the attachments: the history of each holds its own bytes',
+        async () => {
+            const result = await run({
+                stored: [item('a', 0), item('b', 1)],
+                requested: [0, 2],
+                concurrent: [item('b', 1), item('a', 0)]
+            });
+            expect(result.error).toBeNull();
+            const container = getTestContainer();
+            const written = await getMongoDocument(result.id);
+
+            await container.base64DataManager.transformHistoryAsync(
+                { resource: deepcopy(written) }, result.requestInfo
+            );
+
+            const history = container.historyResourceCloudStorageClient.uploadedData;
+            const bytesOf = (title) => {
+                const { hash } = written.content
+                    .find(({ attachment }) => attachment.title === title).attachment._blobMeta;
+                const keys = Object.keys(history).filter((key) => key.endsWith(hash));
+                return keys.map((key) => numberOf(history[key].toString()));
+            };
+            expect(bytesOf('a')).toStrictEqual([0]);
+            expect(bytesOf('b')).toStrictEqual([2]);
+        });
 
     test('another writer replaces the data of the same attachment: the request wins', async () => {
         const result = await run({

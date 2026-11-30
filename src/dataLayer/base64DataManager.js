@@ -1533,7 +1533,16 @@ class Base64DataManager {
             }
             mergeResult = forceWriteFactory(currentResource); // force this request's write through
         }
-        for (const leaf of diverged) {
+        // The bytes of every leaf are read before any leaf is re-stashed: a leaf is re-stashed at
+        // its position in the document, which can be where the next leaf's bytes are stashed
+        const leavesWithBytes = diverged.map((leaf) => ({
+            ...leaf,
+            bytes: this._readRequestContent(
+                requestInfo, currentResource._uuid, leaf.dataSegments,
+                leaf.stashIndices || leaf.indices
+            )
+        }));
+        for (const leaf of leavesWithBytes) {
             await this._reconcileDivergedLeafAsync(mergeResult, leaf, requestInfo);
         }
         this._moveStashToMatches(requestInfo, matched.matches);
@@ -1607,11 +1616,10 @@ class Base64DataManager {
         const previousPath = initialLastUpdated
             ? initialPath
             : (previousBlobMeta ? previousBlobMeta.path : undefined);
-        // Bytes (for the re-upload and the history write) come from the stash — originalData for a
-        // changed leaf, else the currentData captured at RETRIEVE.
-        const bytes = this._readRequestContent(
-            requestInfo, docToWrite._uuid, dataSegments, leaf.stashIndices || indices
-        );
+        // Bytes (for the re-upload and the history write) were read from the stash before any leaf
+        // was re-stashed — originalData for a changed leaf, else the currentData captured at
+        // RETRIEVE.
+        const { bytes } = leaf;
         if (!bytes) {
             throw new RethrownError({
                 message: `Cannot reconcile externalized data for ${docToWrite.resourceType}/${docToWrite.id}: bytes unavailable to re-upload`,
@@ -1948,9 +1956,11 @@ class Base64DataManager {
         // where the bytes of the request were put on a leaf, that leaf has its own stash entry now
         const owned = new Set(matches.filter((match) => match.act)
             .map((match) => keyAt(match, match.target.indices)));
+        // What was stashed for the leaf when it was matched: the position it was stashed at may
+        // since hold what another leaf of the request was re-stashed with
         const moves = matches.filter((match) => !match.act).map((match) => ({
             to: keyAt(match, match.target.indices),
-            stashed: map.get(match.requestLeaf.key) || match.requestLeaf.stashed
+            stashed: match.requestLeaf.stashed
         }));
         const index = this._stashIndexOf(requestInfo);
         const uuidOf = (key) => key.split('|')[0];
