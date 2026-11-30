@@ -322,6 +322,10 @@ const historyMongoFallbackCounter = meter.createCounter('fhir_history_mongo_fall
     description: 'History documents written to MongoDB because the Kafka produce failed while the MongoDB history write is disabled, by resource_type and reason.'
 });
 
+const historyMongoFallbackFailedCounter = meter.createCounter('fhir_history_mongo_fallback_failed_total', {
+    description: 'History documents that could not be written to Kafka or to the MongoDB fallback, so history is lost, by resource_type and reason.'
+});
+
 const importOperationsTriggeredCounter = meter.createCounter('fhir_import_operations_triggered_total', {
     description: 'Bulk $import operations triggered — one per TaskCreated event the orchestrator begins processing (Task found, before S3 validation).'
 });
@@ -385,6 +389,10 @@ const groupMemberMergeEntriesCounter = meter.createCounter('fhir_group_member_me
     description: 'Group member entries a write did not store as sent, by outcome: merged_away (merged into the first entry of the same member), left_as_is (not merged, entity.reference is not a relative Type/id reference; counted only when the same write merged other entries), no_change (an extended Group add equal to the stored member, so nothing was written) and rejected (sent for a member over the per-member entry limit, so the write was rejected).'
 });
 
+const mongoCheckoutTimeoutSelfExitCounter = meter.createCounter('fhir_mongo_checkout_timeout_self_exit_total', {
+    description: 'Workers that shut themselves down after repeated MongoDB checkout timeouts on one pool, by pool. Each is a wedged pool that the cluster primary (or Kubernetes, in single-process mode) replaced with a fresh process.'
+});
+
 const mongoPoolCheckoutDurationHistogram = meter.createHistogram('fhir_mongo_pool_checkout_duration_seconds', {
     description: 'Time a request waited to check a connection out of a MongoDB pool, by pool. Recorded for successful and failed checkouts alike. This wait is invisible to the OTel mongodb instrumentation, which spans only the wire command -- a starved pool shows up there as a fast query preceded by nothing.',
     unit: 's',
@@ -430,6 +438,14 @@ const viewControlOutcomeCounter = meter.createCounter('fhir_view_control_outcome
 
 const everythingCacheInvalidationFailedCounter = meter.createCounter('fhir_everything_cache_invalidation_failed_total', {
     description: 'Failed attempts to bump an $everything cache generation after a Consent save, after retries, by reason (increment|linked_patient_lookup). Each one leaves a window, up to the cache TTL, in which a cached $everything can still hold what the Consent now hides.'
+});
+
+const graphqlErrorsCounter = meter.createCounter('fhir_graphql_errors_total', {
+    description: 'GraphQL errors by endpoint, operation_type, code (extensions.code) and root_field. One per error in a response, so a response with several failing fields counts each. Alert on code INTERNAL_SERVER_ERROR and DOWNSTREAM_*.'
+});
+
+const graphqlPartialResponsesCounter = meter.createCounter('fhir_graphql_partial_responses_total', {
+    description: 'GraphQL responses that carry both data and errors, by endpoint and operation_type. The client gets a 200 with some fields null.'
 });
 
 /**
@@ -565,6 +581,19 @@ function recordKafkaRetryExhausted (topic, errorCode) {
  */
 function recordHistoryMongoFallback (resourceType, count, reason) {
     historyMongoFallbackCounter.add(count, {
+        [LABEL.RESOURCE_TYPE]: resourceType || UNKNOWN,
+        [LABEL.REASON]: reason || UNKNOWN
+    });
+}
+
+/**
+ * Count history documents lost because the Kafka produce failed and the MongoDB fallback write failed too.
+ * @param {string} resourceType
+ * @param {number} count documents that were not written to MongoDB
+ * @param {string} reason why the fallback write failed
+ */
+function recordHistoryMongoFallbackFailed (resourceType, count, reason) {
+    historyMongoFallbackFailedCounter.add(count, {
         [LABEL.RESOURCE_TYPE]: resourceType || UNKNOWN,
         [LABEL.REASON]: reason || UNKNOWN
     });
@@ -722,6 +751,14 @@ function recordGroupMemberMergeEntries (outcome, count = 1) {
 }
 
 /**
+ * Emit fhir_mongo_checkout_timeout_self_exit_total.
+ * @param {string} pool
+ */
+function recordMongoCheckoutTimeoutSelfExit (pool) {
+    mongoCheckoutTimeoutSelfExitCounter.add(1, { [LABEL.POOL]: pool || UNKNOWN });
+}
+
+/**
  * Emit fhir_mongo_pool_checkout_duration_seconds. The driver reports the wait in
  * milliseconds; the instrument is in seconds to match the other duration histograms here.
  * @param {string} pool
@@ -821,6 +858,31 @@ function recordEverythingCacheInvalidationFailed (reason) {
     });
 }
 
+/**
+ * Emit fhir_graphql_errors_total. root_field is the schema name of the root field (never the
+ * client's alias), or unknown.
+ * @param {{endpoint: string, operationType: string, code: string, rootField: string}} labels
+ */
+function recordGraphQlError ({ endpoint, operationType, code, rootField }) {
+    graphqlErrorsCounter.add(1, {
+        endpoint: endpoint || UNKNOWN,
+        operation_type: operationType || UNKNOWN,
+        code: code || UNKNOWN,
+        root_field: rootField || UNKNOWN
+    });
+}
+
+/**
+ * Emit fhir_graphql_partial_responses_total.
+ * @param {{endpoint: string, operationType: string}} labels
+ */
+function recordGraphQlPartialResponse ({ endpoint, operationType }) {
+    graphqlPartialResponsesCounter.add(1, {
+        endpoint: endpoint || UNKNOWN,
+        operation_type: operationType || UNKNOWN
+    });
+}
+
 module.exports = {
     // Instruments — exported so integration tests can spy on `.add` / `.record`.
     mergeOutcomeCounter,
@@ -832,6 +894,7 @@ module.exports = {
     historyKafkaFailedCounter,
     historyKafkaProduceDurationHistogram,
     historyMongoFallbackCounter,
+    historyMongoFallbackFailedCounter,
     importOperationsTriggeredCounter,
     importResourcesProcessedCounter,
     importResourcesFailedCounter,
@@ -851,6 +914,8 @@ module.exports = {
     mongoPoolWaitQueueSizeUpDownCounter,
     viewControlOutcomeCounter,
     everythingCacheInvalidationFailedCounter,
+    graphqlErrorsCounter,
+    graphqlPartialResponsesCounter,
 
     // Recording functions — production code calls these.
     recordMergeOutcomes,
@@ -861,6 +926,7 @@ module.exports = {
     recordHistoryKafkaProduce,
     recordHistoryClickHouseRead,
     recordHistoryMongoFallback,
+    recordHistoryMongoFallbackFailed,
     recordImportOperationTriggered,
     recordImportResourceOutcomes,
     recordImportRangeDuration,
@@ -870,6 +936,7 @@ module.exports = {
     recordImportTaskFinished,
     recordKafkaConsumerGroupJoin,
     recordGroupMemberMergeEntries,
+    recordMongoCheckoutTimeoutSelfExit,
     recordMongoPoolCheckoutDuration,
     recordMongoPoolCheckoutFailed,
     recordMongoPoolCleared,
@@ -878,6 +945,8 @@ module.exports = {
     recordMongoPoolWaitQueueSizeChange,
     recordViewControlOutcome,
     recordEverythingCacheInvalidationFailed,
+    recordGraphQlError,
+    recordGraphQlPartialResponse,
 
     // Pure helpers — exported for direct unit testing.
     tallyMergeOutcomes,
