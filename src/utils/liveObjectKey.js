@@ -56,11 +56,14 @@ function allowedPatternsOf (resources) {
 }
 
 /**
- * The uuid is one segment of the key, so it may hold neither "/" nor "." (nothing that could take
- * a key out of the folder of its resource). It is the server's own `_uuid`; this is not a check
- * that it is a uuid, which `isUuid` does too loosely to serve as the guard here.
+ * The uuid is one segment of the key: no "/", and not "." or ".." (nothing that could take a key
+ * out of the folder of its resource). A dot inside it is allowed: the server takes an id as the
+ * `_uuid` when `isUuid` finds a uuid in it, and an id may hold dots. It is the server's own
+ * `_uuid`; this is not a check that it is a uuid, which `isUuid` does too loosely to serve as the
+ * guard here.
  */
-const SAFE_SEGMENT = /^[A-Za-z0-9_-]+$/;
+const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
+const FOLDER_SEGMENTS = new Set(['.', '..']);
 
 /**
  * @param {string} text
@@ -94,7 +97,7 @@ function buildLiveFolderKey ({ resourceType, uuid }, resources = base64DataResou
             'Resource type has no live objects', { resourceType }
         );
     }
-    if (typeof uuid !== 'string' || !SAFE_SEGMENT.test(uuid)) {
+    if (typeof uuid !== 'string' || !SAFE_SEGMENT.test(uuid) || FOLDER_SEGMENTS.has(uuid)) {
         throw new InvalidLiveObjectPathError('Live object key needs the uuid of the resource', {
             resourceType
         });

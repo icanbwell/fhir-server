@@ -87,8 +87,9 @@ describe('liveObjectKey', () => {
         test.each([
             ['empty', ''],
             ['with a slash', `${UUID}/../${OTHER_UUID}`],
+            ['a slash alone', 'a/b'],
+            ['the current folder', '.'],
             ['a parent segment', '..'],
-            ['with a dot', 'abc.def'],
             ['with a space', 'abc def'],
             ['with a backslash', 'abc\\def'],
             ['not a string', 12],
@@ -107,6 +108,25 @@ describe('liveObjectKey', () => {
         ])('rejects ms that is %s', (name, ms) => {
             expect(() => buildLiveKey({ resourceType: 'Binary', uuid: UUID, ms }))
                 .toThrow(InvalidLiveObjectPathError);
+        });
+    });
+
+    // The server takes an id as `_uuid` when `isUuid(id)` holds, which an id with a dot before the
+    // uuid passes (ids may hold [A-Za-z0-9-.]): such a resource still gets a key.
+    describe('a uuid segment with a dot', () => {
+        const DOTTED = 'a.0f8fad5b-d9cb-469f-a165-70867728950e';
+        test.each([
+            ['Binary, an id with a dot before the uuid', 'Binary', DOTTED, undefined],
+            ['DocumentReference, an id with a dot before the uuid', 'DocumentReference', DOTTED,
+                'content/0/attachment'],
+            ['Binary, two dots inside the segment', 'Binary', 'a..b', undefined],
+            ['Binary, an underscore', 'Binary', 'a_b', undefined]
+        ])('%s: the key is built and read back', (_name, resourceType, uuid, path) => {
+            const key = buildLiveKey({ resourceType, uuid, path, ms: MS });
+
+            expect(key.startsWith(`${resourceType}_4_0_0/${uuid}/`)).toBe(true);
+            expect(parseLiveKey(key, { resourceType, uuid }))
+                .toStrictEqual({ path: path ?? null, ms: MS });
         });
     });
 
