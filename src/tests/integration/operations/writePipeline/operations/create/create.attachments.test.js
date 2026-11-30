@@ -91,9 +91,9 @@ describe('POST attachments on the old and the new write path', () => {
             expectedGridFsFilesAdded: 0
         },
         {
-            name: 'stores the attachment of a POST rejected with 403 on the old path',
+            name: 'stores no attachment for a POST rejected with 403 on the old path',
             path: 'old',
-            expectedGridFsFilesAdded: 1
+            expectedGridFsFilesAdded: 0
         }
     ];
 
