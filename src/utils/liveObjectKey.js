@@ -52,7 +52,6 @@ function allowedPatternsOf (resources) {
  * guard here.
  */
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
-const FOLDER_SEGMENTS = new Set(['.', '..']);
 
 /**
  * @param {string} text
@@ -105,7 +104,7 @@ function liveFolderKeyIn (patterns, { resourceType, uuid }) {
             'Resource type has no live objects', { resourceType }
         );
     }
-    if (typeof uuid !== 'string' || !SAFE_SEGMENT.test(uuid) || FOLDER_SEGMENTS.has(uuid)) {
+    if (typeof uuid !== 'string' || !SAFE_SEGMENT.test(uuid) || uuid === '.' || uuid === '..') {
         throw new InvalidLiveObjectPathError('Live object key needs the uuid of the resource', {
             resourceType
         });

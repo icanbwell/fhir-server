@@ -65,7 +65,8 @@ const fingerprintOf = (manager, element) => manager._fingerprintLeafElementAsync
 );
 
 describe('a write that fails after the matching moved the stash', () => {
-    test('deletes the object the request uploaded and keeps the one it sent unchanged', async () => {
+    test('deletes the object the request uploaded and keeps the one it sent unchanged',
+        async () => {
         const { manager, live } = makeManager();
         // stored: one attachment, its object committed under content/0
         const committedKey = `${FOLDER}content/0/attachment/1000`;

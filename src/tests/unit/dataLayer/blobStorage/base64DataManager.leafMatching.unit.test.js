@@ -257,7 +257,8 @@ describe('an attachment of the request is matched to one of the version it is wr
     });
 
     // the positions of the request are taken in their order as numbers: 2 comes before 10
-    test('eleven copies of one body each get the attachment of the request at their place', async () => {
+    test('eleven copies of one body each get the attachment of the request at their place',
+        async () => {
         const { manager, live } = makeManager();
         const count = 11;
         for (let index = 0; index < count; index++) {

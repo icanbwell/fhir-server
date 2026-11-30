@@ -126,7 +126,9 @@ describe('DocumentReference live objects a write or a DELETE removes', () => {
         async () => {
             const id = await createWith('shift-neighbour', itemsOf(['a', 0], ['b', 1], ['c', 2]));
             const uuid = (await getMongoDocument(id))._uuid;
-            await write('merge', id, [{ id: 'a-delete', attachment: { contentType: 'text/plain' } }]);
+            await write('merge', id, [
+                { id: 'a-delete', attachment: { contentType: 'text/plain' } }
+            ]);
             const shifted = await getMongoDocument(id);
             expect(shifted.content.map((entry) => entry.id)).toStrictEqual(['b', 'c']);
             const keyOfB = pointerKeys(shifted)[0];
@@ -165,7 +167,8 @@ describe('DocumentReference live objects a write or a DELETE removes', () => {
         const resourceOf = (content, extension, modifierExtension) => {
             const resource = buildDocumentReference({ id, content: contentOf(...content) });
             resource.extension = [{
-                url: 'http://example.com/synthetic', valueAttachment: attachmentOf(dataOf(extension))
+                url: 'http://example.com/synthetic',
+                valueAttachment: attachmentOf(dataOf(extension))
             }];
             resource.modifierExtension = [{
                 url: 'http://example.com/synthetic',
