@@ -1,0 +1,168 @@
+const { assertTypeEquals } = require('../utils/assertType');
+const { ConfigManager } = require('../utils/configManager');
+const { logInfo, logWarn, logError } = require('../operations/common/logging');
+const metrics = require('../utils/metrics');
+const { AttachmentScanError } = require('./attachmentScanError');
+const { collectLeavesAsync, decodeLeaf, DATA_PATHS } = require('./attachmentLeafCollector');
+
+/**
+ * Decides whether a write has to be scanned and has the scanner clear its attachment bytes before
+ * anything is stored. In `enforce` mode a result other than clean throws an AttachmentScanError; in
+ * `shadow` mode the scan runs in the background after the write, never rejects and is only counted.
+ */
+class AttachmentScanManager {
+    /**
+     * @param {Object} params
+     * @param {ConfigManager} params.configManager
+     * @param {{scanAsync: function(Object): Promise<Object>}} params.attachmentScanner
+     */
+    constructor ({ configManager, attachmentScanner }) {
+        assertTypeEquals(configManager, ConfigManager);
+        this.attachmentScanner = attachmentScanner;
+        // An invalid value is only an error when scanning is on, so a deployment that leaves the
+        // feature off never needs a scanner setting.
+        const mode = configManager.attachmentScanMode;
+        /** @type {Readonly<Object>|null} */
+        this.config = mode === 'off' ? null : configManager.attachmentScanConfig;
+        this.mode = this.config ? this.config.mode : 'off';
+        const scope = this.config ? this.config.scope : configManager.attachmentScanScope;
+        metrics.setAttachmentScanMode({ mode: this.mode, scope });
+        logInfo('Attachment scanning configured', {
+            mode: this.mode,
+            scope,
+            scannerHost: this.config ? new URL(this.config.url).host : undefined,
+            modeSetExplicitly: process.env.ATTACHMENT_SCAN_MODE !== undefined
+        });
+    }
+
+    /**
+     * Scans the inline attachment bytes of a resource that is about to be written.
+     * @param {Object} params
+     * @param {Object} params.resource the incoming resource
+     * @param {Object} [params.storedResource] the stored version, so unchanged bytes are not rescanned
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} params.requestInfo
+     * @returns {Promise<void>}
+     * @throws {AttachmentScanError} in enforce mode when an attachment is not cleared
+     */
+    async scanAsync ({ resource, storedResource, requestInfo }) {
+        if (!this._applies({ resource, requestInfo })) {
+            return;
+        }
+        const leaves = await collectLeavesAsync({ resource, storedResource });
+        if (leaves.length === 0) {
+            return;
+        }
+        const context = {
+            requestId: requestInfo.requestId,
+            resourceType: resource.resourceType,
+            authorization: this._header(requestInfo, 'authorization'),
+            traceparent: this._header(requestInfo, 'traceparent')
+        };
+        if (this.mode === 'shadow') {
+            setImmediate(() => {
+                this._scanShadowAsync({ leaves, context }).catch((e) => {
+                    logError('Attachment shadow scan failed', { requestId: context.requestId, error: e.message });
+                });
+            });
+            return;
+        }
+        const result = await this._scanLeavesAsync({ leaves, context });
+        if (result.outcome !== 'clean') {
+            const error = AttachmentScanError.fromOutcome(result.outcome, { retryAfterSeconds: result.retryAfterSeconds });
+            metrics.recordAttachmentScanRejected(error.issue[0].details.coding[0].code);
+            throw error;
+        }
+    }
+
+    _applies ({ resource, requestInfo }) {
+        if (this.mode === 'off' || !Object.hasOwn(DATA_PATHS, resource?.resourceType)) {
+            return false;
+        }
+        return this.config.scope === 'all' || requestInfo?.isUser === true;
+    }
+
+    _header (requestInfo, name) {
+        const headers = requestInfo?.headers ?? {};
+        const key = Object.keys(headers).find((candidate) => candidate.toLowerCase() === name);
+        return key ? headers[key] : undefined;
+    }
+
+    async _scanShadowAsync ({ leaves, context }) {
+        const result = await this._scanLeavesAsync({ leaves, context });
+        if (result.outcome !== 'clean') {
+            metrics.recordAttachmentScanShadowWouldReject(result.outcome);
+        }
+    }
+
+    /**
+     * Checks the limits, then scans the leaves one after another within one time budget. Resolves
+     * with the outcome of the first leaf that is not clean, or clean.
+     * @returns {Promise<{outcome: string, retryAfterSeconds?: number}>}
+     */
+    async _scanLeavesAsync ({ leaves, context }) {
+        const started = Date.now();
+        let bytesScanned = 0;
+        let result;
+        try {
+            result = await this._scanWithinLimitsAsync({ leaves, context, started, onBytes: (n) => { bytesScanned += n; } });
+        } catch (e) {
+            result = e instanceof AttachmentScanError
+                ? { outcome: e.issue[0].details.coding[0].code === 'ATTACHMENT_INVALID' ? 'invalid' : 'unavailable' }
+                : { outcome: 'unavailable' };
+            if (!(e instanceof AttachmentScanError)) {
+                logError('Attachment scan failed unexpectedly', { requestId: context.requestId, error: e.message });
+            }
+        }
+        const durationMs = Date.now() - started;
+        metrics.recordAttachmentScan({
+            outcome: result.outcome, mode: this.mode, resourceType: context.resourceType, durationMs, bytes: bytesScanned
+        });
+        const log = result.outcome === 'clean' ? logInfo : logWarn;
+        log('Attachment scan finished', {
+            requestId: context.requestId,
+            resourceType: context.resourceType,
+            outcome: result.outcome,
+            status: result.status,
+            scanId: result.scanId,
+            durationMs,
+            bytes: bytesScanned,
+            mode: this.mode
+        });
+        return result;
+    }
+
+    async _scanWithinLimitsAsync ({ leaves, context, started, onBytes }) {
+        const { maxLeaves, maxBytes, maxResourceBytes, timeoutMs } = this.config;
+        const estimates = leaves.map((leaf) => Math.floor((leaf.base64.replace(/\s+/g, '').length * 3) / 4));
+        const total = estimates.reduce((sum, n) => sum + n, 0);
+        if (leaves.length > maxLeaves || estimates.some((n) => n > maxBytes) || total > maxResourceBytes) {
+            return { outcome: 'too_large' };
+        }
+        if (!context.authorization) {
+            logWarn('Attachment scan skipped: the request has no Authorization header', { requestId: context.requestId });
+            return { outcome: 'unavailable' };
+        }
+        for (const leaf of leaves) {
+            const remaining = timeoutMs - (Date.now() - started);
+            if (remaining <= 0) {
+                return { outcome: 'timeout' };
+            }
+            const { bytes, sha256 } = await decodeLeaf(leaf.base64);
+            onBytes(bytes.length);
+            const result = await this.attachmentScanner.scanAsync({
+                bytes,
+                sha256,
+                requestId: context.requestId,
+                traceparent: context.traceparent,
+                authorization: context.authorization,
+                timeoutMs: remaining
+            });
+            if (result.outcome !== 'clean') {
+                return result;
+            }
+        }
+        return { outcome: 'clean' };
+    }
+}
+
+module.exports = { AttachmentScanManager };

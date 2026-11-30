@@ -8,6 +8,11 @@ const {FastDatabaseBulkInserter} = require('./dataLayer/fastDatabaseBulkInserter
 const {DatabaseBulkLoader} = require('./dataLayer/databaseBulkLoader');
 const {DatabaseAttachmentManager} = require('./dataLayer/databaseAttachmentManager');
 const {Base64DataManager} = require('./dataLayer/base64DataManager');
+const {AttachmentScanManager} = require('./attachmentScan/attachmentScanManager');
+const {GuardedAttachmentScanner} = require('./attachmentScan/guardedAttachmentScanner');
+const {DocumentScannerClient} = require('./attachmentScan/documentScannerClient');
+const {ConcurrencyLimiter} = require('./attachmentScan/concurrencyLimiter');
+const {ScannerCircuitBreaker} = require('./attachmentScan/scannerCircuitBreaker');
 const {PostRequestProcessor} = require('./utils/postRequestProcessor');
 const {AuditLogger} = require('./utils/auditLogger');
 const {IndexManager} = require('./indexes/indexManager');
@@ -1854,6 +1859,27 @@ const createContainer = function () {
         configManager: c.configManager,
         requestSpecificCache: c.requestSpecificCache,
         preSaveManager: c.preSaveManager
+    }));
+
+    container.register('attachmentScanner', (c) => {
+        const config = c.configManager.attachmentScanMode === 'off' ? null : c.configManager.attachmentScanConfig;
+        if (!config) {
+            // Scanning is off: the manager never calls a scanner, so none is built.
+            return { scanAsync: async () => ({ outcome: 'unavailable', signal: 'neutral' }) };
+        }
+        return new GuardedAttachmentScanner({
+            scanner: new DocumentScannerClient({ config }),
+            limiter: new ConcurrencyLimiter({ max: config.maxConcurrent }),
+            breaker: new ScannerCircuitBreaker({
+                failures: config.breakerFailures,
+                openMs: config.breakerOpenMs
+            })
+        });
+    });
+
+    container.register('attachmentScanManager', (c) => new AttachmentScanManager({
+        configManager: c.configManager,
+        attachmentScanner: c.attachmentScanner
     }));
 
     container.register('customTracer', () => new CustomTracer());

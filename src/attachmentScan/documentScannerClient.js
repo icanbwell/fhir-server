@@ -10,6 +10,7 @@ const SCAN_PATH = '/v1/scans';
  * @property {string} requestId correlation id only, no PHI
  * @property {string} [traceparent]
  * @property {string} authorization the caller's own `Authorization` header value; never logged
+ * @property {number} [timeoutMs] overrides the configured timeout for this call (the time left in the budget)
  */
 
 /**
@@ -40,7 +41,7 @@ class DocumentScannerClient {
      * @param {ScanRequest} request
      * @returns {Promise<ScanResult>}
      */
-    async scanAsync ({ bytes, sha256, requestId, traceparent, authorization }) {
+    async scanAsync ({ bytes, sha256, requestId, traceparent, authorization, timeoutMs = this.timeoutMs }) {
         let response;
         try {
             let call = superagent
@@ -49,7 +50,7 @@ class DocumentScannerClient {
                 .set('Content-Type', 'application/octet-stream')
                 .set('X-Content-SHA256', sha256)
                 .ok(() => true)
-                .timeout({ response: this.timeoutMs, deadline: this.timeoutMs });
+                .timeout({ response: timeoutMs, deadline: timeoutMs });
             if (traceparent) {
                 call = call.set('traceparent', traceparent);
             }

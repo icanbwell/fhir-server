@@ -404,6 +404,32 @@ const mongoPoolCheckoutDurationHistogram = meter.createHistogram('fhir_mongo_poo
     }
 });
 
+const attachmentScanCounter = meter.createCounter('fhir_attachment_scan_total', {
+    description: 'Attachment malware scans by outcome (clean|infected|unsupported|unavailable|timeout|too_large|invalid), mode (shadow|enforce) and resource type.'
+});
+
+const attachmentScanDurationHistogram = meter.createHistogram('fhir_attachment_scan_duration_seconds', {
+    description: 'Time to scan the attachments of one resource, by outcome.',
+    unit: 's'
+});
+
+const attachmentScanBytesHistogram = meter.createHistogram('fhir_attachment_scan_bytes', {
+    description: 'Decoded bytes sent to the attachment scanner per resource.',
+    unit: 'By'
+});
+
+const attachmentScanRejectedCounter = meter.createCounter('fhir_attachment_scan_rejected_total', {
+    description: 'Writes rejected in enforce mode because an attachment was not cleared, by reason code.'
+});
+
+const attachmentScanShadowWouldRejectCounter = meter.createCounter('fhir_attachment_scan_shadow_would_reject_total', {
+    description: 'Shadow-mode scans whose outcome would have rejected the write in enforce mode, by outcome.'
+});
+
+const attachmentScanModeUpDownCounter = meter.createUpDownCounter('fhir_attachment_scan_mode_info', {
+    description: 'Processes by effective attachment scanning mode and scope, counted once at startup, so a deployment left at off shows up.'
+});
+
 const mongoPoolCheckoutFailedCounter = meter.createCounter('fhir_mongo_pool_checkout_failed_total', {
     description: 'MongoDB connection checkout failures by pool and reason (timeout|poolClosed|connectionError|unknown).'
 });
@@ -883,9 +909,51 @@ function recordGraphQlPartialResponse ({ endpoint, operationType }) {
     });
 }
 
+/**
+ * @param {{outcome: string, mode: string, resourceType: string, durationMs: number, bytes: number}} params
+ */
+function recordAttachmentScan ({ outcome, mode, resourceType, durationMs, bytes }) {
+    attachmentScanCounter.add(1, {
+        [LABEL.OUTCOME]: outcome, mode, [LABEL.RESOURCE_TYPE]: resourceType
+    });
+    attachmentScanDurationHistogram.record(durationMs / 1000, { [LABEL.OUTCOME]: outcome });
+    attachmentScanBytesHistogram.record(bytes, { mode });
+}
+
+/**
+ * @param {string} code
+ */
+function recordAttachmentScanRejected (code) {
+    attachmentScanRejectedCounter.add(1, { [LABEL.REASON]: code });
+}
+
+/**
+ * @param {string} outcome
+ */
+function recordAttachmentScanShadowWouldReject (outcome) {
+    attachmentScanShadowWouldRejectCounter.add(1, { [LABEL.OUTCOME]: outcome });
+}
+
+/**
+ * @param {{mode: string, scope: string}} params
+ */
+function setAttachmentScanMode ({ mode, scope }) {
+    attachmentScanModeUpDownCounter.add(1, { mode, scope });
+}
+
 module.exports = {
     // Instruments — exported so integration tests can spy on `.add` / `.record`.
     mergeOutcomeCounter,
+    attachmentScanCounter,
+    attachmentScanDurationHistogram,
+    attachmentScanBytesHistogram,
+    attachmentScanRejectedCounter,
+    attachmentScanShadowWouldRejectCounter,
+    attachmentScanModeUpDownCounter,
+    recordAttachmentScan,
+    recordAttachmentScanRejected,
+    recordAttachmentScanShadowWouldReject,
+    setAttachmentScanMode,
     validationFailureCounter,
     bundleSizeHistogram,
     everythingEmptyCounter,

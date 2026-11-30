@@ -1,0 +1,255 @@
+const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
+const crypto = require('crypto');
+const httpContext = require('express-http-context');
+const { ConfigManager } = require('../../../utils/configManager');
+const { AttachmentScanManager } = require('../../../attachmentScan/attachmentScanManager');
+const { AttachmentScanError } = require('../../../attachmentScan/attachmentScanError');
+const { FakeAttachmentScanner } = require('../../integration/fakeAttachmentScanner');
+const metrics = require('../../../utils/metrics');
+const logging = require('../../../operations/common/logging');
+
+const ENV_KEYS = [
+    'ATTACHMENT_SCAN_MODE', 'ATTACHMENT_SCAN_SCOPE', 'ATTACHMENT_SCAN_URL', 'ATTACHMENT_SCAN_TIMEOUT_MS',
+    'ATTACHMENT_SCAN_MAX_BYTES', 'ATTACHMENT_SCAN_MAX_LEAVES', 'ATTACHMENT_SCAN_MAX_RESOURCE_BYTES'
+];
+const TOKEN = 'Bearer caller.token.value';
+const sha = (text) => crypto.createHash('sha256').update(Buffer.from(text)).digest('hex');
+const b64 = (text) => Buffer.from(text).toString('base64');
+
+const binary = (text = 'synthetic one') => ({ resourceType: 'Binary', contentType: 'text/plain', data: b64(text) });
+const documentReference = (...texts) => ({
+    resourceType: 'DocumentReference',
+    content: texts.map((text) => ({ attachment: { data: b64(text) } }))
+});
+const requestInfo = (overrides = {}) => ({
+    requestId: 'req-1', isUser: true, headers: { authorization: TOKEN, traceparent: '00-a-b-01' }, ...overrides
+});
+
+describe('AttachmentScanManager', () => {
+    let saved;
+    beforeEach(() => {
+        saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
+        ENV_KEYS.forEach((key) => delete process.env[key]);
+        process.env.ATTACHMENT_SCAN_URL = 'https://document-scanner.example.com';
+    });
+    afterEach(() => {
+        ENV_KEYS.forEach((key) => {
+            if (saved[key] === undefined) {
+                delete process.env[key];
+            } else {
+                process.env[key] = saved[key];
+            }
+        });
+        jest.restoreAllMocks();
+    });
+
+    const build = ({ script, env = {} } = {}) => {
+        Object.assign(process.env, { ATTACHMENT_SCAN_MODE: 'enforce' }, env);
+        const scanner = new FakeAttachmentScanner(script);
+        const manager = new AttachmentScanManager({ configManager: new ConfigManager(), attachmentScanner: scanner });
+        return { manager, scanner };
+    };
+
+    test.each([
+        ['off', 'patient', true, 'Binary', false],
+        ['enforce', 'patient', true, 'Binary', true],
+        ['enforce', 'patient', false, 'Binary', false],
+        ['enforce', 'all', false, 'Binary', true],
+        ['shadow', 'patient', true, 'Binary', true],
+        ['shadow', 'patient', false, 'Binary', false],
+        ['enforce', 'patient', true, 'DocumentReference', true],
+        ['enforce', 'patient', true, 'Communication', false]
+    ])('mode %s scope %s isUser %s %s: scanner called = %s', async (mode, scope, isUser, type, called) => {
+        const { manager, scanner } = build({ env: { ATTACHMENT_SCAN_MODE: mode, ATTACHMENT_SCAN_SCOPE: scope } });
+        const resource = type === 'Binary' ? binary() : type === 'DocumentReference'
+            ? documentReference('synthetic one')
+            : { resourceType: 'Communication', payload: [{ contentAttachment: { data: b64('x') } }] };
+
+        await manager.scanAsync({ resource, requestInfo: requestInfo({ isUser }) });
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(scanner.requests.length > 0).toBe(called);
+    });
+
+    test('mode off needs none of the scanner variables and never calls the scanner', async () => {
+        delete process.env.ATTACHMENT_SCAN_URL;
+        process.env.ATTACHMENT_SCAN_MODE = 'off';
+        const scanner = new FakeAttachmentScanner();
+        const manager = new AttachmentScanManager({ configManager: new ConfigManager(), attachmentScanner: scanner });
+
+        await manager.scanAsync({ resource: binary(), requestInfo: requestInfo() });
+
+        expect(scanner.requests).toHaveLength(0);
+    });
+
+    test('sends the decoded bytes, their sha256, the caller token and the trace context', async () => {
+        const { manager, scanner } = build();
+
+        await manager.scanAsync({ resource: binary('synthetic one'), requestInfo: requestInfo() });
+
+        expect(scanner.requests).toHaveLength(1);
+        const [request] = scanner.requests;
+        expect(request.bytes.toString()).toBe('synthetic one');
+        expect(request.sha256).toBe(sha('synthetic one'));
+        expect(request.authorization).toBe(TOKEN);
+        expect(request.traceparent).toBe('00-a-b-01');
+        expect(request.requestId).toBe('req-1');
+    });
+
+    test.each([
+        ['infected', {}, 422, 'MALWARE_DETECTED'],
+        ['unsupported', {}, 422, 'ATTACHMENT_UNSCANNABLE'],
+        ['unavailable', { retryAfterSeconds: 5 }, 503, 'SCANNER_UNAVAILABLE'],
+        ['timeout', {}, 504, 'SCAN_TIMEOUT'],
+        ['too_large', {}, 413, 'ATTACHMENT_TOO_LARGE'],
+        ['something-new', {}, 503, 'SCANNER_UNAVAILABLE']
+    ])('enforce turns scanner outcome %s into %i %s', async (outcome, extra, status, code) => {
+        const { manager } = build({ script: () => ({ outcome, ...extra }) });
+
+        const error = await manager.scanAsync({ resource: binary(), requestInfo: requestInfo() }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(AttachmentScanError);
+        expect(error.statusCode).toBe(status);
+        expect(error.issue[0].details.coding[0].code).toBe(code);
+        if (extra.retryAfterSeconds) {
+            expect(error.headers['Retry-After']).toBe('5');
+        }
+    });
+
+    test('stops at the first leaf that is not clean', async () => {
+        const { manager, scanner } = build({
+            script: (request) => (request.sha256 === sha('bad') ? { outcome: 'infected' } : undefined)
+        });
+
+        await expect(manager.scanAsync({
+            resource: documentReference('ok one', 'bad', 'never reached'), requestInfo: requestInfo()
+        })).rejects.toMatchObject({ statusCode: 422 });
+
+        expect(scanner.requests.map((r) => r.sha256)).toEqual([sha('ok one'), sha('bad')]);
+    });
+
+    test.each([
+        ['more leaves than the limit', { ATTACHMENT_SCAN_MAX_LEAVES: '2' }, documentReference('a', 'b', 'c')],
+        ['a leaf over the byte limit', { ATTACHMENT_SCAN_MAX_BYTES: '5' }, binary('longer than five bytes')],
+        ['a resource over the total limit', { ATTACHMENT_SCAN_MAX_BYTES: '100', ATTACHMENT_SCAN_MAX_RESOURCE_BYTES: '8' },
+            documentReference('abcde', 'fghij')]
+    ])('%s is rejected 413 before any scanner call', async (_name, env, resource) => {
+        const { manager, scanner } = build({ env });
+
+        await expect(manager.scanAsync({ resource, requestInfo: requestInfo() }))
+            .rejects.toMatchObject({ statusCode: 413 });
+
+        expect(scanner.requests).toHaveLength(0);
+    });
+
+    test('malformed base64 is rejected 400 before any scanner call', async () => {
+        const { manager, scanner } = build();
+
+        await expect(manager.scanAsync({
+            resource: { resourceType: 'Binary', data: '!!!!' }, requestInfo: requestInfo()
+        })).rejects.toMatchObject({ statusCode: 400 });
+
+        expect(scanner.requests).toHaveLength(0);
+    });
+
+    test.each([
+        ['no Authorization header', { headers: {} }],
+        ['a differently cased header is found', { headers: { Authorization: TOKEN } }]
+    ])('%s', async (name, overrides) => {
+        const { manager, scanner } = build();
+        const promise = manager.scanAsync({ resource: binary(), requestInfo: requestInfo(overrides) });
+
+        if (name.startsWith('no ')) {
+            await expect(promise).rejects.toMatchObject({ statusCode: 503 });
+            expect(scanner.requests).toHaveLength(0);
+        } else {
+            await expect(promise).resolves.toBeUndefined();
+            expect(scanner.requests[0].authorization).toBe(TOKEN);
+        }
+    });
+
+    test('the leaves of one resource share one time budget', async () => {
+        const { manager } = build({
+            env: { ATTACHMENT_SCAN_TIMEOUT_MS: '50' },
+            script: () => ({ outcome: 'clean', delayMs: 80 })
+        });
+
+        await expect(manager.scanAsync({
+            resource: documentReference('first', 'second'), requestInfo: requestInfo()
+        })).rejects.toMatchObject({ statusCode: 504 });
+    });
+
+    test.each([
+        ['infected', { outcome: 'infected' }],
+        ['unavailable', { outcome: 'unavailable' }]
+    ])('shadow mode never rejects a %s result and counts it as a would-reject', async (outcome, result) => {
+        const would = jest.spyOn(metrics.attachmentScanShadowWouldRejectCounter, 'add');
+        const { manager, scanner } = build({ env: { ATTACHMENT_SCAN_MODE: 'shadow' }, script: () => result });
+
+        await expect(manager.scanAsync({ resource: binary(), requestInfo: requestInfo() })).resolves.toBeUndefined();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        expect(scanner.requests).toHaveLength(1);
+        expect(would).toHaveBeenCalledWith(1, { outcome });
+    });
+
+    test('shadow mode returns before the scan finishes', async () => {
+        const { manager, scanner } = build({
+            env: { ATTACHMENT_SCAN_MODE: 'shadow' }, script: () => ({ outcome: 'clean', delayMs: 100 })
+        });
+
+        await manager.scanAsync({ resource: binary(), requestInfo: requestInfo() });
+
+        expect(scanner.requests).toHaveLength(0); // the detached scan has not even started a call yet
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        expect(scanner.requests).toHaveLength(1);
+    });
+
+    test('a scanner that throws never fails a shadow write and never escapes as an unhandled rejection', async () => {
+        const unhandled = jest.fn();
+        process.on('unhandledRejection', unhandled);
+        const { manager } = build({ env: { ATTACHMENT_SCAN_MODE: 'shadow' } });
+        manager.attachmentScanner.scanAsync = async () => {
+            throw new Error('scanner exploded');
+        };
+
+        await expect(manager.scanAsync({ resource: binary(), requestInfo: requestInfo() })).resolves.toBeUndefined();
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        process.off('unhandledRejection', unhandled);
+
+        expect(unhandled).not.toHaveBeenCalled();
+    });
+
+    test('neither the logs nor the metric labels contain the attachment or the token', async () => {
+        const logged = ['logInfo', 'logWarn', 'logError', 'logDebug']
+            .filter((name) => typeof logging[name] === 'function')
+            .map((name) => jest.spyOn(logging, name).mockImplementation(() => {}));
+        const add = jest.spyOn(metrics.attachmentScanCounter, 'add');
+        const { manager } = build({ script: () => ({ outcome: 'infected', scanId: 'scan-9' }) });
+
+        await manager.scanAsync({ resource: binary('very secret words'), requestInfo: requestInfo() }).catch(() => {});
+
+        const everything = JSON.stringify([...logged.flatMap((spy) => spy.mock.calls), ...add.mock.calls]);
+        expect(everything).not.toContain(b64('very secret words'));
+        expect(everything).not.toContain('very secret words');
+        expect(everything).not.toContain('caller.token.value');
+    });
+
+    test('a rejected enforce write keeps the body out of the access log', async () => {
+        const set = jest.spyOn(httpContext, 'set');
+        const { manager } = build({ script: () => ({ outcome: 'infected' }) });
+
+        await manager.scanAsync({ resource: binary(), requestInfo: requestInfo() }).catch(() => {});
+
+        expect(set).toHaveBeenCalledWith('skip-access-log-body', true);
+    });
+
+    test('a leaf unchanged from the stored resource is not scanned', async () => {
+        const { manager, scanner } = build();
+        const resource = documentReference('same bytes');
+
+        await manager.scanAsync({ resource, storedResource: documentReference('same bytes'), requestInfo: requestInfo() });
+
+        expect(scanner.requests).toHaveLength(0);
+    });
+});
