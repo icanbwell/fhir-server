@@ -97,6 +97,10 @@ class BundleManager {
             };
         });
 
+        const isShortPage = omitNextOnShortPage &&
+            this.isShortPage(resourceCount ?? entries.length, originalOptions);
+        const nextCursorId = isShortPage ? null : last_id;
+
         return this.createRawBundleFromEntries(
             {
                 requestId,
@@ -104,7 +108,7 @@ class BundleManager {
                 originalUrl,
                 host,
                 protocol,
-                last_id: omitNextOnShortPage && this.isShortPage(resourceCount ?? entries.length, originalOptions) ? null : last_id,
+                last_id: nextCursorId,
                 entries,
                 base_version,
                 total_count,
@@ -129,6 +133,8 @@ class BundleManager {
     /**
      * Whether a page returned fewer rows than the query asked for. Only a single query with a
      * numeric limit can say so; with several queries, or no limit, this returns false (keep next).
+     * Relies on no row being dropped between the query and the bundle: a dropped row would make a
+     * full page look short and lose `next`.
      * @param {number} count rows in the page
      * @param {import('mongodb').FindOptions|import('mongodb').FindOptions[]|undefined} originalOptions
      * @return {boolean}
