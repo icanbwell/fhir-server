@@ -207,6 +207,12 @@ const VIEW_CONTROL_FAIL_REASON = Object.freeze({
     ERROR: 'error'
 });
 
+// The user write the data view control refused because it targeted a resource the Consent hides.
+const VIEW_CONTROL_WRITE_OPERATION = Object.freeze({
+    PATCH: 'patch',
+    UPDATE: 'update'
+});
+
 // Where a Consent-save cache invalidation failed after its retries.
 const CACHE_INVALIDATION_FAILURE = Object.freeze({
     INCREMENT: 'increment',
@@ -549,6 +555,10 @@ const clusterWorkerScoreGauge = meter.createObservableGauge('fhir_cluster_worker
 const clusterPrimaryEventLoopDelayGauge = meter.createObservableGauge('fhir_cluster_primary_event_loop_delay_seconds', {
     description: 'Event-loop delay of the cluster primary since the previous export, by statistic (p99|max). The primary hands every connection of the pod to a worker, so a sustained delay here delays every new connection.',
     unit: 's'
+});
+
+const viewControlWriteBlockedCounter = meter.createCounter('fhir_view_control_write_blocked_total', {
+    description: 'User writes refused with a 404 because the target resource is hidden by the data view control Consent, by operation (patch|update). A request whose Consent lookup failed is not counted here: it is counted as fail_closed in fhir_view_control_outcome_total.'
 });
 
 const everythingCacheInvalidationFailedCounter = meter.createCounter('fhir_everything_cache_invalidation_failed_total', {
@@ -1048,6 +1058,16 @@ function recordViewControlOutcome (outcome, subject, reason) {
 }
 
 /**
+ * Emit fhir_view_control_write_blocked_total.
+ * @param {string} operation one of VIEW_CONTROL_WRITE_OPERATION
+ */
+function recordViewControlWriteBlocked (operation) {
+    viewControlWriteBlockedCounter.add(1, {
+        [LABEL.OPERATION]: Object.values(VIEW_CONTROL_WRITE_OPERATION).includes(operation) ? operation : UNKNOWN
+    });
+}
+
+/**
  * Emit fhir_everything_cache_invalidation_failed_total.
  * @param {string} reason one of CACHE_INVALIDATION_FAILURE
  */
@@ -1183,6 +1203,7 @@ module.exports = {
     mongoPoolWaitQueueSizeUpDownCounter,
     viewControlOutcomeCounter,
     delegatedAccessDecisionCounter,
+    viewControlWriteBlockedCounter,
     everythingCacheInvalidationFailedCounter,
     graphqlErrorsCounter,
     graphqlPartialResponsesCounter,
@@ -1226,6 +1247,7 @@ module.exports = {
     recordMongoPoolWaitQueueSizeChange,
     recordViewControlOutcome,
     recordDelegatedAccessDecisionCount,
+    recordViewControlWriteBlocked,
     recordEverythingCacheInvalidationFailed,
     recordGraphQlError,
     recordGraphQlPartialResponse,
@@ -1256,6 +1278,7 @@ module.exports = {
     VIEW_CONTROL_OUTCOME,
     VIEW_CONTROL_SUBJECT,
     VIEW_CONTROL_FAIL_REASON,
+    VIEW_CONTROL_WRITE_OPERATION,
     CACHE_INVALIDATION_FAILURE,
     DELEGATED_ACCESS_DECISION,
     DELEGATED_ACCESS_OPERATION,
