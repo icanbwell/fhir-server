@@ -178,11 +178,18 @@ class WorkerLoadReporter {
         return this.openConnections.size === 0 && (!this.draining || this.drainConfirmed);
     }
 
+    /**
+     * Records that no more connections can arrive from the primary, and wakes the shutdown
+     * waiters if nothing is open.
+     */
     confirmDrain() {
         this.drainConfirmed = true;
         this.notifyIfAllClosed();
     }
 
+    /**
+     * Resolves every pending waitForConnectionsToCloseAsync once allClosed() holds.
+     */
     notifyIfAllClosed() {
         if (this.allClosed()) {
             [...this.closeWaiters].forEach((onAllClosed) => onAllClosed());

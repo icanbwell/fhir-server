@@ -199,4 +199,33 @@ describe('WorkerLoadTable', () => {
     ])('rejects a non-positive %s', (_name, params, message) => {
         expect(() => new WorkerLoadTable(params)).toThrow(message);
     });
+
+    test.each([
+        ['no worker', [], true],
+        ['one worker still serving', [false, true], false],
+        ['every worker draining', [true, true], true]
+    ])('allDraining with %s', (_name, drainingFlags, expected) => {
+        const table = tableWith(drainingFlags.map((_flag, index) => [index + 1, report(0)]));
+        drainingFlags.forEach((isDraining, index) => {
+            if (isDraining) {
+                table.markDraining(index + 1);
+            }
+        });
+
+        expect(table.allDraining()).toBe(expected);
+    });
+
+    test.each([
+        ['an unknown worker', 9, false],
+        ['a serving worker', 1, false],
+        ['a draining worker', 2, true]
+    ])('isDraining for %s', (_name, workerId, expected) => {
+        const table = tableWith([
+            [1, report(0)],
+            [2, report(0)]
+        ]);
+        table.markDraining(2);
+
+        expect(table.isDraining(workerId)).toBe(expected);
+    });
 });

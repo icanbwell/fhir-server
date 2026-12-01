@@ -217,7 +217,10 @@ describe('createServer', () => {
         }
     });
 
-    test('at shutdown, flushes anyway once the wait for connections from the primary times out', async () => {
+    test.each([
+        ['the primary has not confirmed draining', false],
+        ['the primary has confirmed draining', true]
+    ])('at shutdown, flushes anyway once the wait for connections from the primary times out, when %s', async (_name, confirmed) => {
         const createServer = loadCreateServer();
         const steps = [];
         const { reporter, channel } = realReporter({
@@ -227,6 +230,9 @@ describe('createServer', () => {
         server = await createServer(() => shutdownContainer(steps), { workerLoadReporter: reporter });
         await waitForListening(server);
         const { client, primary } = await handOverConnectionAsync(channel);
+        if (confirmed) {
+            channel.emit('message', { type: CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED });
+        }
         const { onSignal } = createTerminusMock.mock.calls[0][1];
         try {
             await onSignal();
@@ -234,7 +240,7 @@ describe('createServer', () => {
             expect(steps).toContain('flush');
             expect(logErrorSpy).toHaveBeenCalledWith(
                 'Connections from the cluster primary were still open at shutdown',
-                { openConnections: 1, drainConfirmed: false, timeoutMs: expect.any(Number) }
+                { openConnections: 1, drainConfirmed: confirmed, timeoutMs: expect.any(Number) }
             );
         } finally {
             client.destroy();
