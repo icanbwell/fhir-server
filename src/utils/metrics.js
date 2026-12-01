@@ -409,7 +409,7 @@ const mongoPoolCheckoutDurationHistogram = meter.createHistogram('fhir_mongo_poo
 });
 
 const attachmentScanCounter = meter.createCounter('fhir_attachment_scan_total', {
-    description: 'Attachment malware scans by outcome (clean|infected|unsupported|unavailable|timeout|too_large|invalid), mode (shadow|enforce) and resource type.'
+    description: 'Attachment malware scans by outcome (clean|infected|unsupported|unavailable|timeout|too_large|invalid|skipped|dropped|not_applicable|error), mode (shadow|enforce), resource type and, for unavailable/timeout/error, a reason (saturated|breaker_open|budget_exhausted|connection|timeout|unexpected_status|unusable_body|unknown_verdict|unexpected_error|collect_failed|no_token).'
 });
 
 const attachmentScanDurationHistogram = meter.createHistogram('fhir_attachment_scan_duration_seconds', {
@@ -941,11 +941,12 @@ function recordGraphQlPartialResponse ({ endpoint, operationType }) {
 }
 
 /**
- * @param {{outcome: string, mode: string, resourceType: string, durationMs: number, bytes: number}} params
+ * @param {{outcome: string, mode: string, resourceType: string, durationMs: number, bytes: number, reason?: string}} params
  */
-function recordAttachmentScan ({ outcome, mode, resourceType, durationMs, bytes }) {
+function recordAttachmentScan ({ outcome, mode, resourceType, durationMs, bytes, reason }) {
     attachmentScanCounter.add(1, {
-        [LABEL.OUTCOME]: outcome, mode, [LABEL.RESOURCE_TYPE]: resourceType
+        [LABEL.OUTCOME]: outcome, mode, [LABEL.RESOURCE_TYPE]: resourceType,
+        ...(reason ? { [LABEL.REASON]: reason } : {})
     });
     attachmentScanDurationHistogram.record(durationMs / 1000, { [LABEL.OUTCOME]: outcome });
     attachmentScanBytesHistogram.record(bytes, { mode });

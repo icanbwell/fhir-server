@@ -107,6 +107,20 @@ describe('DocumentScannerClient', () => {
         expect(result.signal).toBe(signal);
     });
 
+    test.each([
+        ['an unexpected status', () => ({ status: 503, body: {} }), 'unexpected_status'],
+        ['a 504', () => ({ status: 504, body: {} }), 'timeout'],
+        ['a 429', () => ({ status: 429, body: {} }), 'scanner_busy'],
+        ['an unknown status in the body', () => ({ status: 201, body: { status: 'quantum', clean: false } }), 'unknown_verdict'],
+        ['a body that is not JSON', () => ({ status: 201, body: 'not json' }), 'unusable_body']
+    ])('%s carries the reason %s so an outage can be told from a bad verdict', async (_name, build, reason) => {
+        respond = build;
+
+        const result = await scanAsync(buildClient());
+
+        expect(result.reason).toBe(reason);
+    });
+
     test('a redirect is not followed, so the caller token goes nowhere else', async () => {
         respond = ({ headers }) => (headers.authorization
             ? { status: 302, headers: { Location: `${baseUrl}/elsewhere` }, body: {} }
@@ -164,7 +178,7 @@ describe('DocumentScannerClient', () => {
             bytes: BYTES, sha256: SHA256, requestId: 'req-1', authorization: `Bearer ${TOKEN}`, timeoutMs
         });
 
-        expect(result).toEqual({ outcome: 'timeout', signal: 'neutral' });
+        expect(result).toEqual({ outcome: 'timeout', signal: 'neutral', reason: 'budget_exhausted' });
         expect(server.requests ?? []).toHaveLength(0);
     });
 

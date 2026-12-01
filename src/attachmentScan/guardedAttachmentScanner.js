@@ -35,11 +35,11 @@ class GuardedAttachmentScanner {
                     const remainingMs = budgetMs === undefined ? undefined : budgetMs - (Date.now() - started);
                     if (remainingMs !== undefined && remainingMs <= 0) {
                         // the caller's own budget ran out while it waited: nothing about the scanner
-                        return { outcome: 'timeout', signal: 'neutral' };
+                        return { outcome: 'timeout', signal: 'neutral', reason: 'budget_exhausted' };
                     }
                     if (!this.breaker.allowsCall()) {
                         // decoding up to 25 MiB for a call the breaker will refuse only burns CPU during an outage
-                        return { outcome: 'unavailable', signal: 'neutral' };
+                        return { outcome: 'unavailable', signal: 'neutral', reason: 'breaker_open' };
                     }
                     const { bytes, sha256 } = request.decodeAsync ? await request.decodeAsync() : request;
                     const { decodeAsync, ...rest } = request;
@@ -58,12 +58,15 @@ class GuardedAttachmentScanner {
                 // the attachment itself is not valid: the caller reports it
                 throw e;
             }
-            if (e instanceof SaturatedError || e instanceof BreakerOpenError) {
-                return { outcome: 'unavailable', signal: 'neutral' };
+            if (e instanceof SaturatedError) {
+                return { outcome: 'unavailable', signal: 'neutral', reason: 'saturated' };
+            }
+            if (e instanceof BreakerOpenError) {
+                return { outcome: 'unavailable', signal: 'neutral', reason: 'breaker_open' };
             }
             // an unexpected defect: say so (name and message only, never content), then fail closed
             logError('Attachment scanner failed unexpectedly', { error: `${e.name}: ${e.message}` });
-            return { outcome: 'unavailable', signal: 'failure' };
+            return { outcome: 'unavailable', signal: 'failure', reason: 'unexpected_error' };
         }
     }
 }

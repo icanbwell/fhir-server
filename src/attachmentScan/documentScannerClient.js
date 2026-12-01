@@ -1,6 +1,9 @@
 const superagent = require('superagent');
 const { logWarn } = require('../operations/common/logging');
+const { trace, SpanStatusCode } = require('@opentelemetry/api');
 const metrics = require('../utils/metrics');
+
+const tracer = trace.getTracer('document-scanner-client', '1.0.0');
 
 const SCAN_PATH = '/v1/scans';
 
@@ -27,6 +30,7 @@ const MAX_RETRY_AFTER_SECONDS = 3600;
  * @property {string} [status] the scanner's own status
  * @property {string} [scanId]
  * @property {number} [retryAfterSeconds]
+ * @property {string} [reason] why an unavailable/timeout outcome happened (a fixed label, never content)
  * @property {'success'|'failure'|'neutral'} signal what the result says about the scanner's health
  */
 
@@ -52,8 +56,29 @@ class DocumentScannerClient {
     async scanAsync ({ bytes, sha256, requestId, traceparent, authorization, timeoutMs = this.timeoutMs }) {
         if (!(timeoutMs >= 1)) {
             // a timeout of 0 means no timer to superagent: never call without one
-            return { outcome: 'timeout', signal: 'neutral' };
+            return { outcome: 'timeout', signal: 'neutral', reason: 'budget_exhausted' };
         }
+        return tracer.startActiveSpan('document_scanner.scan', {
+            // sizes and ids only: never bytes, names or tokens
+            attributes: { 'attachment_scan.bytes': bytes?.length ?? 0, 'attachment_scan.request_id': requestId }
+        }, async (span) => {
+            try {
+                const result = await this._callAsync({ bytes, sha256, requestId, traceparent, authorization, timeoutMs });
+                span.setAttribute('attachment_scan.outcome', result.outcome);
+                if (result.reason) {
+                    span.setAttribute('attachment_scan.reason', result.reason);
+                }
+                if (result.signal === 'failure') {
+                    span.setStatus({ code: SpanStatusCode.ERROR });
+                }
+                return result;
+            } finally {
+                span.end();
+            }
+        });
+    }
+
+    async _callAsync ({ bytes, sha256, requestId, traceparent, authorization, timeoutMs }) {
         let response;
         try {
             let call = superagent
@@ -73,7 +98,7 @@ class DocumentScannerClient {
             logWarn('Attachment scanner call failed', {
                 requestId, reason: timedOut ? 'timeout' : 'connection', cause: e.code ?? e.name
             });
-            return { outcome: timedOut ? 'timeout' : 'unavailable', signal: 'failure' };
+            return { outcome: timedOut ? 'timeout' : 'unavailable', signal: 'failure', reason: timedOut ? 'timeout' : 'connection' };
         }
         return this._interpret({ response, sha256, requestId });
     }
@@ -86,6 +111,7 @@ class DocumentScannerClient {
             return {
                 outcome: 'unavailable',
                 signal: 'neutral',
+                reason: 'scanner_busy',
                 ...(Number.isInteger(retryAfter) && retryAfter >= 0
                     ? { retryAfterSeconds: Math.min(retryAfter, MAX_RETRY_AFTER_SECONDS) }
                     : {})
@@ -95,11 +121,11 @@ class DocumentScannerClient {
             return { outcome: 'too_large', signal: 'neutral' };
         }
         if (status === 504) {
-            return { outcome: 'timeout', signal: 'failure' };
+            return { outcome: 'timeout', signal: 'failure', reason: 'timeout' };
         }
         if (status !== 201) {
             logWarn('Attachment scanner returned an unexpected status', { requestId, status });
-            return { outcome: 'unavailable', signal: status >= 500 || status === 408 ? 'failure' : 'neutral' };
+            return { outcome: 'unavailable', signal: status >= 500 || status === 408 ? 'failure' : 'neutral', reason: 'unexpected_status' };
         }
         let body;
         try {
@@ -109,7 +135,7 @@ class DocumentScannerClient {
         }
         if (!body || typeof body.status !== 'string') {
             logWarn('Attachment scanner returned a body that cannot be used', { requestId });
-            return { outcome: 'unavailable', signal: 'neutral' };
+            return { outcome: 'unavailable', signal: 'neutral', reason: 'unusable_body' };
         }
         const base = { status: body.status, scanId: body.scanId, signal: 'neutral' };
         if (body.clean === true && body.status === 'clean' && body.sha256 === sha256) {
@@ -124,7 +150,7 @@ class DocumentScannerClient {
         logWarn('Attachment scanner returned a verdict that is not understood', {
             requestId, status: body.status, clean: body.clean === true
         });
-        return { ...base, outcome: 'unavailable' };
+        return { ...base, outcome: 'unavailable', reason: 'unknown_verdict' };
     }
 }
 

@@ -60,6 +60,13 @@ A scanner response of 401 or 403 (for example a token-audience mismatch) is repo
 `SCANNER_UNAVAILABLE` under `enforce`; `fhir_attachment_scanner_response_total` by status tells it apart from
 an outage. Scope `patient` leaves writes with `user/...` scopes and system tokens unscanned.
 
+Memory: one scan holds up to about four times the decoded size of its largest attachment at once (the
+base64 text, a whitespace-stripped copy, a padded copy and the decoded buffer). Size the pod for
+`ATTACHMENT_SCAN_MAX_CONCURRENT` x `ATTACHMENT_SCAN_MAX_RESOURCE_BYTES` x 4; the startup log line
+`Attachment scanning configured` reports this as `worstCaseScanMemoryBytes`. Reading a stored attachment back from
+GridFS (to skip unchanged bytes) goes through a gate of the same concurrency and queue size, and a read that cannot
+get a place in time fails closed with 503 `SCANNER_UNAVAILABLE`.
+
 Roll out `shadow` first. The effective mode, scope and scanner host are logged at startup and
 counted in `fhir_attachment_scan_mode_info`, so a deployment left at `off` can be found.
 
@@ -102,8 +109,13 @@ attachment as it was.
 
 ## Metrics
 
-`fhir_attachment_scan_total` (outcome, mode, resource type), `fhir_attachment_scan_duration_seconds`,
+`fhir_attachment_scan_total` (outcome, mode, resource type, and for `unavailable`, `timeout` and `error` a `reason`:
+`saturated`, `breaker_open`, `budget_exhausted`, `scanner_busy`, `connection`, `timeout`, `unexpected_status`,
+`unusable_body`, `unknown_verdict`, `unexpected_error`, `collect_failed` or `no_token`, so a full limiter or an open
+breaker can be told from a scanner failure; `not_applicable` counts a scanned resource type that the scope leaves
+out, and `error` a shadow scan that failed), `fhir_attachment_scan_duration_seconds`,
 `fhir_attachment_scan_bytes`, `fhir_attachment_scan_rejected_total` (reason code),
-`fhir_attachment_scan_shadow_would_reject_total` and `fhir_attachment_scan_mode_info`.
+`fhir_attachment_scan_shadow_would_reject_total` and `fhir_attachment_scan_mode_info`. Each call to document-scanner
+also has a `document_scanner.scan` trace span (size, outcome and reason; never content).
 
 Design: `docs/specs/attachment-malware-scanning-v1.md`.

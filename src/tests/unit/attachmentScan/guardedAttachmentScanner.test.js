@@ -78,6 +78,30 @@ describe('GuardedAttachmentScanner', () => {
         expect(calls).toBe(2);
     });
 
+    test('a saturated limiter, an open breaker and an unexpected throw each give their own reason', async () => {
+        let release;
+        const saturated = build(() => new Promise((resolve) => {
+            release = () => resolve({ outcome: 'clean', signal: 'success' });
+        }));
+        const first = saturated.scanAsync({});
+        const saturatedResult = await saturated.scanAsync({});
+        release();
+        await first;
+
+        const open = build(async () => ({ outcome: 'unavailable', signal: 'failure' }), { max: 4, failures: 1 });
+        await open.scanAsync({});
+        const openResult = await open.scanAsync({});
+
+        const thrown = build(async () => {
+            throw new Error('boom');
+        });
+        const thrownResult = await thrown.scanAsync({});
+
+        expect(saturatedResult.reason).toBe('saturated');
+        expect(openResult.reason).toBe('breaker_open');
+        expect(thrownResult.reason).toBe('unexpected_error');
+    });
+
     test('an unexpected throw from the scanner is reported as unavailable', async () => {
         const scanner = build(async () => {
             throw new Error('boom');
@@ -144,7 +168,7 @@ describe('GuardedAttachmentScanner', () => {
 
         const result = await scanner.scanAsync({ timeoutMs: 0, decodeAsync: async () => ({ bytes: Buffer.from(''), sha256: '' }) });
 
-        expect(result).toEqual({ outcome: 'timeout', signal: 'neutral' });
+        expect(result).toEqual({ outcome: 'timeout', signal: 'neutral', reason: 'budget_exhausted' });
         expect(scanAsync).not.toHaveBeenCalled();
     });
 

@@ -7,6 +7,7 @@ const { ConfigManager } = require('../utils/configManager');
 const { logInfo, logWarn, logError } = require('../operations/common/logging');
 const metrics = require('../utils/metrics');
 const { AttachmentScanError, ATTACHMENT_SCAN_CODES } = require('./attachmentScanError');
+const { ConcurrencyLimiter } = require('./concurrencyLimiter');
 const { collectLeavesAsync, listLeaves, decodeLeaf, SCANNED_RESOURCE_TYPES } = require('./attachmentLeafCollector');
 
 /** How attachment scanning is configured to run. */
@@ -20,7 +21,8 @@ const ScanOutcome = Object.freeze({
     TOO_LARGE: 'too_large',
     TIMEOUT: 'timeout',
     DROPPED: 'dropped',
-    SKIPPED: 'skipped'
+    SKIPPED: 'skipped',
+    NOT_APPLICABLE: 'not_applicable'
 });
 
 /** The only outcome that lets a write go on. A write that is not scanned never reaches a verdict. */
@@ -37,6 +39,12 @@ const SHADOW_PENDING_FACTOR = 2;
  * share of the scan slots instead of none.
  */
 const UNIDENTIFIED_CALLER_KEY = 'unidentified-caller';
+
+/**
+ * Peak memory of one scan as a multiple of the decoded size: the base64 text, the whitespace-stripped
+ * copy, the padded copy and the decoded buffer can be alive together.
+ */
+const SCAN_MEMORY_FACTOR = 4;
 
 /**
  * Decides whether a write has to be scanned and has the scanner clear its attachment bytes before
@@ -65,12 +73,21 @@ class AttachmentScanManager {
         this.config = mode === ScanMode.OFF ? null : configManager.attachmentScanConfig;
         this.mode = this.config ? this.config.mode : ScanMode.OFF;
         const scope = this.config ? this.config.scope : configManager.attachmentScanScope;
+        // Reading stored attachments back from GridFS (to skip unchanged bytes) holds a whole resource's
+        // bytes; bound how many of those reads run at once, like the scans themselves.
+        this.hydrationLimiter = this.config
+            ? new ConcurrencyLimiter({ max: this.config.maxConcurrent, maxQueued: this.config.maxQueued })
+            : null;
         metrics.setAttachmentScanMode({ mode: this.mode, scope });
         logInfo('Attachment scanning configured', {
             mode: this.mode,
             scope,
             scannerHost: this.config ? new URL(this.config.url).host : undefined,
-            modeSetExplicitly: process.env.ATTACHMENT_SCAN_MODE !== undefined
+            modeSetExplicitly: process.env.ATTACHMENT_SCAN_MODE !== undefined,
+            // sizing aid: the most memory scans can hold at once, from the configured caps
+            worstCaseScanMemoryBytes: this.config
+                ? this.config.maxConcurrent * this.config.maxResourceBytes * SCAN_MEMORY_FACTOR
+                : undefined
         });
     }
 
@@ -130,7 +147,8 @@ class AttachmentScanManager {
                 requestId: requestInfo?.requestId, error: `${e.name}: ${e.message}`
             });
             metrics.recordAttachmentScan({
-                outcome: ScanOutcome.UNAVAILABLE, mode: this.mode, resourceType: resource.resourceType, durationMs: 0, bytes: 0
+                outcome: ScanOutcome.UNAVAILABLE, mode: this.mode, resourceType: resource.resourceType, durationMs: 0, bytes: 0,
+                reason: 'collect_failed'
             });
             metrics.recordAttachmentScanRejected(ATTACHMENT_SCAN_CODES.SCANNER_UNAVAILABLE);
             httpContext.set(SKIP_ACCESS_LOG_BODY, true);
@@ -142,7 +160,15 @@ class AttachmentScanManager {
         if (this.mode === ScanMode.OFF || !SCANNED_RESOURCE_TYPES.includes(resource?.resourceType)) {
             return false;
         }
-        return this.config.scope === 'all' || requestInfo?.isUser === true;
+        if (this.config.scope === 'all' || requestInfo?.isUser === true) {
+            return true;
+        }
+        // a scanned resource type that the scope leaves out (a system or user/* caller under scope `patient`)
+        metrics.recordAttachmentScan({
+            outcome: ScanOutcome.NOT_APPLICABLE, mode: this.mode, resourceType: resource.resourceType,
+            durationMs: 0, bytes: 0, reason: 'scope'
+        });
+        return false;
     }
 
     /**
@@ -158,8 +184,10 @@ class AttachmentScanManager {
             maxBytes: this.config.maxBytes,
             maxLeaves: this.config.maxLeaves,
             hydrateStoredAsync: this.databaseAttachmentManager
-                ? async (stored) => await this.databaseAttachmentManager.transformAttachments(
-                    deepcopy(stored), RETRIEVE
+                ? async (stored) => await this.hydrationLimiter.run(
+                    async () => await this.databaseAttachmentManager.transformAttachments(deepcopy(stored), RETRIEVE),
+                    undefined,
+                    this.config.timeoutMs
                 )
                 : undefined
         });
@@ -310,7 +338,8 @@ class AttachmentScanManager {
             result = {
                 outcome: isScanError && e.issue[0].details.coding[0].code === ATTACHMENT_SCAN_CODES.ATTACHMENT_INVALID
                     ? ScanOutcome.INVALID
-                    : ScanOutcome.UNAVAILABLE
+                    : ScanOutcome.UNAVAILABLE,
+                reason: isScanError ? undefined : 'unexpected_error'
             };
             if (!isScanError) {
                 logError('Attachment scan failed unexpectedly', { requestId: context.requestId, error: e.message });
@@ -318,13 +347,15 @@ class AttachmentScanManager {
         }
         const durationMs = Date.now() - started;
         metrics.recordAttachmentScan({
-            outcome: result.outcome, mode: this.mode, resourceType: context.resourceType, durationMs, bytes: bytesScanned
+            outcome: result.outcome, mode: this.mode, resourceType: context.resourceType, durationMs, bytes: bytesScanned,
+            reason: result.reason
         });
         const log = ACCEPTED_OUTCOMES.includes(result.outcome) ? logInfo : logWarn;
         log('Attachment scan finished', {
             requestId: context.requestId,
             resourceType: context.resourceType,
             outcome: result.outcome,
+            reason: result.reason,
             status: result.status,
             scanId: SAFE_SCAN_ID.test(result.scanId ?? '') ? result.scanId : undefined,
             durationMs,
@@ -347,12 +378,12 @@ class AttachmentScanManager {
             // There is no caller token to forward, so nothing can be scanned: fail closed. (A write
             // that is explicitly marked as an internal job never gets here.)
             logWarn('Attachment scan failed: the request has no bearer token', { requestId: context.requestId });
-            return { outcome: ScanOutcome.UNAVAILABLE };
+            return { outcome: ScanOutcome.UNAVAILABLE, reason: 'no_token' };
         }
         for (const leaf of leaves) {
             const remaining = timeoutMs - (Date.now() - started);
             if (remaining <= 0) {
-                return { outcome: ScanOutcome.TIMEOUT };
+                return { outcome: ScanOutcome.TIMEOUT, reason: 'budget_exhausted' };
             }
             const result = await this.attachmentScanner.scanAsync({
                 // decoded once the scanner has given this scan a slot, so a scan that waits holds no copy

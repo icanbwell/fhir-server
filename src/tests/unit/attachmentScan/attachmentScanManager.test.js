@@ -18,7 +18,8 @@ const logging = require('../../../operations/common/logging');
 
 const ENV_KEYS = [
     'ATTACHMENT_SCAN_MODE', 'ATTACHMENT_SCAN_SCOPE', 'ATTACHMENT_SCAN_URL', 'ATTACHMENT_SCAN_TIMEOUT_MS',
-    'ATTACHMENT_SCAN_MAX_BYTES', 'ATTACHMENT_SCAN_MAX_LEAVES', 'ATTACHMENT_SCAN_MAX_RESOURCE_BYTES'
+    'ATTACHMENT_SCAN_MAX_BYTES', 'ATTACHMENT_SCAN_MAX_LEAVES', 'ATTACHMENT_SCAN_MAX_RESOURCE_BYTES',
+    'ATTACHMENT_SCAN_MAX_CONCURRENT', 'ATTACHMENT_SCAN_MAX_QUEUED'
 ];
 const TOKEN = 'Bearer caller.token.value';
 const sha = (text) => crypto.createHash('sha256').update(Buffer.from(text)).digest('hex');
@@ -305,6 +306,63 @@ describe('AttachmentScanManager', () => {
         expect(scanner.requests).toHaveLength(0);
         expect(set).toHaveBeenCalledWith('skip-access-log-body', true);
         expect(rejected).toHaveBeenCalledWith(1, { reason: 'SCANNER_UNAVAILABLE' });
+    });
+
+    test('a scanned resource type that the scope leaves out is counted as not applicable', async () => {
+        const counted = jest.spyOn(metrics.attachmentScanCounter, 'add');
+        const { manager, scanner } = build();
+
+        await manager.scanAsync({ resource: binary(), requestInfo: requestInfo({ isUser: false }) });
+
+        expect(scanner.requests).toHaveLength(0);
+        expect(counted).toHaveBeenCalledWith(1, { outcome: 'not_applicable', mode: 'enforce', resource_type: 'Binary', reason: 'scope' });
+    });
+
+    test('a resource type that is never scanned is not counted at all', async () => {
+        const counted = jest.spyOn(metrics.attachmentScanCounter, 'add');
+        const { manager } = build();
+
+        await manager.scanAsync({ resource: { resourceType: 'Communication' }, requestInfo: requestInfo({ isUser: false }) });
+
+        expect(counted).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ['a missing token', { headers: {} }, undefined, 'no_token'],
+        ['a saturated limiter', {}, { outcome: 'unavailable', reason: 'saturated' }, 'saturated'],
+        ['an open breaker', {}, { outcome: 'unavailable', reason: 'breaker_open' }, 'breaker_open']
+    ])('%s is counted with its reason', async (_name, info, scripted, reason) => {
+        const counted = jest.spyOn(metrics.attachmentScanCounter, 'add');
+        const { manager } = build({ script: scripted ? () => scripted : undefined });
+
+        await expect(manager.scanAsync({ resource: binary(), requestInfo: requestInfo(info) }))
+            .rejects.toMatchObject({ statusCode: 503 });
+
+        expect(counted).toHaveBeenCalledWith(1, expect.objectContaining({ outcome: 'unavailable', reason }));
+    });
+
+    test('reading the stored version goes through a bounded gate, and a gate that is full fails closed', async () => {
+        const { manager, scanner } = build({ env: { ATTACHMENT_SCAN_MAX_CONCURRENT: '1', ATTACHMENT_SCAN_MAX_QUEUED: '1' } });
+        let release;
+        manager.databaseAttachmentManager = {
+            transformAttachments: () => new Promise((resolve) => {
+                release = () => resolve({ resourceType: 'Binary', data: 'other' });
+            })
+        };
+        const stored = { resourceType: 'Binary', _file_id: 'f1' };
+        const scan = () => manager.scanAsync({ resource: binary(), storedResource: stored, requestInfo: requestInfo() });
+        const first = scan();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        const second = scan();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        await expect(scan()).rejects.toMatchObject({ statusCode: 503 });
+
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        release();
+        await Promise.allSettled([first, second]);
+        expect(scanner.requests.length).toBeLessThanOrEqual(2);
     });
 
     test('a shadow scan scans the bytes the request carried even when the write changes the resource first', async () => {
