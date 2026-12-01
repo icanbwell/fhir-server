@@ -4,9 +4,10 @@ const { ConfigManager } = require('./configManager');
 const { PatientDataViewControlManager } = require('./patientDataViewController');
 const { PatientScopeManager } = require('../operations/security/patientScopeManager');
 const { ScopesManager } = require('../operations/security/scopesManager');
-const { ForbiddenError } = require('./httpErrors');
+const { ForbiddenError, NotFoundError } = require('./httpErrors');
 const {
     recordViewControlOutcome,
+    recordViewControlWriteBlocked,
     VIEW_CONTROL_OUTCOME,
     VIEW_CONTROL_SUBJECT,
     VIEW_CONTROL_FAIL_REASON
@@ -16,6 +17,7 @@ const { QueryParameterValue } = require('../operations/query/queryParameterValue
 const { searchParameterQueries } = require('../searchParameters/searchParameters');
 const { HTTP_CONTEXT_KEYS } = require('../constants');
 const { ViewControlSubject } = require('./viewControlSubject');
+const { createViewControlHiddenResourceMatcher } = require('./viewControlHiddenResourceMatcher');
 
 /**
  * Applies a Person's `dataConnectionViewControl` Consent to a read: the lookup every read path shares
@@ -209,6 +211,35 @@ class PatientDataViewControlExclusion {
                 'The caller\'s access scopes do not cover the Person\'s owner, so its data view control ' +
                 'cannot be applied'
             );
+        }
+    }
+
+    /**
+     * Refuses a user's write to a stored resource its Consent hides, with the 404 a read-by-id gives, so a
+     * write response can't show a resource the user can't read. It is called with the stored resource
+     * after it was found, never as a query filter: a filter would make a hidden resource look
+     * missing, and a PUT would then create it. The stored `_uuid` and source id are matched the way
+     * the read filter matches them, so every id form in the URL is covered.
+     *
+     * Only the user in the token is checked, so service and admin tokens, and users of clients that
+     * are not enrolled, pass untouched. A failed lookup propagates (fail closed).
+     * @param {import('./fhirRequestInfo').FhirRequestInfo|undefined} requestInfo
+     * @param {string} base_version
+     * @param {string} resourceType
+     * @param {Object} resource the stored resource, as loaded for the write
+     * @param {string} id the id the request used, so the error reads the same as for a missing resource
+     * @param {string} operation one of VIEW_CONTROL_WRITE_OPERATION
+     * @return {Promise<void>}
+     * @throws {NotFoundError} when the Consent hides the resource
+     */
+    async assertNotHiddenAsync({ requestInfo, base_version, resourceType, resource, id, operation }) {
+        const { viewControlResourceToExcludeMap: excludeMap } = await this.getConsentLookupAsync({
+            requestInfo, base_version
+        });
+        const isHidden = createViewControlHiddenResourceMatcher(excludeMap);
+        if (isHidden && isHidden({ ...resource, resourceType })) {
+            recordViewControlWriteBlocked(operation);
+            throw new NotFoundError(`Resource not found: ${resourceType}/${id}`);
         }
     }
 
