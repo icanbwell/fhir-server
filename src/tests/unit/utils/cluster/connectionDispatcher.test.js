@@ -48,13 +48,16 @@ const fakeSocket = () => {
     return socket;
 };
 
+/**
+ * @param {FakeWorker} worker
+ * @param {string} type one of CLUSTER_MESSAGE_TYPES
+ * @returns {Array<{message: Object, handle: unknown}>} what was sent to the worker with that type
+ */
+const sentOfType = (worker, type) => worker.sent.filter(({ message }) => message.type === type);
 /** @param {FakeWorker} worker */
-const connectionsSentTo = (worker) =>
-    worker.sent.filter(({ message }) => message.type === CLUSTER_MESSAGE_TYPES.CONNECTION);
-
+const connectionsSentTo = (worker) => sentOfType(worker, CLUSTER_MESSAGE_TYPES.CONNECTION);
 /** @param {FakeWorker} worker */
-const drainConfirmationsSentTo = (worker) =>
-    worker.sent.filter(({ message }) => message.type === CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED);
+const drainConfirmationsSentTo = (worker) => sentOfType(worker, CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED);
 
 const draining = { type: CLUSTER_MESSAGE_TYPES.DRAINING };
 
@@ -327,6 +330,19 @@ describe('ConnectionDispatcher', () => {
         cluster.emit('message', first, draining);
         expect(dispatcher.server).not.toBeNull();
         cluster.emit('message', second, draining);
+
+        expect(dispatcher.server).toBeNull();
+    });
+
+    test('at shutdown, closes the listener when the only worker left has lost its IPC channel', async () => {
+        await dispatcher.listenAsync();
+        const worker = fork(1);
+        cluster.emit('message', worker, loadReport(0));
+        dispatcher.closeOnceWorkersDrain();
+        expect(dispatcher.server).not.toBeNull();
+        worker.connected = false;
+
+        dispatcher.dispatch(fakeSocket());
 
         expect(dispatcher.server).toBeNull();
     });
