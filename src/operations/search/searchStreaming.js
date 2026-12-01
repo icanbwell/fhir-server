@@ -374,7 +374,8 @@ class SearchStreamingOperation {
                         parsedArgs,
                         externalReqUrlPrefix,
                         omitNextOnShortPage: true,
-                        resourceCount
+                        resourceCount,
+                        storageHasMore: cursor._hasMore === true
                     }
                 );
                 resourceIds = await this.searchManager.streamResourcesFromCursorAsync(

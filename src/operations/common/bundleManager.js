@@ -57,6 +57,7 @@ class BundleManager {
      *   gets no `id:above` next link: the cursor ran out, and the last row's id is not a cursor
      *   when the results are sorted by something other than that id
      * @param {number} [resourceCount] rows in the page when `resources` does not hold them (streaming); defaults to resources.length
+     * @param {boolean} [storageHasMore] the storage layer's own signal that rows remain beyond this page; when true the next link is kept even if fewer rows came back
      * @return {Bundle}
      */
     createRawBundle({
@@ -84,7 +85,8 @@ class BundleManager {
         additionalRewriteQueries,
         externalReqUrlPrefix,
         omitNextOnShortPage = false,
-        resourceCount
+        resourceCount,
+        storageHasMore = false
     }) {
         /**
          * @type {BundleEntry[]}
@@ -97,7 +99,7 @@ class BundleManager {
             };
         });
 
-        const isShortPage = omitNextOnShortPage &&
+        const isShortPage = omitNextOnShortPage && !storageHasMore &&
             this.isShortPage(resourceCount ?? entries.length, originalOptions);
         const nextCursorId = isShortPage ? null : last_id;
 
@@ -134,7 +136,9 @@ class BundleManager {
      * Whether a page returned fewer rows than the query asked for. Only a single query with a
      * numeric limit can say so; with several queries, or no limit, this returns false (keep next).
      * Relies on no row being dropped between the query and the bundle: a dropped row would make a
-     * full page look short and lose `next`.
+     * full page look short and lose `next`. Where the storage layer can drop rows after it has
+     * applied the limit (the ClickHouse roster re-fetched from Mongo), callers pass the storage's
+     * own has-more signal to createRawBundle instead of relying on this row count.
      * @param {number} count rows in the page
      * @param {import('mongodb').FindOptions|import('mongodb').FindOptions[]|undefined} originalOptions
      * @return {boolean}

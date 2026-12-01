@@ -131,7 +131,7 @@ describe('BundleManager', () => {
     });
 
     describe('createRawBundle omitNextOnShortPage', () => {
-        const buildBundle = ({ count, originalOptions, omitNextOnShortPage, resourceCount }) => {
+        const buildBundle = ({ count, originalOptions, omitNextOnShortPage, resourceCount, storageHasMore }) => {
             const resources = Array.from({ length: count }, (_, i) => (
                 { id: `obs-${i}`, resourceType: 'Observation', _uuid: `uuid-${i}` }
             ));
@@ -154,26 +154,30 @@ describe('BundleManager', () => {
                 user: null,
                 explanations: [],
                 omitNextOnShortPage,
-                resourceCount
+                resourceCount,
+                storageHasMore
             });
         };
         const hasNext = (bundle) => (bundle.link || []).some(l => l.relation === 'next');
 
         it.each([
-            ['short page, flag on', 2, { limit: 3 }, true, undefined, false],
-            ['empty page, flag on', 0, { limit: 3 }, true, undefined, false],
-            ['full page, flag on', 3, { limit: 3 }, true, undefined, true],
-            ['short page, flag off keeps old behavior', 2, { limit: 3 }, false, undefined, true],
-            ['short page, options in a one element array', 2, [{ limit: 3 }], true, undefined, false],
-            ['no limit in options keeps next', 2, {}, true, undefined, true],
-            ['limit 0 keeps next', 2, { limit: 0 }, true, undefined, true],
-            ['non numeric limit keeps next', 2, { limit: NaN }, true, undefined, true],
-            ['undefined options keep next', 2, undefined, true, undefined, true],
-            ['several queries keep next', 2, [{ limit: 3 }, { limit: 3 }], true, undefined, true],
-            ['streamed count overrides entries (short)', 0, { limit: 3 }, true, 2, false],
-            ['streamed count overrides entries (full)', 0, { limit: 3 }, true, 3, true]
-        ])('%s', (name, count, originalOptions, omitNextOnShortPage, resourceCount, expectNext) => {
-            const bundle = buildBundle({ count, originalOptions, omitNextOnShortPage, resourceCount });
+            ['short page, flag on', 2, { limit: 3 }, true, undefined, false, false],
+            ['empty page, flag on', 0, { limit: 3 }, true, undefined, false, false],
+            ['full page, flag on', 3, { limit: 3 }, true, undefined, true, false],
+            ['short page, flag off keeps old behavior', 2, { limit: 3 }, false, undefined, true, false],
+            ['short page, options in a one element array', 2, [{ limit: 3 }], true, undefined, false, false],
+            ['no limit in options keeps next', 2, {}, true, undefined, true, false],
+            ['limit 0 keeps next', 2, { limit: 0 }, true, undefined, true, false],
+            ['non numeric limit keeps next', 2, { limit: NaN }, true, undefined, true, false],
+            ['undefined options keep next', 2, undefined, true, undefined, true, false],
+            ['several queries keep next', 2, [{ limit: 3 }, { limit: 3 }], true, undefined, true, false],
+            ['streamed count overrides entries (short)', 0, { limit: 3 }, true, 2, false, false],
+            ['streamed count overrides entries (full)', 0, { limit: 3 }, true, 3, true, false],
+            ['short page but storage reports more rows keeps next', 2, { limit: 3 }, true, undefined, true, true],
+            ['streamed short page but storage reports more rows keeps next', 0, { limit: 3 }, true, 2, true, true],
+            ['short page, storage reports no more rows', 2, { limit: 3 }, true, undefined, false, false]
+        ])('%s', (name, count, originalOptions, omitNextOnShortPage, resourceCount, expectNext, storageHasMore) => {
+            const bundle = buildBundle({ count, originalOptions, omitNextOnShortPage, resourceCount, storageHasMore });
             expect(hasNext(bundle)).toBe(expectNext);
         });
     });
