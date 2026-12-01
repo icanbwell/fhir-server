@@ -15,6 +15,9 @@ const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
 const { BLOB_OP } = require('../../../../constants');
 const { FastDatabaseUpdateManager } = require('../../../../dataLayer/fastDatabaseUpdateManager');
 const {
+    MongoBulkWriteExecutor
+} = require('../../../../dataLayer/bulkWriteExecutors/mongoBulkWriteExecutor');
+const {
     ENV_ON, WRITES, buildDocumentReference, createRequestAsync, getMongoDocument, restoreEnv,
     saveEnv, settle
 } = require('./blobStorageTestSupport');
@@ -816,6 +819,91 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
                 .get(`/4_0_0/DocumentReference/${id}/_history/${versionId}`)
                 .set(getHeaders()).expect(200)).body;
             expect(contentOf(version)).toStrictEqual([['a', 0], ['b', 1]]);
+        }
+    );
+
+    // A $merge of two documents. Another writer changes only a field of X, so the bulk write
+    // saves Y but not X, and every document of the batch is written again one by one: Y over the
+    // version this request has just written. There the pointer of the attachment Y changed is the
+    // request's own: that write changes nothing and removes no object of Y.
+    const BATCHES = [false, true].flatMap((smartMerge) => [false, true].map((yFirst) => ({
+        label: smartMerge ? '$merge' : '$merge?smartMerge=false',
+        order: yFirst ? 'Y first' : 'X first',
+        smartMerge,
+        yFirst
+    })));
+    const writeBatchAsync = async ({ smartMerge, yFirst }) => {
+        await WRITES.merge(request, [
+            buildDocumentReference({ id: 'x-doc', content: [withId('p', 3)] }),
+            buildDocumentReference({ id: 'y-doc', content: [withId('a', 0), withId('b', 1)] })
+        ]);
+        await settle(requestId);
+        writeBetween('x-doc', (content) => content, changeDescription);
+        requestId = mockHttpContext({ systemGeneratedRequestId: 'shifting-request' });
+        const oneByOne = jest.spyOn(
+            MongoBulkWriteExecutor.prototype, '_updateResourcesOneByOneAsync'
+        );
+        const refuse = jest.spyOn(
+            getTestContainer().base64DataManager, '_refuseMovedArrayLeavesAsync'
+        );
+        const x = {
+            ...buildDocumentReference({ id: 'x-doc', content: [withId('p', 3)] }),
+            docStatus: 'preliminary'
+        };
+        const y = buildDocumentReference({
+            id: 'y-doc', content: [withId('a', 5), withId('b', 1)]
+        });
+        const response = await request
+            .post(`/4_0_0/DocumentReference/$merge${smartMerge ? '' : '?smartMerge=false'}`)
+            .send(yFirst ? [y, x] : [x, y]).set(getHeaders());
+        await settle(requestId);
+        // the bulk write saved Y and met the other version of X: both were written again
+        expect(keysAfterOtherWriter).not.toBeNull();
+        expect(oneByOne.mock.calls.map(([{ bulkInsertUpdateEntries }]) =>
+            bulkInsertUpdateEntries.map(({ resource }) => resource.id).sort()))
+            .toStrictEqual([['x-doc', 'y-doc']]);
+        // a write merged by position checks both documents, a smart merge neither
+        expect(refuse).toHaveBeenCalledTimes(smartMerge ? 0 : 2);
+        return response;
+    };
+
+    test.each(BATCHES)(
+        '$label of two, Y changes the data of an attachment, another writer changes a field ' +
+            'of X ($order): both are written, Y keeps its data',
+        async (batch) => {
+            const response = await writeBatchAsync(batch);
+
+            expect(response.status).toBe(200);
+            expect(response.body.map(({ id, issue }) => [id, issue]).sort())
+                .toStrictEqual([['x-doc', undefined], ['y-doc', undefined]]);
+            const storedY = await getMongoDocument('y-doc');
+            expect(storedY.meta.versionId).toBe('2');
+            const read = (await request
+                .get('/4_0_0/DocumentReference/y-doc').set(getHeaders()).expect(200)).body;
+            expect(contentOf(read)).toStrictEqual([['a', 5], ['b', 1]]);
+            // each pointer of Y names an object in the live bucket that holds its bytes
+            const live = getTestContainer().base64FieldCloudStorageClient.uploadedData;
+            expect(storedY.content.map(({ attachment: { _blobMeta: pointer } }) => numberOf(
+                String(live[`DocumentReference_4_0_0/${storedY._uuid}/${pointer.path}/` +
+                    `${new Date(pointer.lastUpdated).getTime()}`])
+            ))).toStrictEqual([5, 1]);
+        }
+    );
+
+    // A known limit of the bulk write, not of the attachments: a document the bulk write has
+    // already saved, written again one by one with nothing to change, is taken as unchanged. Its
+    // version gets no history and no change events, and the answer says it was not updated.
+    test.failing.each(BATCHES)(
+        '$label of two, another writer changes a field of X ($order): Y, saved by the bulk ' +
+            'write, has the history of its version and is answered as updated',
+        async (batch) => {
+            const response = await writeBatchAsync(batch);
+
+            expect(response.body.find(({ id }) => id === 'y-doc').updated).toBe(true);
+            const version = (await request
+                .get('/4_0_0/DocumentReference/y-doc/_history/2').set(getHeaders()).expect(200))
+                .body;
+            expect(contentOf(version)).toStrictEqual([['a', 5], ['b', 1]]);
         }
     );
 });

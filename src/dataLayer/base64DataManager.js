@@ -1589,7 +1589,8 @@ class Base64DataManager {
      * bytes there; one that only uploaded the same bytes again (a PATCH, a PUT on the old write
      * path) has the same. The hash read is that of the pointer a changed leaf replaced, or of the
      * one a leaf sent as it was read kept; a leaf with none, or one the request has no data of
-     * (omitted), is not checked.
+     * (omitted), is not checked. A pointer to the object of this request (a batch written again
+     * one by one over the version it has just written) is the leaf itself.
      * @private
      */
     async _refuseMovedArrayLeavesAsync (entries, currentResource, requestInfo) {
@@ -1610,6 +1611,9 @@ class Base64DataManager {
                 }
                 const parent = this._parentAt(currentResource, dataSegments, indices);
                 const pointer = parent ? parent[blobMetaLeaf] : undefined;
+                if (this._pointsTo(pointer, stashed.path, stashed.lastUpdated)) {
+                    continue;
+                }
                 if (!pointer || pointer.hash !== readHash) {
                     throw new Base64LeafConflict(
                         'An attachment of this request is not where it was in the stored version',
