@@ -18,6 +18,10 @@ const { searchParameterQueries } = require('../searchParameters/searchParameters
 const { HTTP_CONTEXT_KEYS } = require('../constants');
 const { ViewControlSubject } = require('./viewControlSubject');
 const { createViewControlHiddenResourceMatcher } = require('./viewControlHiddenResourceMatcher');
+const {
+    buildBlockedIdSetByType,
+    filterCompositionBlockedReferenceSections
+} = require('./compositionSectionFilter');
 
 /**
  * Applies a Person's `dataConnectionViewControl` Consent to a read: the lookup every read path shares
@@ -239,7 +243,31 @@ class PatientDataViewControlExclusion {
         const isHidden = createViewControlHiddenResourceMatcher(excludeMap);
         if (isHidden && isHidden({ ...resource, resourceType })) {
             recordViewControlWriteBlocked(operation);
-            throw new NotFoundError(`Resource not found: ${resourceType}/${id}`);
+            // built as the write paths build their missing-resource 404, so the two bodies match
+            throw new NotFoundError(new Error(`Resource not found: ${resourceType}/${id}`));
+        }
+    }
+
+    /**
+     * Removes, in place, the Composition sections of a write response that reference a resource the
+     * user's Consent hides, as the read paths do, so a write response can't show what a read hides.
+     * Does nothing for a response that holds no Composition (no lookup is made), and for any token
+     * but a user's. A failed lookup propagates (fail closed).
+     * @param {import('./fhirRequestInfo').FhirRequestInfo|undefined} requestInfo
+     * @param {string} base_version
+     * @param {Object} resource the response resource, which the caller owns (not a stored copy others share)
+     * @return {Promise<void>}
+     */
+    async hideBlockedReferencesInWriteResponseAsync({ requestInfo, base_version, resource }) {
+        if (!holdsComposition(resource)) {
+            return;
+        }
+        const { viewControlResourceToExcludeMap: excludeMap } = await this.getConsentLookupAsync({
+            requestInfo, base_version
+        });
+        const blockedIdSetByType = buildBlockedIdSetByType(excludeMap);
+        if (blockedIdSetByType.size > 0) {
+            filterComposition(resource, blockedIdSetByType);
         }
     }
 
@@ -286,6 +314,28 @@ class PatientDataViewControlExclusion {
             })
         );
         return parsedArgs;
+    }
+}
+
+/**
+ * @param {Object} resource
+ * @return {boolean} whether the resource is a Composition or contains one
+ */
+function holdsComposition(resource) {
+    return resource?.resourceType === 'Composition' || (resource?.contained || []).some(holdsComposition);
+}
+
+/**
+ * Filters a Composition and any Composition among its contained resources, in place.
+ * @param {Object} resource
+ * @param {Map<string, Set<string>>} blockedIdSetByType
+ */
+function filterComposition(resource, blockedIdSetByType) {
+    if (resource?.resourceType === 'Composition') {
+        filterCompositionBlockedReferenceSections(resource, blockedIdSetByType);
+    }
+    for (const contained of resource?.contained || []) {
+        filterComposition(contained, blockedIdSetByType);
     }
 }
 

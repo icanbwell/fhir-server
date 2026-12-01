@@ -583,4 +583,73 @@ describe('PatientDataViewControlExclusion', () => {
             expect(getConsentAsync).toHaveBeenCalledTimes(1);
         });
     });
+
+    describe('hideBlockedReferencesInWriteResponseAsync (a user write response)', () => {
+        const service = { isUser: false, user: 'svc', scope: 'access/*.*' };
+        const composition = (overrides = {}) => ({
+            resourceType: 'Composition',
+            id: 'c1',
+            section: [
+                { id: 'hidden', entry: [{ reference: `CarePlan/${UUID_A}` }] },
+                { id: 'visible', entry: [{ reference: 'CarePlan/visible-id' }] }
+            ],
+            ...overrides
+        });
+        const hide = (resource, requestInfo = user) => exclusion.hideBlockedReferencesInWriteResponseAsync({
+            requestInfo, base_version: '4_0_0', resource
+        });
+        const sectionIds = (resource) => (resource.section || []).map((x) => x.id);
+
+        test('removes the sections that reference a hidden resource, in place', async () => {
+            const resource = composition();
+
+            await hide(resource);
+
+            expect(sectionIds(resource)).toEqual(['visible']);
+        });
+
+        test('filters a Composition inside a contained resource', async () => {
+            const resource = { resourceType: 'Bundle', id: 'b1', contained: [composition()] };
+
+            await hide(resource);
+
+            expect(sectionIds(resource.contained[0])).toEqual(['visible']);
+        });
+
+        test.each([
+            ['a resource that holds no Composition', { resourceType: 'CarePlan', id: 'cp1' }],
+            ['an undefined resource', undefined]
+        ])('makes no Consent lookup for %s', async (_name, resource) => {
+            await hide(resource);
+
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            ['a service token', service],
+            ['a user of a client that is not enrolled', user, () => { enrolled = []; }]
+        ])('leaves every section for %s', async (_name, requestInfo, arrange = () => {}) => {
+            arrange();
+            const resource = composition();
+
+            await hide(resource, requestInfo);
+
+            expect(sectionIds(resource)).toEqual(['hidden', 'visible']);
+        });
+
+        test('leaves every section when nothing is hidden for the resource types it references', async () => {
+            getConsentAsync.mockResolvedValue({ viewControlResourceToExcludeMap: { Condition: ['x'] } });
+            const resource = composition();
+
+            await hide(resource);
+
+            expect(sectionIds(resource)).toEqual(['hidden', 'visible']);
+        });
+
+        test('fails closed: a Consent lookup error propagates', async () => {
+            getConsentAsync.mockRejectedValueOnce(new Error('mongo down'));
+
+            await expect(hide(composition())).rejects.toThrow('mongo down');
+        });
+    });
 });

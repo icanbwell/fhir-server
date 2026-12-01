@@ -45,6 +45,8 @@ const { WritePipelineSwitch } = require('../writePipeline/writePipelineSwitch');
 const { WritePipeline } = require('../writePipeline/writePipeline');
 const { PatchResponder } = require('../writePipeline/operations/patch/responder');
 const { PATCH_WRITE_PROFILE } = require('../writePipeline/operations/patch/profile');
+const { PatientDataViewControlExclusion } = require('../../utils/patientDataViewControlExclusion');
+const { VIEW_CONTROL_WRITE_OPERATION } = require('../../utils/metrics');
 
 class PatchOperation {
     /**
@@ -70,6 +72,7 @@ class PatchOperation {
      * @param {WritePipelineSwitch} writePipelineSwitch
      * @param {WritePipeline} writePipeline
      * @param {PatchResponder} patchResponder
+     * @param {PatientDataViewControlExclusion} patientDataViewControlExclusion
      */
     constructor (
         {
@@ -93,7 +96,8 @@ class PatchOperation {
             groupMemberMerger,
             writePipelineSwitch,
             writePipeline,
-            patchResponder
+            patchResponder,
+            patientDataViewControlExclusion
         }
     ) {
         /**
@@ -237,6 +241,12 @@ class PatchOperation {
          */
         this.patchResponder = patchResponder;
         assertTypeEquals(patchResponder, PatchResponder);
+
+        /**
+         * @type {PatientDataViewControlExclusion}
+         */
+        this.patientDataViewControlExclusion = patientDataViewControlExclusion;
+        assertTypeEquals(patientDataViewControlExclusion, PatientDataViewControlExclusion);
     }
 
     /**
@@ -407,6 +417,16 @@ class PatchOperation {
 
             await this.scopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes({
                 requestInfo, resource: foundResource, base_version, accessRequested: 'u'
+            });
+
+            // a resource the user's Consent hides is a 404 here as on read, before anything is written
+            await this.patientDataViewControlExclusion.assertNotHiddenAsync({
+                requestInfo,
+                base_version,
+                resourceType,
+                resource: foundResource,
+                id,
+                operation: VIEW_CONTROL_WRITE_OPERATION.PATCH
             });
 
             // ============ EXECUTE GROUP MEMBER OPERATIONS (AFTER VALIDATION) ============
@@ -722,6 +742,9 @@ class PatchOperation {
             // enrich resource
             this.identifierEnrichmentProvider.enrichIdentifierList(resource);
             [resource] = await this.groupExtendedTagEnrichmentProvider.enrichAsync({ resources: [resource] });
+            await this.patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync({
+                requestInfo, base_version, resource
+            });
             resource = FhirResourceSerializer.serialize(resource);
 
             return {
