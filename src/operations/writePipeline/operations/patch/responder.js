@@ -16,6 +16,7 @@ const { WriteItem, WRITE_ITEM_STATUS } = require('../../writeItem');
 const { WriteContext } = require('../../writeContext');
 const { WRITE_FAILURE_STAGE } = require('../../writeFailure');
 const { WriteResponder } = require('../../writeResponder');
+const { PatientDataViewControlExclusion } = require('../../../../utils/patientDataViewControlExclusion');
 const {
     throwIfItemFailed,
     firstExecutedResult,
@@ -45,12 +46,14 @@ class PatchResponder extends WriteResponder {
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {IdentifierEnrichmentProvider} identifierEnrichmentProvider
      * @param {GroupExtendedTagEnrichmentProvider} groupExtendedTagEnrichmentProvider
+     * @param {PatientDataViewControlExclusion} patientDataViewControlExclusion
      */
     constructor ({
         base64DataManager,
         databaseAttachmentManager,
         identifierEnrichmentProvider,
-        groupExtendedTagEnrichmentProvider
+        groupExtendedTagEnrichmentProvider,
+        patientDataViewControlExclusion
     }) {
         super();
         /**
@@ -73,6 +76,11 @@ class PatchResponder extends WriteResponder {
          */
         this.groupExtendedTagEnrichmentProvider = groupExtendedTagEnrichmentProvider;
         assertTypeEquals(groupExtendedTagEnrichmentProvider, GroupExtendedTagEnrichmentProvider);
+        /**
+         * @type {PatientDataViewControlExclusion}
+         */
+        this.patientDataViewControlExclusion = patientDataViewControlExclusion;
+        assertTypeEquals(patientDataViewControlExclusion, PatientDataViewControlExclusion);
     }
 
     /**
@@ -174,7 +182,9 @@ class PatchResponder extends WriteResponder {
             databaseAttachmentManager: this.databaseAttachmentManager,
             base64DataManager: this.base64DataManager,
             identifierEnrichmentProvider: this.identifierEnrichmentProvider,
-            groupExtendedTagEnrichmentProvider: this.groupExtendedTagEnrichmentProvider
+            groupExtendedTagEnrichmentProvider: this.groupExtendedTagEnrichmentProvider,
+            patientDataViewControlExclusion: this.patientDataViewControlExclusion,
+            base_version: context.base_version
         });
         return {
             id: resource.id,

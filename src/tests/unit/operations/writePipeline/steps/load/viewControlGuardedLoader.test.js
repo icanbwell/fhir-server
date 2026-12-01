@@ -1,0 +1,136 @@
+const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
+const { ViewControlGuardedLoader } = require('../../../../../../operations/writePipeline/steps/load/viewControlGuardedLoader');
+const { PatientDataViewControlExclusion } = require('../../../../../../utils/patientDataViewControlExclusion');
+const { NotFoundError } = require('../../../../../../utils/httpErrors');
+const { WriteItem, WRITE_ITEM_STATUS } = require('../../../../../../operations/writePipeline/writeItem');
+const { WriteContext } = require('../../../../../../operations/writePipeline/writeContext');
+const { WRITE_FAILURE_STAGE } = require('../../../../../../operations/writePipeline/writeFailure');
+
+const STORED_UUID = '00000000-0000-4000-8000-00000000000a';
+const REQUEST_INFO = Object.freeze({ requestId: 'synthetic-request', isUser: true, personIdFromJwtToken: 'synthetic-person' });
+
+const buildContext = () => new WriteContext({
+    requestInfo: REQUEST_INFO,
+    base_version: '4_0_0',
+    parsedArgs: { base_version: '4_0_0', id: 'requested-id' },
+    smartMerge: false
+});
+const buildItem = (index = 0) => new WriteItem({
+    index,
+    incoming: { resourceType: 'CarePlan', id: 'requested-id', _uuid: STORED_UUID }
+});
+
+describe('ViewControlGuardedLoader', () => {
+    let delegate;
+    let assertNotHiddenAsync;
+    let loader;
+
+    beforeEach(() => {
+        delegate = {
+            loadAsync: jest.fn(async ({ items }) => {
+                for (const item of items) {
+                    item.stored = { resourceType: 'CarePlan', id: 'stored-id', _uuid: STORED_UUID };
+                }
+            })
+        };
+        assertNotHiddenAsync = jest.fn().mockResolvedValue(undefined);
+        const exclusion = Object.create(PatientDataViewControlExclusion.prototype);
+        exclusion.assertNotHiddenAsync = assertNotHiddenAsync;
+        loader = new ViewControlGuardedLoader({
+            existingResourceLoader: delegate,
+            patientDataViewControlExclusion: exclusion,
+            operation: 'update'
+        });
+    });
+
+    test('loads with the wrapped loader first, then checks each stored document with the requested id', async () => {
+        const item = buildItem();
+        const context = buildContext();
+
+        await loader.loadAsync({ items: [item], context });
+
+        expect(delegate.loadAsync).toHaveBeenCalledWith({ items: [item], context });
+        expect(assertNotHiddenAsync).toHaveBeenCalledWith({
+            requestInfo: REQUEST_INFO,
+            base_version: '4_0_0',
+            resourceType: 'CarePlan',
+            resource: item.stored,
+            id: 'requested-id',
+            operation: 'update'
+        });
+        expect(item.isActive).toBe(true);
+    });
+
+    test('fails the item at the lookup stage with the not-found error when its stored document is hidden', async () => {
+        const hiddenError = new NotFoundError(new Error('Resource not found: CarePlan/requested-id'));
+        assertNotHiddenAsync.mockRejectedValue(hiddenError);
+        const item = buildItem();
+
+        await loader.loadAsync({ items: [item], context: buildContext() });
+
+        expect(item.status).toBe(WRITE_ITEM_STATUS.FAILED);
+        expect(item.failure.stage).toBe(WRITE_FAILURE_STAGE.LOOKUP);
+        expect(item.failure.error).toBe(hiddenError);
+        expect(item.failure.subject.uuid).toBe(STORED_UUID);
+    });
+
+    test('fails only the hidden item of a batch', async () => {
+        assertNotHiddenAsync
+            .mockResolvedValueOnce(undefined)
+            .mockRejectedValueOnce(new NotFoundError(new Error('hidden')));
+        const [first, second] = [buildItem(0), buildItem(1)];
+
+        await loader.loadAsync({ items: [first, second], context: buildContext() });
+
+        expect(first.isActive).toBe(true);
+        expect(second.status).toBe(WRITE_ITEM_STATUS.FAILED);
+    });
+
+    test.each([
+        ['an item with no stored document (a create)', (item) => { item.stored = null; }],
+        ['an item the wrapped loader already failed', (item) => { item.markUnchanged(); }]
+    ])('does not check %s', async (_name, arrange) => {
+        delegate.loadAsync.mockImplementation(async ({ items }) => {
+            items.forEach((item) => {
+                item.stored = { resourceType: 'CarePlan', _uuid: STORED_UUID };
+                arrange(item);
+            });
+        });
+
+        await loader.loadAsync({ items: [buildItem()], context: buildContext() });
+
+        expect(assertNotHiddenAsync).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ['a lookup error', new Error('consent store unavailable')],
+        ['a forbidden error', Object.assign(new Error('forbidden'), { statusCode: 403 })]
+    ])('propagates %s and fails the request (fail closed)', async (_name, error) => {
+        assertNotHiddenAsync.mockRejectedValue(error);
+        const item = buildItem();
+
+        await expect(loader.loadAsync({ items: [item], context: buildContext() })).rejects.toBe(error);
+        expect(item.isActive).toBe(true);
+    });
+
+    test('propagates an error from the wrapped loader without checking anything', async () => {
+        delegate.loadAsync.mockRejectedValue(new Error('database down'));
+
+        await expect(loader.loadAsync({ items: [buildItem()], context: buildContext() })).rejects.toThrow('database down');
+        expect(assertNotHiddenAsync).not.toHaveBeenCalled();
+    });
+
+    test.each([
+        ['the wrapped loader', { existingResourceLoader: undefined }],
+        ['the exclusion', { patientDataViewControlExclusion: {} }],
+        ['the operation', { operation: undefined }]
+    ])('the constructor rejects a missing or wrong %s', (_name, override) => {
+        const exclusion = Object.create(PatientDataViewControlExclusion.prototype);
+        expect(() => new ViewControlGuardedLoader({
+            existingResourceLoader: delegate,
+            patientDataViewControlExclusion: exclusion,
+            operation: 'update',
+            ...override
+        })).toThrow();
+    });
+});

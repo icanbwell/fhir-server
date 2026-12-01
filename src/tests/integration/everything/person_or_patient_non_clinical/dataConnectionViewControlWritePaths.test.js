@@ -77,7 +77,7 @@ const composition = () => ({
 /**
  * The write paths under test. `old` is the code a deployment without the write pipeline runs.
  */
-const WRITE_PATHS = ['old'];
+const WRITE_PATHS = ['old', 'new'];
 
 const useWritePath = (writePath) => {
     process.env.WRITE_PIPELINE_OPERATIONS = writePath === 'new' ? 'update,patch' : '';
