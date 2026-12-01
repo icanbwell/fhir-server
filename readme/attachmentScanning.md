@@ -76,7 +76,7 @@ counted in `fhir_attachment_scan_mode_info`, so a deployment left at `off` can b
   on member tokens (and its change that drops the `scan:create` scope check is merged).
 - health-data-service maps the new error codes; today it turns every errored `$merge` entry into a
   400.
-- The EA exception for the behavior change (writes that succeed today fail) is documented and linked.
+- The EA exception for the behavior change (writes that succeed today fail) is the approved TDD, https://icanbwell.atlassian.net/wiki/x/boDRmwE (BAI-1873).
 
 ## Authentication
 
