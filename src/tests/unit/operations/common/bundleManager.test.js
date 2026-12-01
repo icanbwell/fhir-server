@@ -130,6 +130,51 @@ describe('BundleManager', () => {
         });
     });
 
+    describe('createRawBundle omitNextOnShortPage', () => {
+        const buildBundle = ({ count, originalOptions, omitNextOnShortPage, resourceCount }) => {
+            const resources = Array.from({ length: count }, (_, i) => (
+                { id: `obs-${i}`, resourceType: 'Observation', _uuid: `uuid-${i}` }
+            ));
+            return bundleManager.createRawBundle({
+                requestId: 'req-1',
+                type: 'searchset',
+                originalUrl: '/4_0_0/Observation?_count=3&_sort=-meta.lastUpdated',
+                host: 'localhost:3000',
+                protocol: 'http',
+                last_id: count > 0 || resourceCount ? `uuid-${(resourceCount ?? count) - 1}` : null,
+                resources,
+                base_version: '4_0_0',
+                total_count: count,
+                parsedArgs: { _explain: false, _debug: false },
+                originalQuery: new QueryItem({ query: {}, resourceType: 'Observation', collectionName: 'Observation_4_0_0' }),
+                originalOptions,
+                columns: new Set(),
+                stopTime: 100,
+                startTime: 0,
+                user: null,
+                explanations: [],
+                omitNextOnShortPage,
+                resourceCount
+            });
+        };
+        const hasNext = (bundle) => (bundle.link || []).some(l => l.relation === 'next');
+
+        it.each([
+            ['short page, flag on', 2, { limit: 3 }, true, undefined, false],
+            ['empty page, flag on', 0, { limit: 3 }, true, undefined, false],
+            ['full page, flag on', 3, { limit: 3 }, true, undefined, true],
+            ['short page, flag off keeps old behavior', 2, { limit: 3 }, false, undefined, true],
+            ['short page, options in a one element array', 2, [{ limit: 3 }], true, undefined, false],
+            ['no limit in options keeps next', 2, {}, true, undefined, true],
+            ['several queries keep next', 2, [{ limit: 3 }, { limit: 3 }], true, undefined, true],
+            ['streamed count overrides entries (short)', 0, { limit: 3 }, true, 2, false],
+            ['streamed count overrides entries (full)', 0, { limit: 3 }, true, 3, true]
+        ])('%s', (name, count, originalOptions, omitNextOnShortPage, resourceCount, expectNext) => {
+            const bundle = buildBundle({ count, originalOptions, omitNextOnShortPage, resourceCount });
+            expect(hasNext(bundle)).toBe(expectNext);
+        });
+    });
+
     describe('createRawBundleFromEntries', () => {
         it('creates raw bundle with self link when no last_id', () => {
             const entries = [{ id: 'obs-1', resource: { id: 'obs-1', resourceType: 'Observation' }, fullUrl: 'http://localhost/Observation/obs-1' }];

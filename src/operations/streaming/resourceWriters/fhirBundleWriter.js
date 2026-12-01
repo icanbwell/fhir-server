@@ -13,7 +13,7 @@ const BundleSerializer = require('../../../fhir/serializers/4_0_0/resources/bund
 class FhirBundleWriter extends FhirResourceWriterBase {
     /**
      * Streams the incoming data inside a FHIR Bundle
-     * @param {function (string | null, number): Bundle} fnBundle
+     * @param {function (string | null, number, number): Bundle} fnBundle
      * @param {string | null} url
      * @param {AbortSignal} signal
      * @param {string} defaultSortId
@@ -37,7 +37,7 @@ class FhirBundleWriter extends FhirResourceWriterBase {
             response
         });
         /**
-         * @type {function (string | null, number): Bundle}
+         * @type {function (string | null, number, number): Bundle}
          * @private
          */
         this._fnBundle = fnBundle;
@@ -61,6 +61,12 @@ class FhirBundleWriter extends FhirResourceWriterBase {
          * @private
          */
         this._lastid = null;
+        /**
+         * rows written so far
+         * @type {number}
+         * @private
+         */
+        this._resourceCount = 0;
         /**
          * @type {AbortSignal}
          */
@@ -94,6 +100,7 @@ class FhirBundleWriter extends FhirResourceWriterBase {
             if (chunk !== null && chunk !== undefined) {
                 // Depending on DEFAULT_SORT_ID, the last id can be either id or any other field.
                 this._lastid = chunk[this.defaultSortId];
+                this._resourceCount += 1;
 
                 FhirResourceSerializer.serialize(chunk);
                 const resourceJson = JSON.stringify({ resource: chunk });
@@ -180,7 +187,7 @@ class FhirBundleWriter extends FhirResourceWriterBase {
             /**
              * @type {Bundle}
              */
-            let bundle = this._fnBundle(this._lastid, stopTime);
+            let bundle = this._fnBundle(this._lastid, stopTime, this._resourceCount);
 
             FhirResourceSerializer.serialize(bundle, BundleSerializer);
             /**

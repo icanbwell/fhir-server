@@ -53,6 +53,10 @@ class BundleManager {
      * @param {string[]|undefined} [allCollectionsToSearch]
      * @param {import('../../queryRewriters/rewriters/queryRewriter').AdditionalRewriteQuery[]} [additionalRewriteQueries] queries query rewriters ran on their own, listed in the `_debug` / `_explain` tags
      * @param {string|undefined} [externalReqUrlPrefix]
+     * @param {boolean} [omitNextOnShortPage] when true, a page with fewer entries than the query limit
+     *   gets no `id:above` next link: the cursor ran out, and the last row's id is not a cursor
+     *   when the results are sorted by something other than that id
+     * @param {number} [resourceCount] rows in the page when `resources` does not hold them (streaming); defaults to resources.length
      * @return {Bundle}
      */
     createRawBundle({
@@ -78,7 +82,9 @@ class BundleManager {
         explanations,
         allCollectionsToSearch,
         additionalRewriteQueries,
-        externalReqUrlPrefix
+        externalReqUrlPrefix,
+        omitNextOnShortPage = false,
+        resourceCount
     }) {
         /**
          * @type {BundleEntry[]}
@@ -98,7 +104,7 @@ class BundleManager {
                 originalUrl,
                 host,
                 protocol,
-                last_id,
+                last_id: omitNextOnShortPage && this.isShortPage(resourceCount ?? entries.length, originalOptions) ? null : last_id,
                 entries,
                 base_version,
                 total_count,
@@ -118,6 +124,21 @@ class BundleManager {
                 externalReqUrlPrefix
             });
 
+    }
+
+    /**
+     * Whether a page returned fewer rows than the query asked for. Only a single query with a
+     * numeric limit can say so; with several queries, or no limit, this returns false (keep next).
+     * @param {number} count rows in the page
+     * @param {import('mongodb').FindOptions|import('mongodb').FindOptions[]|undefined} originalOptions
+     * @return {boolean}
+     */
+    isShortPage (count, originalOptions) {
+        const options = Array.isArray(originalOptions) && originalOptions.length === 1
+            ? originalOptions[0]
+            : originalOptions;
+        const limit = Array.isArray(options) ? undefined : options?.limit;
+        return typeof limit === 'number' && limit > 0 && count < limit;
     }
 
     /**
