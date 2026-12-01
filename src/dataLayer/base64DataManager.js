@@ -1258,7 +1258,8 @@ class Base64DataManager {
                 hash, content: value, changed: true, lastUpdated: new Date(candidateMs), rawSize,
                 path: leafPath, bodyFingerprint,
                 previousLastUpdated: priorBlobMeta ? priorBlobMeta.lastUpdated : undefined,
-                previousPath: priorBlobMeta ? priorBlobMeta.path : undefined
+                previousPath: priorBlobMeta ? priorBlobMeta.path : undefined,
+                previousHash: priorBlobMeta ? priorBlobMeta.hash : undefined
             });
             // Plain sidecar object, never a `BlobMeta`: the $merge flow uses plain objects, and the
             // class flow's `_blobMeta` setter wraps this into a `BlobMeta` itself.
@@ -1583,8 +1584,12 @@ class Base64DataManager {
      * has them. Where that version holds another attachment at the position of one this request
      * externalized (another writer moved, removed or replaced it), the write can not tell where
      * the attachment went: Base64LeafConflict, before anything is written. What is there is told
-     * by the pointer: the path of the one the request read at that position against the path of
-     * the one there now. A leaf with no pointer read, or one without a path, is not checked.
+     * by the pointer: the one there now must name the bytes the request read at that position,
+     * by their hash. Another writer that moved, removed or changed the attachment there has other
+     * bytes there; one that only uploaded the same bytes again (a PATCH, a PUT on the old write
+     * path) has the same. The hash read is that of the pointer a changed leaf replaced, or of the
+     * one a leaf sent as it was read kept; a leaf with none, or one the request has no data of
+     * (omitted), is not checked.
      * @private
      */
     async _refuseMovedArrayLeavesAsync (entries, currentResource, requestInfo) {
@@ -1595,11 +1600,17 @@ class Base64DataManager {
             const requestLeaves = this
                 ._stashedLeavesOf(requestInfo, currentResource._uuid, dataSegments)
                 .filter(({ stashed }) => stashed.hash && !stashed.omitted &&
-                    stashed.bodyFingerprint && stashed.previousPath);
+                    stashed.bodyFingerprint);
             for (const { key, indices, stashed } of requestLeaves) {
+                const readHash = stashed.changed
+                    ? stashed.previousLastUpdated && stashed.previousHash
+                    : stashed.lastUpdated && stashed.hash;
+                if (!readHash) {
+                    continue;
+                }
                 const parent = this._parentAt(currentResource, dataSegments, indices);
                 const pointer = parent ? parent[blobMetaLeaf] : undefined;
-                if (!pointer || pointer.path !== stashed.previousPath) {
+                if (!pointer || pointer.hash !== readHash) {
                     throw new Base64LeafConflict(
                         'An attachment of this request is not where it was in the stored version',
                         { resourceType: currentResource.resourceType, reason: 'PositionChanged',
@@ -1648,7 +1659,10 @@ class Base64DataManager {
                             (stashed.changed ? undefined : stashed.lastUpdated),
                         initialPath: stashed.previousLastUpdated
                             ? stashed.previousPath
-                            : (stashed.changed ? undefined : stashed.path)
+                            : (stashed.changed ? undefined : stashed.path),
+                        initialHash: stashed.previousLastUpdated
+                            ? stashed.previousHash
+                            : (stashed.changed ? undefined : stashed.hash)
                     });
                 }
             });
@@ -1665,7 +1679,8 @@ class Base64DataManager {
     async _reconcileDivergedLeafAsync (docToWrite, leaf, requestInfo) {
         const {
             dataSegments, blobMetaLeaf, indices, incomingHash, incomingLastUpdated, incomingPath,
-            incomingRawSize, previousBlobMeta, initialLastUpdated, initialPath, bodyFingerprint
+            incomingRawSize, previousBlobMeta, initialLastUpdated, initialPath, initialHash,
+            bodyFingerprint
         } = leaf;
         const targetParent = this._parentAt(docToWrite, dataSegments, indices);
         if (!targetParent) {
@@ -1677,6 +1692,9 @@ class Base64DataManager {
         const previousPath = initialLastUpdated
             ? initialPath
             : (previousBlobMeta ? previousBlobMeta.path : undefined);
+        const previousHash = initialLastUpdated
+            ? initialHash
+            : (previousBlobMeta ? previousBlobMeta.hash : undefined);
         // Bytes (for the re-upload and the history write) were read from the stash before any leaf
         // was re-stashed — originalData for a changed leaf, else the currentData captured at
         // RETRIEVE.
@@ -1730,7 +1748,7 @@ class Base64DataManager {
         this._stashOriginalData(requestInfo, docToWrite._uuid, dataSegments, indices, {
             hash: incomingHash, content: bytes, changed: true,
             lastUpdated: new Date(lastUpdatedMs), rawSize, path: storedPath,
-            previousLastUpdated, previousPath,
+            previousLastUpdated, previousPath, previousHash,
             ...(bodyFingerprint ? { bodyFingerprint } : {})
         });
     }
@@ -1930,7 +1948,10 @@ class Base64DataManager {
                                 : requestLeaf.stashed.lastUpdated),
                         initialPath: requestLeaf.stashed.previousLastUpdated
                             ? requestLeaf.stashed.previousPath
-                            : (requestLeaf.stashed.changed ? undefined : requestLeaf.stashed.path)
+                            : (requestLeaf.stashed.changed ? undefined : requestLeaf.stashed.path),
+                        initialHash: requestLeaf.stashed.previousLastUpdated
+                            ? requestLeaf.stashed.previousHash
+                            : (requestLeaf.stashed.changed ? undefined : requestLeaf.stashed.hash)
                     });
                 }
             };
