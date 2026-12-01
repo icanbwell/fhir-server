@@ -185,6 +185,43 @@ describe('singleResourceDocument', () => {
                 .toHaveLength(1);
         });
 
+        test('hides the sections that reference hidden resources after the enrichment and before serializing', async () => {
+            const calls = [];
+            const requestInfo = { headers: {} };
+            const patientDataViewControlExclusion = {
+                hideBlockedReferencesInWriteResponseAsync: jest.fn(async ({ resource }) => {
+                    calls.push('hideBlockedReferencesInWriteResponseAsync');
+                    resource.name = [{ family: 'Hidden' }];
+                })
+            };
+
+            const { document, resource } = await buildResponseDocumentAsync({
+                item: buildItem({ unchanged: false }),
+                requestInfo,
+                base_version: '4_0_0',
+                patientDataViewControlExclusion,
+                ...buildCollaborators(calls)
+            });
+
+            expect(calls.slice(-2)).toStrictEqual([
+                'groupExtendedTagEnrichmentProvider.enrichAsync',
+                'hideBlockedReferencesInWriteResponseAsync'
+            ]);
+            expect(patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync)
+                .toHaveBeenCalledWith({ requestInfo, base_version: '4_0_0', resource: document });
+            expect(resource.name).toStrictEqual([{ family: 'Hidden' }]);
+        });
+
+        test('builds the response unchanged when no view control is passed', async () => {
+            const { resource } = await buildResponseDocumentAsync({
+                item: buildItem({ unchanged: false }),
+                requestInfo: { headers: {} },
+                ...buildCollaborators()
+            });
+
+            expect(resource.name).toStrictEqual([{ family: 'Unit', given: ['Alpha'] }]);
+        });
+
         test('serializes the document each collaborator returned, not the one it was given', async () => {
             const collaborators = buildCollaborators();
             collaborators.databaseAttachmentManager.transformAttachments.mockImplementation(async (doc) => ({

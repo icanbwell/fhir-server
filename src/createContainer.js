@@ -173,6 +173,8 @@ const { SourceIdentityResolver } = require('./operations/writePipeline/steps/ide
 const { UrlIdentityResolver } = require('./operations/writePipeline/steps/identify/urlIdentityResolver');
 const { BulkPreloadLoader } = require('./operations/writePipeline/steps/load/bulkPreloadLoader');
 const { SearchExistingLoader } = require('./operations/writePipeline/steps/load/searchExistingLoader');
+const { ViewControlGuardedLoader } = require('./operations/writePipeline/steps/load/viewControlGuardedLoader');
+const { VIEW_CONTROL_WRITE_OPERATION } = require('./utils/metrics');
 const { AccessFilteredFinder } = require('./operations/writePipeline/steps/load/accessFilteredFinder');
 const { AdminTargetLoader } = require('./operations/writePipeline/steps/load/adminTargetLoader');
 const { PrepareBodyStep } = require('./operations/writePipeline/steps/prepareBodyStep');
@@ -871,10 +873,25 @@ const createContainer = function () {
         stepVariants: {
             findExisting: {
                 search: new FindExistingStep({
-                    existingResourceLoader: new SearchExistingLoader({
-                        searchManager: c.searchManager,
-                        databaseQueryFactory: c.databaseQueryFactory,
-                        configManager: c.configManager
+                    existingResourceLoader: new ViewControlGuardedLoader({
+                        existingResourceLoader: new SearchExistingLoader({
+                            searchManager: c.searchManager,
+                            databaseQueryFactory: c.databaseQueryFactory,
+                            configManager: c.configManager
+                        }),
+                        patientDataViewControlExclusion: c.patientDataViewControlExclusion,
+                        operation: VIEW_CONTROL_WRITE_OPERATION.PATCH
+                    })
+                }),
+                // PUT's stored-document loader, so `$merge` (which shares the default) is not guarded
+                bulkViewControl: new FindExistingStep({
+                    existingResourceLoader: new ViewControlGuardedLoader({
+                        existingResourceLoader: new BulkPreloadLoader({
+                            databaseBulkLoader: c.databaseBulkLoader,
+                            databaseQueryFactory: c.databaseQueryFactory
+                        }),
+                        patientDataViewControlExclusion: c.patientDataViewControlExclusion,
+                        operation: VIEW_CONTROL_WRITE_OPERATION.UPDATE
                     })
                 }),
                 adminTargets: new FindExistingStep({ existingResourceLoader: c.adminTargetLoader })
@@ -1013,14 +1030,16 @@ const createContainer = function () {
         base64DataManager: c.base64DataManager,
         databaseAttachmentManager: c.databaseAttachmentManager,
         identifierEnrichmentProvider: c.identifierEnrichmentProvider,
-        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider
+        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider,
+        patientDataViewControlExclusion: c.patientDataViewControlExclusion
     }));
 
     container.register('patchResponder', (c) => new PatchResponder({
         base64DataManager: c.base64DataManager,
         databaseAttachmentManager: c.databaseAttachmentManager,
         identifierEnrichmentProvider: c.identifierEnrichmentProvider,
-        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider
+        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider,
+        patientDataViewControlExclusion: c.patientDataViewControlExclusion
     }));
 
     container.register('adminResponder', () => new AdminResponder());

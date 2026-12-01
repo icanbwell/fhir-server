@@ -99,6 +99,8 @@ const { UpdateResponder } = require('../../operations/writePipeline/operations/u
 const { PATCH_WRITE_PROFILE } = require('../../operations/writePipeline/operations/patch/profile');
 const { PatchResponder } = require('../../operations/writePipeline/operations/patch/responder');
 const { FindExistingStep } = require('../../operations/writePipeline/steps/findExistingStep');
+const { ViewControlGuardedLoader } = require('../../operations/writePipeline/steps/load/viewControlGuardedLoader');
+const { BulkPreloadLoader } = require('../../operations/writePipeline/steps/load/bulkPreloadLoader');
 const { AccessCheckStep } = require('../../operations/writePipeline/steps/accessCheckStep');
 const { AttachmentsStep } = require('../../operations/writePipeline/steps/attachmentsStep');
 const { SearchExistingLoader } = require('../../operations/writePipeline/steps/load/searchExistingLoader');
@@ -265,7 +267,9 @@ describe('createContainer', () => {
         const { findExisting, accessBeforeBuild, buildDocument, attachments, write } =
             container.writePipeline.stepVariants;
         expect(findExisting.search).toBeInstanceOf(FindExistingStep);
-        expect(findExisting.search.existingResourceLoader).toBeInstanceOf(SearchExistingLoader);
+        expect(findExisting.search.existingResourceLoader).toBeInstanceOf(ViewControlGuardedLoader);
+        expect(findExisting.search.existingResourceLoader.existingResourceLoader).toBeInstanceOf(SearchExistingLoader);
+        expect(findExisting.search.existingResourceLoader.operation).toBe('patch');
         expect(accessBeforeBuild.stored).toBeInstanceOf(AccessCheckStep);
         expect(accessBeforeBuild.stored.accessChecker).toBeInstanceOf(StoredAccessChecker);
         expect(buildDocument.patch).toBeInstanceOf(BuildDocumentStep);
@@ -277,6 +281,17 @@ describe('createContainer', () => {
         expect(write.patch.writer).toBeInstanceOf(PatchWriter);
         expect(write.patch.writer.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
         expect(write.patch.writer.groupMemberPatchStrategy).toBe(buildDocument.patch.builder.groupMemberPatchStrategy);
+    });
+
+    test('writePipeline guards only the update profile\'s bulk loader, so $merge keeps the unguarded default', () => {
+        const pipeline = createContainer().writePipeline;
+        const guarded = pipeline.stepVariants.findExisting.bulkViewControl;
+        expect(UPDATE_WRITE_PROFILE.variants.findExisting).toBe('bulkViewControl');
+        expect(guarded.existingResourceLoader).toBeInstanceOf(ViewControlGuardedLoader);
+        expect(guarded.existingResourceLoader.existingResourceLoader).toBeInstanceOf(BulkPreloadLoader);
+        expect(guarded.existingResourceLoader.operation).toBe('update');
+        expect(pipeline.findExistingStep.existingResourceLoader).toBeInstanceOf(BulkPreloadLoader);
+        expect(MERGE_WRITE_PROFILE.variants).toBeUndefined();
     });
 
     test('patchOperation is wired to the write pipeline, its switch and the patch responder', () => {

@@ -40,6 +40,10 @@ function unchangedEntry (document) {
  * @param {import('../../../../dataLayer/base64DataManager').Base64DataManager} base64DataManager
  * @param {import('../../../../enrich/providers/identifierEnrichmentProvider').IdentifierEnrichmentProvider} identifierEnrichmentProvider
  * @param {import('../../../../enrich/providers/groupExtendedTagEnrichmentProvider').GroupExtendedTagEnrichmentProvider} groupExtendedTagEnrichmentProvider
+ * @param {import('../../../../utils/patientDataViewControlExclusion').PatientDataViewControlExclusion} [patientDataViewControlExclusion]
+ *   when given, the Composition sections that reference a resource the user's Consent hides are removed
+ *   from the response, as on read
+ * @param {string} [base_version]
  * @returns {Promise<{document: Object, resource: Object}>}
  */
 async function buildResponseDocumentAsync ({
@@ -49,7 +53,9 @@ async function buildResponseDocumentAsync ({
     databaseAttachmentManager,
     base64DataManager,
     identifierEnrichmentProvider,
-    groupExtendedTagEnrichmentProvider
+    groupExtendedTagEnrichmentProvider,
+    patientDataViewControlExclusion,
+    base_version
 }) {
     const unchanged = item.status === WRITE_ITEM_STATUS.UNCHANGED;
     let document = deepcopy(unchanged ? item.stored : (savedResource ?? item.candidate));
@@ -57,6 +63,9 @@ async function buildResponseDocumentAsync ({
     document = await base64DataManager.transformAsync(document, BLOB_OP.RETRIEVE, requestInfo);
     identifierEnrichmentProvider.enrichIdentifierList(document);
     [document] = await groupExtendedTagEnrichmentProvider.enrichAsync({ resources: [document] });
+    await patientDataViewControlExclusion?.hideBlockedReferencesInWriteResponseAsync({
+        requestInfo, base_version, resource: document
+    });
     return { document, resource: FhirResourceSerializer.serialize(document) };
 }
 
