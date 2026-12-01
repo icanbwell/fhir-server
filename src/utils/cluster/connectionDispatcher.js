@@ -1,4 +1,8 @@
-const { CLUSTER_MESSAGE_TYPES, CLUSTER_CONNECTION_DROP_REASON } = require('./clusterDispatchConstants');
+const {
+    CLUSTER_MESSAGE_TYPES,
+    CLUSTER_CONNECTION_DROP_REASON,
+    IPC_CHANNEL_CLOSED_ERROR_CODE
+} = require('./clusterDispatchConstants');
 
 const THROTTLED_LOG_INTERVAL_MS = 5000;
 
@@ -47,8 +51,8 @@ class ConnectionDispatcher {
          * @type {Map<string, {count: number, lastLoggedAt: number}>}
          */
         this.throttledLogs = new Map();
-        /** set at shutdown: close the listener once no worker is left */
-        this.closeWhenNoWorkers = false;
+        /** set at shutdown: close the listener once no worker can take a connection */
+        this.shuttingDown = false;
         /**
          * Sockets sent to each worker whose send callback has not run yet. Node lets only one
          * hand-off per worker wait for the worker's acknowledgement and queues the rest; if the
@@ -73,19 +77,20 @@ class ConnectionDispatcher {
 
     /**
      * Call when the primary starts shutting down. Workers keep serving through their shutdown
-     * delay, so the listener stays open until the last one exits; then it closes, so the
-     * listening socket does not keep the primary alive.
+     * delay, so the listener stays open until every worker is draining or gone. Then it closes:
+     * a late client is refused, which it can safely retry elsewhere, instead of being accepted and
+     * reset, and the listening socket does not keep the primary alive.
      */
-    closeAfterLastWorkerExits() {
-        this.closeWhenNoWorkers = true;
+    closeOnceWorkersDrain() {
+        this.shuttingDown = true;
         this.closeIfShutDown();
     }
 
     /**
-     * Closes the listener when shutdown has started and no worker is left.
+     * Closes the listener when shutdown has started and no worker will take a connection again.
      */
     closeIfShutDown() {
-        if (this.closeWhenNoWorkers && this.loadTable.size() === 0) {
+        if (this.shuttingDown && this.loadTable.allDraining()) {
             this.closeAsync();
         }
     }
@@ -95,7 +100,9 @@ class ConnectionDispatcher {
      * @returns {Promise<import('net').AddressInfo>} the address it listens on
      */
     listenAsync() {
-        this.server = this.net.createServer({ pauseOnConnect: true }, (socket) =>
+        // noDelay disables Nagle on the accepted socket, as http.Server does for sockets it
+        // accepts itself; the option sticks to the descriptor, so it holds after the hand-off.
+        this.server = this.net.createServer({ pauseOnConnect: true, noDelay: true }, (socket) =>
             this.dispatch(socket)
         );
         const server = this.server;
@@ -156,6 +163,8 @@ class ConnectionDispatcher {
                 break;
             case CLUSTER_MESSAGE_TYPES.DRAINING:
                 this.loadTable.markDraining(worker.id);
+                this.confirmDrainIfHandedOver(worker);
+                this.closeIfShutDown();
                 break;
             default:
                 // other IPC traffic (cluster internals, other features) is not ours
@@ -195,6 +204,8 @@ class ConnectionDispatcher {
         }
 
         this.dropConnection(socket, CLUSTER_CONNECTION_DROP_REASON.NO_WORKER);
+        // the loop may have marked disconnected workers as draining
+        this.closeIfShutDown();
         this.logThrottled('noWorker', 'No worker available; closed incoming connections', {
             workers: this.loadTable.size()
         });
@@ -218,6 +229,9 @@ class ConnectionDispatcher {
                 // already closed and counted when the worker exited
                 return;
             }
+            if (this.loadTable.isDraining(worker.id)) {
+                this.confirmDrainIfHandedOver(worker);
+            }
             if (!error) {
                 return;
             }
@@ -229,6 +243,29 @@ class ConnectionDispatcher {
                 error: error.message,
                 code: error.code
             });
+        });
+    }
+
+    /**
+     * Tells a draining worker that no connection sent to it is still on its way, once that is
+     * true. Draining workers get no new connections, so this sends at most once per worker: when
+     * DRAINING arrives with nothing pending, or when the last pending hand-off completes.
+     * @param {import('cluster').Worker} worker
+     */
+    confirmDrainIfHandedOver(worker) {
+        const pending = this.pendingHandOffs.get(worker.id);
+        if ((pending && pending.size > 0) || !worker.isConnected()) {
+            return;
+        }
+        worker.send({ type: CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED }, (error) => {
+            if (error && error.code !== IPC_CHANNEL_CLOSED_ERROR_CODE) {
+                // the worker then waits until its shutdown timeout before it exits
+                this.logThrottled('drainConfirmFailed', 'Failed to confirm draining to a worker', {
+                    workerId: worker.id,
+                    error: error.message,
+                    code: error.code
+                });
+            }
         });
     }
 

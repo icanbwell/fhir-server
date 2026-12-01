@@ -164,6 +164,7 @@ async function createServer (fnGetContainer, { workerLoadReporter } = {}) {
                 if (!allClosed) {
                     logError('Connections from the cluster primary were still open at shutdown', {
                         openConnections: workerLoadReporter.openConnectionCount(),
+                        drainConfirmed: workerLoadReporter.isDrainConfirmed(),
                         timeoutMs: gracefulTimeoutMs
                     });
                 }

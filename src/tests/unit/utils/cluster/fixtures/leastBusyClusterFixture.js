@@ -66,7 +66,7 @@ if (cluster.isPrimary) {
         }
     });
     process.on('SIGTERM', () => {
-        dispatcher.closeAfterLastWorkerExits();
+        dispatcher.closeOnceWorkersDrain();
         for (const id in cluster.workers) {
             cluster.workers[id].process.kill('SIGTERM');
         }

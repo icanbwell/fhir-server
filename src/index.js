@@ -121,7 +121,7 @@ if (cluster.isPrimary && isClustered) {
     const forwardSignal = (signal) => {
         shuttingDown = true;
         if (dispatcher) {
-            dispatcher.closeAfterLastWorkerExits();
+            dispatcher.closeOnceWorkersDrain();
         }
         for (const id in cluster.workers) {
             cluster.workers[id].process.kill(signal);

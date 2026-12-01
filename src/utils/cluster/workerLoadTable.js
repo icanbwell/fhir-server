@@ -114,6 +114,27 @@ class WorkerLoadTable {
 
     /**
      * @param {number} workerId
+     * @returns {boolean} whether the worker has reported draining (false for an unknown worker)
+     */
+    isDraining(workerId) {
+        const state = this.workers.get(workerId);
+        return Boolean(state && state.draining);
+    }
+
+    /**
+     * @returns {boolean} whether every worker is draining; true when there is none
+     */
+    allDraining() {
+        for (const state of this.workers.values()) {
+            if (!state.draining) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @param {number} workerId
      */
     recordDispatch(workerId) {
         const state = this.workers.get(workerId);
