@@ -1246,7 +1246,8 @@ const createContainer = function () {
                 writePipelineSwitch: c.writePipelineSwitch,
                 writePipeline: c.writePipeline,
                 updateResponder: c.updateResponder,
-                groupMemberMerger: c.groupMemberMerger
+                groupMemberMerger: c.groupMemberMerger,
+                patientDataViewControlExclusion: c.patientDataViewControlExclusion
             }
         )
     );
@@ -1395,7 +1396,8 @@ const createContainer = function () {
             groupMemberMerger: c.groupMemberMerger,
             writePipelineSwitch: c.writePipelineSwitch,
             writePipeline: c.writePipeline,
-            patchResponder: c.patchResponder
+            patchResponder: c.patchResponder,
+            patientDataViewControlExclusion: c.patientDataViewControlExclusion
         }
     ));
     container.register('validateOperation', (c) => new ValidateOperation(
