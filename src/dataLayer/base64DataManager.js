@@ -5,10 +5,16 @@ const { PreSaveManager } = require('../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../preSaveHandlers/preSaveOptions');
 const { RethrownError } = require('../utils/rethrownError');
 const { BLOB_OP, BINARY_DATA_VALUE_PLACEHOLDER } = require('../constants');
-const { logError, logInfo } = require('../operations/common/logging');
+const { logError, logInfo, logWarn } = require('../operations/common/logging');
 const base64DataResources = require('./base64DataResources.json');
 const { CloudStorageClient } = require('../utils/cloudStorageClient');
 const { computeContentHashAsync } = require('../utils/contentHash');
+const {
+    InvalidLiveObjectPathError,
+    createLiveObjectKeys,
+    resolveLeafPath
+} = require('../utils/liveObjectKey');
+const { Base64LeafConflict } = require('../utils/base64LeafConflict');
 const deepEqual = require('fast-deep-equal');
 const deepcopy = require('deepcopy');
 
@@ -16,6 +22,10 @@ const deepcopy = require('deepcopy');
 // the history bucket without re-fetching from S3. `changed` marks whether this write uploaded new
 // content or reused an existing object.
 const ORIGINAL_DATA_CACHE_NAME = 'base64DataManager.originalData';
+
+// Request-scoped index of that stash: uuid -> its keys, so the leaves of one resource are found
+// without going through those of every other resource of the request (a $merge of many)
+const ORIGINAL_DATA_INDEX_CACHE_NAME = 'base64DataManager.originalDataIndex';
 
 // Request-scoped stash of the existing DB bytes + hash captured by RETRIEVE, so a later INSERT can
 // detect an unchanged payload and reuse the existing history object.
@@ -26,6 +36,11 @@ const CURRENT_DATA_CACHE_NAME = 'base64DataManager.currentData';
 // bytes are available and none are needed; _processEntry must skip it rather than infer a removal
 // from mere absence.
 const UNCHANGED_LEAF_CACHE_NAME = 'base64DataManager.unchangedLeaf';
+
+// The scope of a listing that is deleted from: every key of a resource, which only deleting the
+// resource itself asks for. Anything else names the one attachment (or the earlier key form) whose
+// keys may go, as `{ path }`.
+const WHOLE_RESOURCE = Object.freeze({ wholeResource: true });
 
 /**
  * @classdesc Offloads large base64 payloads (e.g. `Binary.data`) out of MongoDB into cloud storage
@@ -102,6 +117,19 @@ class Base64DataManager {
             : Object.fromEntries(
                 Object.entries(base64DataResources).filter(([type]) => type !== 'DocumentReference')
             );
+    }
+
+    /**
+     * The key builders for `resourcePaths`, with the shapes of the paths built once; built again
+     * only when `resourcePaths` is replaced.
+     * @returns {ReturnType<typeof createLiveObjectKeys>}
+     */
+    get liveObjectKeys () {
+        if (this._liveObjectKeysPaths !== this.resourcePaths) {
+            this._liveObjectKeys = createLiveObjectKeys(this.resourcePaths);
+            this._liveObjectKeysPaths = this.resourcePaths;
+        }
+        return this._liveObjectKeys;
     }
 
     /**
@@ -228,6 +256,48 @@ class Base64DataManager {
     }
 
     /**
+     * Whether a merge of a request into `currentResource` should leave the pointers out: the
+     * resource type is externalized (the flag of DocumentReference counts), keeps an attachment in
+     * an array, and `currentResource` has one of them in S3. A value that is not in an array
+     * (`Binary.data`) is not concerned.
+     * @param {Object} currentResource
+     * @returns {boolean}
+     */
+    canMergeWithoutPointers (currentResource) {
+        if (!currentResource || !this.enableBase64FieldCloudStorage) {
+            return false;
+        }
+        const entries = this.externalizationPaths[currentResource.resourceType];
+        if (!entries || !entries.some(
+            (entry) => this._parseJsonPointer(entry.dataPath).includes('[]')
+        )) {
+            return false;
+        }
+        return this.hasExternalizedLeaf(currentResource);
+    }
+
+    /**
+     * A copy of `resource` with the pointer of every configured leaf taken out. The original is
+     * not changed.
+     * @param {Object} resource
+     * @returns {Object}
+     */
+    copyWithoutPointers (resource) {
+        const copy = deepcopy(resource);
+        for (const entry of this.resourcePaths[resource.resourceType] || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            this._processPathsSync(copy, dataSegments, [], ({ parent }) => {
+                if (parent && parent[blobMetaLeaf]) {
+                    this._clearField(parent, blobMetaLeaf);
+                }
+            });
+        }
+        return copy;
+    }
+
+    /**
      * Mutates `view` — a plain-object diff snapshot (e.g. a `.toJSON()` copy), NEVER
      * `currentResource` itself — deleting each configured leaf key wherever `currentResource` has
      * it externalized (`_blobMeta` present). Lets the generic diff run without ever seeing the leaf,
@@ -236,9 +306,13 @@ class Base64DataManager {
      * values, at zero download cost.
      * @param {Object} view - mutated in place.
      * @param {Object} currentResource
+     * @param {Map<string, {storedToFinal: Array<number|null>}>|null} [arrayIdentities] - what
+     *        `captureArrayIdentitiesAsync` returned, for a `view` that is the merged result. In an
+     *        array in it a stored attachment sits where `storedToFinal` says, so the leaf is taken
+     *        out there; the position it had may now hold another attachment, whose data stays.
      * @returns {void}
      */
-    excludeExternalizedLeaves (view, currentResource) {
+    excludeExternalizedLeaves (view, currentResource, arrayIdentities = null) {
         if (!view || !this.enableBase64FieldCloudStorage) {
             return;
         }
@@ -246,17 +320,27 @@ class Base64DataManager {
         if (!entries) {
             return;
         }
-        for (const entry of entries) {
+        for (const [entryIndex, entry] of entries.entries()) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
             const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
             const leafKey = dataSegments[dataSegments.length - 1];
+            const identity = arrayIdentities &&
+                arrayIdentities.get(this._mergedLeafKey(entryIndex, []));
             this._processPathsSync(currentResource, dataSegments, [], ({ parent, indices }) => {
                 const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
                 if (!blobMeta || !blobMeta.hash) {
                     return;
                 }
-                const viewParent = this._parentAt(view, dataSegments, indices);
+                let viewIndices = indices;
+                if (identity) {
+                    const found = identity.storedToFinal[indices[0]];
+                    if (found === null || found === undefined) {
+                        return; // the stored attachment is not in the result
+                    }
+                    viewIndices = [found];
+                }
+                const viewParent = this._parentAt(view, dataSegments, viewIndices);
                 if (viewParent) {
                     this._clearField(viewParent, leafKey);
                 }
@@ -486,20 +570,23 @@ class Base64DataManager {
      * @param {Object} finalResource - mutated in place.
      * @param {{dataPath: string, blobMetaPath: string}} entry
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {number[]} [leafIndices] - the array indices of the one leaf to clear (none for a
+     *        leaf that is not in an array); every other leaf of the entry is left as it is
      * @returns {void}
      */
-    clearExternalizedLeaf (finalResource, entry, requestInfo) {
+    clearExternalizedLeaf (finalResource, entry, requestInfo, leafIndices = []) {
         const dataSegments = this._parseJsonPointer(entry.dataPath);
         const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
         const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
         this._processPathsSync(finalResource, dataSegments, [], ({ parent, indices }) => {
             const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
-            if (!blobMeta) {
+            if (!blobMeta || !this._sameIndices(indices, leafIndices)) {
                 return;
             }
             if (blobMeta.lastUpdated) {
                 this._stashOriginalData(requestInfo, finalResource._uuid, dataSegments, indices, {
-                    changed: false, previousLastUpdated: blobMeta.lastUpdated
+                    changed: false, previousLastUpdated: blobMeta.lastUpdated,
+                    previousPath: blobMeta.path
                 });
             }
             this._clearField(parent, blobMetaLeaf);
@@ -524,11 +611,18 @@ class Base64DataManager {
      *        the merged result, not from `resourceToMerge` at the same index; a leaf with none (a
      *        scalar leaf, or an array the merge did not keep in place) takes it from
      *        `resourceToMerge`, as it always has.
+     * @param {Map<string, {storedToFinal: Array<number|null>,
+     *        finalValues: Array<string|undefined>}>|null} [arrayIdentities]
+     *        - what `captureArrayIdentitiesAsync` returned. For an array in it,
+     *        a stored attachment is the one at the position `storedToFinal` gives in the
+     *        result (none: it is gone), takes its data from `finalValues`, and the pointers of
+     *        that array in `finalResource` are put on the attachments they belong to. Any other
+     *        array is read by position, as it always was.
      * @returns {Promise<Array<{op: string, path: string, value?: *}>>}
      */
     async reconcileLeavesAsync (
         finalResource, currentResource, resourceToMerge, smartMerge, requestInfo,
-        mergedLeafValues = null
+        mergedLeafValues = null, arrayIdentities = null
     ) {
         if (!finalResource || !this.enableBase64FieldCloudStorage) {
             return [];
@@ -547,14 +641,35 @@ class Base64DataManager {
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
             const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
             const leafKey = dataSegments[dataSegments.length - 1];
-            await this._processPaths(currentResource, dataSegments, [], async ({ parent, indices }) => {
+            const identity = arrayIdentities &&
+                arrayIdentities.get(this._mergedLeafKey(entryIndex, []));
+            if (identity) {
+                this._placePointersByIdentity({
+                    finalResource, currentResource, dataSegments, blobMetaLeaf, identity
+                });
+            }
+            await this._processPaths(currentResource, dataSegments, [], async ({
+                parent, indices: storedIndices
+            }) => {
                 const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
                 if (!blobMeta || !blobMeta.hash) {
                     return; // not externalized — nothing to reconcile
                 }
+                // where this attachment is in the result: at its own position, or (for an array
+                // with an identity) where it was found; gone from the result when nowhere
+                let indices = storedIndices;
+                if (identity) {
+                    const found = identity.storedToFinal[storedIndices[0]];
+                    if (found === null || found === undefined) {
+                        return;
+                    }
+                    indices = [found];
+                }
                 const mergedKey = this._mergedLeafKey(entryIndex, indices);
                 let incomingValue;
-                if (mergedLeafValues && mergedLeafValues.has(mergedKey)) {
+                if (identity) {
+                    incomingValue = identity.finalValues[indices[0]];
+                } else if (mergedLeafValues && mergedLeafValues.has(mergedKey)) {
                     incomingValue = mergedLeafValues.get(mergedKey);
                 } else {
                     const incomingParent = this._parentAt(resourceToMerge, dataSegments, indices);
@@ -583,14 +698,14 @@ class Base64DataManager {
                 }
                 // Omitted: no literal value anywhere to hand _processEntry.
                 if (!smartMerge && externalizes) {
-                    this.clearExternalizedLeaf(finalResource, entry, requestInfo);
+                    this.clearExternalizedLeaf(finalResource, entry, requestInfo, indices);
                     patches.push({ op: 'remove', path: resolvedPath });
                     return;
                 }
                 // Flag off, PUT: the pointer stays only on the element the body still holds, equal
                 // to the stored one apart from data and pointer. Another element must not inherit
                 // it. The object is not recorded for cleanup and stays in storage.
-                if (!smartMerge && !this._holdsStoredElementAt({
+                if (!smartMerge && !identity && !this._holdsStoredElementAt({
                     currentResource, resourceToMerge, dataSegments, indices, blobMetaLeaf
                 })) {
                     const finalParent = this._parentAt(finalResource, dataSegments, indices);
@@ -610,6 +725,167 @@ class Base64DataManager {
             });
         }
         return patches;
+    }
+
+    /**
+     * @param {number[]} left
+     * @param {number[]} right
+     * @returns {boolean} true if both hold the same indices in the same order
+     * @private
+     */
+    _sameIndices (left, right) {
+        return left.length === right.length && left.every((index, at) => index === right[at]);
+    }
+
+    /**
+     * For an array where a stored attachment can no longer be found at its own position, finds
+     * each stored attachment in the merged array: first by the `id` of its element, else by the
+     * fingerprint of its body (see `_fingerprintLeafElementAsync`), pairing alike bodies in their
+     * order. Covered are an array that is not merged in place (a merge that takes an element out
+     * by an id ending in -delete) and, with the DocumentReference flag off, the array of a PUT
+     * (which keeps the pointers of attachments whose data it leaves out). With the flag on a PUT
+     * carries the data of every attachment and is read by position. In a merge, alike bodies
+     * whose stored bytes differ cannot be told apart: Base64LeafConflict.
+     * @param {Object} mergedObject - the merged result, with the data of its elements
+     * @param {Object} currentResource - the stored resource
+     * @param {Object} resourceToMerge - the incoming resource
+     * @param {boolean} smartMerge
+     * @returns {Promise<Map<string, {storedToFinal: Array<number|null>,
+     *          finalValues: Array<string|undefined>}>>} per array, keyed as `_mergedLeafKey` does
+     */
+    async captureArrayIdentitiesAsync ({
+        mergedObject, currentResource, resourceToMerge, smartMerge
+    }) {
+        const identities = new Map();
+        if (
+            !mergedObject || !currentResource || !this.enableBase64FieldCloudStorage ||
+            !this.resourcePaths[currentResource.resourceType]
+        ) {
+            return identities;
+        }
+        const externalizes = !!this.externalizationPaths[currentResource.resourceType];
+        const isElement = (element) => element !== null && typeof element === 'object';
+        for (const [entryIndex, entry] of
+            this.resourcePaths[currentResource.resourceType].entries()) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const lastArraySegment = dataSegments.lastIndexOf('[]');
+            const arraySegments = dataSegments.slice(0, lastArraySegment);
+            if (lastArraySegment === -1 || arraySegments.includes('[]')) {
+                continue; // not in an array, or in one inside another
+            }
+            const storedArray = this._parentAt(currentResource, [...arraySegments, 'array'], []);
+            const mergedArray = this._parentAt(mergedObject, [...arraySegments, 'array'], []);
+            if (!Array.isArray(storedArray) || !Array.isArray(mergedArray)) {
+                continue;
+            }
+            const covered = smartMerge
+                ? !this._isArrayMergedInPlace({
+                    arraySegments, arrayIndices: [], mergedObject, currentResource, resourceToMerge
+                })
+                : !externalizes;
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const leafSegments = dataSegments.slice(lastArraySegment + 1);
+            const pointerOf = (element) => {
+                const holder = leafSegments.slice(0, -1).reduce(
+                    (node, segment) => (node ? node[segment] : undefined), element
+                );
+                return holder ? holder[blobMetaLeaf] : undefined;
+            };
+            if (
+                !covered ||
+                !storedArray.some((element) => isElement(element) && pointerOf(element))
+            ) {
+                continue;
+            }
+            const fingerprints = async (resource, array) => {
+                const found = [];
+                for (let index = 0; index < array.length; index++) {
+                    found.push(isElement(array[index])
+                        ? await this._fingerprintLeafElementAsync(
+                            resource, dataSegments, [index], blobMetaLeaf
+                        )
+                        : null);
+                }
+                return found;
+            };
+            const storedPrints = await fingerprints(currentResource, storedArray);
+            const mergedPrints = await fingerprints(mergedObject, mergedArray);
+            const storedToFinal = storedArray.map(() => null);
+            const taken = new Set();
+            const hasId = (element) => isElement(element) && typeof element.id === 'string';
+            mergedArray.forEach((element, finalIndex) => {
+                if (!hasId(element)) {
+                    return;
+                }
+                const storedIndex = storedArray.findIndex((stored, index) =>
+                    !taken.has(index) && hasId(stored) && stored.id === element.id);
+                if (storedIndex !== -1) {
+                    taken.add(storedIndex);
+                    storedToFinal[storedIndex] = finalIndex;
+                }
+            });
+            const waiting = new Map();
+            mergedArray.forEach((element, finalIndex) => {
+                if (isElement(element) && !hasId(element) && !storedToFinal.includes(finalIndex)) {
+                    waiting.set(mergedPrints[finalIndex], [
+                        ...(waiting.get(mergedPrints[finalIndex]) || []), finalIndex
+                    ]);
+                }
+            });
+            for (const [fingerprint, finalIndexes] of waiting) {
+                const storedIndexes = storedArray.map((_, index) => index).filter((index) =>
+                    !taken.has(index) && storedPrints[index] === fingerprint);
+                const pointers = storedIndexes.map((index) => pointerOf(storedArray[index]));
+                if (smartMerge && storedIndexes.length > 1 &&
+                    !pointers.every((pointer) => pointer && pointer.hash === pointers[0].hash)) {
+                    throw new Base64LeafConflict(
+                        'Attachments of the stored version with the same body cannot be told apart',
+                        { resourceType: currentResource.resourceType, reason: 'AlikeBodies' }
+                    );
+                }
+                finalIndexes.slice(0, storedIndexes.length).forEach((finalIndex, at) => {
+                    storedToFinal[storedIndexes[at]] = finalIndex;
+                });
+            }
+            const leafOf = (element) => {
+                const value = leafSegments.reduce(
+                    (node, segment) => (node ? node[segment] : undefined), element
+                );
+                return typeof value === 'string' ? value : undefined;
+            };
+            identities.set(this._mergedLeafKey(entryIndex, []), {
+                storedToFinal, finalValues: mergedArray.map(leafOf)
+            });
+        }
+        return identities;
+    }
+
+    /**
+     * Puts the pointers of an array of `finalResource` on the attachments they belong to: every
+     * pointer of the array is taken off, then each stored pointer is put on the element the
+     * identity gives for it. A new element and an element whose stored attachment is gone have
+     * none.
+     * @private
+     */
+    _placePointersByIdentity ({
+        finalResource, currentResource, dataSegments, blobMetaLeaf, identity
+    }) {
+        for (let finalIndex = 0; finalIndex < identity.finalValues.length; finalIndex++) {
+            const parent = this._parentAt(finalResource, dataSegments, [finalIndex]);
+            if (parent) {
+                this._clearField(parent, blobMetaLeaf);
+            }
+        }
+        identity.storedToFinal.forEach((finalIndex, storedIndex) => {
+            const stored = this._parentAt(currentResource, dataSegments, [storedIndex]);
+            const target = finalIndex === null
+                ? null
+                : this._parentAt(finalResource, dataSegments, [finalIndex]);
+            if (stored && stored[blobMetaLeaf] && target) {
+                target[blobMetaLeaf] = deepcopy(stored[blobMetaLeaf]);
+            }
+        });
     }
 
     /**
@@ -770,21 +1046,73 @@ class Base64DataManager {
         if (!this.enableBase64FieldCloudStorage || !lastUpdated) { return; }
         const ms = this._toEpochMs(lastUpdated);
         if (!ms) { return; }
-        await this._deleteLiveKeysAsync(resourceType, uuid, (keyMs) => keyMs <= ms);
+        await this._deleteLiveKeysAsync(
+            resourceType, uuid, (keyMs) => keyMs <= ms, WHOLE_RESOURCE
+        );
     }
 
-    async _sweepSupersededLiveObjectsAsync (resourceType, uuid, initialLastUpdated, committedLastUpdated) {
+    /**
+     * @param {string} resourceType
+     * @param {string} uuid
+     * @param {Date|string|number} initialLastUpdated - the replaced object's timestamp
+     * @param {Date|string|number|undefined} committedLastUpdated - the object now committed
+     * @param {string|null|undefined} path - the attachment the replaced object belonged to; null
+     *        (or none) for the earlier key form (`{uuid}/{ms}`). Keys of any other attachment are
+     *        never swept.
+     * @param {Set<string>} [referencedKeys] - keys the written document points to; never swept
+     * @returns {Promise<void>}
+     * @private
+     */
+    async _sweepSupersededLiveObjectsAsync (
+        resourceType, uuid, initialLastUpdated, committedLastUpdated, path, referencedKeys
+    ) {
         if (!this.enableBase64FieldCloudStorage || !initialLastUpdated) { return; }
         const initialMs = this._toEpochMs(initialLastUpdated);
         if (!initialMs) { return; }
         const committedMs = committedLastUpdated ? this._toEpochMs(committedLastUpdated) : null;
         await this._deleteLiveKeysAsync(
-            resourceType, uuid, (keyMs) => keyMs < initialMs && keyMs !== committedMs
+            resourceType, uuid, (keyMs) => keyMs < initialMs && keyMs !== committedMs,
+            { path: path === undefined ? null : path }, referencedKeys
         );
     }
 
-    async _deleteLiveKeysAsync (resourceType, uuid, isDeletable) {
-        const prefix = this._buildLiveFolderKey(resourceType, uuid);
+    /**
+     * Lists the live keys of a resource and deletes those `isDeletable` accepts, by timestamp.
+     * @param {string} resourceType
+     * @param {string} uuid
+     * @param {(ms: number) => boolean} isDeletable
+     * @param {{wholeResource: true}|{path: string|null}} scope - `WHOLE_RESOURCE`: every key of
+     *        the resource (it is being deleted); `{ path: null }`: only keys of the earlier form
+     *        `{uuid}/{ms}`; `{ path }`: only the keys of that attachment. Anything else deletes
+     *        nothing.
+     * @param {Set<string>} [protectedKeys] - keys that are never deleted
+     * @returns {Promise<void>}
+     * @private
+     */
+    async _deleteLiveKeysAsync (resourceType, uuid, isDeletable, scope, protectedKeys) {
+        const wholeResource = scope === WHOLE_RESOURCE;
+        const path = wholeResource || !scope ? undefined : scope.path;
+        if (!wholeResource && path !== null && typeof path !== 'string') {
+            logWarn('A live object listing has no scope; nothing is deleted', {
+                resourceType, uuid, reason: 'NoScope'
+            });
+            return;
+        }
+        let prefix;
+        try {
+            prefix = typeof path === 'string'
+                ? this.liveObjectKeys.buildAttachmentFolderKey({ resourceType, uuid, path })
+                : this._buildLiveFolderKey(resourceType, uuid);
+        } catch (err) {
+            if (!(err instanceof InvalidLiveObjectPathError)) {
+                throw err;
+            }
+            logWarn('No live object folder can be built; nothing is deleted', {
+                resourceType, uuid, reason: err.message,
+                path: typeof path === 'string' ? path.slice(0, 100) : undefined
+            });
+            return;
+        }
         let keys;
         logInfo('S3 listObjects', { source: 'Base64DataManager', resourceType, uuid, prefix });
         try {
@@ -796,8 +1124,9 @@ class Base64DataManager {
             return;
         }
         const keysToDelete = keys.filter((key) => {
-            const keyMs = this._parseLiveKeyTimestamp(key, prefix);
-            return keyMs !== null && isDeletable(keyMs);
+            const parsed = this._parseLiveKey(key, resourceType, uuid);
+            return parsed !== null && (wholeResource || parsed.path === path) &&
+                !(protectedKeys && protectedKeys.has(key)) && isDeletable(parsed.ms);
         });
         if (keysToDelete.length === 0) {
             return;
@@ -837,6 +1166,9 @@ class Base64DataManager {
         const thresholdBytes = this.base64FieldDataThresholdKB * 1024;
 
         await this._processPaths(resource, dataSegments, [], async ({ parent, key, value, indices }) => {
+            // where an object uploaded now is stored: the attachment, not a position that a later
+            // write may move it from (null for a value that is not in an array)
+            const leafPath = resolveLeafPath(dataSegments, indices);
             if (this._readUnchangedLeafMarker(requestInfo, resource._uuid, dataSegments, indices)) {
                 return; // explicitly marked untouched this request — see reconcileLeavesAsync /
                          // prepareForPatchAsync. No value to act on, and none needed.
@@ -851,7 +1183,8 @@ class Base64DataManager {
                 if (priorBlobMeta !== undefined && priorBlobMeta !== null) {
                     if (priorBlobMeta.lastUpdated) {
                         this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
-                            changed: false, previousLastUpdated: priorBlobMeta.lastUpdated
+                            changed: false, previousLastUpdated: priorBlobMeta.lastUpdated,
+                            previousPath: priorBlobMeta.path
                         });
                     }
                     this._clearField(parent, blobMetaLeaf);
@@ -860,6 +1193,11 @@ class Base64DataManager {
             }
             const hash = await computeContentHashAsync(value);
             const priorBlobMeta = parent[blobMetaLeaf];
+            // what the attachment is, apart from its bytes and its pointer: a retry over another
+            // version finds it again by this, wherever it sits then
+            const bodyFingerprint = await this._fingerprintLeafElementAsync(
+                resource, dataSegments, indices, blobMetaLeaf
+            );
 
             if (!alwaysCreateNew) {
                 // $merge path: hash-skip unchanged content, self-healing a missing live object.
@@ -872,18 +1210,25 @@ class Base64DataManager {
                     // Content unchanged, but confirm the live object our sidecar references still
                     // exists — a stale read can look "unchanged" after another writer superseded it.
                     const priorMs = this._toEpochMs(priorBlobMeta.lastUpdated);
-                    const priorKey = this._buildLiveKey(resource.resourceType, resource._uuid, priorMs);
-                    logInfo('S3 exists', {
-                        source: 'Base64DataManager', resourceType: resource.resourceType,
-                        uuid: resource._uuid, key: priorKey
-                    });
-                    const stillExists = await this.base64FieldCloudStorageClient.existsAsync(priorKey);
+                    // a stored path that is not one gives no key: the object is taken as gone
+                    const priorKey = this._buildLiveKeyOrNull(
+                        resource.resourceType, resource._uuid, priorMs, priorBlobMeta.path
+                    );
+                    if (priorKey !== null) {
+                        logInfo('S3 exists', {
+                            source: 'Base64DataManager', resourceType: resource.resourceType,
+                            uuid: resource._uuid, key: priorKey
+                        });
+                    }
+                    const stillExists = priorKey !== null &&
+                        await this.base64FieldCloudStorageClient.existsAsync(priorKey);
                     if (stillExists) {
                         // True no-op: strip the inline `data` (Mongo keeps only the sidecar) and stash
                         // our key info so a later conflict reconciliation can reuse it.
                         this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
                             hash, content: value, changed: false,
-                            lastUpdated: priorBlobMeta.lastUpdated, rawSize: priorBlobMeta.rawSize
+                            lastUpdated: priorBlobMeta.lastUpdated, rawSize: priorBlobMeta.rawSize,
+                            path: priorBlobMeta.path, bodyFingerprint
                         });
                         this._clearField(parent, key);
                         return;
@@ -891,14 +1236,19 @@ class Base64DataManager {
                     // else fall through to upload — self-heal under a fresh key.
                 } else if (unchanged) {
                     // Unchanged with no sidecar to self-heal against — true no-op.
-                    this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, { hash, changed: false });
+                    // with the bytes: a retry after a concurrent change re-asserts them
+                    this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
+                        hash, content: value, changed: false, bodyFingerprint
+                    });
                     return;
                 }
             }
             // alwaysCreateNew (PUT/PATCH): update.js/patch.js only call when a real change is being
             // persisted, so upload unconditionally.
 
-            const candidateMs = await this._uploadFreshLiveObjectAsync(resource, value, entry.dataPath);
+            const candidateMs = await this._uploadFreshLiveObjectAsync(
+                resource, value, entry.dataPath, leafPath
+            );
             const rawSize = Math.ceil(byteLength / 1024);
 
             // Stash our key info + bytes so conflict reconciliation can reuse or re-upload without
@@ -906,13 +1256,29 @@ class Base64DataManager {
             // key so the post-commit cleanup deletes it
             this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
                 hash, content: value, changed: true, lastUpdated: new Date(candidateMs), rawSize,
-                previousLastUpdated: priorBlobMeta ? priorBlobMeta.lastUpdated : undefined
+                path: leafPath, bodyFingerprint,
+                previousLastUpdated: priorBlobMeta ? priorBlobMeta.lastUpdated : undefined,
+                previousPath: priorBlobMeta ? priorBlobMeta.path : undefined,
+                previousHash: priorBlobMeta ? priorBlobMeta.hash : undefined
             });
             // Plain sidecar object, never a `BlobMeta`: the $merge flow uses plain objects, and the
             // class flow's `_blobMeta` setter wraps this into a `BlobMeta` itself.
-            parent[blobMetaLeaf] = { hash, rawSize, lastUpdated: new Date(candidateMs) };
+            parent[blobMetaLeaf] = this._buildBlobMeta({
+                hash, rawSize, lastUpdated: new Date(candidateMs), path: leafPath
+            });
             this._clearField(parent, key);
         });
+    }
+
+    /**
+     * The sidecar of a leaf. `path` is where the object is stored (see `resolveLeafPath`) and is
+     * left out for a value that is not in an array, so a Binary sidecar keeps its shape.
+     * @param {{hash: string, rawSize: number, lastUpdated: Date, path: string|null|undefined}} meta
+     * @returns {{hash: string, rawSize: number, lastUpdated: Date, path?: string}}
+     * @private
+     */
+    _buildBlobMeta ({ hash, rawSize, lastUpdated, path }) {
+        return path ? { hash, rawSize, lastUpdated, path } : { hash, rawSize, lastUpdated };
     }
 
     /**
@@ -923,13 +1289,16 @@ class Base64DataManager {
      * @param {Object} resource
      * @param {string} value - the base64 payload bytes
      * @param {string} dataPath - JSON-Pointer of the leaf, for error diagnostics
+     * @param {string|null} path - the attachment the object is stored for (null: not in an array).
+     *        A collision is only with a key of the same path, so each attachment has its own
+     *        retry budget.
      * @returns {Promise<number>} epoch-ms the object was stored under
      * @private
      */
-    async _uploadFreshLiveObjectAsync (resource, value, dataPath) {
+    async _uploadFreshLiveObjectAsync (resource, value, dataPath, path) {
         const normalizedStamp = this._normalizeStamp(resource.meta && resource.meta.lastUpdated);
         let candidateMs = normalizedStamp ? normalizedStamp.getTime() : Date.now();
-        let liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs);
+        let liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs, path);
         let uploadResponse;
         const MAX_ATTEMPTS = 5;
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -953,7 +1322,7 @@ class Base64DataManager {
             }
             // Collision: another writer claimed this exact millisecond for this uuid. Bump and retry.
             candidateMs += 1;
-            liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs);
+            liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs, path);
         }
         if (uploadResponse === null) {
             throw new RethrownError({
@@ -985,6 +1354,9 @@ class Base64DataManager {
         if (!entries) {
             return;
         }
+        // An object an attachment of the written document points to is never swept, wherever the
+        // attachment sits now: a pointer can follow an element to another position
+        const referencedKeys = this._collectReferencedLiveKeys(resource);
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
@@ -998,13 +1370,45 @@ class Base64DataManager {
                 const previousMs = this._toEpochMs(stashed.previousLastUpdated);
                 const currentMs = currentBlobMeta ? this._toEpochMs(currentBlobMeta.lastUpdated) : null;
                 if (previousMs !== currentMs) {
+                    // Only the keys of the attachment the replaced object belonged to: those of
+                    // another attachment are not superseded by this write. No path is the earlier
+                    // key form.
                     await this._sweepSupersededLiveObjectsAsync(
                         resource.resourceType, resource._uuid, stashed.previousLastUpdated,
-                        currentBlobMeta ? currentBlobMeta.lastUpdated : undefined
+                        currentBlobMeta ? currentBlobMeta.lastUpdated : undefined,
+                        stashed.previousPath === undefined ? null : stashed.previousPath,
+                        referencedKeys
                     );
                 }
             });
         }
+    }
+
+    /**
+     * The live keys the pointers of `resource` lead to, every configured leaf.
+     * @param {Object} resource
+     * @returns {Set<string>}
+     * @private
+     */
+    _collectReferencedLiveKeys (resource) {
+        const referenced = new Set();
+        for (const entry of this.resourcePaths[resource.resourceType] || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            this._processPathsSync(resource, dataSegments, [], ({ parent }) => {
+                const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
+                if (blobMeta && blobMeta.lastUpdated) {
+                    const key = this._buildLiveKeyOrNull(
+                        resource.resourceType, resource._uuid, blobMeta.lastUpdated, blobMeta.path
+                    );
+                    if (key !== null) {
+                        referenced.add(key);
+                    }
+                }
+            });
+        }
+        return referenced;
     }
 
     getLiveObjectRefsOrResourceLastUpdated (resource) {
@@ -1037,8 +1441,9 @@ class Base64DataManager {
 
     /**
      * Delete only the live objects THIS request uploaded for `resource` (per-leaf stash
-     * `changed: true`), path-aware. Used on write failure to reclaim just-created orphans without
-     * touching a leaf whose unchanged sidecar still points at a committed prior version. Never throws.
+     * `changed: true`), by the exact key in the stash. Used on write failure to reclaim
+     * just-created orphans without touching a leaf whose unchanged sidecar still points at a
+     * committed prior version. Never throws.
      * @param {Object} resource
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @returns {Promise<void>}
@@ -1051,17 +1456,19 @@ class Base64DataManager {
         if (!entries) {
             return;
         }
+        // The key comes from the stash, not from the pointer at that position of `resource`: the
+        // matching can move a stash to another position, where `resource` may hold the pointer of
+        // an attachment sent unchanged, whose object is committed
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
-            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
-            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
-            await this._processPaths(resource, dataSegments, [], async ({ parent, indices }) => {
-                const stashed = this._readStashedOriginalData(requestInfo, resource._uuid, dataSegments, indices);
-                const blobMeta = parent[blobMetaLeaf];
-                if (stashed && stashed.changed && blobMeta && blobMeta.lastUpdated) {
-                    await this._deleteExactLiveObjectAsync(resource.resourceType, resource._uuid, blobMeta.lastUpdated);
+            const stashedLeaves = this._stashedLeavesOf(requestInfo, resource._uuid, dataSegments);
+            for (const { stashed } of stashedLeaves) {
+                if (stashed.changed && stashed.lastUpdated) {
+                    await this._deleteExactLiveObjectAsync(
+                        resource.resourceType, resource._uuid, stashed.lastUpdated, stashed.path
+                    );
                 }
-            });
+            }
         }
     }
 
@@ -1077,11 +1484,12 @@ class Base64DataManager {
      * @returns {Promise<void>}
      * @private
      */
-    async _deleteExactLiveObjectAsync (resourceType, uuid, lastUpdated) {
+    async _deleteExactLiveObjectAsync (resourceType, uuid, lastUpdated, path) {
         if (!this.enableBase64FieldCloudStorage || !lastUpdated) { return; }
         const ms = this._toEpochMs(lastUpdated);
         if (!ms) { return; }
-        const key = this._buildLiveKey(resourceType, uuid, ms);
+        const key = this._buildLiveKeyOrNull(resourceType, uuid, ms, path);
+        if (key === null) { return; }
         logInfo('S3 delete', { source: 'Base64DataManager', resourceType, uuid, key });
         try {
             await this.base64FieldCloudStorageClient.deleteAsync(key);
@@ -1123,7 +1531,9 @@ class Base64DataManager {
      * @returns {Promise<Object|null>} the resource
      *        to persist, or null.
      */
-    async resolveWriteForExternalizedDataChange (mergeResult, currentResource, requestInfo, forceWriteFactory) {
+    async resolveWriteForExternalizedDataChange (
+        mergeResult, currentResource, requestInfo, forceWriteFactory, smartMerge = true
+    ) {
         if (!this.enableBase64FieldCloudStorage) {
             return mergeResult;
         }
@@ -1131,19 +1541,88 @@ class Base64DataManager {
         if (!entries) {
             return mergeResult;
         }
+        if (!smartMerge) {
+            await this._refuseMovedArrayLeavesAsync(entries, currentResource, requestInfo);
+        }
         // Leaves where this request's data diverges (by hash) from the current version must win.
-        const diverged = this._collectDivergedLeaves(entries, currentResource, requestInfo);
+        // A leaf in an array is matched by what the attachment is, not by its position; it may
+        // end in Base64LeafConflict, before anything is written.
+        const matched = await this._matchRequestLeavesAsync(
+            entries, mergeResult || currentResource, requestInfo
+        );
+        const diverged = [
+            ...this._collectDivergedLeaves(entries, currentResource, requestInfo),
+            ...matched.diverged
+        ];
 
         if (!mergeResult) {
             if (diverged.length === 0) {
-                return null; // no field diff and data matches the current version → true no-op
+                // no field diff and data matches the current version → true no-op
+                this._moveStashToMatches(requestInfo, matched.matches);
+                return null;
             }
             mergeResult = forceWriteFactory(currentResource); // force this request's write through
         }
-        for (const leaf of diverged) {
+        // The bytes of every leaf are read before any leaf is re-stashed: a leaf is re-stashed at
+        // its position in the document, which can be where the next leaf's bytes are stashed
+        const leavesWithBytes = diverged.map((leaf) => ({
+            ...leaf,
+            bytes: this._readRequestContent(
+                requestInfo, currentResource._uuid, leaf.dataSegments,
+                leaf.stashIndices || leaf.indices
+            )
+        }));
+        for (const leaf of leavesWithBytes) {
             await this._reconcileDivergedLeafAsync(mergeResult, leaf, requestInfo);
         }
+        this._moveStashToMatches(requestInfo, matched.matches);
         return mergeResult;
+    }
+
+    /**
+     * A PUT is merged by position, so the pointers of the version it meets stay where that version
+     * has them. Where that version holds another attachment at the position of one this request
+     * externalized (another writer moved, removed or replaced it), the write can not tell where
+     * the attachment went: Base64LeafConflict, before anything is written. What is there is told
+     * by the pointer: the one there now must name the bytes the request read at that position,
+     * by their hash. Another writer that moved, removed or changed the attachment there has other
+     * bytes there; one that only uploaded the same bytes again (a PATCH, a PUT on the old write
+     * path) has the same. The hash read is that of the pointer a changed leaf replaced, or of the
+     * one a leaf sent as it was read kept; a leaf with none, or one the request has no data of
+     * (omitted), is not checked. A pointer to the object of this request (a batch written again
+     * one by one over the version it has just written) is the leaf itself.
+     * @private
+     */
+    async _refuseMovedArrayLeavesAsync (entries, currentResource, requestInfo) {
+        for (const entry of entries) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const requestLeaves = this
+                ._stashedLeavesOf(requestInfo, currentResource._uuid, dataSegments)
+                .filter(({ stashed }) => stashed.hash && !stashed.omitted &&
+                    stashed.bodyFingerprint);
+            for (const { key, indices, stashed } of requestLeaves) {
+                const readHash = stashed.changed
+                    ? stashed.previousLastUpdated && stashed.previousHash
+                    : stashed.lastUpdated && stashed.hash;
+                if (!readHash) {
+                    continue;
+                }
+                const parent = this._parentAt(currentResource, dataSegments, indices);
+                const pointer = parent ? parent[blobMetaLeaf] : undefined;
+                if (this._pointsTo(pointer, stashed.path, stashed.lastUpdated)) {
+                    continue;
+                }
+                if (!pointer || pointer.hash !== readHash) {
+                    throw new Base64LeafConflict(
+                        'An attachment of this request is not where it was in the stored version',
+                        { resourceType: currentResource.resourceType, reason: 'PositionChanged',
+                            path: key.split('|')[1] }
+                    );
+                }
+            }
+        }
     }
 
     /**
@@ -1167,6 +1646,9 @@ class Base64DataManager {
                     // no bytes to re-assert over what a concurrent writer put there
                     return;
                 }
+                if (stashed.bodyFingerprint && dataSegments.includes('[]')) {
+                    return; // matched by what it is, see _matchRequestLeavesAsync
+                }
                 const currentBlobMeta = currentParent ? currentParent[blobMetaLeaf] : undefined;
                 const currentHash = currentBlobMeta ? currentBlobMeta.hash : undefined;
                 if (stashed.hash !== currentHash) {
@@ -1174,9 +1656,17 @@ class Base64DataManager {
                         dataSegments, blobMetaLeaf, indices,
                         incomingHash: stashed.hash,
                         incomingLastUpdated: stashed.lastUpdated,
+                        incomingPath: stashed.path,
                         incomingRawSize: stashed.rawSize,
                         previousBlobMeta: currentBlobMeta,
-                        initialLastUpdated: stashed.previousLastUpdated || (stashed.changed ? undefined : stashed.lastUpdated)
+                        initialLastUpdated: stashed.previousLastUpdated ||
+                            (stashed.changed ? undefined : stashed.lastUpdated),
+                        initialPath: stashed.previousLastUpdated
+                            ? stashed.previousPath
+                            : (stashed.changed ? undefined : stashed.path),
+                        initialHash: stashed.previousLastUpdated
+                            ? stashed.previousHash
+                            : (stashed.changed ? undefined : stashed.hash)
                     });
                 }
             });
@@ -1191,15 +1681,28 @@ class Base64DataManager {
      * @private
      */
     async _reconcileDivergedLeafAsync (docToWrite, leaf, requestInfo) {
-        const { dataSegments, blobMetaLeaf, indices, incomingHash, incomingLastUpdated, incomingRawSize, previousBlobMeta, initialLastUpdated } = leaf;
+        const {
+            dataSegments, blobMetaLeaf, indices, incomingHash, incomingLastUpdated, incomingPath,
+            incomingRawSize, previousBlobMeta, initialLastUpdated, initialPath, initialHash,
+            bodyFingerprint
+        } = leaf;
         const targetParent = this._parentAt(docToWrite, dataSegments, indices);
         if (!targetParent) {
             return;
         }
-        const previousLastUpdated = initialLastUpdated || (previousBlobMeta ? previousBlobMeta.lastUpdated : undefined);
-        // Bytes (for the re-upload and the history write) come from the stash — originalData for a
-        // changed leaf, else the currentData captured at RETRIEVE.
-        const bytes = this._readRequestContent(requestInfo, docToWrite._uuid, dataSegments, indices);
+        const previousLastUpdated = initialLastUpdated ||
+            (previousBlobMeta ? previousBlobMeta.lastUpdated : undefined);
+        // the path the superseded object sits under goes with its timestamp
+        const previousPath = initialLastUpdated
+            ? initialPath
+            : (previousBlobMeta ? previousBlobMeta.path : undefined);
+        const previousHash = initialLastUpdated
+            ? initialHash
+            : (previousBlobMeta ? previousBlobMeta.hash : undefined);
+        // Bytes (for the re-upload and the history write) were read from the stash before any leaf
+        // was re-stashed — originalData for a changed leaf, else the currentData captured at
+        // RETRIEVE.
+        const { bytes } = leaf;
         if (!bytes) {
             throw new RethrownError({
                 message: `Cannot reconcile externalized data for ${docToWrite.resourceType}/${docToWrite.id}: bytes unavailable to re-upload`,
@@ -1212,30 +1715,388 @@ class Base64DataManager {
         // version's key that a concurrent supersede may have deleted.
         let lastUpdatedMs;
         let rawSize = incomingRawSize;
+        // the object keeps the path it was stored under, wherever the leaf is now
+        let storedPath = incomingPath;
         if (incomingLastUpdated) {
             const incomingMs = this._toEpochMs(incomingLastUpdated);
-            const incomingKey = this._buildLiveKey(docToWrite.resourceType, docToWrite._uuid, incomingMs);
-            logInfo('S3 exists', {
-                source: 'Base64DataManager', resourceType: docToWrite.resourceType,
-                uuid: docToWrite._uuid, key: incomingKey
-            });
-            if (await this.base64FieldCloudStorageClient.existsAsync(incomingKey)) {
+            const incomingKey = this._buildLiveKeyOrNull(
+                docToWrite.resourceType, docToWrite._uuid, incomingMs, incomingPath
+            );
+            if (incomingKey !== null) {
+                logInfo('S3 exists', {
+                    source: 'Base64DataManager', resourceType: docToWrite.resourceType,
+                    uuid: docToWrite._uuid, key: incomingKey
+                });
+            }
+            if (incomingKey !== null &&
+                await this.base64FieldCloudStorageClient.existsAsync(incomingKey)) {
                 lastUpdatedMs = incomingMs;
             }
         }
         if (lastUpdatedMs === undefined) {
-            lastUpdatedMs = await this._uploadFreshLiveObjectAsync(docToWrite, bytes, this._substituteIndices(dataSegments, indices));
+            storedPath = resolveLeafPath(dataSegments, indices);
+            lastUpdatedMs = await this._uploadFreshLiveObjectAsync(
+                docToWrite, bytes, this._substituteIndices(dataSegments, indices), storedPath
+            );
             rawSize = Math.ceil(Buffer.byteLength(bytes, 'utf8') / 1024);
         }
 
         // Plain sidecar object (see `_processEntry`).
-        targetParent[blobMetaLeaf] = { hash: incomingHash, rawSize, lastUpdated: new Date(lastUpdatedMs) };
+        targetParent[blobMetaLeaf] = this._buildBlobMeta({
+            hash: incomingHash, rawSize, lastUpdated: new Date(lastUpdatedMs), path: storedPath
+        });
         this._clearField(targetParent, dataSegments[dataSegments.length - 1]);
         // Re-stash: bytes for the history write, the new key, and the superseded key for cleanup.
+        // The fingerprint goes with it: a write that meets yet another version matches this leaf
+        // again by what the attachment is, not by its position
         this._stashOriginalData(requestInfo, docToWrite._uuid, dataSegments, indices, {
             hash: incomingHash, content: bytes, changed: true,
-            lastUpdated: new Date(lastUpdatedMs), rawSize, previousLastUpdated
+            lastUpdated: new Date(lastUpdatedMs), rawSize, path: storedPath,
+            previousLastUpdated, previousPath, previousHash,
+            ...(bodyFingerprint ? { bodyFingerprint } : {})
         });
+    }
+
+    /**
+     * What the attachment is, apart from its bytes and its pointer: the hash of the canonical JSON
+     * of the array element that holds the leaf, without the leaf and its pointer. Two attachments
+     * with the same fingerprint have the same metadata. Null for a leaf that is not in an array.
+     * Done once per element, on the element itself (nothing is copied).
+     * @param {Object} resource
+     * @param {string[]} dataSegments - the parsed `dataPath`
+     * @param {number[]} indices - the array indices of the leaf
+     * @param {string} blobMetaLeaf - the key of the pointer next to the leaf
+     * @returns {Promise<string|null>}
+     * @private
+     */
+    async _fingerprintLeafElementAsync (resource, dataSegments, indices, blobMetaLeaf) {
+        const lastArraySegment = dataSegments.lastIndexOf('[]');
+        if (lastArraySegment === -1) {
+            return null;
+        }
+        const element = this._parentAt(
+            resource, [...dataSegments.slice(0, lastArraySegment + 1), 'element'], indices
+        );
+        if (element === null || element === undefined) {
+            return null;
+        }
+        const leafSegments = dataSegments.slice(lastArraySegment + 1);
+        const plain = typeof element.toJSON === 'function' ? element.toJSON() : element;
+        return computeContentHashAsync(this._canonicalJson(
+            plain, [], leafSegments.slice(0, -1).join('/'),
+            [leafSegments[leafSegments.length - 1], blobMetaLeaf]
+        ));
+    }
+
+    /**
+     * JSON with the keys in order, a date as its ISO text, and `skipKeys` left out at the object
+     * that is `skipAt` (a path below the element, '' for the element itself).
+     * @private
+     */
+    _canonicalJson (node, path, skipAt, skipKeys) {
+        if (node instanceof Date) {
+            return JSON.stringify(node.toISOString());
+        }
+        if (node === null || typeof node !== 'object') {
+            return JSON.stringify(node === undefined ? null : node);
+        }
+        if (Array.isArray(node)) {
+            return `[${node
+                .map((item) => this._canonicalJson(item, path, skipAt, skipKeys))
+                .join(',')}]`;
+        }
+        const skipHere = path.join('/') === skipAt;
+        const parts = [];
+        for (const key of Object.keys(node).sort()) {
+            if ((skipHere && skipKeys.includes(key)) || node[key] === undefined) {
+                continue;
+            }
+            parts.push(`${JSON.stringify(key)}:${this._canonicalJson(
+                node[key], [...path, key], skipAt, skipKeys
+            )}`);
+        }
+        return `{${parts.join(',')}}`;
+    }
+
+    /**
+     * What this request stashed for the leaves of one configured path: the stash is keyed by
+     * `{uuid}|{path with the indices}`, so the indices come back out of the key.
+     * @returns {Array<{key: string, indices: number[], stashed: Object}>}
+     * @private
+     */
+    _stashedLeavesOf (requestInfo, uuid, dataSegments) {
+        if (!requestInfo || !requestInfo.requestId) {
+            return [];
+        }
+        const map = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: ORIGINAL_DATA_CACHE_NAME
+        });
+        const pattern = new RegExp(`^${dataSegments
+            .map((segment) => (segment === '[]'
+                ? '(\\d+)'
+                : segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+            .join('/')}$`);
+        const prefix = `${uuid}|`;
+        const found = [];
+        const keys = this._stashIndexOf(requestInfo).get(uuid) || [];
+        for (const key of keys) {
+            const stashed = map.get(key);
+            const match = stashed !== undefined ? pattern.exec(key.slice(prefix.length)) : null;
+            if (match) {
+                found.push({ key, indices: match.slice(1).map(Number), stashed });
+            }
+        }
+        // by the indices as numbers, in document order (as text, 10 would come before 2)
+        const byIndices = (left, right) => {
+            for (let at = 0; at < Math.max(left.length, right.length); at++) {
+                const difference = (left[at] ?? -1) - (right[at] ?? -1);
+                if (difference !== 0) {
+                    return difference;
+                }
+            }
+            return 0;
+        };
+        return found.sort((left, right) => byIndices(left.indices, right.indices));
+    }
+
+    /**
+     * @param {Object|undefined} pointer
+     * @param {string|null|undefined} path
+     * @param {Date|string|number|null|undefined} lastUpdated
+     * @returns {boolean} true if `pointer` leads to the object stored under `path` at `lastUpdated`
+     * @private
+     */
+    _pointsTo (pointer, path, lastUpdated) {
+        const ms = this._toEpochMs(lastUpdated);
+        return !!pointer && ms !== null && this._toEpochMs(pointer.lastUpdated) === ms &&
+            (pointer.path || null) === (path || null);
+    }
+
+    /**
+     * Matches each attachment this request wrote (in an array, with a fingerprint in the stash) to
+     * an attachment of `docToWrite`, by these rules in this order:
+     *  1. a pointer to the object of this request: it is ours, nothing to do;
+     *  2. the pointer the request read, still on exactly one attachment: that one is edited;
+     *  3. a copy of the attachment with no pointer and no data (the merge added what the request
+     *     says): exactly one copy for each such attachment of the request gets the pointer, else
+     *     Base64LeafConflict;
+     *  4. by what the attachment is (fingerprint): none is a conflict; one other attachment with
+     *     other bytes is written over when the request edits an attachment it had read, and is a
+     *     conflict when the attachment of the request is new; several are no conflict only when
+     *     all have the bytes of the request.
+     * Throws Base64LeafConflict, before anything is written. Nothing is guessed.
+     * @returns {Promise<{diverged: Object[], matches: Object[]}>} the leaves to put the bytes of
+     *          the request on, and every match (to move what is stashed to the new position)
+     * @private
+     */
+    async _matchRequestLeavesAsync (entries, docToWrite, requestInfo) {
+        const diverged = [];
+        const matches = [];
+        const uuid = docToWrite._uuid;
+        for (const entry of entries) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            if (!dataSegments.includes('[]')) {
+                continue;
+            }
+            const requestLeaves = this._stashedLeavesOf(requestInfo, uuid, dataSegments).filter(
+                ({ stashed }) => stashed.hash && !stashed.omitted && stashed.bodyFingerprint
+            );
+            if (requestLeaves.length === 0) {
+                continue;
+            }
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const leafKey = dataSegments[dataSegments.length - 1];
+            const leaves = [];
+            this._processPathsSync(docToWrite, dataSegments, [], ({ parent, indices }) => {
+                const pointer = parent ? parent[blobMetaLeaf] : undefined;
+                leaves.push({
+                    indices, pointer: pointer && pointer.hash ? pointer : undefined,
+                    hasData: !!parent && typeof parent[leafKey] === 'string' &&
+                        parent[leafKey] !== ''
+                });
+            });
+            for (const leaf of leaves) {
+                leaf.fingerprint = await this._fingerprintLeafElementAsync(
+                    docToWrite, dataSegments, leaf.indices, blobMetaLeaf
+                );
+            }
+            const taken = new Set();
+            const conflict = (reason, leaf) => new Base64LeafConflict(
+                'An attachment of this request cannot be matched to one of the stored version',
+                { resourceType: docToWrite.resourceType, reason, path: leaf.key.split('|')[1] }
+            );
+            const settle = (requestLeaf, target, act) => {
+                const targetKey = target.indices.join();
+                if (act && taken.has(targetKey)) {
+                    throw conflict('TargetTaken', requestLeaf);
+                }
+                if (act) {
+                    taken.add(targetKey);
+                }
+                matches.push({ dataSegments, requestLeaf, target, act });
+                if (act) {
+                    diverged.push({
+                        dataSegments, blobMetaLeaf, indices: target.indices,
+                        stashIndices: requestLeaf.indices,
+                        bodyFingerprint: requestLeaf.stashed.bodyFingerprint,
+                        incomingHash: requestLeaf.stashed.hash,
+                        incomingLastUpdated: requestLeaf.stashed.lastUpdated,
+                        incomingPath: requestLeaf.stashed.path,
+                        incomingRawSize: requestLeaf.stashed.rawSize,
+                        previousBlobMeta: target.pointer,
+                        initialLastUpdated: requestLeaf.stashed.previousLastUpdated ||
+                            (requestLeaf.stashed.changed
+                                ? undefined
+                                : requestLeaf.stashed.lastUpdated),
+                        initialPath: requestLeaf.stashed.previousLastUpdated
+                            ? requestLeaf.stashed.previousPath
+                            : (requestLeaf.stashed.changed ? undefined : requestLeaf.stashed.path),
+                        initialHash: requestLeaf.stashed.previousLastUpdated
+                            ? requestLeaf.stashed.previousHash
+                            : (requestLeaf.stashed.changed ? undefined : requestLeaf.stashed.hash)
+                    });
+                }
+            };
+            const unresolved = [];
+            for (const requestLeaf of requestLeaves) {
+                const { stashed } = requestLeaf;
+                const own = stashed.lastUpdated
+                    ? leaves.find(
+                        (leaf) => this._pointsTo(leaf.pointer, stashed.path, stashed.lastUpdated)
+                    )
+                    : undefined;
+                if (own) {
+                    settle(requestLeaf, own, false);
+                    continue;
+                }
+                const read = stashed.previousLastUpdated
+                    ? leaves.filter((leaf) => this._pointsTo(
+                        leaf.pointer, stashed.previousPath, stashed.previousLastUpdated
+                    ))
+                    : [];
+                if (read.length === 1) {
+                    settle(requestLeaf, read[0], read[0].pointer.hash !== stashed.hash);
+                    continue;
+                }
+                unresolved.push(requestLeaf);
+            }
+            const byFingerprint = new Map();
+            for (const requestLeaf of unresolved) {
+                const group = byFingerprint.get(requestLeaf.stashed.bodyFingerprint) || [];
+                group.push(requestLeaf);
+                byFingerprint.set(requestLeaf.stashed.bodyFingerprint, group);
+            }
+            for (const [fingerprint, group] of byFingerprint) {
+                const copies = leaves.filter(
+                    (leaf) => leaf.fingerprint === fingerprint && !leaf.pointer && !leaf.hasData
+                );
+                if (copies.length > 0) {
+                    if (copies.length !== group.length) {
+                        throw conflict('CopiesDoNotMatch', group[0]);
+                    }
+                    group.forEach((requestLeaf, at) => settle(requestLeaf, copies[at], true));
+                    continue;
+                }
+                const candidates = leaves.filter(
+                    (leaf) => leaf.fingerprint === fingerprint && leaf.pointer
+                );
+                for (const requestLeaf of group) {
+                    const { stashed } = requestLeaf;
+                    if (candidates.length === 0) {
+                        throw conflict('NoAttachmentOfThatBody', requestLeaf);
+                    }
+                    if (candidates.every((leaf) => leaf.pointer.hash === stashed.hash)) {
+                        settle(requestLeaf, candidates[0], false);
+                        continue;
+                    }
+                    // an attachment of the request that kept its stored bytes, or replaced others,
+                    // is one the request had read; any other is new
+                    const hadPrior = !stashed.changed || !!stashed.previousLastUpdated;
+                    if (!hadPrior || candidates.length !== 1) {
+                        throw conflict(
+                            hadPrior ? 'SeveralAttachmentsOfThatBody' : 'NewAttachmentIsNotUnique',
+                            requestLeaf
+                        );
+                    }
+                    settle(requestLeaf, candidates[0], true);
+                }
+            }
+        }
+        return { diverged, matches };
+    }
+
+    /**
+     * After the matching: what this request stashed for a leaf moves to the position the leaf has
+     * in the document that is written, because the history write and the clean-up look it up
+     * there. What is stashed for a position no attachment of the request is matched to goes.
+     * @private
+     */
+    _moveStashToMatches (requestInfo, matches) {
+        if (!requestInfo || !requestInfo.requestId || matches.length === 0) {
+            return;
+        }
+        const map = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: ORIGINAL_DATA_CACHE_NAME
+        });
+        const keyAt = (match, indices) => `${match.requestLeaf.key.split('|')[0]}|` +
+            `${this._substituteIndices(match.dataSegments, indices)}`;
+        // where the bytes of the request were put on a leaf, that leaf has its own stash entry now
+        const owned = new Set(matches.filter((match) => match.act)
+            .map((match) => keyAt(match, match.target.indices)));
+        // What was stashed for the leaf when it was matched: the position it was stashed at may
+        // since hold what another leaf of the request was re-stashed with
+        const moves = matches.filter((match) => !match.act).map((match) => ({
+            to: keyAt(match, match.target.indices),
+            // a re-stash replaces the entry with a new object (map.set), so this reference is
+            // still the one taken at the matching
+            stashed: match.requestLeaf.stashed
+        }));
+        const index = this._stashIndexOf(requestInfo);
+        const uuidOf = (key) => key.split('|')[0];
+        for (const match of matches) {
+            if (!owned.has(match.requestLeaf.key)) {
+                map.delete(match.requestLeaf.key);
+                const keys = index.get(uuidOf(match.requestLeaf.key));
+                if (keys) {
+                    keys.delete(match.requestLeaf.key);
+                }
+            }
+        }
+        for (const move of moves) {
+            if (!owned.has(move.to)) {
+                map.set(move.to, move.stashed);
+                this._addToStashIndex(index, uuidOf(move.to), move.to);
+            }
+        }
+    }
+
+    /**
+     * The index of the stash of a request: uuid -> the keys stashed for that resource.
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @returns {Map<string, Set<string>>}
+     * @private
+     */
+    _stashIndexOf (requestInfo) {
+        return this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: ORIGINAL_DATA_INDEX_CACHE_NAME
+        });
+    }
+
+    /**
+     * @param {Map<string, Set<string>>} index
+     * @param {string} uuid
+     * @param {string} key
+     * @private
+     */
+    _addToStashIndex (index, uuid, key) {
+        if (!index.has(uuid)) {
+            index.set(uuid, new Set());
+        }
+        index.get(uuid).add(key);
     }
 
     /**
@@ -1301,17 +2162,24 @@ class Base64DataManager {
                     // history bucket at the content-hash key `transformHistoryAsync` wrote.
                     const s3Key = historyRead
                         ? this._buildHistoryKey(resource.resourceType, resource._uuid, blobMeta.hash)
-                        : this._buildLiveKey(resource.resourceType, resource._uuid, this._toEpochMs(blobMeta.lastUpdated));
+                        : this._buildLiveKeyOrNull(
+                            resource.resourceType, resource._uuid, blobMeta.lastUpdated,
+                            blobMeta.path
+                        );
                     const client = historyRead
                         ? this.historyResourceCloudStorageClient
                         : this.base64FieldCloudStorageClient;
-                    let downloaded;
-                    logInfo('S3 download', {
-                        source: 'Base64DataManager', resourceType: resource.resourceType,
-                        uuid: resource._uuid, key: s3Key
-                    });
+                    let downloaded = null;
+                    if (s3Key !== null) {
+                        logInfo('S3 download', {
+                            source: 'Base64DataManager', resourceType: resource.resourceType,
+                            uuid: resource._uuid, key: s3Key
+                        });
+                    }
                     try {
-                        downloaded = await client.downloadAsync(s3Key);
+                        if (s3Key !== null) {
+                            downloaded = await client.downloadAsync(s3Key);
+                        }
                     } catch (err) {
                         throw new RethrownError({
                             message: `Failed to download base64 payload for ${resource.resourceType}/${resource.id} at ${entry.dataPath}: ${err.message}`,
@@ -1392,9 +2260,12 @@ class Base64DataManager {
                     if (typeof value === 'string' && value.length > 0) {
                         return value;
                     }
-                    const liveKey = this._buildLiveKey(
-                        resource.resourceType, resource._uuid, this._toEpochMs(blobMeta.lastUpdated)
+                    const liveKey = this._buildLiveKeyOrNull(
+                        resource.resourceType, resource._uuid, blobMeta.lastUpdated, blobMeta.path
                     );
+                    if (liveKey === null) {
+                        return null; // no key to read: the same as an object that is gone
+                    }
                     logInfo('S3 download', {
                         source: 'Base64DataManager', resourceType: resource.resourceType,
                         uuid: resource._uuid, key: liveKey
@@ -1559,8 +2430,33 @@ class Base64DataManager {
      * @returns {string} the live-bucket object key.
      * @private
      */
-    _buildLiveKey (resourceType, uuid, lastUpdatedMs) {
-        return `${resourceType}_4_0_0/${uuid}/${lastUpdatedMs}`;
+    _buildLiveKey (resourceType, uuid, lastUpdatedMs, path) {
+        return this.liveObjectKeys.buildLiveKey({ resourceType, uuid, path, ms: lastUpdatedMs });
+    }
+
+    /**
+     * The key of the live object a `_blobMeta.lastUpdated` stands for, for a read: null, with a
+     * warning, when no key can be built from it (no or unreadable timestamp), so that leaf is read
+     * without its data as an object that is gone, and the rest of the resource is read as usual.
+     * @param {string} resourceType
+     * @param {string} uuid
+     * @param {Date|string|number|null|undefined} lastUpdated - `_blobMeta.lastUpdated`
+     * @param {string|null|undefined} [path] - `_blobMeta.path`; none is the earlier key form
+     * @returns {string|null}
+     * @private
+     */
+    _buildLiveKeyOrNull (resourceType, uuid, lastUpdated, path) {
+        try {
+            return this._buildLiveKey(resourceType, uuid, this._toEpochMs(lastUpdated), path);
+        } catch (err) {
+            if (!(err instanceof InvalidLiveObjectPathError)) {
+                throw err;
+            }
+            logWarn('No live object key can be built for a base64 leaf; reading it without data', {
+                source: 'Base64DataManager', resourceType, uuid, reason: err.message
+            });
+            return null;
+        }
     }
 
     /**
@@ -1573,28 +2469,21 @@ class Base64DataManager {
      * @private
      */
     _buildLiveFolderKey (resourceType, uuid) {
-        return `${resourceType}_4_0_0/${uuid}/`;
+        return this.liveObjectKeys.buildLiveFolderKey({ resourceType, uuid });
     }
 
     /**
-     * Parse the trailing timestamp segment off a live-bucket key listed under a folder prefix.
-     * Returns null for anything that isn't a pure non-negative integer after the prefix — defends
-     * against a foreign key ever landing under the same prefix; such a key is never deleted.
+     * Read a key listed under a resource's folder, in either form (`{uuid}/{ms}` or
+     * `{uuid}/{path}/{ms}`). Null for anything else, including a key of another resource or a path
+     * that is not configured: such a key is never deleted.
      * @param {string} key - a full object key returned by `listObjectsAsync`.
-     * @param {string} prefix - the folder prefix (from `_buildLiveFolderKey`) this key was listed under.
-     * @returns {number|null}
+     * @param {string} resourceType
+     * @param {string} uuid
+     * @returns {{path: string|null, ms: number}|null}
      * @private
      */
-    _parseLiveKeyTimestamp (key, prefix) {
-        if (!key.startsWith(prefix)) {
-            return null;
-        }
-        const remainder = key.slice(prefix.length);
-        if (!/^\d+$/.test(remainder)) {
-            return null;
-        }
-        const ms = parseInt(remainder, 10);
-        return Number.isSafeInteger(ms) ? ms : null;
+    _parseLiveKey (key, resourceType, uuid) {
+        return this.liveObjectKeys.parseLiveKey(key, { resourceType, uuid });
     }
 
     /**
@@ -1880,7 +2769,9 @@ class Base64DataManager {
             requestId: requestInfo.requestId,
             name: ORIGINAL_DATA_CACHE_NAME
         });
-        map.set(this._stashKey(uuid, dataSegments, indices), value);
+        const key = this._stashKey(uuid, dataSegments, indices);
+        map.set(key, value);
+        this._addToStashIndex(this._stashIndexOf(requestInfo), uuid, key);
     }
 
     /**

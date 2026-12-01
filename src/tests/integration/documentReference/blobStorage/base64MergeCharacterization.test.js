@@ -221,10 +221,8 @@ describe.each(WRITE_MODES)('DocumentReference $merge of a changed or reordered a
         await mergeWithDeleteMarker(ENV_FLAG_OFF);
     });
 
-    // known limitation: index-based matching is kept as a safeguard fallback for arrays with -delete;
-    // the deleted element's _blobMeta stays on the surviving element, so it reads the deleted
-    // element's data. This test passes while that holds and turns red when it is fixed.
-    test.failing('a $merge element with an id ending in -delete removes the stored element [S3, flag on]', async () => {
-        await mergeWithDeleteMarker(ENV_ON);
-    });
+    test('a $merge element with an id ending in -delete removes the stored element [S3, flag on]',
+        async () => {
+            await mergeWithDeleteMarker(ENV_ON);
+        });
 });

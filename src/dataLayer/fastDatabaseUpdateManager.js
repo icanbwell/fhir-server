@@ -212,10 +212,12 @@ class FastDatabaseUpdateManager {
                 requestInfo,
                 currentResource: resourceInDatabase,
                 resourceToMerge: doc,
-                smartMerge
+                smartMerge,
+                omitPointersFromMergeWith: this.base64DataManager
             });
             updatedResource = await this.base64DataManager.resolveWriteForExternalizedDataChange(
-                updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write
+                updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write,
+                smartMerge
             );
             if (!updatedResource) {
                 return { savedResource: null };
@@ -277,10 +279,12 @@ class FastDatabaseUpdateManager {
                             requestInfo,
                             currentResource: resourceInDatabase,
                             resourceToMerge: doc,
-                            smartMerge
+                            smartMerge,
+                            omitPointersFromMergeWith: this.base64DataManager
                         }));
                         updatedResource = await this.base64DataManager.resolveWriteForExternalizedDataChange(
-                            updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write
+                            updatedResource, resourceInDatabase, requestInfo,
+                            this._forceBase64Write, smartMerge
                         );
                         if (updatedResource) {
                             doc = updatedResource;

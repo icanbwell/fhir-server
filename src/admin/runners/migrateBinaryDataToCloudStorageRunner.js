@@ -9,6 +9,7 @@ const { isUuid } = require('../../utils/uid.util');
 const { BaseScriptRunner } = require('./baseScriptRunner');
 const { computeContentHashAsync } = require('../../utils/contentHash');
 const { RethrownError } = require('../../utils/rethrownError');
+const { buildLiveKey } = require('../../utils/liveObjectKey');
 
 class MigrateBinaryDataToCloudStorageRunner extends BaseScriptRunner {
     constructor ({
@@ -129,7 +130,7 @@ class MigrateBinaryDataToCloudStorageRunner extends BaseScriptRunner {
     }
 
     _buildLiveKey (uuid, lastUpdatedMs) {
-        return `Binary_4_0_0/${uuid}/${lastUpdatedMs}`;
+        return buildLiveKey({ resourceType: 'Binary', uuid, ms: lastUpdatedMs });
     }
 
     async processRecordAsync (doc, collection) {

@@ -3,6 +3,8 @@
 const { describe, test, expect, beforeEach, jest: jestObj } = require('@jest/globals');
 
 const { MergeResultEntry } = require('../../../../operations/common/mergeResultEntry');
+const { Base64LeafConflict } = require('../../../../utils/base64LeafConflict');
+const { RethrownError } = require('../../../../utils/rethrownError');
 
 describe('MergeResultEntry', () => {
     describe('constructor', () => {
@@ -397,5 +399,30 @@ describe('MergeResultEntry', () => {
             expect(entry.operationOutcome.issue[0]).toBe(entry.issue);
             expect(entry.sourceByteOffset).toBeUndefined();
         });
+    });
+});
+
+describe('MergeResultEntry.createFromError: the issue code', () => {
+    const resource = { resourceType: 'DocumentReference', id: 'd1', _uuid: 'u1' };
+    const namedLikeTheConflict = () => {
+        const error = new Error('not the conflict');
+        error.name = 'Base64LeafConflict';
+        return error;
+    };
+
+    test.each([
+        ['another error', () => new Error('failed'), 'exception'],
+        ['an error that only has the name of the conflict', namedLikeTheConflict, 'exception'],
+        ['Base64LeafConflict', () => new Base64LeafConflict('cannot match'), 'conflict'],
+        [
+            'Base64LeafConflict wrapped in a RethrownError',
+            () => new RethrownError({ error: new Base64LeafConflict('cannot match') }),
+            'conflict'
+        ]
+    ])('%s', (_name, makeError, code) => {
+        const result = MergeResultEntry.createFromError({ error: makeError(), resource });
+
+        expect(result.issue.code).toBe(code);
+        expect(result.operationOutcome.issue[0].code).toBe(code);
     });
 });

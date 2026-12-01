@@ -162,7 +162,10 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         // Leaf 0 diverged → R's data wins: re-uploaded to a fresh key (R's own was gone), sidecar
         // now carries R's hash.
         expect(result.content[0].attachment._blobMeta.hash).toBe('r0');
-        const freshKey = `DocRefFake_4_0_0/${uuid}/${result.content[0].attachment._blobMeta.lastUpdated.getTime()}`;
+        // stored under the attachment it is the object of
+        expect(result.content[0].attachment._blobMeta.path).toBe('content/0/attachment');
+        const freshKey = `DocRefFake_4_0_0/${uuid}/content/0/attachment/` +
+            `${result.content[0].attachment._blobMeta.lastUpdated.getTime()}`;
         expect(ctx.client.uploadedData[freshKey]).toBe('R-bytes-0');
         // Leaf 1 matched the current version → untouched (no re-upload, keeps current's sidecar).
         expect(result.content[1].attachment._blobMeta.hash).toBe('same1');
@@ -179,7 +182,9 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         ctx.client.uploadedData[key0] = 'own0';
         ctx.client.uploadedData[key1] = 'committed-prior1';
         // Leaf 0 uploaded this request; leaf 1 unchanged (sidecar points at a committed prior object).
-        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { changed: true });
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], {
+            changed: true, lastUpdated: lu0
+        });
         ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [1], { changed: false });
         const doc = makeDoc(uuid, { lastUpdated: lu0 }, { lastUpdated: lu1 });
         await ctx.mgr.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo);
@@ -203,7 +208,9 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         ctx.client.uploadedData[ownUploadedKey] = 'this-failed-requests-own-upload';
         // Leaf 0 is what this failed request uploaded (changed:true); the doc's CURRENT sidecar
         // (as of the failed write attempt) points at the failed request's own key.
-        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { changed: true });
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], {
+            changed: true, lastUpdated: ownUploadedLu
+        });
         const doc = makeDoc(uuid, { lastUpdated: ownUploadedLu }, undefined);
         await ctx.mgr.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo);
         expect(ctx.client.uploadedData[ownUploadedKey]).toBeUndefined(); // this request's own orphan → deleted

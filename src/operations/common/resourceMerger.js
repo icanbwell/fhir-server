@@ -369,6 +369,13 @@ class ResourceMerger {
      * @param {boolean|undefined} [incrementVersion]
      * @param {DatabaseAttachmentManager|null} databaseAttachmentManager
      * @param {import('../../dataLayer/base64DataManager').Base64DataManager|null} [base64DataManager]
+     * @param {import('../../dataLayer/base64DataManager').Base64DataManager|null}
+     *        [omitPointersFromMergeWith]
+     *        a caller that reconciles externalized data by hash itself (and passes no
+     *        `base64DataManager`) names the manager here: under `smartMerge`, for a stored document
+     *        with an externalized attachment in an array, the merge then compares the two without
+     *        the pointers, so an attachment that differs from a stored one only by its pointer is
+     *        not added again
      * @param {boolean|undefined} [ignoreDateOnlyChange] treat a change to only the top-level date as no change (merge only)
      * @returns {Promise<{updatedResource:Resource|null}>} the merged resource, or null if there were no changes
      */
@@ -381,6 +388,7 @@ class ResourceMerger {
             incrementVersion = true,
             databaseAttachmentManager = null,
             base64DataManager = null,
+            omitPointersFromMergeWith = null,
             ignoreDateOnlyChange = false
         }
     ) {
@@ -436,7 +444,14 @@ class ResourceMerger {
                 currentResource: deepcopy(currentResourceWithAttachmentData),
                 resourceToMerge
             });
-            mergedObject = mergeObject(currentResourceWithAttachmentDataObject, resourceToMerge);
+            mergedObject = omitPointersFromMergeWith &&
+                omitPointersFromMergeWith.canMergeWithoutPointers(currentResource)
+                ? mergeObject(
+                    omitPointersFromMergeWith
+                        .copyWithoutPointers(currentResourceWithAttachmentDataObject),
+                    omitPointersFromMergeWith.copyWithoutPointers(resourceToMerge)
+                )
+                : mergeObject(currentResourceWithAttachmentDataObject, resourceToMerge);
         }
         else {
             mergedObject = deepcopy(resourceToMerge);
@@ -462,6 +477,15 @@ class ResourceMerger {
             )
             : null;
 
+        // A stored attachment is no longer at its own position in an array where a merge takes an
+        // element out, or where a PUT with the flag off reorders it. Find it again in the merged
+        // array, before excludeExternalizedLeaves takes the data out of it.
+        const arrayIdentities = base64DataManager && hasExternalizedLeaf
+            ? await base64DataManager.captureArrayIdentitiesAsync({
+                mergedObject, currentResource, resourceToMerge, smartMerge
+            })
+            : null;
+
         // now create a patch between the document in db and the incoming document
         // this returns an array of patchecurrentResources
         /**
@@ -478,7 +502,9 @@ class ResourceMerger {
 
         if (base64DataManager) {
             base64DataManager.excludeExternalizedLeaves(currentResourceWithAttachmentData, currentResource);
-            base64DataManager.excludeExternalizedLeaves(mergedObject, currentResource);
+            base64DataManager.excludeExternalizedLeaves(
+                mergedObject, currentResource, arrayIdentities
+            );
         }
 
         const patchContent = this.compareObjects({
@@ -505,7 +531,7 @@ class ResourceMerger {
         if (base64DataManager) {
             base64Patches = await base64DataManager.reconcileLeavesAsync(
                 patched_resource_incoming, currentResource, resourceToMerge, smartMerge,
-                requestInfo, mergedLeafValues
+                requestInfo, mergedLeafValues, arrayIdentities
             );
         }
 
