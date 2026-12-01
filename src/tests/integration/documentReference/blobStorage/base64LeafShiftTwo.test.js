@@ -20,6 +20,8 @@ const {
 
 // one payload per number, above the 1 KB threshold
 const dataOf = (n) => String.fromCharCode(65 + n).repeat(2048);
+// one per number below it: kept in the document
+const smallDataOf = (n) => String.fromCharCode(65 + n).repeat(100);
 const numberOf = (data) => (typeof data === 'string' ? data.charCodeAt(0) - 65 : undefined);
 const item = (title, n) => ({
     attachment: { contentType: 'text/plain', title, data: dataOf(n) }
@@ -132,6 +134,23 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
     const changeDescription = (other) => {
         other.description = 'changed by the other writer';
     };
+    // an attachment that carries the size and a hash of its bytes, as a client may send it
+    const withMeta = (title, n) => {
+        const element = withId(title, n);
+        return {
+            ...element,
+            attachment: {
+                ...element.attachment, size: 2048, hash: Buffer.from(`hash-${n}`).toString('base64')
+            }
+        };
+    };
+    // the stored element of that title with other data, size and hash, as another writer sends it
+    const rewrittenMeta = (content, title, n) => content.map((element) => (
+        element.attachment.title === title ? withMeta(title, n) : element
+    ));
+    const smallWithId = (title, n) => ({
+        id: `item-${title}`, attachment: { contentType: 'text/plain', title, data: smallDataOf(n) }
+    });
     // the request renames its own b, sending the data of n
     const renameOwnB = (n) => () => [
         withId('a', 0),
@@ -230,9 +249,9 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
             acts: 1
         },
         {
-            // the fingerprint of an attachment is its body: another title at the same position
-            // reads as another attachment there, and the PUT is refused
-            name: 'PUT, two with ids, the second changed, another writer renames it: conflict',
+            // the pointer at that position is the one the request read: the attachment is where
+            // it was, and the PUT writes its title and data over the other writer's
+            name: 'PUT, two with ids, the second changed, another writer renames it',
             write: 'put',
             make: withId,
             stored: [['a', 0], ['b', 1]],
@@ -240,9 +259,146 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
             change: (content) => content.map((element) => (element.attachment.title === 'b'
                 ? { ...element, attachment: { ...element.attachment, title: 'renamed' } }
                 : element)),
+            expected: [['a', 0], ['b', 2]],
+            acts: 1
+        },
+        {
+            name: 'PUT, two with ids, the second changed, ' +
+                'another writer inserts one at the start: conflict',
+            write: 'put',
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 0], ['b', 2]],
+            change: (content) => [withId('x', 3), ...content],
             conflict: true,
-            expected: [['a', 0], ['renamed', 1]],
+            reason: 'PositionChanged',
+            expected: [['x', 3], ['a', 0], ['b', 1]],
             acts: 0
+        },
+        {
+            // size and hash are part of the body: another writer that changes the data in place
+            // changes them too, and the attachments are still where they were
+            name: 'PUT, two with ids, size and hash, another writer changes the data, size and ' +
+                'hash of both in place',
+            write: 'put',
+            make: withMeta,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 0], ['b', 2]],
+            change: (content) => rewrittenMeta(rewrittenMeta(content, 'a', 8), 'b', 9),
+            expected: [['a', 0], ['b', 2]],
+            acts: 2
+        },
+        {
+            name: '$merge, two with ids, size and hash, ' +
+                'another writer changes the data, size and hash of both in place',
+            make: withMeta,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 5], ['b', 6]],
+            change: (content) => rewrittenMeta(rewrittenMeta(content, 'a', 8), 'b', 9),
+            expected: [['a', 5], ['b', 6]],
+            acts: 2
+        },
+        {
+            // without smartMerge a $merge is merged by position as a PUT is
+            name: '$merge?smartMerge=false, two with ids, another writer swaps them: conflict',
+            smartMerge: false,
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 5], ['b', 6]],
+            change: (content) => [content[1], content[0]],
+            conflict: true,
+            reason: 'PositionChanged',
+            expected: [['b', 1], ['a', 0]],
+            acts: 0
+        },
+        {
+            name: '$merge?smartMerge=false, two with ids, the second changed, another writer ' +
+                'swaps them: conflict',
+            smartMerge: false,
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 0], ['b', 6]],
+            change: (content) => [content[1], content[0]],
+            conflict: true,
+            reason: 'PositionChanged',
+            expected: [['b', 1], ['a', 0]],
+            acts: 0
+        },
+        // a write merged by position over a version where another writer inserted one in front
+        // of the only attachment, or removed the first of two. Without smartMerge a $merge
+        // replaces the array, as a PUT does.
+        ...[['put', 'PUT'], ['merge', '$merge?smartMerge=false']].flatMap(([write, label]) => [
+            {
+                // a known limit: the new one is written under the path the stored one had, so the
+                // pointer there reads as the attachment the request read; the request overwrites
+                // the array and no bytes are mixed (the objects of a and x stay, as removed ones
+                // do)
+                name: `${label}, one stored attachment, another writer inserts one in front: ` +
+                    `the ${write === 'put' ? 'PUT' : '$merge'} overwrites the array as it does ` +
+                    'for an attachment appended by another writer',
+                write,
+                smartMerge: write === 'put',
+                make: withId,
+                stored: [['a', 0]],
+                requested: [['a', 5]],
+                change: (content) => [withId('x', 3), ...content],
+                expected: [['a', 5]],
+                live: [0, 3, 5],
+                history: [0, 3, 5],
+                acts: 1
+            },
+            {
+                name: `${label}, two with ids, the request changes the second, ` +
+                    'another writer removes the first: conflict',
+                write,
+                smartMerge: write === 'put',
+                make: withId,
+                stored: [['a', 0], ['b', 1]],
+                requested: [['a', 0], ['b', 6]],
+                change: (content) => content.slice(1),
+                conflict: true,
+                reason: 'PositionChanged',
+                expected: [['b', 1]],
+                acts: 0
+            }
+        ]),
+        {
+            name: '$merge?smartMerge=false, two with ids, the second changed, ' +
+                'another writer appends one at the end',
+            smartMerge: false,
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 0], ['b', 2]],
+            change: (content) => [...content, withId('x', 3)],
+            // without smartMerge it writes what it sends, in its order: the appended one is not
+            // in it
+            expected: [['a', 0], ['b', 2]],
+            acts: 1
+        },
+        {
+            name: '$merge, two with ids, the request adds c at the end, ' +
+                'another writer changes another field',
+            make: withId,
+            stored: [['a', 0], ['b', 1]],
+            requested: [['a', 0], ['b', 1], ['c', 2]],
+            change: (content) => content,
+            changeDoc: changeDescription,
+            expected: [['a', 0], ['b', 1], ['c', 2]],
+            acts: 1
+        },
+        {
+            // a known limit: an attachment kept in the document has no pointer the request read,
+            // so where another writer moved it is not checked; nothing of it is in the live bucket
+            // to mix up, and the PUT writes what it sends
+            name: 'PUT, two kept in the document, the request sends data above the threshold, ' +
+                'another writer swaps them: not checked',
+            write: 'put',
+            make: smallWithId,
+            stored: [['a', 0], ['b', 1]],
+            body: () => [withId('a', 5), withId('b', 6)],
+            change: (content) => [content[1], content[0]],
+            expected: [['a', 5], ['b', 6]],
+            acts: 2
         },
         {
             // the request is compared with the version it read, not with its own body
@@ -322,8 +478,8 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
     test.each(SCENARIOS)(
         '$name',
         async ({
-            write = 'merge', make, stored, requested, body: bodyContent, change, changeDoc,
-            conflict = false, reason, expected, acts
+            write = 'merge', smartMerge = true, make, stored, requested, body: bodyContent, change,
+            changeDoc, conflict = false, reason, expected, live, history, acts
         }) => {
             const created = await WRITES.merge(request, buildDocumentReference({
                 id: 'shift', content: stored.map(([title, n]) => make(title, n))
@@ -348,16 +504,18 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
             });
             const response = write === 'put'
                 ? await request.put(`/4_0_0/DocumentReference/${id}`).send(body).set(getHeaders())
-                : await request.post('/4_0_0/DocumentReference/$merge').send(body)
-                    .set(getHeaders());
+                : await request
+                    .post(`/4_0_0/DocumentReference/$merge${smartMerge ? '' : '?smartMerge=false'}`)
+                    .send(body).set(getHeaders());
             await settle(requestId);
 
             // the bulk write met the version of the other writer and the write was retried, putting
             // the data of the request on each changed attachment
             expect(retry).toHaveBeenCalledTimes(1);
             expect(reconcile).toHaveBeenCalledTimes(acts);
-            // a PUT is checked for moved attachments once, a $merge is not
-            expect(refuse).toHaveBeenCalledTimes(write === 'put' ? 1 : 0);
+            // a write merged by position is checked for moved attachments once; a smart merge is
+            // not
+            expect(refuse).toHaveBeenCalledTimes(write === 'put' || !smartMerge ? 1 : 0);
             if (conflict) {
                 expect(response.status).toBe(409);
                 expect(response.body.issue[0].code).toBe('conflict');
@@ -392,6 +550,26 @@ describe('two changed attachments shifted by a concurrent insert at the start', 
                 .get(`/4_0_0/DocumentReference/${id}/_history/${versionId}`)
                 .set(getHeaders()).expect(200)).body;
             expect(contentOf(version)).toStrictEqual(expected);
+            if (live) {
+                // the bytes of each object in the live and the history bucket, and those of the
+                // object each pointer of the document names
+                const bytesIn = (client, prefix) => Object.entries(client.uploadedData)
+                    .filter(([key]) => key.startsWith(prefix))
+                    .map(([, bytes]) => numberOf(String(bytes))).sort();
+                const container = getTestContainer();
+                const liveBucket = container.base64FieldCloudStorageClient;
+                expect(bytesIn(liveBucket, 'DocumentReference_4_0_0/')).toStrictEqual(live);
+                expect(bytesIn(container.historyResourceCloudStorageClient, ''))
+                    .toStrictEqual(history);
+                const stored = await getMongoDocument(id);
+                const pointed = stored.content.map(({ attachment: { _blobMeta: pointer } }) => {
+                    const ms = new Date(pointer.lastUpdated).getTime();
+                    return numberOf(String(liveBucket.uploadedData[
+                        `DocumentReference_4_0_0/${stored._uuid}/${pointer.path}/${ms}`
+                    ]));
+                });
+                expect(pointed).toStrictEqual(expected.map(([, n]) => n));
+            }
         }
     );
 });

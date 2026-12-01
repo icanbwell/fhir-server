@@ -119,8 +119,6 @@ class ReplaceBuilder {
         if (preconditionMessage) {
             return this.preconditionFailure({ item, message: preconditionMessage });
         }
-        // what this request read: a retry over another version is compared with it
-        await this.base64DataManager.rememberReadElementsAsync(item.stored, context.requestInfo);
         const { updatedResource } = await this.resourceMerger.fastMergeResourceAsync({
             requestInfo: context.requestInfo,
             currentResource: item.stored,
