@@ -166,6 +166,9 @@ describe('BundleManager', () => {
             ['short page, flag off keeps old behavior', 2, { limit: 3 }, false, undefined, true],
             ['short page, options in a one element array', 2, [{ limit: 3 }], true, undefined, false],
             ['no limit in options keeps next', 2, {}, true, undefined, true],
+            ['limit 0 keeps next', 2, { limit: 0 }, true, undefined, true],
+            ['non numeric limit keeps next', 2, { limit: NaN }, true, undefined, true],
+            ['undefined options keep next', 2, undefined, true, undefined, true],
             ['several queries keep next', 2, [{ limit: 3 }, { limit: 3 }], true, undefined, true],
             ['streamed count overrides entries (short)', 0, { limit: 3 }, true, 2, false],
             ['streamed count overrides entries (full)', 0, { limit: 3 }, true, 3, true]
