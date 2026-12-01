@@ -144,7 +144,10 @@ class BundleManager {
             ? originalOptions[0]
             : originalOptions;
         const limit = Array.isArray(options) ? undefined : options?.limit;
-        return typeof limit === 'number' && limit > 0 && count < limit;
+        if (typeof limit !== 'number' || limit <= 0) {
+            return false;
+        }
+        return count < limit;
     }
 
     /**
