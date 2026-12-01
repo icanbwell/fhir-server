@@ -222,6 +222,70 @@ describe('WorkerLoadReporter', () => {
         });
     });
 
+    describe('waiting for the primary to confirm draining', () => {
+        const drainConfirmed = { type: CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED };
+
+        const settledFlag = (promise) => {
+            const state = { settled: false };
+            promise.then(() => {
+                state.settled = true;
+            });
+            return state;
+        };
+
+        test('after draining, waits for the confirmation even with no connection open', async () => {
+            reporter.markDraining();
+            const waiting = reporter.waitForConnectionsToCloseAsync({ timeoutMs: 60000 });
+            const state = settledFlag(waiting);
+
+            await Promise.resolve();
+            expect(state.settled).toBe(false);
+            channel.emit('message', drainConfirmed);
+
+            await expect(waiting).resolves.toBe(true);
+            expect(reporter.isDrainConfirmed()).toBe(true);
+        });
+
+        test.each([
+            ['the confirmation arrives first', ['confirm', 'close']],
+            ['the connection closes first', ['close', 'confirm']]
+        ])('resolves only once both have happened, when %s', async (_name, order) => {
+            const socket = Object.assign(new EventEmitter(), { resume: jestObj.fn() });
+            channel.emit('message', { type: CLUSTER_MESSAGE_TYPES.CONNECTION }, socket);
+            reporter.markDraining();
+            const waiting = reporter.waitForConnectionsToCloseAsync({ timeoutMs: 60000 });
+            const state = settledFlag(waiting);
+            const steps = {
+                confirm: () => channel.emit('message', drainConfirmed),
+                close: () => socket.emit('close')
+            };
+
+            steps[order[0]]();
+            await Promise.resolve();
+            expect(state.settled).toBe(false);
+            steps[order[1]]();
+
+            await expect(waiting).resolves.toBe(true);
+        });
+
+        test('treats a closed channel to the primary as confirmed, since nothing more can arrive', async () => {
+            reporter.markDraining();
+            const waiting = reporter.waitForConnectionsToCloseAsync({ timeoutMs: 60000 });
+
+            channel.emit('disconnect');
+
+            await expect(waiting).resolves.toBe(true);
+        });
+
+        test('does not wait for a confirmation when the channel was already closed at draining', async () => {
+            channel.connected = false;
+
+            reporter.markDraining();
+
+            await expect(reporter.waitForConnectionsToCloseAsync({ timeoutMs: 60000 })).resolves.toBe(true);
+        });
+    });
+
     test('sends draining once, however often it is called', () => {
         reporter.markDraining();
         reporter.markDraining();

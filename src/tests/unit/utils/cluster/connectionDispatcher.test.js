@@ -27,7 +27,12 @@ class FakeWorker {
         return this.connected;
     }
 
-    send(message, handle, callback) {
+    send(message, handleOrCallback, maybeCallback) {
+        // like Node's worker.send: the handle is optional
+        const [handle, callback] =
+            typeof handleOrCallback === 'function'
+                ? [undefined, handleOrCallback]
+                : [handleOrCallback, maybeCallback];
         this.sent.push({ message, handle });
         if (this.heldCallbacks) {
             this.heldCallbacks.push(callback);
@@ -42,6 +47,16 @@ const fakeSocket = () => {
     socket.destroy = jestObj.fn();
     return socket;
 };
+
+/** @param {FakeWorker} worker */
+const connectionsSentTo = (worker) =>
+    worker.sent.filter(({ message }) => message.type === CLUSTER_MESSAGE_TYPES.CONNECTION);
+
+/** @param {FakeWorker} worker */
+const drainConfirmationsSentTo = (worker) =>
+    worker.sent.filter(({ message }) => message.type === CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED);
+
+const draining = { type: CLUSTER_MESSAGE_TYPES.DRAINING };
 
 const loadReport = (inFlight) => ({
     type: CLUSTER_MESSAGE_TYPES.LOAD_REPORT,
@@ -103,16 +118,60 @@ describe('ConnectionDispatcher', () => {
     });
 
     test('stops sending to a worker once it reports draining', () => {
-        const draining = fork(1);
+        const drainingWorker = fork(1);
         const other = fork(2);
-        cluster.emit('message', draining, loadReport(0));
+        cluster.emit('message', drainingWorker, loadReport(0));
         cluster.emit('message', other, loadReport(9));
-        cluster.emit('message', draining, { type: CLUSTER_MESSAGE_TYPES.DRAINING });
+        cluster.emit('message', drainingWorker, draining);
 
         dispatcher.dispatch(fakeSocket());
 
-        expect(draining.sent).toHaveLength(0);
-        expect(other.sent).toHaveLength(1);
+        expect(connectionsSentTo(drainingWorker)).toHaveLength(0);
+        expect(connectionsSentTo(other)).toHaveLength(1);
+    });
+
+    test('confirms draining at once when no connection is on its way to the worker', () => {
+        const worker = fork(1);
+        cluster.emit('message', worker, loadReport(0));
+
+        cluster.emit('message', worker, draining);
+
+        expect(drainConfirmationsSentTo(worker)).toEqual([
+            { message: { type: CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED }, handle: undefined }
+        ]);
+    });
+
+    test('confirms draining only after the last connection sent to the worker is handed over', () => {
+        const worker = fork(1);
+        cluster.emit('message', worker, loadReport(0));
+        worker.heldCallbacks = [];
+        dispatcher.dispatch(fakeSocket());
+        dispatcher.dispatch(fakeSocket());
+
+        cluster.emit('message', worker, draining);
+        expect(drainConfirmationsSentTo(worker)).toHaveLength(0);
+        worker.heldCallbacks[0](null);
+        expect(drainConfirmationsSentTo(worker)).toHaveLength(0);
+        worker.heldCallbacks[1](null);
+
+        expect(drainConfirmationsSentTo(worker)).toHaveLength(1);
+        expect(worker.sent.at(-1).message.type).toBe(CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED);
+    });
+
+    test.each([
+        ['a closed channel, expected while the worker exits', 'ERR_IPC_CHANNEL_CLOSED', 0],
+        ['any other error, which makes the worker wait for its timeout', 'EPIPE', 1]
+    ])('failing to confirm draining: logs %s only when needed', (_name, code, expectedLogs) => {
+        const worker = fork(1);
+        cluster.emit('message', worker, loadReport(0));
+        worker.sendError = Object.assign(new Error('send failed'), { code });
+
+        cluster.emit('message', worker, draining);
+
+        const logged = log.mock.calls.filter(
+            ([message]) => message === 'Failed to confirm draining to a worker'
+        );
+        expect(logged).toHaveLength(expectedLogs);
     });
 
     test('skips a worker whose IPC channel is closed and tries the next one', () => {
@@ -237,12 +296,58 @@ describe('ConnectionDispatcher', () => {
         expect(log).toHaveBeenCalledTimes(expectedLogs);
     });
 
+    test('listens with Nagle disabled, as http.Server does for the sockets it accepts', async () => {
+        const createServer = jestObj.fn(net.createServer);
+        const withSpy = new ConnectionDispatcher({
+            cluster,
+            net: { createServer },
+            loadTable: new WorkerLoadTable({ reportIntervalMs: 25, blockedMsPerRequest: 10 }),
+            port: 0,
+            log,
+            metrics
+        });
+
+        await withSpy.listenAsync();
+        await withSpy.closeAsync();
+
+        expect(createServer).toHaveBeenCalledWith(
+            expect.objectContaining({ pauseOnConnect: true, noDelay: true }),
+            expect.any(Function)
+        );
+    });
+
+    test('at shutdown, closes the listener once every worker is draining, so late clients are refused', async () => {
+        await dispatcher.listenAsync();
+        const first = fork(1);
+        const second = fork(2);
+        cluster.emit('message', first, loadReport(0));
+        cluster.emit('message', second, loadReport(0));
+
+        dispatcher.closeOnceWorkersDrain();
+        cluster.emit('message', first, draining);
+        expect(dispatcher.server).not.toBeNull();
+        cluster.emit('message', second, draining);
+
+        expect(dispatcher.server).toBeNull();
+    });
+
+    test('keeps the listener open when every worker drains before shutdown starts', async () => {
+        await dispatcher.listenAsync();
+        const worker = fork(1);
+        cluster.emit('message', worker, loadReport(0));
+
+        cluster.emit('message', worker, draining);
+
+        expect(dispatcher.server).not.toBeNull();
+        await dispatcher.closeAsync();
+    });
+
     test('at shutdown, closes the listener only after the last worker exits', async () => {
         await dispatcher.listenAsync();
         const first = fork(1);
         const second = fork(2);
 
-        dispatcher.closeAfterLastWorkerExits();
+        dispatcher.closeOnceWorkersDrain();
         cluster.emit('exit', first);
         expect(dispatcher.server).not.toBeNull();
         cluster.emit('exit', second);
@@ -253,7 +358,7 @@ describe('ConnectionDispatcher', () => {
     test('at shutdown with no worker left, closes the listener at once', async () => {
         await dispatcher.listenAsync();
 
-        dispatcher.closeAfterLastWorkerExits();
+        dispatcher.closeOnceWorkersDrain();
 
         expect(dispatcher.server).toBeNull();
     });

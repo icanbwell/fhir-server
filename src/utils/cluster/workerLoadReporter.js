@@ -53,12 +53,17 @@ class WorkerLoadReporter {
          */
         this.openConnections = new Set();
         /**
-         * Pending waitForConnectionsToCloseAsync calls, each resolved when the last connection
-         * closes
+         * Pending waitForConnectionsToCloseAsync calls, each resolved once the primary has
+         * confirmed draining and the last connection has closed
          * @type {Set<() => void>}
          */
         this.closeWaiters = new Set();
         this.draining = false;
+        /**
+         * Set when the primary confirms it has handed over every connection it sent here, or when
+         * the channel to the primary closes (nothing more can arrive).
+         */
+        this.drainConfirmed = false;
         this.timer = null;
     }
 
@@ -83,6 +88,10 @@ class WorkerLoadReporter {
          * @param {import('net').Socket|undefined} socket
          */
         const onChannelMessage = (message, socket) => {
+            if (message && message.type === CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED) {
+                this.confirmDrain();
+                return;
+            }
             if (!message || message.type !== CLUSTER_MESSAGE_TYPES.CONNECTION || !socket) {
                 return;
             }
@@ -92,14 +101,13 @@ class WorkerLoadReporter {
             socket.once('close', () => {
                 this.awaitingFirstRequest.delete(socket);
                 this.openConnections.delete(socket);
-                if (this.openConnections.size === 0) {
-                    [...this.closeWaiters].forEach((onAllClosed) => onAllClosed());
-                }
+                this.notifyIfAllClosed();
             });
             server.emit('connection', socket);
             socket.resume();
         };
         this.channel.on('message', onChannelMessage);
+        this.channel.once('disconnect', () => this.confirmDrain());
 
         this.report();
         this.timer = this.setIntervalFn(() => this.report(), this.intervalMs);
@@ -119,18 +127,26 @@ class WorkerLoadReporter {
         }
         this.draining = true;
         this.send({ type: CLUSTER_MESSAGE_TYPES.DRAINING });
+        if (this.channel.connected === false) {
+            // no primary to confirm, and nothing more can arrive from it
+            this.drainConfirmed = true;
+        }
     }
 
     /**
      * Resolves once every connection taken from the primary has closed, or when `timeoutMs`
      * passes. Call after the HTTP server has stopped (Terminus ends idle connections and each busy
      * one after its response), so in-flight requests finish before the worker exits.
+     *
+     * After markDraining it also waits for the primary's DRAIN_CONFIRMED: a connection the
+     * primary sent just before it read DRAINING may still be on its way, and would otherwise be
+     * lost when the worker exits.
      * @param {Object} params
      * @param {number} params.timeoutMs
      * @returns {Promise<boolean>} true when all closed, false on timeout
      */
     waitForConnectionsToCloseAsync({ timeoutMs }) {
-        if (this.openConnections.size === 0) {
+        if (this.allClosed()) {
             return Promise.resolve(true);
         }
         return new Promise((resolve) => {
@@ -145,6 +161,32 @@ class WorkerLoadReporter {
             }, timeoutMs);
             this.closeWaiters.add(onAllClosed);
         });
+    }
+
+    /**
+     * @returns {boolean} whether the primary has confirmed draining (see
+     *  waitForConnectionsToCloseAsync)
+     */
+    isDrainConfirmed() {
+        return this.drainConfirmed;
+    }
+
+    /**
+     * @returns {boolean} no connection is open, and none can still arrive from the primary
+     */
+    allClosed() {
+        return this.openConnections.size === 0 && (!this.draining || this.drainConfirmed);
+    }
+
+    confirmDrain() {
+        this.drainConfirmed = true;
+        this.notifyIfAllClosed();
+    }
+
+    notifyIfAllClosed() {
+        if (this.allClosed()) {
+            [...this.closeWaiters].forEach((onAllClosed) => onAllClosed());
+        }
     }
 
     /**

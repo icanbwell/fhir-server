@@ -12,7 +12,12 @@ const CLUSTER_MESSAGE_TYPES = Object.freeze({
     /** worker -> primary: periodic load snapshot */
     LOAD_REPORT: 'fhir:cluster:load-report',
     /** worker -> primary: the worker's HTTP server has stopped taking new connections */
-    DRAINING: 'fhir:cluster:draining'
+    DRAINING: 'fhir:cluster:draining',
+    /**
+     * primary -> worker: reply to DRAINING, sent once every connection already sent to the worker
+     * has been handed over, so the worker can wait for those before it exits
+     */
+    DRAIN_CONFIRMED: 'fhir:cluster:drain-confirmed'
 });
 
 /**
@@ -49,7 +54,13 @@ const IPC_CHANNEL_CLOSED_ERROR_CODE = 'ERR_IPC_CHANNEL_CLOSED';
  */
 
 /**
- * @typedef {ClusterConnectionMessage|ClusterLoadReportMessage|ClusterDrainingMessage} ClusterMessage
+ * @typedef {Object} ClusterDrainConfirmedMessage
+ * @property {typeof CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED} type
+ */
+
+/**
+ * @typedef {ClusterConnectionMessage|ClusterLoadReportMessage|ClusterDrainingMessage|
+ *  ClusterDrainConfirmedMessage} ClusterMessage
  */
 
 module.exports = {

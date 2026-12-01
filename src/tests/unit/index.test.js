@@ -315,7 +315,7 @@ describe('index.js (process entry point)', () => {
             });
             await flush();
 
-            expect(netMock.createServer).toHaveBeenCalledWith({ pauseOnConnect: true }, expect.any(Function));
+            expect(netMock.createServer).toHaveBeenCalledWith({ pauseOnConnect: true, noDelay: true }, expect.any(Function));
             expect(netServer.listen).toHaveBeenCalledWith(3000, expect.any(Function));
             expect(order).toEqual(['listen', 'fork', 'fork']);
         });

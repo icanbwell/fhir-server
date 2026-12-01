@@ -88,12 +88,20 @@ How it works:
   does not wait for requests on connections from the primary. The worker tracks those connections
   and, at shutdown, waits for them to close (bounded by `GRACEFUL_TIMEOUT_MS`) before it flushes
   buffers and exits.
+- A connection the primary sent just before it read the worker's draining message may still be in
+  the IPC channel when the worker's open connections reach zero. So the primary replies to
+  draining with a drain confirmation once every hand-off to that worker has had its callback, and
+  the worker's shutdown wait needs both: the confirmation (or a closed channel to the primary) and
+  no open connections.
+- The primary accepts sockets with `noDelay`, which disables Nagle on them as `http.Server` does
+  for sockets it accepts itself. The setting stays on the descriptor after the hand-off.
 - Node lets one socket hand-off per worker wait for the worker's acknowledgement and queues the
   rest. If the worker dies, Node drops the queued ones without calling back. The primary tracks
   hand-offs it has not had a callback for and, when that worker exits, closes them and counts them
   as `worker_exited`, so those clients do not hang.
-- The primary closes its listener after the last worker exits during shutdown, so it exits as it
-  does today.
+- During shutdown the primary closes its listener once every worker is draining or has exited. A
+  late client is then refused, which it can retry elsewhere, instead of being accepted and reset,
+  and the primary exits as it does today.
 
 ### Consequences
 
