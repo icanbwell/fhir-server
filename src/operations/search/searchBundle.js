@@ -400,7 +400,7 @@ class SearchBundleOperation {
                     parsedArgs,
                     externalReqUrlPrefix,
                     omitNextOnShortPage: true,
-                    storageHasMore: cursor?._hasMore === true
+                    storageHasMore: cursor?.hasMore() === true
                 }
             );
             await this.fhirLoggingManager.logOperationSuccessAsync({

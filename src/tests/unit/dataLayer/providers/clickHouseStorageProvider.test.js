@@ -75,7 +75,7 @@ describe('ClickHouseStorageProvider', () => {
             });
 
             const cursor = await provider.findAsync({ query: {} });
-            expect(cursor._hasMore).toBe(true);
+            expect(cursor.hasMore()).toBe(true);
         });
 
         test('returns empty cursor for no results', async () => {
