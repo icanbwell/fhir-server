@@ -797,6 +797,49 @@ describe('AuthService', () => {
             );
         });
 
+        test.each([
+            [
+                'drops the Consent reference',
+                ['Consent/6db13a4f-fee5-485a-b245-18881c0232ac', 'FAMRQT'],
+                ['FAMRQT']
+            ],
+            ['drops entries that are not strings', ['FAMRQT', 42, null, { code: 'TREAT' }], ['FAMRQT']],
+            ['is empty for a Consent reference alone', ['Consent/6db13a4f-fee5-485a-b245-18881c0232ac'], []]
+        ])('RelatedPerson purposeOfUse %s, and actor.entitlements keeps the claim as sent', (_label, entitlements, expectedPurposeOfUse) => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    entitlements
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            const [, , info] = done.mock.calls[0];
+            expect(info.context.purposeOfUse).toEqual(expectedPurposeOfUse);
+            expect(info.context.actor.entitlements).toEqual(entitlements);
+            expect(mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync).not.toHaveBeenCalled();
+        });
+
         test('resolves a Consent/<id> entitlement to the Consent purpose codes for an Organization actor', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;

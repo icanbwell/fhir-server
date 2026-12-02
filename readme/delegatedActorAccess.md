@@ -51,7 +51,7 @@ and does not read the Consent. On each request, `ScopesValidator` calls
 1. takes the single `Consent/<id>` entry from `actor.entitlements`;
 2. reads that Consent from `Consent_<base_version>` by `_uuid`. The id must be a uuid; a sourceId or an id with an
    authority (`<id>|<authority>`) is refused without a read;
-3. checks it in memory against the token (`consentGrantsAccess`):
+3. checks it in memory against the token (`consentGrantsAccess`), in this order:
    - `status` is `active`
    - `provision.type` is `permit`
    - `category.coding` has `system = http://www.icanbwell.com/consent-category` and a `code` in
@@ -72,7 +72,28 @@ Every refusal is Forbidden 403 `"User does not have valid permission for delegat
 - the Consent is not found
 - any check in step 3 fails
 
-Each refusal logs `Delegated Consent refused` with only the Consent reference. A transient database error on
+Each refusal logs `Delegated Consent refused` with the Consent reference and a `reason` (the response does not
+carry it). The reason is the first check that failed:
+
+| `reason` | Refused because |
+|---|---|
+| `consent_reference_missing` | `entitlements` has no `Consent/<id>` entry |
+| `consent_reference_multiple` | `entitlements` has more than one `Consent/<id>` entry |
+| `consent_id_not_uuid` | the Consent id is not a uuid |
+| `consent_id_has_authority` | the Consent id carries an authority |
+| `consent_not_found` | no Consent has that `_uuid` |
+| `consent_ambiguous` | more than one Consent has that `_uuid` |
+| `consent_not_active` | `status` is not `active` |
+| `provision_not_permit` | `provision.type` is not `permit` |
+| `category_not_allowed` | no allowed data-sharing category |
+| `period_missing` | `provision.period` has neither `start` nor `end` |
+| `period_invalid` | a period date is empty or unparseable |
+| `period_not_started` | `start` is after now |
+| `period_ended` | `end` is before now |
+| `grantor_mismatch` | `patient` is not the grantor's proxy patient |
+| `actor_mismatch` | no `provision.actor` is `act.reference` |
+
+A transient database error on
 the read is a 503 with a generic message. An invalid `act` claim format (when detection is enabled) is 401
 Unauthorized: the `act` must be an object with `reference` and `sub` fields.
 

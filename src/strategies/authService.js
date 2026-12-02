@@ -357,14 +357,15 @@ class AuthService {
                         // of use is the token's own codes; the Consent entry is only a pointer.
                         context.actor.entitlements = jwt_payload.entitlements;
                         context.purposeOfUse = jwt_payload.entitlements.filter(
-                            (entitlement) => ReferenceParser.parseReference(entitlement).resourceType !== 'Consent'
+                            (entitlement) => typeof entitlement === 'string' &&
+                                !DelegatedAccessRulesManager.isConsentReference(entitlement)
                         );
                     } else if (Array.isArray(jwt_payload.entitlements)) {
                         context.purposeOfUse = jwt_payload.entitlements;
                         // Only take the async Consent-dereference path when entitlements
                         // actually names one -- bare codes stay fully synchronous.
                         const consentReferences = jwt_payload.entitlements.filter(
-                            (entitlement) => ReferenceParser.parseReference(entitlement).resourceType === 'Consent'
+                            (entitlement) => DelegatedAccessRulesManager.isConsentReference(entitlement)
                         );
                         if (consentReferences.length > 0) {
                             const resolvedPurposeOfUse = await this.delegatedAccessRulesManager.resolvePurposeOfEventCodesAsync({

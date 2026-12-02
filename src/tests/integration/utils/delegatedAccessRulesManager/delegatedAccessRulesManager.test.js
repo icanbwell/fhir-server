@@ -142,7 +142,6 @@ describe('DelegatedAccessRulesManager Tests', () => {
 
             expect(result.filteringRules).toBeNull();
             expect(result.actorConsentQueries).toHaveLength(1);
-            expect(result.actorConsentQueryOptions).toHaveLength(0);
         });
 
         test('should parse filtering rules from consent with denied categories', async () => {

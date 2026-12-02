@@ -21,7 +21,10 @@ jest.mock('../../../operations/common/logging', () => ({
     logWarn: jest.fn()
 }));
 
-const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
+const {
+    DelegatedAccessRulesManager,
+    DELEGATED_CONSENT_REFUSAL_REASON: REASON
+} = require('../../../utils/delegatedAccessRulesManager');
 const { ConfigManager } = require('../../../utils/configManager');
 const { DatabaseQueryFactory } = require('../../../dataLayer/databaseQueryFactory');
 const { CustomTracer } = require('../../../utils/customTracer');
@@ -376,7 +379,6 @@ describe('DelegatedAccessRulesManager', () => {
 
             expect(result.filteringRules).toBe(actor._filteringRules);
             expect(result.actorConsentQueries).toEqual([]);
-            expect(result.actorConsentQueryOptions).toEqual([]);
             // customTracer.trace should NOT have been called (cache hit)
             expect(mockCustomTracer.trace).not.toHaveBeenCalled();
         });
@@ -425,11 +427,15 @@ describe('DelegatedAccessRulesManager', () => {
         });
 
         it.each([
-            ['no entitlements', undefined],
-            ['only a purpose code', ['FAMRQT']],
-            ['a non-string entry', [42]],
-            ['two Consent entries', [CONSENT_REFERENCE, 'Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b']]
-        ])('refuses without reading Consent when the token has %s', async (_label, entitlements) => {
+            ['no entitlements', undefined, REASON.CONSENT_REFERENCE_MISSING],
+            ['only a purpose code', ['FAMRQT'], REASON.CONSENT_REFERENCE_MISSING],
+            ['a non-string entry', [42], REASON.CONSENT_REFERENCE_MISSING],
+            [
+                'two Consent entries',
+                [CONSENT_REFERENCE, 'Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b'],
+                REASON.CONSENT_REFERENCE_MULTIPLE
+            ]
+        ])('refuses without reading Consent when the token has %s', async (_label, entitlements, reason) => {
             const actor = { reference: ACTOR_REFERENCE, entitlements };
 
             const result = await manager.getFilteringRulesAsync({
@@ -441,15 +447,16 @@ describe('DelegatedAccessRulesManager', () => {
             expect(actor._filteringRules).toBeNull();
             expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
             expect(logWarn).toHaveBeenCalledWith('Delegated Consent refused', expect.objectContaining({
+                reason,
                 args: { consentReference: null }
             }));
         });
 
         it.each([
-            ['a sourceId', 'Consent/consent-source-id'],
-            ['a sourceId with an authority', 'Consent/consent-source-id|bwell'],
-            ['a uuid with an authority', `Consent/${CONSENT_UUID}|bwell`]
-        ])('refuses without reading Consent when the Consent id is %s', async (_label, consentReference) => {
+            ['a sourceId', 'Consent/consent-source-id', REASON.CONSENT_ID_NOT_UUID],
+            ['a sourceId with an authority', 'Consent/consent-source-id|bwell', REASON.CONSENT_ID_NOT_UUID],
+            ['a uuid with an authority', `Consent/${CONSENT_UUID}|bwell`, REASON.CONSENT_ID_HAS_AUTHORITY]
+        ])('refuses without reading Consent when the Consent id is %s', async (_label, consentReference, reason) => {
             const actor = { reference: ACTOR_REFERENCE, entitlements: [consentReference, 'FAMRQT'] };
 
             const result = await manager.getFilteringRulesAsync({
@@ -461,15 +468,16 @@ describe('DelegatedAccessRulesManager', () => {
             expect(actor._filteringRules).toBeNull();
             expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
             expect(logWarn).toHaveBeenCalledWith('Delegated Consent refused', expect.objectContaining({
+                reason,
                 args: { consentReference }
             }));
         });
 
         it.each([
-            ['is not found', []],
-            ['matches more than one Consent', [buildValidConsent(), buildValidConsent()]],
-            ['fails a check', [{ ...buildValidConsent(), status: 'inactive' }]]
-        ])('refuses when the named Consent %s', async (_label, consents) => {
+            ['is not found', [], REASON.CONSENT_NOT_FOUND],
+            ['matches more than one Consent', [buildValidConsent(), buildValidConsent()], REASON.CONSENT_AMBIGUOUS],
+            ['fails a check', [{ ...buildValidConsent(), status: 'inactive' }], REASON.CONSENT_NOT_ACTIVE]
+        ])('refuses when the named Consent %s', async (_label, consents, reason) => {
             const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE] };
             mockConsentLookupReturning(consents);
 
@@ -481,6 +489,7 @@ describe('DelegatedAccessRulesManager', () => {
             expect(result.filteringRules).toBeNull();
             expect(actor._filteringRules).toBeNull();
             expect(logWarn).toHaveBeenCalledWith('Delegated Consent refused', expect.objectContaining({
+                reason,
                 args: { consentReference: CONSENT_REFERENCE }
             }));
         });
@@ -1050,43 +1059,61 @@ describe('DelegatedAccessRulesManager', () => {
             expect(DelegatedAccessRulesManager.referenceMatches(storedReference, reference)).toBe(expected);
         });
 
+        it.each([
+            ['a uuid Consent reference', `Consent/${CONSENT_UUID}`, true],
+            ['a Consent reference with an authority', 'Consent/consent-source-id|bwell', true],
+            ['a purpose-of-use code', 'FAMRQT', false],
+            ['a reference to another resource type', 'Patient/patient-1', false],
+            ['a Consent url', 'https://fhir.example.com/Consent/1', false],
+            ['a number', 42, false],
+            ['null', null, false],
+            ['an object', { reference: `Consent/${CONSENT_UUID}` }, false]
+        ])('isConsentReference is %s for %s', (_label, entitlement, expected) => {
+            expect(DelegatedAccessRulesManager.isConsentReference(entitlement)).toBe(expected);
+        });
+
         const now = new Date('2025-12-24T20:00:00.000Z');
         const otherRelatedPerson = 'RelatedPerson/0e6f9a35-8b0c-4c47-9b1a-2f3d4e5f6a7b';
 
         it.each([
-            ['the valid Consent', () => {}, true],
-            ['an inactive Consent', (c) => { c.status = 'inactive'; }, false],
-            ['a deny provision', (c) => { c.provision.type = 'deny'; }, false],
-            ['no data-sharing category', (c) => { c.category = [{ coding: [{ system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: 'IDSCL' }] }]; }, false],
-            ['no period', (c) => { delete c.provision.period; }, false],
-            ['a start in the future', (c) => { c.provision.period.start = '2025-12-25T00:00:00.000Z'; }, false],
-            ['an unparseable start', (c) => { c.provision.period.start = 'not-a-date'; }, false],
-            ['an empty-string start', (c) => { c.provision.period.start = ''; }, false],
-            ['an empty-string end', (c) => { c.provision.period.end = ''; }, false],
-            ['empty-string start and end', (c) => { c.provision.period = { start: '', end: '' }; }, false],
-            ['an end in the past', (c) => { c.provision.period.end = '2025-12-24T00:00:00.000Z'; }, false],
-            ['a date-only end earlier today', (c) => { c.provision.period.end = '2025-12-24'; }, false],
-            ['only a past start', (c) => { delete c.provision.period.end; }, true],
-            ['only a future end', (c) => { delete c.provision.period.start; }, true],
+            ['the valid Consent', () => {}, null],
+            ['an inactive Consent', (c) => { c.status = 'inactive'; }, REASON.CONSENT_NOT_ACTIVE],
+            ['a deny provision', (c) => { c.provision.type = 'deny'; }, REASON.PROVISION_NOT_PERMIT],
+            [
+                'no data-sharing category',
+                (c) => { c.category = [{ coding: [{ system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: 'IDSCL' }] }]; },
+                REASON.CATEGORY_NOT_ALLOWED
+            ],
+            ['no period', (c) => { delete c.provision.period; }, REASON.PERIOD_MISSING],
+            ['a start in the future', (c) => { c.provision.period.start = '2025-12-25T00:00:00.000Z'; }, REASON.PERIOD_NOT_STARTED],
+            ['an unparseable start', (c) => { c.provision.period.start = 'not-a-date'; }, REASON.PERIOD_INVALID],
+            ['an empty-string start', (c) => { c.provision.period.start = ''; }, REASON.PERIOD_INVALID],
+            ['an empty-string end', (c) => { c.provision.period.end = ''; }, REASON.PERIOD_INVALID],
+            ['empty-string start and end', (c) => { c.provision.period = { start: '', end: '' }; }, REASON.PERIOD_INVALID],
+            ['an end in the past', (c) => { c.provision.period.end = '2025-12-24T00:00:00.000Z'; }, REASON.PERIOD_ENDED],
+            ['a date-only end earlier today', (c) => { c.provision.period.end = '2025-12-24'; }, REASON.PERIOD_ENDED],
+            ['only a past start', (c) => { delete c.provision.period.end; }, null],
+            ['only a future end', (c) => { delete c.provision.period.start; }, null],
             [
                 'another grantor',
                 (c) => { c.patient = { reference: 'Patient/person.other', _sourceId: 'Patient/person.other' }; },
-                false
+                REASON.GRANTOR_MISMATCH
             ],
             [
                 'another delegate',
                 (c) => { c.provision.actor = [{ reference: { reference: otherRelatedPerson, _uuid: otherRelatedPerson } }]; },
-                false
+                REASON.ACTOR_MISMATCH
             ],
-            ['no provision actor', (c) => { delete c.provision.actor; }, false],
+            ['no provision actor', (c) => { delete c.provision.actor; }, REASON.ACTOR_MISMATCH],
             [
                 'the delegate as the second actor',
                 (c) => { c.provision.actor.unshift({ reference: { reference: otherRelatedPerson, _uuid: otherRelatedPerson } }); },
-                true
+                null
             ]
-        ])('consentGrantsAccess for %s', (_label, mutate, expected) => {
+        ])('consentGrantsAccess for %s', (_label, mutate, reason) => {
             const consent = buildValidConsent();
             mutate(consent);
+            logWarn.mockClear();
 
             const grantsAccess = manager.consentGrantsAccess({
                 consent,
@@ -1095,7 +1122,11 @@ describe('DelegatedAccessRulesManager', () => {
                 now
             });
 
-            expect(grantsAccess).toBe(expected);
+            expect(grantsAccess).toBe(reason === null);
+            expect(logWarn.mock.calls).toEqual(reason === null ? [] : [[
+                'Delegated Consent refused',
+                expect.objectContaining({ reason, args: { consentReference: CONSENT_REFERENCE } })
+            ]]);
         });
     });
 });
