@@ -10,6 +10,8 @@
  * boundary) through searchBundleAsync and searchStreamingAsync with the real BundleManager. The
  * "wrapped" cases pass the cursor through a decorator that forwards only the cursor's declared
  * methods, as a future cursor wrapper would, so a signal carried in an undeclared field is lost.
+ * The ClickHouse cursor cases pass a ClickHouseDatabaseCursor through both search paths, so its
+ * own hasMore() is what keeps or drops `next`.
  */
 
 const { describe, beforeEach, test, expect, jest } = require('@jest/globals');
@@ -49,6 +51,8 @@ const { ConfigManager } = require('../../../../utils/configManager');
 const { PostRequestProcessor } = require('../../../../utils/postRequestProcessor');
 const { ParsedArgs } = require('../../../../operations/query/parsedArgs');
 const { QueryItem } = require('../../../../operations/graph/queryItem');
+const { ClickHouseDatabaseCursor } = require('../../../../dataLayer/databaseCursor/clickHouseDatabaseCursor');
+const { RESOURCE_COLUMN_TYPES } = require('../../../../constants/clickHouseConstants');
 
 const PAGE_SIZE = 3;
 
@@ -262,6 +266,39 @@ describe('search paths keep next when the ClickHouse storage reports more rows',
             const { bundle, ids } = await paths[pathName](wrappings[wrapping](cursor));
 
             expect(ids).toEqual(groupIdsInMongo);
+            expect(hasNextLink(bundle)).toBe(expectNext);
+        });
+
+    /**
+     * Builds a ClickHouseDatabaseCursor over synthetic Group rows. The page of fewer rows than
+     * the limit with `hasMore` true is how a ClickHouse page looks when rows are dropped after
+     * the limit was applied; it isolates the cursor's own has-more signal from the row count.
+     */
+    const createClickHouseCursor = ({ groupIds, hasMore }) => new ClickHouseDatabaseCursor({
+        rows: groupIds.map(id => ({
+            resource: JSON.stringify({ resourceType: 'Group', id, _uuid: `uuid-${id}` })
+        })),
+        resourceType: 'Group',
+        base_version: '4_0_0',
+        fhirResourceColumn: 'resource',
+        fhirResourceColumnType: RESOURCE_COLUMN_TYPES.STRING,
+        hasMore
+    });
+
+    test.each([
+        ['buffered', ['g-1', 'g-2'], true, true],
+        ['streaming', ['g-1', 'g-2'], true, true],
+        ['buffered', ['g-1', 'g-2', 'g-3'], true, true],
+        ['streaming', ['g-1', 'g-2', 'g-3'], true, true],
+        ['buffered', ['g-1', 'g-2'], false, false],
+        ['streaming', ['g-1', 'g-2'], false, false]
+    ])('%s path, ClickHouse cursor with rows %j and hasMore %s: next link present is %s',
+        async (pathName, groupIds, hasMore, expectNext) => {
+            const cursor = createClickHouseCursor({ groupIds, hasMore });
+
+            const { bundle, ids } = await paths[pathName](cursor);
+
+            expect(ids).toEqual(groupIds);
             expect(hasNextLink(bundle)).toBe(expectNext);
         });
 });
