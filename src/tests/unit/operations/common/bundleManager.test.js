@@ -10,15 +10,17 @@
 
 const { describe, beforeEach, afterEach, it, expect, jest } = require('@jest/globals');
 
-const { BundleManager } = require('../../../../operations/common/bundleManager');
-const { ResourceManager } = require('../../../../operations/common/resourceManager');
-const { QueryItem } = require('../../../../operations/graph/queryItem');
-
+// registered before BundleManager is required: this config does not hoist jest.mock
 jest.mock('../../../../operations/common/logging', () => ({
     logError: jest.fn(),
     logInfo: jest.fn(),
     logDebug: jest.fn()
 }));
+
+const { BundleManager } = require('../../../../operations/common/bundleManager');
+const { ResourceManager } = require('../../../../operations/common/resourceManager');
+const { QueryItem } = require('../../../../operations/graph/queryItem');
+const { logDebug } = require('../../../../operations/common/logging');
 
 describe('BundleManager', () => {
     let bundleManager;
@@ -179,6 +181,29 @@ describe('BundleManager', () => {
         ])('%s', (name, count, originalOptions, omitNextOnShortPage, resourceCount, expectNext, storageHasMore) => {
             const bundle = buildBundle({ count, originalOptions, omitNextOnShortPage, resourceCount, storageHasMore });
             expect(hasNext(bundle)).toBe(expectNext);
+        });
+
+        it.each([
+            ['short page omits next', 2, { limit: 3 }, false,
+                { limit: 3, rowCount: 2, storageHasMore: false, nextOmitted: true, nextKept: false }],
+            ['full page keeps next', 3, { limit: 3 }, false,
+                { limit: 3, rowCount: 3, storageHasMore: false, nextOmitted: false, nextKept: true }],
+            ['short page with storage reporting more keeps next', 2, { limit: 3 }, true,
+                { limit: 3, rowCount: 2, storageHasMore: true, nextOmitted: false, nextKept: true }],
+            ['empty page has no next to keep', 0, { limit: 3 }, false,
+                { limit: 3, rowCount: 0, storageHasMore: false, nextOmitted: true, nextKept: false }],
+            ['no limit logs a null limit', 2, {}, false,
+                { limit: null, rowCount: 2, storageHasMore: false, nextOmitted: false, nextKept: true }]
+        ])('logs the next link decision: %s', (name, count, originalOptions, storageHasMore, expectedArgs) => {
+            buildBundle({ count, originalOptions, omitNextOnShortPage: true, resourceCount: undefined, storageHasMore });
+
+            expect(logDebug).toHaveBeenCalledWith('Search page next link decision', { args: expectedArgs });
+        });
+
+        it('does not log the next link decision when the short-page check is off', () => {
+            buildBundle({ count: 2, originalOptions: { limit: 3 }, omitNextOnShortPage: false, resourceCount: undefined, storageHasMore: false });
+
+            expect(logDebug).not.toHaveBeenCalledWith('Search page next link decision', expect.anything());
         });
     });
 
