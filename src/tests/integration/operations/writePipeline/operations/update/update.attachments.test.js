@@ -322,10 +322,7 @@ describe('PUT attachments on the old and the new write path', () => {
             body: withOtherClientAccessTag(documentReferenceWithData(NEW_ATTACHMENT_DATA)),
             headers: clientOnlyHeaders,
             status: 403,
-            expectedChangeByPath: {
-                old: { ...NO_STORAGE_CHANGE, gridFsFilesAdded: 1 },
-                new: NO_STORAGE_CHANGE
-            }
+            expectedChange: NO_STORAGE_CHANGE
         },
         {
             name: 'createViaPutAccessDeniedWithGridFsAttachment returns 403',
@@ -334,10 +331,7 @@ describe('PUT attachments on the old and the new write path', () => {
             body: ownedByOtherClient(documentReferenceResource),
             headers: clientOnlyHeaders,
             status: 403,
-            expectedChangeByPath: {
-                old: { ...NO_STORAGE_CHANGE, gridFsFilesAdded: 1 },
-                new: NO_STORAGE_CHANGE
-            }
+            expectedChange: NO_STORAGE_CHANGE
         },
         {
             name: 'accessTagAddedDroppingStoredGridFsAttachment returns 403',
@@ -379,10 +373,7 @@ describe('PUT attachments on the old and the new write path', () => {
             body: withOtherClientAccessTag(variant(binaryResource, { data: 'Qg==' })),
             headers: clientOnlyHeaders,
             status: 403,
-            expectedChangeByPath: {
-                old: { ...NO_STORAGE_CHANGE, liveObjectsAdded: 1 },
-                new: NO_STORAGE_CHANGE
-            }
+            expectedChange: NO_STORAGE_CHANGE
         },
         {
             name: 'createViaPutAccessDeniedWithBase64Data returns 403',
@@ -391,10 +382,7 @@ describe('PUT attachments on the old and the new write path', () => {
             body: ownedByOtherClient(binaryResource),
             headers: clientOnlyHeaders,
             status: 403,
-            expectedChangeByPath: {
-                old: { ...NO_STORAGE_CHANGE, liveObjectsAdded: 1 },
-                new: NO_STORAGE_CHANGE
-            }
+            expectedChange: NO_STORAGE_CHANGE
         },
         {
             name: 'noOpWithBase64Data returns 200',

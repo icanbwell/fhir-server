@@ -276,9 +276,6 @@ class CreateOperation {
             throw validationError;
         }
 
-        resource = await this.databaseAttachmentManager.transformAttachments(resource);
-        resource = await this.base64DataManager.transformAsync(resource, BLOB_OP.INSERT, requestInfo);
-
         try {
             resource.meta.versionId = '1';
             // noinspection JSValidateTypes,SpellCheckingInspection
@@ -291,6 +288,10 @@ class CreateOperation {
             this.scopesValidator.isAccessTagChangeAllowedByAccessScopes({
                 requestInfo, currentResource: null, updatedResource: resource, accessRequested: 'c'
             });
+            // Only now that the caller is known to be allowed to create this resource may its
+            // attachment bytes be written to GridFS or cloud storage.
+            resource = await this.databaseAttachmentManager.transformAttachments(resource);
+            resource = await this.base64DataManager.transformAsync(resource, BLOB_OP.INSERT, requestInfo);
             /**
              * @type {Resource}
              */
