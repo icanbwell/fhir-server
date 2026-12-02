@@ -1,6 +1,6 @@
 'use strict';
 
-const { expect } = require('@jest/globals');
+const { expect, jest } = require('@jest/globals');
 const supertest = require('supertest');
 const { ObjectId } = require('mongodb');
 const { createTestApp, getHeaders, getTestContainer } = require('../../common');
@@ -216,6 +216,41 @@ const waitForHistoryRowsAsync = async (count) => {
     return waitForAsync(async () => (await rows()) >= count);
 };
 
+// Keys of the live-bucket objects of one document
+const getLiveKeys = (uuid) => getLiveObjects(uuid).map(([key]) => key);
+
+// Spies on the live-bucket reads; the caller restores it with mockRestore()
+const spyOnLiveDownloads = () => jest.spyOn(
+    getTestContainer().base64FieldCloudStorageClient, 'downloadAsync'
+);
+
+// Removes the live-bucket objects of one document, so a read shows what it returns without them
+const dropLiveObjects = (uuid) => {
+    const { uploadedData } = getTestContainer().base64FieldCloudStorageClient;
+    for (const key of getLiveKeys(uuid)) {
+        delete uploadedData[key];
+    }
+};
+
+// A response carries none of the storage fields kept in Mongo
+const expectNoStorageFields = (body) => {
+    const text = JSON.stringify(body);
+    expect(text).not.toContain('_blobMeta');
+    expect(text).not.toContain('_file_id');
+};
+
+// The first attachment of the stored document keeps only its pointer: no data in Mongo or GridFS
+const expectFirstAttachmentOnlyInS3Async = async (id) => {
+    const stored = await getMongoDocument(id);
+    const attachment = stored.content[0].attachment;
+    expect(attachment.data).toBeUndefined();
+    expect(attachment._file_id).toBeUndefined();
+    expect(attachment._blobMeta).toBeDefined();
+    expect(await getGridFsFiles()).toHaveLength(0);
+    expect(getLiveKeys(stored._uuid)).toHaveLength(1);
+    return stored;
+};
+
 const expectExternalized = async ({ request, path, id, data }) => {
     const stored = await getMongoDocument(id);
     const attachment = path.read(stored);
@@ -260,11 +295,15 @@ module.exports = {
     attachmentOf,
     buildDocumentReference,
     createRequestAsync,
+    dropLiveObjects,
     expectExternalized,
+    expectFirstAttachmentOnlyInS3Async,
     expectInline,
+    expectNoStorageFields,
     findGridFsFile,
     getBucketValues,
     getGridFsFiles,
+    getLiveKeys,
     getLiveObjects,
     getMongoDocument,
     registerMockClients,
@@ -272,6 +311,7 @@ module.exports = {
     saveEnv,
     settle,
     snapshotStorageAsync,
+    spyOnLiveDownloads,
     tenantMeta,
     tenantScope,
     waitForAsync,
