@@ -874,12 +874,10 @@ const createContainer = function () {
         stepVariants: {
             findExisting: {
                 search: new FindExistingStep({
-                    existingResourceLoader: new ViewControlGuardedLoader({
-                        existingResourceLoader: new SearchExistingLoader({
-                            searchManager: c.searchManager,
-                            databaseQueryFactory: c.databaseQueryFactory,
-                            configManager: c.configManager
-                        }),
+                    existingResourceLoader: new SearchExistingLoader({
+                        searchManager: c.searchManager,
+                        databaseQueryFactory: c.databaseQueryFactory,
+                        configManager: c.configManager,
                         patientDataViewControlExclusion: c.patientDataViewControlExclusion,
                         operation: VIEW_CONTROL_WRITE_OPERATION.PATCH
                     })

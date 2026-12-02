@@ -584,6 +584,67 @@ describe('PatientDataViewControlExclusion', () => {
         });
     });
 
+    describe('excludeHiddenAsync (the matches of a user write search)', () => {
+        const service = { isUser: false, user: 'svc', scope: 'access/*.*' };
+        const carePlan = (id, uuid) => ({ resourceType: 'CarePlan', id, _uuid: uuid, _sourceId: id });
+        const hiddenOne = carePlan('source-id-1', UUID_A);
+        const visibleOne = carePlan('visible', 'visible-uuid');
+        const exclude = (overrides = {}) => exclusion.excludeHiddenAsync({
+            requestInfo: user,
+            base_version: '4_0_0',
+            resourceType: 'CarePlan',
+            resources: [hiddenOne, visibleOne],
+            operation: 'patch',
+            ...overrides
+        });
+        let add;
+        const blockedCalls = () => add.mock.calls.filter(([, labels]) => 'operation' in labels);
+
+        beforeEach(() => {
+            add = jest.spyOn(viewControlWriteBlockedCounter, 'add').mockImplementation(() => {});
+        });
+
+        afterEach(() => {
+            add.mockRestore();
+        });
+
+        test('drops the hidden matches, keeps the visible ones and records one block', async () => {
+            await expect(exclude()).resolves.toEqual([visibleOne]);
+            expect(blockedCalls()).toEqual([[1, { operation: 'patch' }]]);
+        });
+
+        test('returns nothing when every match is hidden', async () => {
+            await expect(exclude({ resources: [hiddenOne] })).resolves.toEqual([]);
+        });
+
+        test.each([
+            ['only visible matches', { resources: [visibleOne] }],
+            ['a type nothing is hidden for', { resourceType: 'Condition' }],
+            ['no matches', { resources: [] }]
+        ])('returns every match for %s and records nothing', async (_name, args) => {
+            const resources = args.resources ?? [hiddenOne, visibleOne];
+            await expect(exclude(args)).resolves.toEqual(resources);
+            expect(blockedCalls()).toEqual([]);
+        });
+
+        test('returns every match for a service token, without a Consent lookup', async () => {
+            await expect(exclude({ requestInfo: service })).resolves.toEqual([hiddenOne, visibleOne]);
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test('returns every match for a user of a client that is not enrolled', async () => {
+            enrolled = [];
+            await expect(exclude()).resolves.toEqual([hiddenOne, visibleOne]);
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test('fails closed: a Consent lookup error propagates', async () => {
+            getConsentAsync.mockRejectedValueOnce(new Error('mongo down'));
+
+            await expect(exclude()).rejects.toThrow('mongo down');
+        });
+    });
+
     describe('hideBlockedReferencesInWriteResponseAsync (a user write response)', () => {
         const service = { isUser: false, user: 'svc', scope: 'access/*.*' };
         const composition = (overrides = {}) => ({

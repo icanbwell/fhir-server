@@ -7,6 +7,7 @@ const { WriteFailure, WRITE_FAILURE_STAGE } = require('../../writeFailure');
 const { WriteItem } = require('../../writeItem');
 const { WriteContext } = require('../../writeContext');
 const { AccessFilteredFinder } = require('./accessFilteredFinder');
+const { PatientDataViewControlExclusion } = require('../../../../utils/patientDataViewControlExclusion');
 
 /**
  * The existing-resource loader for the `findExisting` step of PATCH, once for the batch: finds each
@@ -23,8 +24,19 @@ class SearchExistingLoader {
      * @param {SearchManager} searchManager
      * @param {DatabaseQueryFactory} databaseQueryFactory
      * @param {ConfigManager} configManager
+     * @param {PatientDataViewControlExclusion} [patientDataViewControlExclusion] when given, a match the
+     *  user's Consent hides is dropped before the matches are counted
+     * @param {string} [operation] one of `VIEW_CONTROL_WRITE_OPERATION`, for the blocked-write metric
      */
-    constructor ({ searchManager, databaseQueryFactory, configManager }) {
+    constructor ({ searchManager, databaseQueryFactory, configManager, patientDataViewControlExclusion, operation }) {
+        /**
+         * @type {PatientDataViewControlExclusion|undefined}
+         */
+        this.patientDataViewControlExclusion = patientDataViewControlExclusion;
+        /**
+         * @type {string|undefined}
+         */
+        this.operation = operation;
         /**
          * @type {AccessFilteredFinder}
          */
@@ -61,7 +73,7 @@ class SearchExistingLoader {
         const { resourceType } = item.incoming;
         const { id } = parsedArgs;
 
-        const resources = await this.accessFilteredFinder.findAsync({
+        let resources = await this.accessFilteredFinder.findAsync({
             requestInfo,
             base_version,
             resourceType,
@@ -69,6 +81,11 @@ class SearchExistingLoader {
             accessRequested: 'u',
             currentOperationName: 'patch'
         });
+
+        // a hidden match is dropped before the count, so the "multiple found" error can't name it
+        resources = await this.patientDataViewControlExclusion?.excludeHiddenAsync({
+            requestInfo, base_version, resourceType, resources, operation: this.operation
+        }) ?? resources;
 
         if (resources.length > 1) {
             item.fail({ failure: this._lookupFailure({ item, error: this._multipleFoundError({ id, resources }) }) });

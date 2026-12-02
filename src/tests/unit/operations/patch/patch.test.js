@@ -104,6 +104,7 @@ describe('PatchOperation', () => {
             patientDataViewControlExclusion: createMockInstance(PatientDataViewControlExclusion)
         };
         mocks.patientDataViewControlExclusion.assertNotHiddenAsync = jest.fn().mockResolvedValue(undefined);
+        mocks.patientDataViewControlExclusion.excludeHiddenAsync = jest.fn(async ({ resources }) => resources);
         mocks.patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync = jest.fn().mockResolvedValue(undefined);
 
         // Setup mocks
