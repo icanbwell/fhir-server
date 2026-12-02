@@ -262,6 +262,10 @@ class PatientDataViewControlExclusion {
      * @return {Promise<Object[]>} the matches the user may see
      */
     async excludeHiddenAsync({ requestInfo, base_version, resourceType, resources, operation }) {
+        // nothing matched, so there is nothing to hide: no Consent lookup
+        if (resources.length === 0) {
+            return resources;
+        }
         const { viewControlResourceToExcludeMap: excludeMap } = await this.getConsentLookupAsync({
             requestInfo, base_version
         });
