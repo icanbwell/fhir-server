@@ -394,7 +394,16 @@ class PatchOperation {
             /**
              * @type {[Resource] | null}
              */
-            const resources = (await cursor.toArrayAsync()).map((r) => FhirResourceWriteSerializer.serialize({ obj: r }));
+            const matches = (await cursor.toArrayAsync()).map((r) => FhirResourceWriteSerializer.serialize({ obj: r }));
+            // a match the user's Consent hides is dropped before the count, so the "multiple found"
+            // error can't name it and a hidden-only match is a 404 as on read
+            const resources = await this.patientDataViewControlExclusion.excludeHiddenAsync({
+                requestInfo,
+                base_version,
+                resourceType,
+                resources: matches,
+                operation: VIEW_CONTROL_WRITE_OPERATION.PATCH
+            });
 
             if (resources.length > 1) {
                 const sourceAssigningAuthorities = resources.flatMap(
@@ -417,16 +426,6 @@ class PatchOperation {
 
             await this.scopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes({
                 requestInfo, resource: foundResource, base_version, accessRequested: 'u'
-            });
-
-            // a resource the user's Consent hides is a 404 here as on read, before anything is written
-            await this.patientDataViewControlExclusion.assertNotHiddenAsync({
-                requestInfo,
-                base_version,
-                resourceType,
-                resource: foundResource,
-                id,
-                operation: VIEW_CONTROL_WRITE_OPERATION.PATCH
             });
 
             // ============ EXECUTE GROUP MEMBER OPERATIONS (AFTER VALIDATION) ============

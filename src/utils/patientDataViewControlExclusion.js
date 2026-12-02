@@ -249,6 +249,34 @@ class PatientDataViewControlExclusion {
     }
 
     /**
+     * Drops the resources the user's Consent hides from the matches of a write's search, so a
+     * hidden resource is neither counted nor named in the "multiple resources found" error, and a
+     * lookup that finds only hidden resources reads as a missing one. Use it on a search's matches,
+     * before they are counted; `assertNotHiddenAsync` is for a resource loaded by uuid. Any token
+     * but a user's gets every match back. A failed lookup propagates (fail closed).
+     * @param {import('./fhirRequestInfo').FhirRequestInfo|undefined} requestInfo
+     * @param {string} base_version
+     * @param {string} resourceType
+     * @param {Object[]} resources the matches, as loaded for the write
+     * @param {string} operation one of VIEW_CONTROL_WRITE_OPERATION
+     * @return {Promise<Object[]>} the matches the user may see
+     */
+    async excludeHiddenAsync({ requestInfo, base_version, resourceType, resources, operation }) {
+        const { viewControlResourceToExcludeMap: excludeMap } = await this.getConsentLookupAsync({
+            requestInfo, base_version
+        });
+        const isHidden = createViewControlHiddenResourceMatcher(excludeMap);
+        if (!isHidden) {
+            return resources;
+        }
+        const visible = resources.filter((resource) => !isHidden({ ...resource, resourceType }));
+        if (visible.length < resources.length) {
+            recordViewControlWriteBlocked(operation);
+        }
+        return visible;
+    }
+
+    /**
      * Removes, in place, the Composition sections of a write response that reference a resource the
      * user's Consent hides, as the read paths do, so a write response can't show what a read hides.
      * Does nothing for a response that holds no Composition (no lookup is made), and for any token

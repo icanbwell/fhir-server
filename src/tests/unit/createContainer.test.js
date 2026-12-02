@@ -319,8 +319,9 @@ describe('createContainer', () => {
         const { findExisting, accessBeforeBuild, buildDocument, attachments, write } =
             container.writePipeline.stepVariants;
         expect(findExisting.search).toBeInstanceOf(FindExistingStep);
-        expect(findExisting.search.existingResourceLoader).toBeInstanceOf(ViewControlGuardedLoader);
-        expect(findExisting.search.existingResourceLoader.existingResourceLoader).toBeInstanceOf(SearchExistingLoader);
+        expect(findExisting.search.existingResourceLoader).toBeInstanceOf(SearchExistingLoader);
+        expect(findExisting.search.existingResourceLoader.patientDataViewControlExclusion)
+            .toBe(container.patientDataViewControlExclusion);
         expect(findExisting.search.existingResourceLoader.operation).toBe('patch');
         expect(accessBeforeBuild.stored).toBeInstanceOf(AccessCheckStep);
         expect(accessBeforeBuild.stored.accessChecker).toBeInstanceOf(StoredAccessChecker);
