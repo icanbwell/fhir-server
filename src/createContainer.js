@@ -664,7 +664,8 @@ const createContainer = function () {
                 databaseAttachmentManager: c.databaseAttachmentManager,
                 base64DataManager: c.base64DataManager,
                 postRequestProcessor: c.postRequestProcessor,
-                groupMemberMerger: c.groupMemberMerger
+                groupMemberMerger: c.groupMemberMerger,
+                patientDataViewControlExclusion: c.patientDataViewControlExclusion
             }
         )
     );
@@ -893,7 +894,7 @@ const createContainer = function () {
                         operation: VIEW_CONTROL_WRITE_OPERATION.PATCH
                     })
                 }),
-                // PUT's stored-document loader, so `$merge` (which shares the default) is not guarded
+                // PUT's stored-document loader with the view control guard
                 bulkViewControl: new FindExistingStep({
                     existingResourceLoader: new ViewControlGuardedLoader({
                         existingResourceLoader: new BulkPreloadLoader({
@@ -902,6 +903,18 @@ const createContainer = function () {
                         }),
                         patientDataViewControlExclusion: c.patientDataViewControlExclusion,
                         operation: VIEW_CONTROL_WRITE_OPERATION.UPDATE
+                    })
+                }),
+                // `$merge`'s stored-document loader: the same guard, counted under its own operation label
+                bulkViewControlMerge: new FindExistingStep({
+                    existingResourceLoader: new ViewControlGuardedLoader({
+                        existingResourceLoader: new BulkPreloadLoader({
+                            databaseBulkLoader: c.databaseBulkLoader,
+                            databaseQueryFactory: c.databaseQueryFactory
+                        }),
+                        patientDataViewControlExclusion: c.patientDataViewControlExclusion,
+                        operation: VIEW_CONTROL_WRITE_OPERATION.MERGE,
+                        idFromItem: true
                     })
                 }),
                 adminTargets: new FindExistingStep({ existingResourceLoader: c.adminTargetLoader })

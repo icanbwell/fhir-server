@@ -61,6 +61,24 @@ describe('ViewControlGuardedLoader', () => {
         expect(item.isActive).toBe(true);
     });
 
+    test('names each item by its own id when the loader is built with idFromItem', async () => {
+        const exclusion = Object.create(PatientDataViewControlExclusion.prototype);
+        exclusion.assertNotHiddenAsync = assertNotHiddenAsync;
+        const perItem = new ViewControlGuardedLoader({
+            existingResourceLoader: delegate,
+            patientDataViewControlExclusion: exclusion,
+            operation: 'merge',
+            idFromItem: true
+        });
+
+        const context = buildContext();
+        context.parsedArgs.id = 'url-id';
+
+        await perItem.loadAsync({ items: [buildItem()], context });
+
+        expect(assertNotHiddenAsync).toHaveBeenCalledWith(expect.objectContaining({ id: 'requested-id' }));
+    });
+
     test('fails the item at the lookup stage with the not-found error when its stored document is hidden', async () => {
         const hiddenError = new NotFoundError(new Error('Resource not found: CarePlan/requested-id'));
         assertNotHiddenAsync.mockRejectedValue(hiddenError);

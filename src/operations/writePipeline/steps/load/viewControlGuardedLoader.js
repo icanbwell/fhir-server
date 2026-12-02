@@ -25,8 +25,10 @@ class ViewControlGuardedLoader {
      *  the loader that sets each item's `stored`
      * @param {PatientDataViewControlExclusion} patientDataViewControlExclusion
      * @param {string} operation one of `VIEW_CONTROL_WRITE_OPERATION`, for the blocked-write metric
+     * @param {boolean} [idFromItem] name each item by its own id in the 404, as a request that writes
+     *  many resources has no single URL id; by default the 404 names the id of the request URL
      */
-    constructor ({ existingResourceLoader, patientDataViewControlExclusion, operation }) {
+    constructor ({ existingResourceLoader, patientDataViewControlExclusion, operation, idFromItem = false }) {
         /**
          * @type {{loadAsync: function}}
          */
@@ -42,6 +44,10 @@ class ViewControlGuardedLoader {
          */
         this.operation = operation;
         assertIsValid(operation, 'operation is required');
+        /**
+         * @type {boolean}
+         */
+        this.idFromItem = idFromItem;
     }
 
     /**
@@ -64,7 +70,7 @@ class ViewControlGuardedLoader {
                     base_version,
                     resourceType,
                     resource: item.stored,
-                    id: parsedArgs.id,
+                    id: this.idFromItem ? item.incoming.id : parsedArgs.id,
                     operation: this.operation
                 });
             } catch (error) {

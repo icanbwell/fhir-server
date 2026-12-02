@@ -1,6 +1,6 @@
 /**
- * A user token's PATCH and PUT on a resource the user's `dataConnectionViewControl` Consent hides is
- * a 404 identical to a missing resource, and writes nothing. A visible resource is written as before.
+ * A user token's PATCH, PUT and `$merge` on a resource the user's `dataConnectionViewControl` Consent hides is
+ * a 404 identical to a missing resource (for `$merge`, a not-found entry in its result), and writes nothing. A visible resource is written as before.
  * Service and admin tokens, and users of clients that are not enrolled, are unchanged. A failed
  * Consent lookup fails the request. All data is synthetic.
  */
@@ -80,7 +80,7 @@ const composition = () => ({
 const WRITE_PATHS = ['old', 'new'];
 
 const useWritePath = (writePath) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = writePath === 'new' ? 'update,patch' : '';
+    process.env.WRITE_PIPELINE_OPERATIONS = writePath === 'new' ? 'update,patch,merge' : '';
 };
 
 describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and PUT (%s write path)', (writePath) => {
@@ -292,6 +292,74 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             expect(stored[VISIBLE].meta.versionId).toBe('1');
         });
 
+        const mergeTitle = (id, source, headers) => {
+            const body = deepcopy(fx(`CarePlan/${source}`));
+            body.id = id;
+            body.title = NEW_TITLE;
+            return request.post('/4_0_0/CarePlan/1/$merge').send(body).set(headers);
+        };
+
+        test('$merge of the hidden resource reports not found and writes nothing', async () => {
+            const id = HIDDEN;
+            const resp = await mergeTitle(id, 'carePlan.json', userHeaders());
+
+            const [entry] = [].concat(resp.body);
+            expect(entry.created).toBe(false);
+            expect(entry.updated).toBe(false);
+            expect(JSON.stringify(entry)).toContain(`Resource not found: CarePlan/${id}`);
+            await expectHiddenUnchanged();
+        });
+
+        test('$merge of a visible resource is written as before', async () => {
+            const resp = await mergeTitle(VISIBLE, 'carePlan2.json', userHeaders());
+
+            expect(resp.status).toBe(200);
+            expect([].concat(resp.body)[0].updated).toBe(true);
+            expect((await storedCarePlans())[VISIBLE].title).toBe(NEW_TITLE);
+        });
+
+        test('$merge of a new resource still creates it', async () => {
+            const resp = await mergeTitle('care-plan-new', 'carePlan2.json', userHeaders());
+
+            expect(resp.status).toBe(200);
+            expect([].concat(resp.body)[0].created).toBe(true);
+        });
+
+        test('$merge of the hidden resource and a visible one in one request writes only the visible one', async () => {
+            const hiddenBody = { ...deepcopy(fx('CarePlan/carePlan.json')), id: HIDDEN, title: NEW_TITLE };
+            const visibleBody = { ...deepcopy(fx('CarePlan/carePlan2.json')), id: VISIBLE, title: NEW_TITLE };
+
+            const resp = await request.post('/4_0_0/CarePlan/1/$merge')
+                .send([hiddenBody, visibleBody]).set(userHeaders());
+
+            const entries = [].concat(resp.body);
+            expect(entries).toHaveLength(2);
+            expect(entries.filter((e) => e.updated)).toHaveLength(1);
+            const stored = await storedCarePlans();
+            expect(stored[HIDDEN].title).toBe(ORIGINAL_TITLE);
+            expect(stored[VISIBLE].title).toBe(NEW_TITLE);
+        });
+
+        test('a failed Consent lookup fails the $merge of an existing resource and writes nothing', async () => {
+            const spy = jestObj.spyOn(PatientDataViewControlManager.prototype, 'getConsentAsync')
+                .mockRejectedValue(new Error('consent store unavailable'));
+            try {
+                const resp = await mergeTitle(VISIBLE, 'carePlan2.json', userHeaders());
+
+                expect(JSON.stringify(resp.body)).not.toContain('updated":true');
+            } finally {
+                spy.mockRestore();
+            }
+            expect((await storedCarePlans())[VISIBLE].title).not.toBe(NEW_TITLE);
+        });
+
+        test('$merge with the admin token updates the hidden resource as before', async () => {
+            const resp = await mergeTitle(HIDDEN, 'carePlan.json', getHeaders());
+
+            expect(resp.status).toBe(200);
+            expect([].concat(resp.body)[0].updated).toBe(true);
+        });
+
         test('the admin token writes the hidden resource as before', async () => {
             const patched = await patchTitle(HIDDEN_UUID, getHeaders());
 
@@ -316,6 +384,14 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
 
             const put = await putTitle(HIDDEN_UUID, 'carePlan.json', userHeaders());
             expect(put.status).toBe(200);
+        });
+
+        test('$merge of a resource the Consent would hide is written as before', async () => {
+            const body = { ...deepcopy(fx('CarePlan/carePlan.json')), id: HIDDEN, title: NEW_TITLE };
+            const resp = await request.post('/4_0_0/CarePlan/1/$merge').send(body).set(userHeaders());
+
+            expect(resp.status).toBe(200);
+            expect([].concat(resp.body)[0].updated).toBe(true);
         });
     });
 });

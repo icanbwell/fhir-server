@@ -335,15 +335,18 @@ describe('createContainer', () => {
         expect(write.patch.writer.groupMemberPatchStrategy).toBe(buildDocument.patch.builder.groupMemberPatchStrategy);
     });
 
-    test('writePipeline guards only the update profile\'s bulk loader, so $merge keeps the unguarded default', () => {
+    test('writePipeline guards the stored loader of the update and $merge profiles, each under its own operation label', () => {
         const pipeline = createContainer().writePipeline;
-        const guarded = pipeline.stepVariants.findExisting.bulkViewControl;
+        const { bulkViewControl, bulkViewControlMerge } = pipeline.stepVariants.findExisting;
         expect(UPDATE_WRITE_PROFILE.variants.findExisting).toBe('bulkViewControl');
-        expect(guarded.existingResourceLoader).toBeInstanceOf(ViewControlGuardedLoader);
-        expect(guarded.existingResourceLoader.existingResourceLoader).toBeInstanceOf(BulkPreloadLoader);
-        expect(guarded.existingResourceLoader.operation).toBe('update');
+        expect(MERGE_WRITE_PROFILE.variants.findExisting).toBe('bulkViewControlMerge');
+        expect([bulkViewControl, bulkViewControlMerge].map((step) => step.existingResourceLoader.operation))
+            .toStrictEqual(['update', 'merge']);
+        for (const step of [bulkViewControl, bulkViewControlMerge]) {
+            expect(step.existingResourceLoader).toBeInstanceOf(ViewControlGuardedLoader);
+            expect(step.existingResourceLoader.existingResourceLoader).toBeInstanceOf(BulkPreloadLoader);
+        }
         expect(pipeline.findExistingStep.existingResourceLoader).toBeInstanceOf(BulkPreloadLoader);
-        expect(MERGE_WRITE_PROFILE.variants).toBeUndefined();
     });
 
     test('patchOperation is wired to the write pipeline, its switch and the patch responder', () => {
@@ -366,7 +369,6 @@ describe('createContainer', () => {
 
     test('writePipeline still resolves the $merge and create profiles to their steps', () => {
         const pipeline = createContainer().writePipeline;
-        expect(MERGE_WRITE_PROFILE.variants).toBeUndefined();
         expect(pipeline.identifyStep.identityResolver).toBeInstanceOf(SourceIdentityResolver);
         expect(pipeline.buildDocumentStep.builder).toBeInstanceOf(SmartMergeBuilder);
         expect(pipeline.writeStep.writer).toBeInstanceOf(VersionedWriter);
