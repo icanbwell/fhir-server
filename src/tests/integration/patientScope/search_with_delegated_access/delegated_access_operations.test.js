@@ -24,6 +24,8 @@ const activeConsent = require('./fixtures/Consent/consentWithSensitiveCategories
 const inactiveConsent = require('./fixtures/Consent/inactiveConsent.json');
 const expiredConsent = require('./fixtures/Consent/expiredConsent.json');
 const sourceIdConsent = require('./fixtures/Consent/consentWithSourceId.json');
+const otherTenantConsent = require('./fixtures/Consent/consentOwnedByAnotherTenant.json');
+const otherTenantObservation = require('./fixtures/Observation/observationOfAnotherTenant.json');
 const expectedSearchResponse = require('./fixtures/expected/delegated_operations/search.json');
 const expectedSearchByIdResponse = require('./fixtures/expected/delegated_operations/searchById.json');
 const expectedGraphqlV1Response = require('./fixtures/expected/delegated_operations/graphqlV1.json');
@@ -467,6 +469,40 @@ describe('Delegated Access Operations Tests', () => {
             .set(getHeadersWithCustomPayload({ ...delegatedPayload, entitlements: [consentReference, 'FAMRQT'] }));
 
         expect(resp).toHaveStatusCode(expectedStatus);
+    });
+
+    // ─── TENANT BOUNDARY ─────────────────────────────────────────────
+
+    test('a Consent owned by another tenant does not widen the delegate past the grantor\'s linked patients', async () => {
+        const request = await createTestRequest((c) => {
+            c.register('configManager', () => new MockConfigManager());
+            return c;
+        });
+        await seedData(request);
+        // The other tenant's Consent names the token's grantor and delegate; its Observation is
+        // for that tenant's patient2, which is not linked to the grantor.
+        for (const { url, body } of [
+            { url: '/4_0_0/Consent/$merge?validate=true', body: otherTenantConsent },
+            { url: '/4_0_0/Observation/1/$merge?validate=true', body: otherTenantObservation }
+        ]) {
+            const resp = await request.post(url).send(body).set(getHeaders());
+            expect(resp).toHaveMergeResponse({ created: true });
+        }
+        const delegatedHeaders = getHeadersWithCustomPayload({
+            ...delegatedPayload,
+            entitlements: [`Consent/${otherTenantConsent.id}`, 'FAMRQT']
+        });
+
+        const searchResp = await request.get('/4_0_0/Observation/').set(delegatedHeaders);
+        const readResp = await request
+            .get(`/4_0_0/Observation/${otherTenantObservation.id}`)
+            .set(delegatedHeaders);
+
+        const searchedIds = searchResp.body.entry.map((entry) => entry.resource.id);
+        expect(searchResp).toHaveStatusCode(200);
+        expect(searchedIds).not.toContain(otherTenantObservation.id);
+        expect(searchedIds).toEqual([observation1Resource.id]);
+        expect(readResp).toHaveStatusCode(404);
     });
 
     // ─── CONSENT READ FAILURE ────────────────────────────────────────
