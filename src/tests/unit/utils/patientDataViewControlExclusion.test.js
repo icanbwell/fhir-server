@@ -627,6 +627,11 @@ describe('PatientDataViewControlExclusion', () => {
             expect(blockedCalls()).toEqual([]);
         });
 
+        test('makes no Consent lookup when nothing matched', async () => {
+            await expect(exclude({ resources: [] })).resolves.toEqual([]);
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
         test('returns every match for a service token, without a Consent lookup', async () => {
             await expect(exclude({ requestInfo: service })).resolves.toEqual([hiddenOne, visibleOne]);
             expect(getConsentAsync).not.toHaveBeenCalled();
