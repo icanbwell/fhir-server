@@ -191,7 +191,8 @@ const VIEW_CONTROL_FAIL_REASON = Object.freeze({
 // The user write the data view control refused because it targeted a resource the Consent hides.
 const VIEW_CONTROL_WRITE_OPERATION = Object.freeze({
     PATCH: 'patch',
-    UPDATE: 'update'
+    UPDATE: 'update',
+    MERGE: 'merge'
 });
 
 // Where a Consent-save cache invalidation failed after its retries.

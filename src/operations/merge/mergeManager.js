@@ -17,6 +17,8 @@ const { PreSaveManager } = require('../../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../../preSaveHandlers/preSaveOptions');
 const { ResourceMerger } = require('../common/resourceMerger');
 const { GroupMemberMerger } = require('../common/groupMemberMerger');
+const { PatientDataViewControlExclusion } = require('../../utils/patientDataViewControlExclusion');
+const { VIEW_CONTROL_WRITE_OPERATION } = require('../../utils/metrics');
 const { ResourceValidator } = require('../common/resourceValidator');
 const { RethrownError } = require('../../utils/rethrownError');
 const { ScopesManager } = require('../security/scopesManager');
@@ -51,6 +53,7 @@ class MergeManager {
      * @param {Base64DataManager} base64DataManager
      * @param {PostRequestProcessor} postRequestProcessor
      * @param {GroupMemberMerger} groupMemberMerger
+     * @param {PatientDataViewControlExclusion} patientDataViewControlExclusion
      */
     constructor (
         {
@@ -67,7 +70,8 @@ class MergeManager {
             databaseAttachmentManager,
             base64DataManager,
             postRequestProcessor,
-            groupMemberMerger
+            groupMemberMerger,
+            patientDataViewControlExclusion
         }
     ) {
         /**
@@ -148,6 +152,11 @@ class MergeManager {
          */
         this.groupMemberMerger = groupMemberMerger;
         assertTypeEquals(groupMemberMerger, GroupMemberMerger);
+        /**
+         * @type {PatientDataViewControlExclusion}
+         */
+        this.patientDataViewControlExclusion = patientDataViewControlExclusion;
+        assertTypeEquals(patientDataViewControlExclusion, PatientDataViewControlExclusion);
     }
 
     /**
@@ -380,6 +389,25 @@ class MergeManager {
                 currentResource = await databaseQueryManager.fastFindOneAsync({
                     query: { _uuid: uuid.toString() }
                 });
+            }
+
+            if (currentResource) {
+                // a stored resource the user's Consent hides is reported as not found, like a PATCH or PUT
+                try {
+                    await this.patientDataViewControlExclusion.assertNotHiddenAsync({
+                        requestInfo,
+                        base_version,
+                        resourceType: resourceToMerge.resourceType,
+                        resource: currentResource,
+                        id: resourceToMerge.id,
+                        operation: VIEW_CONTROL_WRITE_OPERATION.MERGE
+                    });
+                } catch (error) {
+                    if (error?.statusCode !== 404) {
+                        throw error;
+                    }
+                    return MergeResultEntry.createFromError({ error, resource: resourceToMerge });
+                }
             }
 
             let validationError;
