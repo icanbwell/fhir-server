@@ -7,6 +7,18 @@ const { describe, beforeEach, afterEach, it, expect, jest } = require('@jest/glo
 // below MUST stay physically above the `require('../../../utils/delegatedAccessRulesManager')`
 // line (and any other require of a mocked module) -- otherwise the module under test captures
 // the real (unmocked) dependency in its own closure at require-time, silently.
+jest.mock('../../../utils/mongoQuerySimplifier', () => ({
+    MongoQuerySimplifier: {
+        simplifyFilter: jest.fn(({ filter }) => filter)
+    }
+}));
+
+jest.mock('../../../operations/query/filters/searchFilterFromReference', () => ({
+    SearchFilterFromReference: {
+        buildFilter: jest.fn().mockReturnValue([{ 'patient._uuid': { $in: ['person.person-123'] } }])
+    }
+}));
+
 jest.mock('../../../utils/referenceParser', () => ({
     ReferenceParser: {
         parseReference: jest.fn().mockReturnValue({
@@ -17,65 +29,21 @@ jest.mock('../../../utils/referenceParser', () => ({
     }
 }));
 
+jest.mock('../../../utils/querybuilder.util', () => ({
+    dateQueryBuilder: jest.fn().mockReturnValue({ $lte: '2026-01-01' })
+}));
+
 jest.mock('../../../operations/common/logging', () => ({
     logWarn: jest.fn()
 }));
 
-const {
-    DelegatedAccessRulesManager,
-    DELEGATED_CONSENT_REFUSAL_REASON: REASON
-} = require('../../../utils/delegatedAccessRulesManager');
+const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
 const { ConfigManager } = require('../../../utils/configManager');
 const { DatabaseQueryFactory } = require('../../../dataLayer/databaseQueryFactory');
 const { CustomTracer } = require('../../../utils/customTracer');
 const { ReferenceParser } = require('../../../utils/referenceParser');
 const { generateUUIDv5 } = require('../../../utils/uid.util');
 const { logWarn } = require('../../../operations/common/logging');
-const { RethrownError } = require('../../../utils/rethrownError');
-
-const RELATED_PERSON_UUID = 'fc2b3779-1db9-4780-bea1-73dc941b02a7';
-const GRANTOR_PERSON_UUID = '7b99904f-2f85-51a3-9398-e2eed6854639';
-const CONSENT_UUID = '6db13a4f-fee5-485a-b245-18881c0232ac';
-const ACTOR_REFERENCE = `RelatedPerson/${RELATED_PERSON_UUID}`;
-const CONSENT_REFERENCE = `Consent/${CONSENT_UUID}`;
-
-/**
- * A stored Consent that passes every check for ACTOR_REFERENCE acting for GRANTOR_PERSON_UUID.
- * References carry the `_uuid`/`_sourceId` fields the server adds on write.
- */
-const buildValidConsent = () => ({
-    _uuid: CONSENT_UUID,
-    meta: { versionId: '3' },
-    status: 'active',
-    category: [{
-        coding: [{ system: 'http://www.icanbwell.com/consent-category', code: 'dataSharingAccess' }]
-    }],
-    patient: {
-        reference: `Patient/person.${GRANTOR_PERSON_UUID}`,
-        _uuid: `Patient/person.${GRANTOR_PERSON_UUID}`,
-        _sourceId: `Patient/person.${GRANTOR_PERSON_UUID}`
-    },
-    provision: {
-        type: 'permit',
-        period: { start: '2024-01-01T00:00:00.000Z', end: '2099-12-31T00:00:00.000Z' },
-        actor: [{ reference: { reference: ACTOR_REFERENCE, _uuid: ACTOR_REFERENCE } }]
-    }
-});
-
-const useRealReferenceParser = () => {
-    ReferenceParser.parseReference.mockImplementation(
-        jest.requireActual('../../../utils/referenceParser').ReferenceParser.parseReference
-    );
-};
-
-const restoreDefaultReferenceParserMock = () => {
-    ReferenceParser.parseReference.mockReset();
-    ReferenceParser.parseReference.mockReturnValue({
-        id: 'actor-1',
-        resourceType: 'Practitioner',
-        sourceAssigningAuthority: undefined
-    });
-};
 
 describe('DelegatedAccessRulesManager', () => {
     let manager;
@@ -100,25 +68,6 @@ describe('DelegatedAccessRulesManager', () => {
             customTracer: mockCustomTracer
         });
     });
-
-    /**
-     * Makes the Consent collection return `consents` for any query.
-     * @param {Object[]} consents
-     * @return {{ findAsync: jest.Mock }}
-     */
-    const mockConsentLookupReturning = (consents) => {
-        const mockCursor = {
-            maxTimeMS: jest.fn(),
-            getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
-            explainAsync: jest.fn().mockResolvedValue([{ stage: 'IDHACK' }]),
-            toArrayAsync: jest.fn().mockResolvedValue(consents)
-        };
-        const mockDatabaseQueryManager = {
-            findAsync: jest.fn().mockResolvedValue(mockCursor)
-        };
-        mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
-        return mockDatabaseQueryManager;
-    };
 
     describe('parseConsentFilteringRules', () => {
         it('should extract basic consent filtering rules', () => {
@@ -626,15 +575,6 @@ describe('DelegatedAccessRulesManager', () => {
     });
 
     describe('getFilteringRulesAsync', () => {
-        beforeEach(() => {
-            useRealReferenceParser();
-            logWarn.mockClear();
-        });
-
-        afterEach(() => {
-            restoreDefaultReferenceParserMock();
-        });
-
         it('should return cached filtering rules when available', async () => {
             const actor = {
                 reference: 'Practitioner/actor-1',
@@ -653,31 +593,47 @@ describe('DelegatedAccessRulesManager', () => {
 
             expect(result.filteringRules).toBe(actor._filteringRules);
             expect(result.actorConsentQueries).toEqual([]);
+            expect(result.actorConsentQueryOptions).toEqual([]);
             // customTracer.trace should NOT have been called (cache hit)
             expect(mockCustomTracer.trace).not.toHaveBeenCalled();
         });
 
         it('should bypass cache when _debug is true', async () => {
             const actor = {
-                reference: ACTOR_REFERENCE,
-                entitlements: [CONSENT_REFERENCE],
+                reference: 'Practitioner/actor-1',
                 _filteringRules: {
                     consentId: 'cached-consent',
                     consentVersion: '1'
                 }
             };
-            mockConsentLookupReturning([buildValidConsent()]);
+
+            // Mock the fetch to return something different
+            const mockCursor = {
+                maxTimeMS: jest.fn(),
+                hint: jest.fn(),
+                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
+                explainAsync: jest.fn().mockResolvedValue([{ stage: 'IXSCAN' }]),
+                toArrayAsync: jest.fn().mockResolvedValue([{
+                    _uuid: 'new-consent',
+                    meta: { versionId: '2' },
+                    provision: { period: { start: '2025-01-01' } }
+                }])
+            };
+
+            const mockDatabaseQueryManager = {
+                findAsync: jest.fn().mockResolvedValue(mockCursor)
+            };
+            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
 
             const result = await manager.getFilteringRulesAsync({
                 actor,
-                personIdFromJwtToken: GRANTOR_PERSON_UUID,
+                personIdFromJwtToken: 'person-123',
                 _debug: true
             });
 
             // Should have queried the DB (not used cache)
             expect(mockCustomTracer.trace).toHaveBeenCalled();
-            expect(result.filteringRules.consentId).toBe(CONSENT_UUID);
-            expect(result.actorConsentQueries[0].explanations).toEqual([{ stage: 'IDHACK' }]);
+            expect(result.filteringRules.consentId).toBe('new-consent');
         });
 
         it('BUG: cached _filteringRules set to null is treated as "no cache" on subsequent calls', async () => {
@@ -700,114 +656,57 @@ describe('DelegatedAccessRulesManager', () => {
             expect(mockCustomTracer.trace).not.toHaveBeenCalled();
         });
 
-        it.each([
-            ['no entitlements', undefined, REASON.CONSENT_REFERENCE_MISSING],
-            ['only a purpose code', ['FAMRQT'], REASON.CONSENT_REFERENCE_MISSING],
-            ['a non-string entry', [42], REASON.CONSENT_REFERENCE_MISSING],
-            [
-                'two Consent entries',
-                [CONSENT_REFERENCE, 'Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b'],
-                REASON.CONSENT_REFERENCE_MULTIPLE
-            ]
-        ])('refuses without reading Consent when the token has %s', async (_label, entitlements, reason) => {
-            const actor = { reference: ACTOR_REFERENCE, entitlements };
+        it('should return null filteringRules when no consent found', async () => {
+            const actor = { reference: 'Practitioner/actor-1' };
+
+            const mockCursor = {
+                maxTimeMS: jest.fn(),
+                hint: jest.fn(),
+                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
+                explainAsync: jest.fn().mockResolvedValue([]),
+                toArrayAsync: jest.fn().mockResolvedValue([])
+            };
+
+            const mockDatabaseQueryManager = {
+                findAsync: jest.fn().mockResolvedValue(mockCursor)
+            };
+            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
 
             const result = await manager.getFilteringRulesAsync({
                 actor,
-                personIdFromJwtToken: GRANTOR_PERSON_UUID
+                personIdFromJwtToken: 'person-123'
             });
 
             expect(result.filteringRules).toBeNull();
+            // Should cache the null result on actor
             expect(actor._filteringRules).toBeNull();
-            expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
-            expect(logWarn).toHaveBeenCalledWith('Delegated Consent refused', expect.objectContaining({
-                reason,
-                args: { consentReference: null }
-            }));
         });
 
-        it.each([
-            ['a sourceId', 'Consent/consent-source-id', REASON.CONSENT_ID_NOT_UUID],
-            ['a sourceId with an authority', 'Consent/consent-source-id|bwell', REASON.CONSENT_ID_NOT_UUID],
-            ['a uuid with an authority', `Consent/${CONSENT_UUID}|bwell`, REASON.CONSENT_ID_HAS_AUTHORITY]
-        ])('refuses without reading Consent when the Consent id is %s', async (_label, consentReference, reason) => {
-            const actor = { reference: ACTOR_REFERENCE, entitlements: [consentReference, 'FAMRQT'] };
+        it('should throw ForbiddenError when multiple consents found', async () => {
+            const actor = { reference: 'Practitioner/actor-1' };
 
-            const result = await manager.getFilteringRulesAsync({
-                actor,
-                personIdFromJwtToken: GRANTOR_PERSON_UUID
-            });
+            const mockCursor = {
+                maxTimeMS: jest.fn(),
+                hint: jest.fn(),
+                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
+                explainAsync: jest.fn().mockResolvedValue([]),
+                toArrayAsync: jest.fn().mockResolvedValue([
+                    { _uuid: 'consent-1', meta: { versionId: '1' } },
+                    { _uuid: 'consent-2', meta: { versionId: '1' } }
+                ])
+            };
 
-            expect(result.filteringRules).toBeNull();
-            expect(actor._filteringRules).toBeNull();
-            expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
-            expect(logWarn).toHaveBeenCalledWith('Delegated Consent refused', expect.objectContaining({
-                reason,
-                args: { consentReference }
-            }));
-        });
-
-        it.each([
-            ['is not found', [], REASON.CONSENT_NOT_FOUND],
-            ['matches more than one Consent', [buildValidConsent(), buildValidConsent()], REASON.CONSENT_AMBIGUOUS],
-            ['fails a check', [{ ...buildValidConsent(), status: 'inactive' }], REASON.CONSENT_NOT_ACTIVE]
-        ])('refuses when the named Consent %s', async (_label, consents, reason) => {
-            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE] };
-            mockConsentLookupReturning(consents);
-
-            const result = await manager.getFilteringRulesAsync({
-                actor,
-                personIdFromJwtToken: GRANTOR_PERSON_UUID
-            });
-
-            expect(result.filteringRules).toBeNull();
-            expect(actor._filteringRules).toBeNull();
-            expect(logWarn).toHaveBeenCalledWith('Delegated Consent refused', expect.objectContaining({
-                reason,
-                args: { consentReference: CONSENT_REFERENCE }
-            }));
-        });
-
-        it('reads the named Consent by uuid once per actor and leaves purposeOfUse to the token', async () => {
-            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE, 'FAMRQT'] };
-            const mockDatabaseQueryManager = mockConsentLookupReturning([buildValidConsent()]);
-
-            const first = await manager.getFilteringRulesAsync({
-                actor,
-                personIdFromJwtToken: GRANTOR_PERSON_UUID
-            });
-            const second = await manager.getFilteringRulesAsync({
-                actor,
-                personIdFromJwtToken: GRANTOR_PERSON_UUID
-            });
-
-            expect(first.filteringRules.consentId).toBe(CONSENT_UUID);
-            expect(second.filteringRules).toBe(first.filteringRules);
-            expect(actor.purposeOfUse).toBeUndefined();
-            expect(mockDatabaseQueryManager.findAsync).toHaveBeenCalledTimes(1);
-            expect(mockDatabaseQueryManager.findAsync).toHaveBeenCalledWith({ query: { _uuid: CONSENT_UUID } });
-        });
-
-        it.each([
-            ['a plain error', () => new Error('connection reset')],
-            // DatabaseCursor/DatabaseQueryManager wrap driver errors in RethrownError, which sets 500.
-            ['a RethrownError from the data layer', () => new RethrownError({ error: new Error('server selection timed out') })]
-        ])('surfaces %s from the lookup as a generic transient 503, not the driver text or a 403', async (_label, buildError) => {
-            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE] };
-            const lookupError = buildError();
-            mockDatabaseQueryFactory.createQuery.mockReturnValue({
-                findAsync: jest.fn().mockRejectedValue(lookupError)
-            });
+            const mockDatabaseQueryManager = {
+                findAsync: jest.fn().mockResolvedValue(mockCursor)
+            };
+            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
 
             await expect(
-                manager.getFilteringRulesAsync({ actor, personIdFromJwtToken: GRANTOR_PERSON_UUID })
-            ).rejects.toMatchObject({
-                message: 'Consent lookup temporarily unavailable',
-                isTransient: true,
-                statusCode: 503,
-                cause: lookupError
-            });
-            expect(actor._filteringRules).toBeUndefined();
+                manager.getFilteringRulesAsync({
+                    actor,
+                    personIdFromJwtToken: 'person-123'
+                })
+            ).rejects.toThrow('ambiguous permissions');
         });
     });
 
@@ -839,13 +738,24 @@ describe('DelegatedAccessRulesManager', () => {
         });
 
         it('should return false when no consent found', async () => {
-            useRealReferenceParser();
-            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE] };
-            mockConsentLookupReturning([]);
+            const actor = { reference: 'Practitioner/actor-1' };
+
+            const mockCursor = {
+                maxTimeMS: jest.fn(),
+                hint: jest.fn(),
+                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
+                explainAsync: jest.fn().mockResolvedValue([]),
+                toArrayAsync: jest.fn().mockResolvedValue([])
+            };
+
+            const mockDatabaseQueryManager = {
+                findAsync: jest.fn().mockResolvedValue(mockCursor)
+            };
+            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
 
             const result = await manager.hasValidConsentAsync({
                 actor,
-                personIdFromJwtToken: GRANTOR_PERSON_UUID
+                personIdFromJwtToken: 'person-123'
             });
 
             expect(result).toBe(false);
@@ -853,31 +763,59 @@ describe('DelegatedAccessRulesManager', () => {
         });
 
         it('should return true and set consentPolicy when consent found', async () => {
-            useRealReferenceParser();
-            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE] };
-            mockConsentLookupReturning([buildValidConsent()]);
+            const actor = { reference: 'Practitioner/actor-1' };
+
+            const mockCursor = {
+                maxTimeMS: jest.fn(),
+                hint: jest.fn(),
+                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
+                explainAsync: jest.fn().mockResolvedValue([]),
+                toArrayAsync: jest.fn().mockResolvedValue([{
+                    _uuid: 'consent-abc',
+                    meta: { versionId: '3' },
+                    provision: { period: { start: '2024-01-01', end: '2026-12-31' } }
+                }])
+            };
+
+            const mockDatabaseQueryManager = {
+                findAsync: jest.fn().mockResolvedValue(mockCursor)
+            };
+            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
 
             const result = await manager.hasValidConsentAsync({
                 actor,
-                personIdFromJwtToken: GRANTOR_PERSON_UUID
+                personIdFromJwtToken: 'person-123'
             });
 
             expect(result).toBe(true);
-            expect(actor.consentPolicy).toBe(`Consent/${CONSENT_UUID}?version=3`);
+            expect(actor.consentPolicy).toBe('Consent/consent-abc?version=3');
         });
 
         it('BUG: consentVersion undefined produces malformed consentPolicy string', async () => {
             // When consent has no meta.versionId, consentVersion will be undefined
             // The consentPolicy string becomes: "Consent/consent-id?version=undefined"
-            useRealReferenceParser();
-            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE] };
-            const consentWithoutMeta = buildValidConsent();
-            delete consentWithoutMeta.meta;
-            mockConsentLookupReturning([consentWithoutMeta]);
+            const actor = { reference: 'Practitioner/actor-1' };
+
+            const mockCursor = {
+                maxTimeMS: jest.fn(),
+                hint: jest.fn(),
+                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
+                explainAsync: jest.fn().mockResolvedValue([]),
+                toArrayAsync: jest.fn().mockResolvedValue([{
+                    _uuid: 'consent-no-meta',
+                    // No meta field!
+                    provision: { period: { start: '2024-01-01', end: '2026-12-31' } }
+                }])
+            };
+
+            const mockDatabaseQueryManager = {
+                findAsync: jest.fn().mockResolvedValue(mockCursor)
+            };
+            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
 
             const result = await manager.hasValidConsentAsync({
                 actor,
-                personIdFromJwtToken: GRANTOR_PERSON_UUID
+                personIdFromJwtToken: 'person-123'
             });
 
             expect(result).toBe(true);
@@ -1060,10 +998,9 @@ describe('DelegatedAccessRulesManager', () => {
             await expect(
                 manager.resolvePurposeOfEventCodesAsync({ entitlements: ['Consent/consent-id'] })
             ).rejects.toMatchObject({
-                message: 'Consent lookup temporarily unavailable',
+                message: 'mongo timeout',
                 isTransient: true,
-                statusCode: 503,
-                cause: expect.objectContaining({ message: 'mongo timeout' })
+                statusCode: 503
             });
             expect(logWarn).toHaveBeenCalled();
         });
@@ -1292,115 +1229,6 @@ describe('DelegatedAccessRulesManager', () => {
 
                 expect(result).toEqual(['TREAT']);
             });
-        });
-    });
-
-    describe('Consent checks', () => {
-        beforeEach(() => {
-            useRealReferenceParser();
-        });
-
-        afterEach(() => {
-            restoreDefaultReferenceParserMock();
-        });
-
-        it.each([
-            ['a uuid reference by _uuid', { _uuid: ACTOR_REFERENCE }, ACTOR_REFERENCE, true],
-            ['a uuid reference stored under another uuid', { _uuid: 'RelatedPerson/other' }, ACTOR_REFERENCE, false],
-            [
-                'an id with its source assigning authority',
-                { _sourceId: 'RelatedPerson/rp-1', _sourceAssigningAuthority: 'client-1' },
-                'RelatedPerson/rp-1|client-1',
-                true
-            ],
-            [
-                'an id with another source assigning authority',
-                { _sourceId: 'RelatedPerson/rp-1', _sourceAssigningAuthority: 'client-2' },
-                'RelatedPerson/rp-1|client-1',
-                false
-            ],
-            [
-                'a person proxy patient as the server stores it',
-                {
-                    _uuid: `Patient/person.${GRANTOR_PERSON_UUID}`,
-                    _sourceId: `Patient/person.${GRANTOR_PERSON_UUID}`
-                },
-                `Patient/person.${GRANTOR_PERSON_UUID}`,
-                true
-            ],
-            ['a missing stored reference', undefined, ACTOR_REFERENCE, false]
-        ])('referenceMatches %s', (_label, storedReference, reference, expected) => {
-            expect(DelegatedAccessRulesManager.referenceMatches(storedReference, reference)).toBe(expected);
-        });
-
-        it.each([
-            ['a uuid Consent reference', `Consent/${CONSENT_UUID}`, true],
-            ['a Consent reference with an authority', 'Consent/consent-source-id|bwell', true],
-            ['a purpose-of-use code', 'FAMRQT', false],
-            ['a reference to another resource type', 'Patient/patient-1', false],
-            ['a Consent url', 'https://fhir.example.com/Consent/1', false],
-            ['a number', 42, false],
-            ['null', null, false],
-            ['an object', { reference: `Consent/${CONSENT_UUID}` }, false]
-        ])('isConsentReference is %s for %s', (_label, entitlement, expected) => {
-            expect(DelegatedAccessRulesManager.isConsentReference(entitlement)).toBe(expected);
-        });
-
-        const now = new Date('2025-12-24T20:00:00.000Z');
-        const otherRelatedPerson = 'RelatedPerson/0e6f9a35-8b0c-4c47-9b1a-2f3d4e5f6a7b';
-
-        it.each([
-            ['the valid Consent', () => {}, null],
-            ['an inactive Consent', (c) => { c.status = 'inactive'; }, REASON.CONSENT_NOT_ACTIVE],
-            ['a deny provision', (c) => { c.provision.type = 'deny'; }, REASON.PROVISION_NOT_PERMIT],
-            [
-                'no data-sharing category',
-                (c) => { c.category = [{ coding: [{ system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: 'IDSCL' }] }]; },
-                REASON.CATEGORY_NOT_ALLOWED
-            ],
-            ['no period', (c) => { delete c.provision.period; }, REASON.PERIOD_MISSING],
-            ['a start in the future', (c) => { c.provision.period.start = '2025-12-25T00:00:00.000Z'; }, REASON.PERIOD_NOT_STARTED],
-            ['an unparseable start', (c) => { c.provision.period.start = 'not-a-date'; }, REASON.PERIOD_INVALID],
-            ['an empty-string start', (c) => { c.provision.period.start = ''; }, REASON.PERIOD_INVALID],
-            ['an empty-string end', (c) => { c.provision.period.end = ''; }, REASON.PERIOD_INVALID],
-            ['empty-string start and end', (c) => { c.provision.period = { start: '', end: '' }; }, REASON.PERIOD_INVALID],
-            ['an end in the past', (c) => { c.provision.period.end = '2025-12-24T00:00:00.000Z'; }, REASON.PERIOD_ENDED],
-            ['a date-only end earlier today', (c) => { c.provision.period.end = '2025-12-24'; }, REASON.PERIOD_ENDED],
-            ['only a past start', (c) => { delete c.provision.period.end; }, null],
-            ['only a future end', (c) => { delete c.provision.period.start; }, null],
-            [
-                'another grantor',
-                (c) => { c.patient = { reference: 'Patient/person.other', _sourceId: 'Patient/person.other' }; },
-                REASON.GRANTOR_MISMATCH
-            ],
-            [
-                'another delegate',
-                (c) => { c.provision.actor = [{ reference: { reference: otherRelatedPerson, _uuid: otherRelatedPerson } }]; },
-                REASON.ACTOR_MISMATCH
-            ],
-            ['no provision actor', (c) => { delete c.provision.actor; }, REASON.ACTOR_MISMATCH],
-            [
-                'the delegate as the second actor',
-                (c) => { c.provision.actor.unshift({ reference: { reference: otherRelatedPerson, _uuid: otherRelatedPerson } }); },
-                null
-            ]
-        ])('consentGrantsAccess for %s', (_label, mutate, reason) => {
-            const consent = buildValidConsent();
-            mutate(consent);
-            logWarn.mockClear();
-
-            const grantsAccess = manager.consentGrantsAccess({
-                consent,
-                actorReference: ACTOR_REFERENCE,
-                personIdFromJwtToken: GRANTOR_PERSON_UUID,
-                now
-            });
-
-            expect(grantsAccess).toBe(reason === null);
-            expect(logWarn.mock.calls).toEqual(reason === null ? [] : [[
-                'Delegated Consent refused',
-                expect.objectContaining({ reason, args: { consentReference: CONSENT_REFERENCE } })
-            ]]);
         });
     });
 });

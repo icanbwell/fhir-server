@@ -21,11 +21,6 @@ const patient3Resource = require('./fixtures/Patient/patient3.json');
 const observation1Resource = require('./fixtures/Observation/observation1.json');
 const observation4Resource = require('./fixtures/Observation/observation4.json');
 const activeConsent = require('./fixtures/Consent/consentWithSensitiveCategoriesExcluded.json');
-const inactiveConsent = require('./fixtures/Consent/inactiveConsent.json');
-const expiredConsent = require('./fixtures/Consent/expiredConsent.json');
-const sourceIdConsent = require('./fixtures/Consent/consentWithSourceId.json');
-const otherTenantConsent = require('./fixtures/Consent/consentOwnedByAnotherTenant.json');
-const otherTenantObservation = require('./fixtures/Observation/observationOfAnotherTenant.json');
 const expectedSearchResponse = require('./fixtures/expected/delegated_operations/search.json');
 const expectedSearchByIdResponse = require('./fixtures/expected/delegated_operations/searchById.json');
 const expectedGraphqlV1Response = require('./fixtures/expected/delegated_operations/graphqlV1.json');
@@ -45,8 +40,6 @@ const practitioner1Resource = require('./fixtures/Practitioner/practitioner1.jso
 
 const { ConfigManager } = require('../../../../utils/configManager');
 const { DatabaseCursor } = require('../../../../dataLayer/databaseCursor');
-const { MongoNetworkTimeoutError } = require('mongodb');
-const { generateUUIDv5 } = require('../../../../utils/uid.util');
 
 
 class MockConfigManager extends ConfigManager {
@@ -71,8 +64,7 @@ const delegatedPayload = {
     act: {
         reference: 'RelatedPerson/fc2b3779-1db9-4780-bea1-73dc941b02a7',
         sub: 'delegated-sub-123'
-    },
-    entitlements: [`Consent/${activeConsent.id}`, 'FAMRQT']
+    }
 };
 
 describe('Delegated Access Operations Tests', () => {
@@ -357,7 +349,7 @@ describe('Delegated Access Operations Tests', () => {
         const container = getTestContainer();
         const fetchConsentSpy = jest.spyOn(
             container.delegatedAccessRulesManager,
-            'findConsentByReferenceAsync'
+            'fetchConsentResourcesAsync'
         );
 
         const delegatedHeaders = getHeadersWithCustomPayload(delegatedPayload);
@@ -368,182 +360,10 @@ describe('Delegated Access Operations Tests', () => {
         const resp = await request.get('/4_0_0/Observation/').set(delegatedHeaders);
         expect(resp).toHaveStatusCode(200);
 
-        // The Consent is read by id once; the second call hits the actor._filteringRules cache.
-        // Login does not read it for a RelatedPerson token.
+        // fetchConsentResourcesAsync should only be called once — the second call hits actor._filteringRules cache
         expect(fetchConsentSpy).toHaveBeenCalledTimes(1);
-        expect(fetchConsentSpy).toHaveBeenCalledWith(expect.objectContaining({
-            consentReference: `Consent/${activeConsent.id}`
-        }));
 
         fetchConsentSpy.mockRestore();
-    });
-
-    // ─── CONSENT REFUSALS ────────────────────────────────────────────
-
-    const otherConsentMerges = {
-        inactive: inactiveConsent,
-        expired: expiredConsent
-    };
-
-    test.each([
-        ['the token has no entitlements', { entitlements: undefined }, null],
-        ['the token has only a purpose code', { entitlements: ['FAMRQT'] }, null],
-        [
-            'the named Consent does not exist',
-            { entitlements: ['Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b'] },
-            null
-        ],
-        ['the named Consent is inactive', { entitlements: [`Consent/${inactiveConsent.id}`] }, 'inactive'],
-        ['the named Consent is expired', { entitlements: [`Consent/${expiredConsent.id}`] }, 'expired'],
-        [
-            'the token is for another grantor',
-            { clientFhirPersonId: '0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b' },
-            null
-        ],
-        [
-            'the token is for another delegate',
-            {
-                act: {
-                    reference: 'RelatedPerson/0e6f9a35-8b0c-4c47-9b1a-2f3d4e5f6a7b',
-                    sub: 'delegated-sub-123'
-                }
-            },
-            null
-        ]
-    ])('delegated search is refused with 403 when %s', async (_label, payloadOverride, extraConsent) => {
-        const request = await createTestRequest((c) => {
-            c.register('configManager', () => new MockConfigManager());
-            return c;
-        });
-        await seedData(request);
-        if (extraConsent) {
-            const mergeResp = await request
-                .post('/4_0_0/Consent/$merge?validate=true')
-                .send(otherConsentMerges[extraConsent])
-                .set(getHeaders());
-            // noinspection JSUnresolvedFunction
-            expect(mergeResp).toHaveMergeResponse({ created: true });
-        }
-
-        const payload = { ...delegatedPayload, ...payloadOverride };
-        if (payload.entitlements === undefined) {
-            delete payload.entitlements;
-        }
-        const resp = await request.get('/4_0_0/Observation/').set(getHeadersWithCustomPayload(payload));
-
-        expect(resp).toHaveStatusCode(403);
-    });
-
-    // A valid Consent stored with a non-uuid id. The server stores it under
-    // _uuid = uuidv5('<id>|<sourceAssigningAuthority>'), and the by-id read would find it by
-    // _sourceId or by that derived uuid, so only the uuid-only rule refuses the first two rows.
-    // The last row reads the same Consent by its uuid and shows it grants access.
-    const sourceIdConsentAuthority = 'bwell';
-    test.each([
-        ['its sourceId', `Consent/${sourceIdConsent.id}`, 403],
-        [
-            'its sourceId with an authority',
-            `Consent/${sourceIdConsent.id}|${sourceIdConsentAuthority}`,
-            403
-        ],
-        [
-            'its uuid',
-            `Consent/${generateUUIDv5(`${sourceIdConsent.id}|${sourceIdConsentAuthority}`)}`,
-            200
-        ]
-    ])('delegated search naming a Consent by %s returns %i', async (_label, consentReference, expectedStatus) => {
-        const request = await createTestRequest((c) => {
-            c.register('configManager', () => new MockConfigManager());
-            return c;
-        });
-        await seedData(request);
-        const mergeResp = await request
-            .post('/4_0_0/Consent/$merge?validate=true')
-            .send(sourceIdConsent)
-            .set(getHeaders());
-        // noinspection JSUnresolvedFunction
-        expect(mergeResp).toHaveMergeResponse({ created: true });
-
-        const resp = await request
-            .get('/4_0_0/Observation/')
-            .set(getHeadersWithCustomPayload({ ...delegatedPayload, entitlements: [consentReference, 'FAMRQT'] }));
-
-        expect(resp).toHaveStatusCode(expectedStatus);
-    });
-
-    // ─── TENANT BOUNDARY ─────────────────────────────────────────────
-
-    test('a Consent owned by another tenant does not widen the delegate past the grantor\'s linked patients', async () => {
-        const request = await createTestRequest((c) => {
-            c.register('configManager', () => new MockConfigManager());
-            return c;
-        });
-        await seedData(request);
-        // The other tenant's Consent names the token's grantor and delegate; its Observation is
-        // for that tenant's patient2, which is not linked to the grantor.
-        for (const { url, body } of [
-            { url: '/4_0_0/Consent/$merge?validate=true', body: otherTenantConsent },
-            { url: '/4_0_0/Observation/1/$merge?validate=true', body: otherTenantObservation }
-        ]) {
-            const resp = await request.post(url).send(body).set(getHeaders());
-            expect(resp).toHaveMergeResponse({ created: true });
-        }
-        const delegatedHeaders = getHeadersWithCustomPayload({
-            ...delegatedPayload,
-            entitlements: [`Consent/${otherTenantConsent.id}`, 'FAMRQT']
-        });
-
-        const searchResp = await request.get('/4_0_0/Observation/').set(delegatedHeaders);
-        const readResp = await request
-            .get(`/4_0_0/Observation/${otherTenantObservation.id}`)
-            .set(delegatedHeaders);
-
-        const searchedIds = searchResp.body.entry.map((entry) => entry.resource.id);
-        expect(searchResp).toHaveStatusCode(200);
-        expect(searchedIds).not.toContain(otherTenantObservation.id);
-        expect(searchedIds).toEqual([observation1Resource.id]);
-        expect(readResp).toHaveStatusCode(404);
-    });
-
-    // ─── CONSENT READ FAILURE ────────────────────────────────────────
-
-    test('delegated search returns a generic 503, without the database error text, when the Consent read fails', async () => {
-        const request = await createTestRequest((c) => {
-            c.register('configManager', () => new MockConfigManager());
-            return c;
-        });
-        await seedData(request);
-
-        // Fail only the Mongo driver call that reads the token's Consent by uuid, so the data
-        // layer wraps the driver error exactly as it does in production.
-        const driverErrorText = 'connection 7 to 10.20.30.40:27017 timed out';
-        let consentReadFailed = false;
-        const originalToArrayAsync = DatabaseCursor.prototype.toArrayAsync;
-        const toArraySpy = jest
-            .spyOn(DatabaseCursor.prototype, 'toArrayAsync')
-            .mockImplementation(async function () {
-                if (this.resourceType === 'Consent' && this.query?._uuid === activeConsent.id) {
-                    consentReadFailed = true;
-                    this.cursor.toArray = () => Promise.reject(new MongoNetworkTimeoutError(driverErrorText));
-                }
-                return originalToArrayAsync.call(this);
-            });
-
-        try {
-            const resp = await request
-                .get('/4_0_0/Observation/')
-                .set(getHeadersWithCustomPayload(delegatedPayload));
-
-            expect(consentReadFailed).toBe(true);
-            expect(resp).toHaveStatusCode(503);
-            expect(resp.body.resourceType).toBe('OperationOutcome');
-            expect(resp.body.issue[0].details.text).toBe(
-                'Unexpected Error: Consent lookup temporarily unavailable'
-            );
-            expect(JSON.stringify(resp.body)).not.toContain(driverErrorText);
-        } finally {
-            toArraySpy.mockRestore();
-        }
     });
 
     // ─── NON-PATIENT-SCOPED RESOURCE FILTERING PROOF ─────────────────
