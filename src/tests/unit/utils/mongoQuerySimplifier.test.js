@@ -334,6 +334,47 @@ describe('MongoQuerySimplifier', () => {
             });
         });
 
+        describe('keeps a clause that matches nothing', () => {
+            test.each([
+                ['an empty $in on a field', { _uuid: { $in: [] } }, { _uuid: { $in: [] } }],
+                [
+                    'an empty $in next to other predicates in an $and',
+                    { $and: [{ _uuid: { $in: [] } }, { status: 'active' }] },
+                    { $and: [{ _uuid: { $in: [] } }, { status: 'active' }] }
+                ],
+                [
+                    'an empty $in as the only branch of an $or',
+                    { $or: [{ _uuid: { $in: [] } }] },
+                    { _uuid: { $in: [] } }
+                ],
+                [
+                    'an empty $in inside an $elemMatch',
+                    { 'meta.security': { $elemMatch: { code: { $in: [] } } } },
+                    { 'meta.security': { $elemMatch: { code: { $in: [] } } } }
+                ],
+                [
+                    'an $in whose values all simplify away',
+                    { code: { $in: ['', null] } },
+                    { code: { $in: [] } }
+                ],
+                ['an empty $all', { tags: { $all: [] } }, { tags: { $all: [] } }]
+            ])('%s', (_name, filter, expected) => {
+                const result = MongoQuerySimplifier.simplifyFilter({ filter });
+
+                expect(result).toEqual(expected);
+            });
+
+            test.each([
+                ['$and', { name: 'test', $and: [] }],
+                ['$or', { name: 'test', $or: [] }],
+                ['$nor', { name: 'test', $nor: [] }]
+            ])('still removes an empty %s array, which Mongo rejects', (_operator, filter) => {
+                const result = MongoQuerySimplifier.simplifyFilter({ filter });
+
+                expect(result).toEqual({ name: 'test' });
+            });
+        });
+
         describe('recursive simplification', () => {
             test('recursively simplifies nested filter objects', () => {
                 const filter = {

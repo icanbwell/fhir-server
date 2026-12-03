@@ -7,6 +7,13 @@ const { removeDuplicatesByKey } = require('./list.util');
  */
 const filterKey = (clause) => JSON.stringify(clause);
 
+/**
+ * operators whose empty array Mongo rejects, so an empty one is dropped. An empty array under any
+ * other key, such as an empty $in, matches nothing and has to stay.
+ * @type {string[]}
+ */
+const LOGICAL_OPERATORS = ['$and', '$or', '$nor'];
+
 class MongoQuerySimplifier {
     /**
      * simplifies the filter by removing duplicate segments and $or statements with just one child
@@ -153,7 +160,7 @@ class MongoQuerySimplifier {
                 if (Array.isArray(value)) {
                     filter[`${key}`] = value.map(v => this.simplifyFilter({ filter: v }))
                         .filter(v => !this.isEmpty(v));
-                    if (filter[`${key}`].length === 0) {
+                    if (filter[`${key}`].length === 0 && LOGICAL_OPERATORS.includes(key)) {
                         delete filter[`${key}`]; // remove empty clauses
                     }
                 } else if (this.isFilter(value)) {
