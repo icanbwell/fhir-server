@@ -639,7 +639,9 @@ args: {
          */
         let collectionNames = [];
 
-        for await (const collection of db.listCollections()) {
+        // Views have no indexes of their own, and dropIndexes() on a view throws
+        // CommandNotSupportedOnView, so only real collections are listed here.
+        for await (const collection of db.listCollections({ type: 'collection' }, { nameOnly: true })) {
             if (isNotSystemCollection(collection.name)) {
                 collectionNames.push(collection.name);
             }
