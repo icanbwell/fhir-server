@@ -163,8 +163,6 @@ const buildBuilder = ({
                 (clickHouseGroup && resourceType === 'Group' ? [clickHouseHandler] : [])
         },
         configManager,
-        resourceMerger,
-        databaseBulkInserter: bulkInserter,
         mongoGroupMemberRepository
     });
     const builder = new PatchBuilder({

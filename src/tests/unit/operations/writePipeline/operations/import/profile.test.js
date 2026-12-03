@@ -16,7 +16,6 @@ const { MERGE_WRITE_PROFILE } = require('../../../../../../operations/writePipel
 const { PATCH_WRITE_PROFILE } = require('../../../../../../operations/writePipeline/operations/patch/profile');
 const { UPDATE_WRITE_PROFILE } = require('../../../../../../operations/writePipeline/operations/update/profile');
 const { ImportResponder } = require('../../../../../../operations/writePipeline/operations/import/responder');
-const { WritePipelineSwitch } = require('../../../../../../operations/writePipeline/writePipelineSwitch');
 
 describe('IMPORT_WRITE_PROFILE', () => {
     test('asks for the u letter with the merge action, turns off the stored validation and result access checks and fails the item a check error came from', () => {
@@ -47,10 +46,6 @@ describe('IMPORT_WRITE_PROFILE', () => {
     test('is frozen, with a frozen off list', () => {
         expect(Object.isFrozen(IMPORT_WRITE_PROFILE)).toBe(true);
         expect(Object.isFrozen(IMPORT_WRITE_PROFILE.off)).toBe(true);
-    });
-
-    test('is named as an operation the write pipeline switch knows', () => {
-        expect(WritePipelineSwitch.OPERATIONS).toContain(IMPORT_WRITE_PROFILE.name);
     });
 
     test('is registered with the write pipeline the container builds', () => {

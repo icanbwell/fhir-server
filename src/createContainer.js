@@ -161,7 +161,6 @@ const { SummaryCacheKeyGenerator } = require('./operations/summary/summaryCacheK
 const { DelegatedAccessRulesManager } = require('./utils/delegatedAccessRulesManager');
 const { DelegatedAccessScopeManager } = require('./operations/security/delegatedAccessScopeManager');
 const { MongoBulkWriteExecutor } = require('./dataLayer/bulkWriteExecutors/mongoBulkWriteExecutor');
-const { WritePipelineSwitch } = require('./operations/writePipeline/writePipelineSwitch');
 const { WritePipeline } = require('./operations/writePipeline/writePipeline');
 const { ScopeCheckStep } = require('./operations/writePipeline/steps/scopeCheckStep');
 const { IdentifyStep } = require('./operations/writePipeline/steps/identifyStep');
@@ -645,8 +644,6 @@ const createContainer = function () {
                 auditLogger: c.auditLogger,
                 databaseBulkInserter: c.fastDatabaseBulkInserter,
                 databaseBulkLoader: c.databaseBulkLoader,
-                scopesManager: c.scopesManager,
-                scopesValidator: c.scopesValidator,
                 resourceMerger: c.resourceMerger,
                 resourceValidator: c.resourceValidator,
                 preSaveManager: c.preSaveManager,
@@ -727,15 +724,9 @@ const createContainer = function () {
         kafkaClientV2: c.kafkaClientV2
     }));
 
-    container.register('writePipelineSwitch', (c) => new WritePipelineSwitch({
-        configManager: c.configManager
-    }));
-
     container.register('groupMemberPatchStrategy', (c) => new GroupMemberPatchStrategy({
         postSaveHandlerFactory: c.postSaveHandlerFactory,
         configManager: c.configManager,
-        resourceMerger: c.resourceMerger,
-        databaseBulkInserter: c.fastDatabaseBulkInserter,
         mongoGroupMemberRepository: c.mongoGroupMemberRepository
     }));
 

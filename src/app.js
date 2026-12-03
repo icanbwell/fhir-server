@@ -104,7 +104,6 @@ function createApp({fnGetContainer}) {
      * @type {import('./utils/configManager').ConfigManager}
      */
     const configManager = container.configManager;
-    container.writePipelineSwitch.assertValidConfiguration();
     assertTypeEquals(container.writePipeline, WritePipeline);
 
     const accessLogger = container.accessLogger;
