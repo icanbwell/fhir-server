@@ -19,8 +19,6 @@ const { ResourceMerger } = require('../common/resourceMerger');
 const { GroupMemberMerger } = require('../common/groupMemberMerger');
 const { ResourceValidator } = require('../common/resourceValidator');
 const { RethrownError } = require('../../utils/rethrownError');
-const { ScopesManager } = require('../security/scopesManager');
-const { ScopesValidator } = require('../security/scopesValidator');
 const { assertTypeEquals, assertIsValid } = require('../../utils/assertType');
 const { logDebug, logError, logWarn, logInfo } = require('../common/logging');
 const { groupByLambda } = require('../../utils/list.util');
@@ -40,8 +38,6 @@ class MergeManager {
      * @param {AuditLogger} auditLogger
      * @param {FastDatabaseBulkInserter} databaseBulkInserter
      * @param {DatabaseBulkLoader} databaseBulkLoader
-     * @param {ScopesManager} scopesManager
-     * @param {ScopesValidator} scopesValidator
      * @param {ResourceMerger} resourceMerger
      * @param {ResourceValidator} resourceValidator
      * @param {PreSaveManager} preSaveManager
@@ -57,8 +53,6 @@ class MergeManager {
             auditLogger,
             databaseBulkInserter,
             databaseBulkLoader,
-            scopesManager,
-            scopesValidator,
             resourceMerger,
             resourceValidator,
             preSaveManager,
@@ -89,16 +83,6 @@ class MergeManager {
          */
         this.databaseBulkLoader = databaseBulkLoader;
         assertTypeEquals(databaseBulkLoader, DatabaseBulkLoader);
-        /**
-         * @type {ScopesManager}
-         */
-        this.scopesManager = scopesManager;
-        assertTypeEquals(scopesManager, ScopesManager);
-        /**
-         * @type {ScopesValidator}
-         */
-        this.scopesValidator = scopesValidator;
-        assertTypeEquals(scopesValidator, ScopesValidator);
 
         /**
          * @type {ResourceMerger}

@@ -1,11 +1,9 @@
 const { BadRequestError } = require('../../../utils/httpErrors');
 const { PATCH_PATHS, PATCH_OPERATIONS } = require('../../../constants/groupConstants');
 const { createTooCostlyError } = require('../../../utils/fhirErrorFactory');
-const { buildContextDataForHybridStorage, USE_EXTERNAL_STORAGE_HEADER } = require('../../../utils/contextDataBuilder');
+const { USE_EXTERNAL_STORAGE_HEADER } = require('../../../utils/contextDataBuilder');
 const { isTrue } = require('../../../utils/isTrue');
 const { enrichMemberReferences } = require('../../../utils/referenceEnricher');
-const { FhirResourceSerializer } = require('../../../fhir/fhirResourceSerializer');
-const deepcopy = require('deepcopy');
 
 /**
  * Strategy for handling Group.member PATCH operations
@@ -19,7 +17,7 @@ const deepcopy = require('deepcopy');
  *   each requested add/remove resolves directly to a create/update/delete of a
  *   GroupMember_4_0_0 row through MongoGroupMemberRepository, targeting GroupMember_4_0_0 /
  *   GroupMember_4_0_0_History via the shared write pipeline. Split across two dedicated methods
- *   so patch.js's ordinary non-member PATCH flow can own the Group's one-and-only version bump:
+ *   so the write pipeline's PATCH can own the Group's one-and-only version bump:
  *   prepareExtendedMemberWrites() only parses, validates, enriches, and resolves each op into a
  *   write decision (it never writes), and commitPendingMemberWrites() writes the already-resolved
  *   rows once that bump has landed -- for both member-only and mixed requests alike. This keeps
@@ -28,34 +26,28 @@ const deepcopy = require('deepcopy');
  *
  * Both types bypass MongoDB array updates on Group.member itself -- only the Group's own
  * metadata (versionId/lastUpdated) is written to Group_4_0_0. A plain embedded Group (neither
- * type) takes membership changes through the standard FHIR PATCH flow further down in
- * patch.js -- this strategy never runs for it (see determineGroupMemberType).
+ * type) takes membership changes through the standard FHIR PATCH flow of the write pipeline's
+ * PATCH -- this strategy never runs for it (see determineGroupMemberType).
  *
  * Design: Single Responsibility Principle
  * - Encapsulates all Group member PATCH logic
  * - Separates from generic FHIR PATCH operation
- * - Makes patch.js focused on standard FHIR operations
+ * - Keeps the write pipeline's PATCH focused on standard FHIR operations
  */
 class GroupMemberPatchStrategy {
     /**
      * @param {Object} params
      * @param {import('../../../dataLayer/postSaveHandlers/postSaveHandlerFactory').PostSaveHandlerFactory} params.postSaveHandlerFactory
      * @param {import('../../../utils/configManager').ConfigManager} params.configManager
-     * @param {import('../../common/resourceMerger').ResourceMerger} params.resourceMerger
-     * @param {import('../../../dataLayer/fastDatabaseBulkInserter').FastDatabaseBulkInserter} params.databaseBulkInserter
      * @param {import('../../../dataLayer/repositories/mongoGroupMemberRepository').MongoGroupMemberRepository} params.mongoGroupMemberRepository
      */
     constructor({
         postSaveHandlerFactory,
         configManager,
-        resourceMerger,
-        databaseBulkInserter,
         mongoGroupMemberRepository
     }) {
         this.postSaveHandlerFactory = postSaveHandlerFactory;
         this.configManager = configManager;
-        this.resourceMerger = resourceMerger;
-        this.databaseBulkInserter = databaseBulkInserter;
         this.mongoGroupMemberRepository = mongoGroupMemberRepository;
     }
 
@@ -134,94 +126,12 @@ class GroupMemberPatchStrategy {
     }
 
     /**
-     * Executes member operations against the ClickHouse event log, for a Group with the
-     * 'useexternalstorage' header set.
-     *
-     * IMPORTANT: Called AFTER security validation has passed
-     *
-     * @param {Object} params
-     * @param {FhirRequestInfo} params.requestInfo
-     * @param {string} params.resourceType
-     * @param {string} params.id - Group ID
-     * @param {string} params.base_version
-     * @param {Array<Object>} params.memberOperations - JSON Patch operations on /member
-     * @param {Resource} params.foundResource - The validated Group resource from MongoDB
-     * @returns {Promise<Resource>} The updated Group resource
-     */
-    async executeMemberOperations({
-        requestInfo,
-        resourceType,
-        id,
-        base_version,
-        memberOperations,
-        foundResource
-    }) {
-        const groupId = id;
-
-        this._requireGroupHandler(resourceType);
-        const { eventsToAdd, eventsToRemove, sourceAssigningAuthority } = this._parseMemberEvents({
-            memberOperations,
-            foundResource
-        });
-
-        // 4. Update Group metadata in MongoDB FIRST (increment versionId, update lastUpdated)
-        // IMPORTANT: Write MongoDB first, then ClickHouse (matches CREATE/UPDATE pattern)
-        // Different write orders = different failure modes = unpredictable behavior
-        const updatedResource = deepcopy(foundResource);
-        this.resourceMerger.fastUpdateMeta({
-            patched_resource_incoming: updatedResource,
-            currentResource: foundResource,
-            original_source: foundResource.meta?.source,
-            incrementVersion: true
-        });
-
-        // Build contextData and set flag to skip post-save handler
-        // buildContextDataForHybridStorage now always returns an object for Groups (never null)
-        const contextData = buildContextDataForHybridStorage(resourceType, foundResource, requestInfo);
-        if (eventsToAdd.length > 0 || eventsToRemove.length > 0) {
-            contextData.groupMemberEventsWritten = true;
-        }
-
-        // Update MongoDB metadata only (no member array)
-        await this.databaseBulkInserter.replaceOneAsync({
-            requestInfo,
-            resourceType,
-            doc: updatedResource,
-            uuid: updatedResource._uuid,
-            contextData
-        });
-
-        await this.databaseBulkInserter.executeAsync({
-            requestInfo,
-            base_version
-        });
-
-        // 5. Enrich member references with _uuid and _sourceId
-        // PATCH bypasses the normal pre-save pipeline (referenceGlobalIdHandler),
-        // so we must enrich references before writing ClickHouse events.
-        enrichMemberReferences(eventsToAdd, sourceAssigningAuthority);
-        enrichMemberReferences(eventsToRemove, sourceAssigningAuthority);
-
-        // 6. Write events to ClickHouse (AFTER MongoDB commit)
-        // Direct translation: 1 operation = 1 event (added or removed)
-        await this.writeClickHouseMemberEventsAsync({
-            resourceType,
-            groupId,
-            events: { eventsToAdd, eventsToRemove },
-            groupResource: updatedResource // Use updated resource with new versionId
-        });
-
-        return updatedResource;
-    }
-
-    /**
      * Parses and enriches a Group PATCH's member operations into ClickHouse member events, for
      * the 'useexternalstorage' flow, without writing anything and without touching the database.
-     * Runs the same checks, in the same order, that executeMemberOperations runs before its Mongo
-     * write (post-save handler available, operations limit, parsing, source assigning authority)
-     * and then enriches the member references the way executeMemberOperations does after it.
-     * The write pipeline's PATCH uses this to get the events it later writes through
-     * writeClickHouseMemberEventsAsync.
+     * Runs, in this order, the checks of a member PATCH on a ClickHouse-backed Group (post-save
+     * handler available, operations limit, parsing, source assigning authority) and then enriches
+     * the member references. The write pipeline's PATCH uses this to get the events it later
+     * writes through writeClickHouseMemberEventsAsync.
      *
      * @param {Object} params
      * @param {string} params.resourceType
@@ -245,8 +155,8 @@ class GroupMemberPatchStrategy {
     /**
      * Writes already prepared member events to the ClickHouse event log through the Group's
      * registered post-save handler, and does nothing when there is no event. The Mongo write of
-     * the Group is the caller's job and must have committed first. executeMemberOperations ends
-     * with this, and the write pipeline's PATCH uses it as its ClickHouse write.
+     * the Group is the caller's job and must have committed first. The write pipeline's PATCH uses
+     * this as its ClickHouse write.
      *
      * @param {Object} params
      * @param {string} params.resourceType
@@ -384,36 +294,13 @@ class GroupMemberPatchStrategy {
     }
 
     /**
-     * Builds response for member-only PATCH
-     * Returns Group metadata without the member array (members are in storage sync)
-     *
-     * SECURITY: This method is called AFTER the resource has been validated to exist
-     * and the user's access has been verified by scopesValidator.
-     *
-     * NOTE: MongoDB update has already been performed by executeMemberOperations (correct write order)
-     *
-     * @param {Object} params
-     * @param {Resource} params.updatedResource - The updated Group resource from executeMemberOperations
-     * @returns {Promise<{id: string, created: boolean, resource_version: string, resource: Resource}>}
-     */
-    async buildMemberPatchResponse({ updatedResource }) {
-        return {
-            id: updatedResource.id,
-            created: false,
-            updated: true,
-            resource_version: updatedResource.meta.versionId,
-            resource: FhirResourceSerializer.serialize(deepcopy(updatedResource))
-        };
-    }
-
-    /**
      * Parses, validates, enriches, and resolves a Group PATCH's member operations into concrete
      * write decisions against the Mongo-native ("extended") roster in GroupMember_4_0_0 -- but
      * never writes anything and never touches the Group's own meta. Unlike ClickHouse's event
      * log, this regime's PATCH ops translate directly into real resource writes (create/update/
      * delete a GroupMember_4_0_0 row) -- there is no event stream to append to, so this method's
      * job is to figure out, ahead of time, exactly which kind of write each requested op will
-     * need. patch.js's ordinary non-member PATCH flow always does the Group's one-and-only
+     * need. The write pipeline's PATCH always does the Group's one-and-only
      * version bump (using hasPendingMemberWrites to force a bump even for a member-only request
      * that produced no non-member diff), then commits these resolved writes via
      * commitPendingMemberWrites() once that bump has landed. This is the only behavior for
@@ -432,8 +319,8 @@ class GroupMemberPatchStrategy {
      * @returns {Promise<{pendingMemberWrites: Map, hasPendingMemberWrites: boolean, sourceAssigningAuthority: string}>}
      */
     async prepareExtendedMemberWrites({ base_version, memberOperations, foundResource }) {
-        // 1. Enforce operations limit (empirically determined) -- same limit executeMemberOperations
-        // enforces for ClickHouse.
+        // 1. Enforce operations limit (empirically determined) -- same limit
+        // prepareClickHouseMemberWrites enforces for ClickHouse.
         const MAX_PATCH_OPERATIONS = this.configManager.groupPatchOperationsLimit;
         if (memberOperations.length > MAX_PATCH_OPERATIONS) {
             const batchCount = Math.ceil(memberOperations.length / MAX_PATCH_OPERATIONS);
@@ -533,8 +420,8 @@ class GroupMemberPatchStrategy {
     /**
      * Writes the GroupMember_4_0_0 row create/update/deletes that prepareExtendedMemberWrites()
      * resolved earlier, now that the caller's own non-member patch flow has committed the
-     * Group's real, final version. This is the only point of contact patch.js needs with the
-     * Mongo-native member storage -- it never touches mongoGroupMemberRepository or a resolved
+     * Group's real, final version. This is the only point of contact the write pipeline's PATCH
+     * needs with the Mongo-native member storage -- it never touches mongoGroupMemberRepository or a resolved
      * writes Map directly.
      *
      * @param {Object} params

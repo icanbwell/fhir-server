@@ -126,13 +126,6 @@ describe('meta.security tag duplication on concurrent $merge', () => {
                 fastFindOneAsync: jest.fn().mockResolvedValue(null)
             })
         };
-        mergeManager.scopesManager = {
-            doesResourceHaveSourceAssigningAuthority: jest.fn().mockReturnValue(true),
-            doesResourceHaveOwnerTags: jest.fn().mockReturnValue(true)
-        };
-        mergeManager.scopesValidator = {
-            isScopesValidAsync: jest.fn().mockResolvedValue(null)
-        };
     });
 
     describe('concurrent merges must not duplicate meta.security tags', () => {

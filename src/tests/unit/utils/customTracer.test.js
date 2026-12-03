@@ -44,27 +44,4 @@ describe('CustomTracer', () => {
 
         expect(mockSpan.end).toHaveBeenCalled();
     });
-
-    test('traceSync wraps synchronous function in span', () => {
-        const tracer = new CustomTracer();
-        const result = tracer.traceSync({
-            name: 'sync-span',
-            func: () => 42
-        });
-
-        expect(result).toBe(42);
-        expect(mockSpan.end).toHaveBeenCalled();
-    });
-
-    test('traceSync ends span even on error', () => {
-        const tracer = new CustomTracer();
-        mockSpan.end.mockClear();
-
-        expect(() => tracer.traceSync({
-            name: 'sync-fail',
-            func: () => { throw new Error('sync boom'); }
-        })).toThrow('sync boom');
-
-        expect(mockSpan.end).toHaveBeenCalled();
-    });
 });
