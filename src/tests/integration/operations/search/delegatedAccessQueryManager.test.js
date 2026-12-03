@@ -87,7 +87,8 @@ describe('DataSharingManager - updateQueryForDelegatedAccessSensitiveData Tests'
             'getFilteringRulesAsync'
         ).mockResolvedValueOnce({
             filteringRules: null,
-            actorConsentQueries: []
+            actorConsentQueries: [],
+            actorConsentQueryOptions: []
         });
 
         const result = await dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
@@ -118,7 +119,8 @@ describe('DataSharingManager - updateQueryForDelegatedAccessSensitiveData Tests'
                 provisionPeriodEnd: null,
                 deniedSensitiveCategories: deniedCategories
             },
-            actorConsentQueries: []
+            actorConsentQueries: [],
+            actorConsentQueryOptions: []
         });
 
         const result = await dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
@@ -151,7 +153,8 @@ describe('DataSharingManager - updateQueryForDelegatedAccessSensitiveData Tests'
                 provisionPeriodEnd: null,
                 deniedSensitiveCategories: []
             },
-            actorConsentQueries: []
+            actorConsentQueries: [],
+            actorConsentQueryOptions: []
         });
 
         const result = await dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
@@ -182,7 +185,8 @@ describe('DataSharingManager - updateQueryForDelegatedAccessSensitiveData Tests'
                 provisionPeriodEnd: null,
                 deniedSensitiveCategories: null
             },
-            actorConsentQueries: []
+            actorConsentQueries: [],
+            actorConsentQueryOptions: []
         });
 
         const result = await dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
