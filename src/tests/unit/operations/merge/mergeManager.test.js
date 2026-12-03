@@ -30,8 +30,6 @@ describe('MergeManager', () => {
     let mockAuditLogger;
     let mockDatabaseBulkInserter;
     let mockDatabaseBulkLoader;
-    let mockScopesManager;
-    let mockScopesValidator;
     let mockResourceMerger;
     let mockResourceValidator;
     let mockPreSaveManager;
@@ -60,13 +58,6 @@ describe('MergeManager', () => {
         mockDatabaseBulkLoader = {
             getResourceFromExistingList: jest.fn().mockReturnValue(null),
             isResourceTypeLoaded: jest.fn().mockReturnValue(true)
-        };
-        mockScopesManager = {
-            doesResourceHaveSourceAssigningAuthority: jest.fn().mockReturnValue(true),
-            doesResourceHaveOwnerTags: jest.fn().mockReturnValue(true)
-        };
-        mockScopesValidator = {
-            isScopesValidAsync: jest.fn().mockResolvedValue(null)
         };
         mockResourceMerger = {
             fastMergeResourceAsync: jest.fn().mockResolvedValue({
@@ -105,8 +96,6 @@ describe('MergeManager', () => {
         mergeManager.auditLogger = mockAuditLogger;
         mergeManager.databaseBulkInserter = mockDatabaseBulkInserter;
         mergeManager.databaseBulkLoader = mockDatabaseBulkLoader;
-        mergeManager.scopesManager = mockScopesManager;
-        mergeManager.scopesValidator = mockScopesValidator;
         mergeManager.resourceMerger = mockResourceMerger;
         mergeManager.resourceValidator = mockResourceValidator;
         mergeManager.preSaveManager = mockPreSaveManager;

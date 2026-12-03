@@ -403,30 +403,7 @@ describe('Group member PATCH write path', () => {
             expect(patchResp.body.member[0].period).toEqual({ start: '2026-01-01' });
         });
 
-        describe.each([
-            ['write pipeline', true],
-            ['old PATCH path', false]
-        ])('remove by entity (%s)', (_pathName, usesWritePipeline) => {
-            let originalWritePipelineOperations;
-
-            beforeAll(() => {
-                originalWritePipelineOperations = process.env.WRITE_PIPELINE_OPERATIONS;
-                const otherOperations = (originalWritePipelineOperations || '')
-                    .split(',')
-                    .filter((operation) => operation.trim() !== 'patch');
-                process.env.WRITE_PIPELINE_OPERATIONS = (
-                    usesWritePipeline ? [...otherOperations, 'patch'] : otherOperations
-                ).join(',');
-            });
-
-            afterAll(() => {
-                if (originalWritePipelineOperations === undefined) {
-                    delete process.env.WRITE_PIPELINE_OPERATIONS;
-                } else {
-                    process.env.WRITE_PIPELINE_OPERATIONS = originalWritePipelineOperations;
-                }
-            });
-
+        describe('remove by entity', () => {
             const removeByEntity = (reference, extra = {}, path = '/member/-') => ({
                 op: 'remove',
                 path,
@@ -839,8 +816,8 @@ describe('Group member PATCH write path', () => {
             expect(rowAfterAdd).not.toBeNull();
             const { groupUuid } = rowAfterAdd;
 
-            // The "remove by entity reference" extension lives inside executeMemberOperations
-            // itself (not standard RFC 6902), so /member/ with no index is valid here.
+            // The "remove by entity reference" extension lives inside the member operation
+            // handling itself (not standard RFC 6902), so /member/ with no index is valid here.
             const removeResp = await patchGroup(created.id, [
                 { op: 'remove', path: '/member/', value: { entity: { reference: memberRef } } }
             ]);
@@ -967,8 +944,8 @@ describe('Group member PATCH write path', () => {
         });
 
         test('a mixed PATCH (member op + non-member op) on an extended Group produces exactly one Group_4_0_0_History row and bumps the version by exactly one', async () => {
-            // Regression test: executeMemberOperations used to commit the Group's meta bump
-            // immediately (N -> N+1), then patch.js's normal non-member-patch flow computed and
+            // Regression test: the member operations used to commit the Group's meta bump
+            // immediately (N -> N+1), then the normal non-member-patch flow computed and
             // committed a second bump on top of that (N+1 -> N+2) -- one PATCH request produced
             // two Group_4_0_0_History rows instead of one.
             const created = await createGroup({ name: 'before-mixed-patch' });
@@ -1014,7 +991,7 @@ describe('Group member PATCH write path', () => {
 
     describe('operation limits', () => {
         test('rejects PATCH with more member operations than GROUP_PATCH_OPERATIONS_LIMIT', async () => {
-            // Op-count enforcement lives inside executeMemberOperations, which only runs for a
+            // Op-count enforcement lives inside the member write preparation, which only runs for a
             // non-embedded backend -- use an extended Group so this test actually exercises it.
             const created = await createGroup();
             await markGroupExtended(created.id);

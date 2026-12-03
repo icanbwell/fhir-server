@@ -1,4 +1,3 @@
-process.env.WRITE_PIPELINE_OPERATIONS = 'create,update,patch,merge';
 process.env.ENABLE_BULK_IMPORT = '1';
 
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');

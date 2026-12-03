@@ -1,5 +1,3 @@
-process.env.WRITE_PIPELINE_OPERATIONS = 'create,update,patch,merge';
-
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 const { commonBeforeEach, commonAfterEach, createTestRequest } = require('../../common');

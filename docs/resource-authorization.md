@@ -443,13 +443,11 @@ sequenceDiagram
    the operation handler in `fhirOperationsManager.js`, before request args are even parsed
    (REST-specific — see §12's "Open (latent, harmless today)" entry for why this doesn't extend to
    `/mcp`). It always allows `search`, `searchById`, `everything`, and `graph`. It allows `create`,
-   `update`, `patch` and `merge` only when `ENABLE_DELEGATED_ACCESS_WRITES` is on, the operation is
-   listed in `WRITE_PIPELINE_OPERATIONS` (so it runs on the shared write pipeline) and the actor is
+   `update`, `patch` and `merge` only when `ENABLE_DELEGATED_ACCESS_WRITES` is on and the actor is
    not an `Organization`. It refuses everything else with `ForbiddenError`, including any request
    with the `DELETE` method, `remove`, `remove_by_query`, history reads and GraphQL mutations
    (`$import` stays refused too). The refusals, in order, are
-   `operation_not_allowed`, `delete_refused`, `writes_disabled`, `pipeline_not_enabled` and
-   `organization_actor_write`. A refused request never reaches the consent/query logic below.
+   `operation_not_allowed`, `delete_refused`, `writes_disabled` and `organization_actor_write`. A refused request never reaches the consent/query logic below.
 3. **Pre-query consent gate** (alongside the §3 scope check) — `ScopesValidator.isScopesValidAsync`
    calls `DelegatedAccessScopeManager.decideAccessAsync` →
    `DelegatedAccessRulesManager.hasValidConsentAsync` → `getFilteringRulesAsync`. It reads the

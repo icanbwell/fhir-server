@@ -14,7 +14,6 @@ jestObj.mock('../../../operations/common/logging', () => ({
 
 const { DelegatedAccessManager } = require('../../../utils/delegatedAccessManager');
 const { ConfigManager } = require('../../../utils/configManager');
-const { WritePipelineSwitch } = require('../../../operations/writePipeline/writePipelineSwitch');
 const {
     recordDelegatedAccessDecision
 } = require('../../../utils/delegatedAccessDecisionRecorder');
@@ -23,15 +22,11 @@ const { ForbiddenError } = require('../../../utils/httpErrors');
 const { AUTH_USER_TYPES, DELEGATED_ACCESS } = require('../../../constants');
 
 /**
- * Builds a manager over a real ConfigManager and a real WritePipelineSwitch
+ * Builds a manager over a real ConfigManager
  * @returns {DelegatedAccessManager}
  */
 function createDelegatedAccessManager() {
-    const configManager = new ConfigManager();
-    return new DelegatedAccessManager({
-        configManager,
-        writePipelineSwitch: new WritePipelineSwitch({ configManager })
-    });
+    return new DelegatedAccessManager({ configManager: new ConfigManager() });
 }
 
 describe('DelegatedAccessManager', () => {
@@ -296,11 +291,9 @@ describe('DelegatedAccessManager', () => {
 
     describe('verifyAccess operation gate', () => {
         const writesEnv = 'ENABLE_DELEGATED_ACCESS_WRITES';
-        const pipelineEnv = 'WRITE_PIPELINE_OPERATIONS';
         const extractionEnv = 'ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS';
         const originalWrites = process.env[writesEnv];
         const originalExtraction = process.env[extractionEnv];
-        const originalPipeline = process.env[pipelineEnv];
         const relatedPersonActor = {
             reference: 'RelatedPerson/36265db4-0da2-4436-b4e8-85bf7e52a425',
             sub: 'rp-sub',
@@ -320,8 +313,7 @@ describe('DelegatedAccessManager', () => {
         afterEach(() => {
             for (const [name, value] of [
                 [writesEnv, originalWrites],
-                [extractionEnv, originalExtraction],
-                [pipelineEnv, originalPipeline]
+                [extractionEnv, originalExtraction]
             ]) {
                 if (value === undefined) {
                     delete process.env[name];
@@ -331,10 +323,9 @@ describe('DelegatedAccessManager', () => {
             }
         });
 
-        const run = ({ operation, method, writesFlag, pipelineOps, actorType, userType, extractionFlag = true }) => {
+        const run = ({ operation, method, writesFlag, actorType, userType, extractionFlag = true }) => {
             process.env[writesEnv] = writesFlag ? '1' : '0';
             process.env[extractionEnv] = extractionFlag ? '1' : '0';
-            process.env[pipelineEnv] = pipelineOps.join(',');
             const requestInfo = {
                 userType: userType ?? AUTH_USER_TYPES.delegatedUser,
                 method,
@@ -352,37 +343,31 @@ describe('DelegatedAccessManager', () => {
             }
         };
 
-        const all = ['create', 'update', 'patch', 'merge'];
-
         test.each([
-            { operation: 'create', method: 'POST', writesFlag: false, pipelineOps: all, expected: 'writes_disabled', letter: 'c' },
-            { operation: 'update', method: 'PUT', writesFlag: false, pipelineOps: all, expected: 'writes_disabled', letter: 'u' },
-            { operation: 'patch', method: 'PATCH', writesFlag: false, pipelineOps: all, expected: 'writes_disabled', letter: 'u' },
-            { operation: 'merge', method: 'POST', writesFlag: false, pipelineOps: all, expected: 'writes_disabled', letter: 'u' },
-            { operation: 'create', method: 'POST', writesFlag: true, extractionFlag: false, pipelineOps: all, expected: 'writes_disabled', letter: 'c' },
-            { operation: 'merge', method: 'POST', writesFlag: true, extractionFlag: false, pipelineOps: all, expected: 'writes_disabled', letter: 'u' },
-            { operation: 'create', method: 'POST', writesFlag: true, pipelineOps: [], expected: 'pipeline_not_enabled', letter: 'c' },
-            { operation: 'update', method: 'PUT', writesFlag: true, pipelineOps: ['create', 'patch', 'merge'], expected: 'pipeline_not_enabled', letter: 'u' },
-            { operation: 'patch', method: 'PATCH', writesFlag: true, pipelineOps: ['create', 'update', 'merge'], expected: 'pipeline_not_enabled', letter: 'u' },
-            { operation: 'merge', method: 'POST', writesFlag: true, pipelineOps: ['create', 'update', 'patch'], expected: 'pipeline_not_enabled', letter: 'u' },
-            { operation: 'create', method: 'POST', writesFlag: true, pipelineOps: all, actorType: 'organization', expected: 'organization_actor_write', letter: 'c' },
-            { operation: 'update', method: 'PUT', writesFlag: true, pipelineOps: all, actorType: 'organization', expected: 'organization_actor_write', letter: 'u' },
-            { operation: 'patch', method: 'PATCH', writesFlag: true, pipelineOps: all, actorType: 'organization', expected: 'organization_actor_write', letter: 'u' },
-            { operation: 'merge', method: 'POST', writesFlag: true, pipelineOps: all, actorType: 'organization', expected: 'organization_actor_write', letter: 'u' },
-            { operation: 'remove', method: 'DELETE', writesFlag: true, pipelineOps: all, expected: 'operation_not_allowed', letter: 'd' },
-            { operation: 'remove_by_query', method: 'DELETE', writesFlag: true, pipelineOps: all, expected: 'operation_not_allowed', letter: 'd' },
-            { operation: 'history', method: 'GET', writesFlag: true, pipelineOps: all, expected: 'operation_not_allowed', letter: 'r' },
-            { operation: 'historyById', method: 'GET', writesFlag: true, pipelineOps: all, expected: 'operation_not_allowed', letter: 'r' },
-            { operation: 'searchByVersionId', method: 'GET', writesFlag: true, pipelineOps: all, expected: 'operation_not_allowed', letter: 'r' },
-            { operation: 'import', method: 'POST', writesFlag: true, pipelineOps: [...all, 'import'], expected: 'operation_not_allowed', letter: 'r' },
-            { operation: 'mutation', method: 'POST', writesFlag: true, pipelineOps: all, expected: 'operation_not_allowed', letter: 'r' },
-            { operation: 'graph', method: 'DELETE', writesFlag: true, pipelineOps: all, expected: 'delete_refused', letter: 'd' },
-            { operation: 'search', method: 'DELETE', writesFlag: false, pipelineOps: [], expected: 'delete_refused', letter: 'd' }
+            { operation: 'create', method: 'POST', writesFlag: false, expected: 'writes_disabled', letter: 'c' },
+            { operation: 'update', method: 'PUT', writesFlag: false, expected: 'writes_disabled', letter: 'u' },
+            { operation: 'patch', method: 'PATCH', writesFlag: false, expected: 'writes_disabled', letter: 'u' },
+            { operation: 'merge', method: 'POST', writesFlag: false, expected: 'writes_disabled', letter: 'u' },
+            { operation: 'create', method: 'POST', writesFlag: true, extractionFlag: false, expected: 'writes_disabled', letter: 'c' },
+            { operation: 'merge', method: 'POST', writesFlag: true, extractionFlag: false, expected: 'writes_disabled', letter: 'u' },
+                        { operation: 'create', method: 'POST', writesFlag: true, actorType: 'organization', expected: 'organization_actor_write', letter: 'c' },
+            { operation: 'update', method: 'PUT', writesFlag: true, actorType: 'organization', expected: 'organization_actor_write', letter: 'u' },
+            { operation: 'patch', method: 'PATCH', writesFlag: true, actorType: 'organization', expected: 'organization_actor_write', letter: 'u' },
+            { operation: 'merge', method: 'POST', writesFlag: true, actorType: 'organization', expected: 'organization_actor_write', letter: 'u' },
+            { operation: 'remove', method: 'DELETE', writesFlag: true, expected: 'operation_not_allowed', letter: 'd' },
+            { operation: 'remove_by_query', method: 'DELETE', writesFlag: true, expected: 'operation_not_allowed', letter: 'd' },
+            { operation: 'history', method: 'GET', writesFlag: true, expected: 'operation_not_allowed', letter: 'r' },
+            { operation: 'historyById', method: 'GET', writesFlag: true, expected: 'operation_not_allowed', letter: 'r' },
+            { operation: 'searchByVersionId', method: 'GET', writesFlag: true, expected: 'operation_not_allowed', letter: 'r' },
+            { operation: 'import', method: 'POST', writesFlag: true, expected: 'operation_not_allowed', letter: 'r' },
+            { operation: 'mutation', method: 'POST', writesFlag: true, expected: 'operation_not_allowed', letter: 'r' },
+            { operation: 'graph', method: 'DELETE', writesFlag: true, expected: 'delete_refused', letter: 'd' },
+            { operation: 'search', method: 'DELETE', writesFlag: false, expected: 'delete_refused', letter: 'd' }
         ])(
-            'refuses $operation $method (writes $writesFlag, extraction $extractionFlag, pipeline $pipelineOps, actor $actorType) as $expected',
-            ({ operation, method, writesFlag, extractionFlag, pipelineOps, actorType = 'relatedPerson', expected, letter }) => {
+            'refuses $operation $method (writes $writesFlag, extraction $extractionFlag, actor $actorType) as $expected',
+            ({ operation, method, writesFlag, extractionFlag, actorType = 'relatedPerson', expected, letter }) => {
                 const { error, requestInfo } = run({
-                    operation, method, writesFlag, extractionFlag, pipelineOps, actorType
+                    operation, method, writesFlag, extractionFlag, actorType
                 });
 
                 expect(error.statusCode).toBe(403);
@@ -404,9 +389,9 @@ describe('DelegatedAccessManager', () => {
             { operation: 'update', method: 'PUT' },
             { operation: 'patch', method: 'PATCH' },
             { operation: 'merge', method: 'POST' }
-        ])('lets a RelatedPerson $operation through when the flag is on and the pipeline lists it', ({ operation, method }) => {
+        ])('lets a RelatedPerson $operation through when the flag is on', ({ operation, method }) => {
             const { error } = run({
-                operation, method, writesFlag: true, pipelineOps: all, actorType: 'relatedPerson'
+                operation, method, writesFlag: true, actorType: 'relatedPerson'
             });
 
             expect(error).toBeNull();
@@ -415,7 +400,7 @@ describe('DelegatedAccessManager', () => {
 
         test.each(['GET', 'POST'])('lets graph %s through', (method) => {
             const { error } = run({
-                operation: 'graph', method, writesFlag: false, pipelineOps: [], actorType: 'relatedPerson'
+                operation: 'graph', method, writesFlag: false, actorType: 'relatedPerson'
             });
 
             expect(error).toBeNull();
@@ -429,7 +414,7 @@ describe('DelegatedAccessManager', () => {
             { operation: 'import', method: 'POST' }
         ])('never refuses a non-delegated user for $operation', ({ operation, method }) => {
             const { error } = run({
-                operation, method, writesFlag: false, pipelineOps: [], userType: 'user'
+                operation, method, writesFlag: false, userType: 'user'
             });
 
             expect(error).toBeNull();
@@ -438,7 +423,7 @@ describe('DelegatedAccessManager', () => {
 
         test('an Organization actor read refusal keeps its own message and is recorded once as operation_not_allowed', () => {
             const { error, requestInfo } = run({
-                operation: 'search', method: 'GET', writesFlag: false, pipelineOps: [], actorType: 'organization'
+                operation: 'search', method: 'GET', writesFlag: false, actorType: 'organization'
             });
 
             expect(error.statusCode).toBe(403);
@@ -463,10 +448,7 @@ describe('DelegatedAccessManager', () => {
             Object.defineProperty(configManager, 'delegatedFlagsIgnoredWithoutConsentResourcePermissions', {
                 get: () => ignoredFlags
             });
-            return new DelegatedAccessManager({
-                configManager,
-                writePipelineSwitch: new WritePipelineSwitch({ configManager })
-            });
+            return new DelegatedAccessManager({ configManager });
         };
 
         test('warns naming the ignored flags and does not throw', () => {
