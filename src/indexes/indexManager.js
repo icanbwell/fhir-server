@@ -438,7 +438,22 @@ args: {
      * @return {Promise<{indexes:IndexConfig[], name}>}
      */
     async deleteIndexesInCollectionAsync ({ collection_name, db }) {
-        await db.collection(collection_name).dropIndexes();
+        try {
+            await db.collection(collection_name).dropIndexes();
+        } catch (e) {
+            // Logged and skipped, so a failure on one collection does not stop the rest.
+            // A failed dropIndexes() drops nothing, so the collection keeps its indexes.
+            await logSystemErrorAsync(
+                {
+                    event: 'dropIndexes',
+                    message: `Error dropping indexes for collection ${collection_name}`,
+                    args: {
+                        collection: collection_name
+                    },
+                    error: e
+                }
+            );
+        }
     }
 
     /**
