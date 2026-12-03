@@ -115,9 +115,6 @@ describe('routeHandlers/admin', () => {
             auditLogger: {
                 logErrorAuditEntryAsync: jest.fn().mockResolvedValue(undefined)
             },
-            writePipelineSwitch: {
-                useNewPathFor: jest.fn().mockReturnValue(false)
-            },
             adminAccessLogClickHouseManager: {
                 getLogAsync: jest.fn().mockResolvedValue({ log: 'data' })
             },
@@ -324,7 +321,7 @@ describe('routeHandlers/admin', () => {
             mockReq.body = { bwellPersonId: 'bwell-1' };
             await handleAdminPost(fnGetContainer, mockReq, mockRes);
             expect(mockRes.status).toHaveBeenCalledWith(400);
-            expect(mockRes.json.mock.calls[0][0].issue[0].diagnostics).toContain('No bwellPersonId');
+            expect(mockRes.json.mock.calls[0][0].issue[0].details.text).toBe('Missing required parameter(s): externalPersonId');
         });
 
         test('handles removePersonToPersonLink with valid body', async () => {
@@ -350,7 +347,7 @@ describe('routeHandlers/admin', () => {
             mockReq.body = { externalPersonId: 'ext-1' };
             await handleAdminPost(fnGetContainer, mockReq, mockRes);
             expect(mockRes.status).toHaveBeenCalledWith(400);
-            expect(mockRes.json.mock.calls[0][0].issue[0].diagnostics).toContain('No patientId');
+            expect(mockRes.json.mock.calls[0][0].issue[0].details.text).toBe('Missing required parameter(s): patientId');
         });
 
         test('handles removePersonToPatientLink with valid body', async () => {
@@ -381,7 +378,7 @@ describe('routeHandlers/admin', () => {
             mockReq.body = { patientId: 'pat-1' };
             await handleAdminPost(fnGetContainer, mockReq, mockRes);
             expect(mockRes.status).toHaveBeenCalledWith(400);
-            expect(mockRes.json.mock.calls[0][0].issue[0].diagnostics).toContain('No resourceId');
+            expect(mockRes.json.mock.calls[0][0].issue[0].details.text).toBe('Missing required parameter(s): resourceId, resourceType');
         });
 
         test('handles triggerExport with id', async () => {
@@ -463,13 +460,12 @@ describe('routeHandlers/admin', () => {
         });
     });
 
-    describe('handleAdminPost write operations and the admin write pipeline switch', () => {
+    describe('handleAdminPost write operations on the admin write pipeline', () => {
         const writeOperations = [
             {
                 operation: 'createPersonToPersonLink',
                 managerMethod: 'createPersonToPersonLinkAsync',
                 incompleteBody: { bwellPersonId: 'person-1' },
-                missingMessage: 'No bwellPersonId: person-1 or externalPersonId: undefined passed',
                 newMissingMessage: 'Missing required parameter(s): externalPersonId',
                 auditResourceType: 'Person'
             },
@@ -477,7 +473,6 @@ describe('routeHandlers/admin', () => {
                 operation: 'removePersonToPersonLink',
                 managerMethod: 'removePersonToPersonLinkAsync',
                 incompleteBody: { externalPersonId: 'external-1' },
-                missingMessage: 'No bwellPersonId: undefined or externalPersonId: external-1 passed',
                 newMissingMessage: 'Missing required parameter(s): bwellPersonId',
                 auditResourceType: 'Person'
             },
@@ -485,7 +480,6 @@ describe('routeHandlers/admin', () => {
                 operation: 'createPersonToPatientLink',
                 managerMethod: 'createPersonToPatientLinkAsync',
                 incompleteBody: { externalPersonId: 'external-1' },
-                missingMessage: 'No patientId: undefined passed',
                 newMissingMessage: 'Missing required parameter(s): patientId',
                 auditResourceType: 'Person'
             },
@@ -493,7 +487,6 @@ describe('routeHandlers/admin', () => {
                 operation: 'removePersonToPatientLink',
                 managerMethod: 'removePersonToPatientLinkAsync',
                 incompleteBody: { personId: 'person-1' },
-                missingMessage: 'No personId: person-1 or patientId: undefined passed',
                 newMissingMessage: 'Missing required parameter(s): patientId',
                 auditResourceType: 'Person'
             },
@@ -501,8 +494,6 @@ describe('routeHandlers/admin', () => {
                 operation: 'updatePatientReference',
                 managerMethod: 'updatePatientLinkAsync',
                 incompleteBody: { patientId: 'patient-1' },
-                missingMessage:
-                    'No resourceId: undefined or resourceType: undefined or patientId: patient-1 passed',
                 newMissingMessage: 'Missing required parameter(s): resourceId, resourceType',
                 auditResourceType: 'Observation'
             }
@@ -514,32 +505,28 @@ describe('routeHandlers/admin', () => {
                 error: () => new NotFoundError('Linked resource was not found'),
                 statusCode: 404,
                 code: 'not-found',
-                newText: 'Linked resource was not found',
-                oldDiagnostics: 'Linked resource was not found'
+                newText: 'Linked resource was not found'
             },
             {
                 name: 'not allowed (409 with issue code forbidden)',
                 error: () => new NotAllowedError('Link target is not allowed'),
                 statusCode: 409,
                 code: 'forbidden',
-                newText: 'Link target is not allowed',
-                oldDiagnostics: 'Link target is not allowed'
+                newText: 'Link target is not allowed'
             },
             {
                 name: 'bad request',
                 error: () => new BadRequestError(new Error('Resource type is not supported')),
                 statusCode: 400,
                 code: 'invalid',
-                newText: 'Resource type is not supported',
-                oldDiagnostics: 'Resource type is not supported'
+                newText: 'Resource type is not supported'
             },
             {
                 name: 'internal',
                 error: () => new Error('connection string in message'),
                 statusCode: 500,
                 code: 'internal',
-                newText: 'Internal Server Error',
-                oldDiagnostics: 'Internal Server Error'
+                newText: 'Internal Server Error'
             }
         ];
 
@@ -547,25 +534,14 @@ describe('routeHandlers/admin', () => {
             errorCases.map((errorCase) => ({ ...writeOperation, ...errorCase }))
         );
 
-        /**
-         * Turns the admin write pipeline switch on or off for the handler under test
-         * @param {boolean} on
-         */
-        function setSwitch (on) {
-            mockContainer.writePipelineSwitch.useNewPathFor.mockImplementation(
-                (operation) => on && operation === 'admin'
-            );
-        }
-
         describe.each(writeOperations)('$operation', ({
-            operation, managerMethod, incompleteBody, missingMessage, newMissingMessage
+            operation, managerMethod, incompleteBody, newMissingMessage
         }) => {
             beforeEach(() => {
                 mockReq.params.op = operation;
             });
 
-            test('with the switch on, a missing parameter answers 400 invalid naming only the missing parameters', async () => {
-                setSwitch(true);
+            test('a missing parameter answers 400 invalid naming only the missing parameters', async () => {
                 mockReq.body = incompleteBody;
                 await handleAdminPost(fnGetContainer, mockReq, mockRes);
                 expect(mockRes.status).toHaveBeenCalledWith(400);
@@ -579,66 +555,34 @@ describe('routeHandlers/admin', () => {
                 expect(mockContainer.adminPersonPatientLinkManager[managerMethod]).not.toHaveBeenCalled();
             });
 
-            test('with the switch off, a missing parameter answers 400 in the exception format with the message as diagnostics', async () => {
-                setSwitch(false);
-                mockReq.body = incompleteBody;
+            test('the admin scope check fails before the parameter check', async () => {
+                mockContainer.scopesManager.hasAdminScopeForAction.mockReturnValue(false);
+                mockReq.body = {};
                 await handleAdminPost(fnGetContainer, mockReq, mockRes);
-                expect(mockRes.status).toHaveBeenCalledWith(400);
+                expect(mockRes.status).toHaveBeenCalledWith(403);
                 const outcome = mockRes.json.mock.calls[0][0];
-                expect(outcome.resourceType).toBe('OperationOutcome');
-                expect(outcome.issue[0].code).toBe('exception');
-                expect(outcome.issue[0].diagnostics).toBe(missingMessage);
+                expect(outcome.issue[0].code).toBe('forbidden');
                 expect(mockContainer.adminPersonPatientLinkManager[managerMethod]).not.toHaveBeenCalled();
             });
 
-            test.each([
-                { switchOn: true, expectedCode: 'forbidden' },
-                { switchOn: false, expectedCode: 'exception' }
-            ])(
-                'the admin scope check fails before the parameter check (switch on: $switchOn)',
-                async ({ switchOn, expectedCode }) => {
-                    setSwitch(switchOn);
-                    mockContainer.scopesManager.hasAdminScopeForAction.mockReturnValue(false);
-                    mockReq.body = {};
-                    await handleAdminPost(fnGetContainer, mockReq, mockRes);
-                    expect(mockRes.status).toHaveBeenCalledWith(403);
-                    const outcome = mockRes.json.mock.calls[0][0];
-                    expect(outcome.issue[0].code).toBe(expectedCode);
-                    expect(mockContainer.adminPersonPatientLinkManager[managerMethod]).not.toHaveBeenCalled();
-                }
-            );
-
-            test.each([
-                {
-                    switchOn: true,
-                    expectedBody: {
-                        resourceType: 'OperationOutcome',
-                        issue: [
-                            expect.objectContaining({
-                                severity: 'error',
-                                code: 'forbidden',
-                                details: { text: 'user does not have access to this admin route' }
-                            })
-                        ]
-                    }
-                },
-                {
-                    switchOn: false,
-                    expectedBody: { message: 'user does not have access to this admin route' }
-                }
-            ])(
-                'a caller with no admin scope at all gets 403 (switch on: $switchOn)',
-                async ({ switchOn, expectedBody }) => {
-                    setSwitch(switchOn);
-                    mockContainer.scopesManager.getAdminScopes.mockReturnValue([]);
-                    mockReq.body = {};
-                    await handleAdminPost(fnGetContainer, mockReq, mockRes);
-                    expect(mockRes.status).toHaveBeenCalledWith(403);
-                    expect(mockRes.json).toHaveBeenCalledTimes(1);
-                    expect(mockRes.json.mock.calls[0][0]).toEqual(expectedBody);
-                    expect(mockContainer.adminPersonPatientLinkManager[managerMethod]).not.toHaveBeenCalled();
-                }
-            );
+            test('a caller with no admin scope at all gets 403', async () => {
+                mockContainer.scopesManager.getAdminScopes.mockReturnValue([]);
+                mockReq.body = {};
+                await handleAdminPost(fnGetContainer, mockReq, mockRes);
+                expect(mockRes.status).toHaveBeenCalledWith(403);
+                expect(mockRes.json).toHaveBeenCalledTimes(1);
+                expect(mockRes.json.mock.calls[0][0]).toEqual({
+                    resourceType: 'OperationOutcome',
+                    issue: [
+                        expect.objectContaining({
+                            severity: 'error',
+                            code: 'forbidden',
+                            details: { text: 'user does not have access to this admin route' }
+                        })
+                    ]
+                });
+                expect(mockContainer.adminPersonPatientLinkManager[managerMethod]).not.toHaveBeenCalled();
+            });
         });
 
         describe('error audit events and error logs', () => {
@@ -679,9 +623,8 @@ describe('routeHandlers/admin', () => {
             ]);
 
             test.each(failingCases)(
-                'with the switch on, a $status from $operation logs one error audit event with the status and the sanitized message',
+                'a $status from $operation logs one error audit event with the status and the sanitized message',
                 async ({ operation, managerMethod, error, status, sanitized, auditResourceType }) => {
-                    setSwitch(true);
                     mockReq.params.op = operation;
                     mockContainer.adminPersonPatientLinkManager[managerMethod].mockRejectedValue(error());
 
@@ -699,9 +642,8 @@ describe('routeHandlers/admin', () => {
             );
 
             test.each(writeOperations)(
-                'with the switch on, a missing parameter of $operation logs a 400 error audit event',
+                'a missing parameter of $operation logs a 400 error audit event',
                 async ({ operation, incompleteBody }) => {
-                    setSwitch(true);
                     mockReq.params.op = operation;
                     mockReq.body = incompleteBody;
 
@@ -722,9 +664,8 @@ describe('routeHandlers/admin', () => {
                     arrange: () => mockContainer.scopesManager.getAdminScopes.mockReturnValue([])
                 }
             ])(
-                'with the switch on, a 403 for $name logs an error audit event carrying the caller scope',
+                'a 403 for $name logs an error audit event carrying the caller scope',
                 async ({ arrange }) => {
-                    setSwitch(true);
                     mockReq.params.op = 'createPersonToPersonLink';
                     mockReq.authInfo = { scope: 'user/*.read admin/*.read' };
                     arrange();
@@ -752,9 +693,8 @@ describe('routeHandlers/admin', () => {
                     resourceType: undefined
                 }
             ])(
-                'with the switch on, an updatePatientReference error audit event has no resource type when $name',
+                'an updatePatientReference error audit event has no resource type when $name',
                 async ({ resourceType }) => {
-                    setSwitch(true);
                     mockReq.params.op = 'updatePatientReference';
                     mockReq.body = { ...fullBody, resourceType };
                     mockContainer.adminPersonPatientLinkManager.updatePatientLinkAsync.mockRejectedValue(
@@ -769,18 +709,8 @@ describe('routeHandlers/admin', () => {
 
             test.each([
                 {
-                    name: 'the switch is off',
-                    arrange: () => {
-                        setSwitch(false);
-                        mockReq.params.op = 'createPersonToPersonLink';
-                        mockContainer.adminPersonPatientLinkManager.createPersonToPersonLinkAsync
-                            .mockRejectedValue(new NotFoundError('Resource not found'));
-                    }
-                },
-                {
                     name: 'access audit events are off',
                     arrange: () => {
-                        setSwitch(true);
                         mockContainer.configManager.enableAccessAuditEvent = false;
                         mockReq.params.op = 'createPersonToPersonLink';
                         mockContainer.adminPersonPatientLinkManager.createPersonToPersonLinkAsync
@@ -790,7 +720,6 @@ describe('routeHandlers/admin', () => {
                 {
                     name: 'the operation is runMatchWithPayload',
                     arrange: () => {
-                        setSwitch(true);
                         mockReq.params.op = 'runMatchWithPayload';
                         mockContainer.personMatchManager.runMatchWithPayloadAsync.mockRejectedValue(
                             new NotFoundError('Match target was not found')
@@ -800,7 +729,6 @@ describe('routeHandlers/admin', () => {
                 {
                     name: 'the operation is triggerExport',
                     arrange: () => {
-                        setSwitch(true);
                         mockReq.params.op = 'triggerExport';
                         mockReq.params.id = 'export-1';
                         mockContainer.adminExportManager.triggerExportJob.mockRejectedValue(
@@ -811,7 +739,6 @@ describe('routeHandlers/admin', () => {
                 {
                     name: 'the write succeeds',
                     arrange: () => {
-                        setSwitch(true);
                         mockReq.params.op = 'createPersonToPersonLink';
                     }
                 }
@@ -835,7 +762,6 @@ describe('routeHandlers/admin', () => {
                     fail: () => Promise.reject(new Error('audit logger unavailable'))
                 }
             ])('an audit logger that $name does not change the response', async ({ fail }) => {
-                setSwitch(true);
                 mockReq.params.op = 'createPersonToPersonLink';
                 mockContainer.adminPersonPatientLinkManager.createPersonToPersonLinkAsync.mockRejectedValue(
                     new NotFoundError('Resource not found: Person/person-1')
@@ -859,44 +785,27 @@ describe('routeHandlers/admin', () => {
 
             test.each([
                 {
-                    name: 'a 404 with the switch on is logged at info without the stack',
-                    switchOn: true,
+                    name: 'a 404 is logged at info without the stack',
                     error: () => new NotFoundError('Resource not found: Person/person-1'),
                     expected: { info: true, error: false }
                 },
                 {
-                    name: 'a 400 with the switch on is logged at info without the stack',
-                    switchOn: true,
+                    name: 'a 400 is logged at info without the stack',
                     error: () => new BadRequestError(new Error('Invalid patientId: must be a _uuid')),
                     expected: { info: true, error: false }
                 },
                 {
-                    name: 'a 500 with the switch on is logged as an error with the stack',
-                    switchOn: true,
+                    name: 'a 500 is logged as an error with the stack',
                     error: () => new Error('connection string in message'),
                     expected: { info: false, error: true }
                 },
                 {
-                    name: 'a 404 with the switch off is logged at info without the stack',
-                    switchOn: false,
-                    error: () => new NotFoundError('Resource not found: Person/person-1'),
-                    expected: { info: true, error: false }
-                },
-                {
-                    name: 'a missing-parameter 400 with the switch off is logged at info without the stack',
-                    switchOn: false,
+                    name: 'a missing-parameter 400 is logged at info without the stack',
                     body: { bwellPersonId: 'person-1' },
                     error: () => new Error('the manager is not called for a missing parameter'),
                     expected: { info: true, error: false }
-                },
-                {
-                    name: 'a 500 with the switch off is logged as an error with the stack',
-                    switchOn: false,
-                    error: () => new Error('connection string in message'),
-                    expected: { info: false, error: true }
                 }
-            ])('$name', async ({ switchOn, body, error, expected }) => {
-                setSwitch(switchOn);
+            ])('$name', async ({ body, error, expected }) => {
                 mockReq.params.op = 'createPersonToPersonLink';
                 if (body) {
                     mockReq.body = body;
@@ -918,9 +827,8 @@ describe('routeHandlers/admin', () => {
         });
 
         test.each(['runMatchWithPayload', 'triggerExport', 'invalidateCache'])(
-            'with the switch on, a caller with no admin scope at all gets the old 403 message for %s',
+            'a caller with no admin scope at all gets the old 403 message for %s',
             async (operation) => {
-                setSwitch(true);
                 mockReq.params.op = operation;
                 mockContainer.scopesManager.getAdminScopes.mockReturnValue([]);
                 await handleAdminPost(fnGetContainer, mockReq, mockRes);
@@ -932,9 +840,8 @@ describe('routeHandlers/admin', () => {
         );
 
         test.each(operationsWithErrorCases)(
-            'with the switch on, $operation answers the standard OperationOutcome for a $name error',
+            '$operation answers the standard OperationOutcome for a $name error',
             async ({ operation, managerMethod, error, statusCode, code, newText }) => {
-                setSwitch(true);
                 mockReq.params.op = operation;
                 mockReq.body = {
                     bwellPersonId: 'person-1',
@@ -952,28 +859,6 @@ describe('routeHandlers/admin', () => {
                 expect(outcome.issue[0].code).toBe(code);
                 expect(outcome.issue[0].details.text).toBe(newText);
                 expect(JSON.stringify(outcome)).not.toContain('connection string');
-            }
-        );
-
-        test.each(operationsWithErrorCases)(
-            'with the switch off, $operation keeps the exception shape for a $name error',
-            async ({ operation, managerMethod, error, statusCode, oldDiagnostics }) => {
-                setSwitch(false);
-                mockReq.params.op = operation;
-                mockReq.body = {
-                    bwellPersonId: 'person-1',
-                    externalPersonId: 'external-1',
-                    personId: 'person-1',
-                    patientId: 'patient-1',
-                    resourceType: 'Observation',
-                    resourceId: 'observation-1'
-                };
-                mockContainer.adminPersonPatientLinkManager[managerMethod].mockRejectedValue(error());
-                await handleAdminPost(fnGetContainer, mockReq, mockRes);
-                expect(mockRes.status).toHaveBeenCalledWith(statusCode);
-                const outcome = mockRes.json.mock.calls[0][0];
-                expect(outcome.issue[0].code).toBe('exception');
-                expect(outcome.issue[0].diagnostics).toBe(oldDiagnostics);
             }
         );
 
@@ -997,9 +882,8 @@ describe('routeHandlers/admin', () => {
                 }
             }
         ])(
-            'with the switch on, the error format of $operation is unchanged',
+            'the error format of $operation is unchanged',
             async ({ operation, arrange }) => {
-                setSwitch(true);
                 mockReq.params.op = operation;
                 arrange();
                 await handleAdminPost(fnGetContainer, mockReq, mockRes);

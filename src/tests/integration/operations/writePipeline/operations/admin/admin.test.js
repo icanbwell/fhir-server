@@ -1,6 +1,3 @@
-const originalWritePipelineOperations = process.env.WRITE_PIPELINE_OPERATIONS;
-process.env.WRITE_PIPELINE_OPERATIONS = 'merge,create,update,patch,admin';
-
 const deepcopy = require('deepcopy');
 
 const personA = require('./fixtures/personA.json');
@@ -1053,14 +1050,6 @@ describe('admin writes on the shared write pipeline', () => {
         }
         jest.restoreAllMocks();
         await commonAfterEach();
-    });
-
-    afterAll(() => {
-        if (originalWritePipelineOperations === undefined) {
-            delete process.env.WRITE_PIPELINE_OPERATIONS;
-        } else {
-            process.env.WRITE_PIPELINE_OPERATIONS = originalWritePipelineOperations;
-        }
     });
 
     describe('success and no-op', () => {

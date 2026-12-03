@@ -1,6 +1,3 @@
-const originalWritePipelineOperations = process.env.WRITE_PIPELINE_OPERATIONS;
-process.env.WRITE_PIPELINE_OPERATIONS = 'merge,create,update,patch,admin';
-
 const {
     commonBeforeEach,
     commonAfterEach,
@@ -135,14 +132,6 @@ describe('deletePerson', () => {
 
     afterEach(async () => {
         await commonAfterEach();
-    });
-
-    afterAll(() => {
-        if (originalWritePipelineOperations === undefined) {
-            delete process.env.WRITE_PIPELINE_OPERATIONS;
-        } else {
-            process.env.WRITE_PIPELINE_OPERATIONS = originalWritePipelineOperations;
-        }
     });
 
     test('removes the link of the Person that links to it by its id, keeps its other links and deletes the Person', async () => {
