@@ -145,6 +145,7 @@ removed too.
 - When any section was removed, the Composition's top-level `text` is removed too, and so is the
   `text` of a kept section that held a removed child, because a narrative is usually generated from
   the sections and can still describe the hidden resource. Sections that lost nothing keep their `text`.
+- Writes are not filtered. A user's PATCH or PUT of a Composition applies to the stored Composition with all its sections, so a JSON Patch `/section/N` index taken from a filtered read can hit a different stored section (including a hidden one), and a GET, modify, PUT round trip removes the hidden sections from storage. Only the write response is filtered.
 - A section's `entry` and its `focus` are checked. Other references on the Composition
   (`subject`, `author`, `event.detail`, ...) are not checked.
 
