@@ -104,10 +104,8 @@ const {ResourceOperationAccessProvider} = require('./utils/resourceOperationAcce
 const {DataSharingManager} = require('./operations/search/dataSharingManager');
 const {SearchQueryBuilder} = require('./operations/search/searchQueryBuilder');
 const {AtlasSearchQueryBuilder} = require('./operations/search/atlasSearchQueryBuilder');
-const {MergeValidator} = require('./operations/merge/mergeValidator');
 const {ParametersResourceValidator} = require('./operations/merge/validators/parameterResourceValidator');
 const {BundleResourceValidator} = require('./operations/merge/validators/bundleResourceValidator');
-const {MergeResourceValidator} = require('./operations/merge/validators/mergeResourceValidator');
 const {RemoteFhirValidator} = require('./utils/remoteFhirValidator');
 const {PostSaveProcessor} = require('./dataLayer/postSaveProcessor');
 const {PostSaveHandlerFactory} = require('./dataLayer/postSaveHandlers/postSaveHandlerFactory');
@@ -697,26 +695,6 @@ const createContainer = function () {
         databaseBulkLoader: c.databaseBulkLoader
     }));
 
-    container.register('mergeValidator', (c) => new MergeValidator(
-        {
-            validators: [
-                new BundleResourceValidator(),
-                new ParametersResourceValidator(),
-                new MergeResourceValidator({
-                    mergeManager: c.mergeManager,
-                    databaseBulkLoader: c.databaseBulkLoader,
-                    configManager: c.configManager,
-                    resourceValidator: c.resourceValidator,
-                    sourceAssigningAuthorityColumnHandler: c.sourceAssigningAuthorityColumnHandler,
-                    uuidColumnHandler: c.uuidColumnHandler,
-                    customTracer: c.customTracer
-                }),
-                c.writeAllowedByScopesValidator
-            ],
-            customTracer: c.customTracer
-        }
-    ));
-
     // ClickHouse-only resource infrastructure
     container.register('clickHouseSchemaRegistry', (c) => {
         const registry = new ClickHouseSchemaRegistry();
@@ -1292,14 +1270,8 @@ const createContainer = function () {
     );
     container.register('mergeOperation', (c) => new MergeOperation(
         {
-            mergeManager: c.mergeManager,
-            fastDatabaseBulkInserter: c.fastDatabaseBulkInserter,
             fhirLoggingManager: c.fhirLoggingManager,
-            bundleManager: c.bundleManager,
             configManager: c.configManager,
-            mergeValidator: c.mergeValidator,
-            customTracer: c.customTracer,
-            writePipelineSwitch: c.writePipelineSwitch,
             writePipeline: c.writePipeline,
             mergeResponder: c.mergeResponder,
             mergeStream: c.mergeStream

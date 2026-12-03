@@ -15,15 +15,9 @@ const { MockKafkaClient } = require('../../../../mocks/mockKafkaClient');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-
-/**
  * The environment variables this test sets, restored after each case.
  */
 const ENV_NAMES = Object.freeze([
-    'WRITE_PIPELINE_OPERATIONS',
     'ENABLE_EVENTS_KAFKA',
     'ENABLE_PATIENT_DATA_CHANGE_EVENTS',
     'ENABLE_PERSON_DATA_CHANGE_EVENTS'
@@ -56,13 +50,6 @@ const EXPECTED_CHANGE_EVENTS = Object.freeze([
 ]);
 
 /**
- * Sends `$merge` to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'merge' : '';
-};
-
-/**
  * Replaces the test container's Kafka client with the mock that records the sent change events.
  */
 const registerMockKafkaClient = (container) => {
@@ -81,7 +68,7 @@ const changeEventsOf = (mockKafkaClient) => mockKafkaClient.cloudEventMessages
     })
     .sort((a, b) => a.id.localeCompare(b.id));
 
-describe('$merge patient and person change events on the old and the new write path', () => {
+describe('$merge patient and person change events', () => {
     const originalEnv = Object.fromEntries(ENV_NAMES.map((name) => [name, process.env[name]]));
 
     beforeEach(async () => {
@@ -102,11 +89,10 @@ describe('$merge patient and person change events on the old and the new write p
         await commonAfterEach();
     });
 
-    test.each(PATHS)('sends the same change events on the %s path', async (path) => {
+    test('sends the expected change events', async () => {
         const request = await createTestRequest(registerMockKafkaClient);
         const { postRequestProcessor, postSaveProcessor, kafkaClient } = getTestContainer();
         kafkaClient.cloudEventMessages = [];
-        useWritePath(path);
 
         await request
             .post('/4_0_0/Person/1/$merge?validate=true')
