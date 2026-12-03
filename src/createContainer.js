@@ -890,7 +890,8 @@ const createContainer = function () {
                             databaseQueryFactory: c.databaseQueryFactory
                         }),
                         patientDataViewControlExclusion: c.patientDataViewControlExclusion,
-                        operation: VIEW_CONTROL_WRITE_OPERATION.UPDATE
+                        operation: VIEW_CONTROL_WRITE_OPERATION.UPDATE,
+                        prepareResponse: true
                     })
                 }),
                 // `$merge`'s stored-document loader: the same guard, counted under its own operation label

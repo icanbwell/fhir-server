@@ -10,6 +10,7 @@ const { OPERATIONS: { WRITE } } = require('../../../../../../constants');
 const { WriteItem, WRITE_ITEM_STATUS } = require('../../../../../../operations/writePipeline/writeItem');
 const { WriteContext } = require('../../../../../../operations/writePipeline/writeContext');
 const { WRITE_FAILURE_STAGE } = require('../../../../../../operations/writePipeline/writeFailure');
+const { PatientDataViewControlExclusion } = require('../../../../../../utils/patientDataViewControlExclusion');
 
 /**
  * The `_uuid` of the stored Patient.
@@ -81,12 +82,26 @@ const buildConfigManager = (useAccessIndex) => {
 };
 
 /**
+ * A view control exclusion whose `excludeHiddenAsync` is the given function (by default it hides nothing).
+ * The loader requires one, so a test that is not about the view control passes this.
+ */
+const buildExclusionWith = (excludeHiddenAsync = async ({ resources }) => resources) => {
+    const exclusion = Object.create(PatientDataViewControlExclusion.prototype);
+    exclusion.excludeHiddenAsync = excludeHiddenAsync;
+    return exclusion;
+};
+
+/**
  * Builds the loader with faked boundaries: the search manager returns `QUERY`, and the database
  * returns the next list in `matchesPerCall` for each find. Each call to the boundaries is recorded
  * in `calls`. A `searchError` makes the search manager throw it.
  */
 const buildLoader = ({
-    matchesPerCall = [[]], useAccessIndex = false, searchError = null, patientDataViewControlExclusion, operation
+    matchesPerCall = [[]],
+    useAccessIndex = false,
+    searchError = null,
+    patientDataViewControlExclusion = buildExclusionWith(),
+    operation = 'patch'
 } = {}) => {
     const calls = { construct: [], create: [], find: [] };
     const searchManager = Object.create(SearchManager.prototype);
@@ -224,9 +239,9 @@ describe('SearchExistingLoader', () => {
     describe('with the data view control', () => {
         const HIDDEN_UUID = '00000000-0000-4000-8000-00000000000d';
         // hides the match whose uuid is HIDDEN_UUID, as the Consent lookup would
-        const buildExclusion = () => ({
-            excludeHiddenAsync: jest.fn(async ({ resources }) => resources.filter((r) => r._uuid !== HIDDEN_UUID))
-        });
+        const buildExclusion = () => buildExclusionWith(
+            jest.fn(async ({ resources }) => resources.filter((r) => r._uuid !== HIDDEN_UUID))
+        );
 
         test('drops a hidden match before the count, so the one visible match is loaded', async () => {
             const exclusion = buildExclusion();
@@ -285,14 +300,30 @@ describe('SearchExistingLoader', () => {
         test('a Consent lookup error propagates and fails the request', async () => {
             const { loader } = buildLoader({
                 matchesPerCall: [[buildRawPatient()]],
-                patientDataViewControlExclusion: {
-                    excludeHiddenAsync: jest.fn().mockRejectedValue(new Error('consent store unavailable'))
-                },
+                patientDataViewControlExclusion: buildExclusionWith(
+                    jest.fn().mockRejectedValue(new Error('consent store unavailable'))
+                ),
                 operation: 'patch'
             });
 
             await expect(loader.loadAsync({ items: [buildItem()], context: buildContext() }))
                 .rejects.toThrow('consent store unavailable');
+        });
+
+        test.each([
+            ['no exclusion', { patientDataViewControlExclusion: undefined, operation: 'patch' }],
+            ['an exclusion that is not a PatientDataViewControlExclusion', {
+                patientDataViewControlExclusion: { excludeHiddenAsync: async ({ resources }) => resources },
+                operation: 'patch'
+            }],
+            ['no operation', { patientDataViewControlExclusion: buildExclusionWith(), operation: null }]
+        ])('cannot be built with %s, so a loader that skips the Consent is not possible', (_name, overrides) => {
+            expect(() => new SearchExistingLoader({
+                searchManager: Object.create(SearchManager.prototype),
+                databaseQueryFactory: Object.create(DatabaseQueryFactory.prototype),
+                configManager: buildConfigManager(false),
+                ...overrides
+            })).toThrow();
         });
     });
 

@@ -650,6 +650,89 @@ describe('PatientDataViewControlExclusion', () => {
         });
     });
 
+    describe('prepareWriteResponseAsync (the lookup a write response needs, run before the write)', () => {
+        const service = { isUser: false, user: 'svc', scope: 'access/*.*' };
+        const composition = { resourceType: 'Composition', id: 'c1', section: [] };
+        const prepare = (resource, requestInfo = user) => exclusion.prepareWriteResponseAsync({
+            requestInfo, base_version: '4_0_0', resource
+        });
+
+        test.each([
+            ['a Composition', composition],
+            ['a Composition contained in another resource', { resourceType: 'Bundle', id: 'b1', contained: [composition] }]
+        ])('makes the Consent lookup for %s', async (_name, resource) => {
+            await prepare(resource);
+
+            expect(getConsentAsync).toHaveBeenCalledTimes(1);
+        });
+
+        test.each([
+            ['a resource that holds no Composition', { resourceType: 'CarePlan', id: 'cp1' }],
+            ['an undefined resource', undefined]
+        ])('makes no Consent lookup for %s', async (_name, resource) => {
+            await prepare(resource);
+
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test('makes no Consent lookup for a service token', async () => {
+            await prepare(composition, service);
+
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test('the response then reuses the lookup instead of making a second one', async () => {
+            const resource = {
+                ...composition,
+                section: [{ id: 'hidden', entry: [{ reference: `CarePlan/${UUID_A}` }] }]
+            };
+            await prepare(resource);
+
+            await exclusion.hideBlockedReferencesInWriteResponseAsync({
+                requestInfo: user, base_version: '4_0_0', resource
+            });
+
+            expect(getConsentAsync).toHaveBeenCalledTimes(1);
+            expect(resource.section ?? []).toEqual([]);
+        });
+
+        test('a failed lookup rejects, so the write that would have followed does not start', async () => {
+            getConsentAsync.mockRejectedValue(new Error('consent store unavailable'));
+
+            await expect(prepare(composition)).rejects.toThrow('consent store unavailable');
+        });
+    });
+
+    describe('hiddenMatcher (the hidden-resource predicate of a lookup)', () => {
+        const lookupAsync = () => exclusion.getConsentLookupAsync({ requestInfo: user, base_version: '4_0_0' });
+
+        test('is built once per lookup, so every write of a request shares it', async () => {
+            const lookup = await lookupAsync();
+
+            const first = lookup.hiddenMatcher();
+
+            expect(first).toEqual(expect.any(Function));
+            expect(lookup.hiddenMatcher()).toBe(first);
+            expect((await lookupAsync()).hiddenMatcher()).toBe(first);
+        });
+
+        test('is null when nothing is hidden', async () => {
+            getConsentAsync.mockResolvedValue({ viewControlResourceToExcludeMap: {} });
+
+            expect((await lookupAsync()).hiddenMatcher()).toBeNull();
+        });
+
+        test('is not part of the lookup\'s data fields', async () => {
+            const lookup = await lookupAsync();
+
+            expect(Object.keys(lookup).sort()).toEqual([
+                'viewControlConsentQueries',
+                'viewControlConsentQueryOptions',
+                'viewControlResourceToExcludeMap'
+            ]);
+        });
+    });
+
     describe('hideBlockedReferencesInWriteResponseAsync (a user write response)', () => {
         const service = { isUser: false, user: 'svc', scope: 'access/*.*' };
         const composition = (overrides = {}) => ({

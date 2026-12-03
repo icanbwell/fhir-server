@@ -13,6 +13,7 @@ const {
     GroupExtendedTagEnrichmentProvider
 } = require('../../../../../../enrich/providers/groupExtendedTagEnrichmentProvider');
 const { WriteItem } = require('../../../../../../operations/writePipeline/writeItem');
+const { PatientDataViewControlExclusion } = require('../../../../../../utils/patientDataViewControlExclusion');
 
 /**
  * The synthetic id and uuid of the resource every test in this file builds a response for.
@@ -83,11 +84,15 @@ const buildCollaborators = (calls = []) => {
         calls.push('groupExtendedTagEnrichmentProvider.enrichAsync');
         return resources;
     });
+    // the builder requires one; by default it hides nothing
+    const patientDataViewControlExclusion = Object.create(PatientDataViewControlExclusion.prototype);
+    patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync = jest.fn(async () => {});
     return {
         base64DataManager,
         databaseAttachmentManager,
         identifierEnrichmentProvider,
-        groupExtendedTagEnrichmentProvider
+        groupExtendedTagEnrichmentProvider,
+        patientDataViewControlExclusion
     };
 };
 
@@ -188,19 +193,20 @@ describe('singleResourceDocument', () => {
         test('hides the sections that reference hidden resources after the enrichment and before serializing', async () => {
             const calls = [];
             const requestInfo = { headers: {} };
-            const patientDataViewControlExclusion = {
-                hideBlockedReferencesInWriteResponseAsync: jest.fn(async ({ resource }) => {
+            const collaborators = buildCollaborators(calls);
+            const { patientDataViewControlExclusion } = collaborators;
+            patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync = jest.fn(
+                async ({ resource }) => {
                     calls.push('hideBlockedReferencesInWriteResponseAsync');
                     resource.name = [{ family: 'Hidden' }];
-                })
-            };
+                }
+            );
 
             const { document, resource } = await buildResponseDocumentAsync({
                 item: buildItem({ unchanged: false }),
                 requestInfo,
                 base_version: '4_0_0',
-                patientDataViewControlExclusion,
-                ...buildCollaborators(calls)
+                ...collaborators
             });
 
             expect(calls.slice(-2)).toStrictEqual([
@@ -212,14 +218,14 @@ describe('singleResourceDocument', () => {
             expect(resource.name).toStrictEqual([{ family: 'Hidden' }]);
         });
 
-        test('builds the response unchanged when no view control is passed', async () => {
-            const { resource } = await buildResponseDocumentAsync({
+        test('rejects when no view control is passed, so a response that skips the Consent cannot be built', async () => {
+            const { patientDataViewControlExclusion, ...collaborators } = buildCollaborators();
+
+            await expect(buildResponseDocumentAsync({
                 item: buildItem({ unchanged: false }),
                 requestInfo: { headers: {} },
-                ...buildCollaborators()
-            });
-
-            expect(resource.name).toStrictEqual([{ family: 'Unit', given: ['Alpha'] }]);
+                ...collaborators
+            })).rejects.toThrow('patientDataViewControlExclusion is required');
         });
 
         test('serializes the document each collaborator returned, not the one it was given', async () => {

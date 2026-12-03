@@ -340,17 +340,57 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             expect(stored[VISIBLE].title).toBe(NEW_TITLE);
         });
 
-        test('a failed Consent lookup fails the $merge of an existing resource and writes nothing', async () => {
+        test('a failed Consent lookup fails the whole $merge request on both write paths and writes nothing', async () => {
             const spy = jestObj.spyOn(PatientDataViewControlManager.prototype, 'getConsentAsync')
                 .mockRejectedValue(new Error('consent store unavailable'));
             try {
                 const resp = await mergeTitle(VISIBLE, 'carePlan2.json', userHeaders());
 
-                expect(JSON.stringify(resp.body)).not.toContain('updated":true');
+                // a failed request, not a 200 whose entry carries the error
+                expect(resp.status).toBeGreaterThanOrEqual(500);
+                expect(String(resp.text)).not.toContain('consent store unavailable');
+                expect(String(resp.text)).not.toContain('updated":true');
             } finally {
                 spy.mockRestore();
             }
-            expect((await storedCarePlans())[VISIBLE].title).not.toBe(NEW_TITLE);
+            const stored = (await storedCarePlans())[VISIBLE];
+            expect(stored.title).not.toBe(NEW_TITLE);
+            expect(stored.meta.versionId).toBe('1');
+        });
+
+        describe('PUT that creates a Composition', () => {
+            const NEW_COMPOSITION = 'vc-composition-created-by-put';
+            const NEW_COMPOSITION_UUID = generateUUIDv5(`${NEW_COMPOSITION}|${OWNER}`);
+            const putNewComposition = () => request
+                .put(`/4_0_0/Composition/${NEW_COMPOSITION}`)
+                .send({ ...composition(), id: NEW_COMPOSITION })
+                .set(userHeaders());
+            const readNewComposition = () => request
+                .get(`/4_0_0/Composition/${NEW_COMPOSITION_UUID}`)
+                .set(getHeaders());
+
+            test('is created, with the hidden section dropped from the response', async () => {
+                const resp = await putNewComposition();
+
+                expect(resp.status).toBe(201);
+                const ids = (resp.body.section || []).map((x) => x.id);
+                expect(ids).toEqual(['vc-section-visible']);
+                expect((await readNewComposition()).status).toBe(200);
+            });
+
+            test('is not written when the Consent lookup fails, so the failure is not for a stored document', async () => {
+                const spy = jestObj.spyOn(PatientDataViewControlManager.prototype, 'getConsentAsync')
+                    .mockRejectedValue(new Error('consent store unavailable'));
+                try {
+                    const resp = await putNewComposition();
+
+                    expect(resp.status).toBeGreaterThanOrEqual(500);
+                    expect(String(resp.text)).not.toContain('consent store unavailable');
+                } finally {
+                    spy.mockRestore();
+                }
+                expect((await readNewComposition()).status).toBe(404);
+            });
         });
 
         test('$merge with the admin token updates the hidden resource as before', async () => {
