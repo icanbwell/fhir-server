@@ -12,7 +12,6 @@ const { PatientDataViewControlManager } = require('../../../../utils/patientData
 const deepcopy = require('deepcopy');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { DatabaseCursor } = require('../../../../dataLayer/databaseCursor');
-const { generateUUIDv5 } = require('../../../../utils/uid.util');
 const {
     commonBeforeEach,
     commonAfterEach,
@@ -607,9 +606,7 @@ describe('dataConnectionViewControl Consent on REST search/read and GraphQL v1',
         const delegatedHeaders = () => getHeadersWithCustomPayload({
             ...USER_PAYLOAD,
             scope: 'patient/*.read access/*.read',
-            act: { reference: 'RelatedPerson/rp-actor-a', sub: 'actor-a-sub' },
-            // names the delegated-actor Consent fixture by its uuid
-            entitlements: [`Consent/${generateUUIDv5('consent-delegated-actor|bwell')}`]
+            act: { reference: 'RelatedPerson/rp-actor-a', sub: 'actor-a-sub' }
         });
 
         // The Consent lookup runs as a system read: it must not apply the delegated-access filter, which

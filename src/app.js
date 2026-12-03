@@ -458,10 +458,6 @@ function createApp({fnGetContainer}) {
         // RequestSpecificCache leak one entry per request. See design doc §5.
         mcpRouter.use(createPostRequestCleanupMiddleware());
         mcpRouter.use(new McpServer(fnGetContainer).getRouter());
-        // An error passed to next(), such as a delegated login refused with 403, gets its own
-        // status and an OperationOutcome here. The app-level fhirErrorHandler answers 404 for any
-        // path that is not a FHIR version, which /mcp is not.
-        mcpRouter.use(handleServerError);
         app.use('/mcp', mcpRouter);
     }
 

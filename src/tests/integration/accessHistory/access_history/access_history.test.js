@@ -396,7 +396,6 @@ describe('Person $access-history Tests', () => {
             .send(consent)
             .set(getHeaders());
         expect(resp).toHaveMergeResponse({ created: true });
-        const consentUuid = resp.body.uuid;
 
         // Delegated user reads the Patient resource
         resp = await request
@@ -414,8 +413,7 @@ describe('Person $access-history Tests', () => {
                     act: {
                         reference: delegatedActorRef,
                         sub: 'delegated-sub-e2e'
-                    },
-                    entitlements: [`Consent/${consentUuid}`]
+                    }
                 })
             );
         expect(resp.status).toBe(200);
@@ -442,7 +440,7 @@ describe('Person $access-history Tests', () => {
         expect(resp).toHaveResponse(expected);
     });
 
-    test('$access-history rejects a delegated user before the per-request consent check', async () => {
+    test('$access-history rejects a delegated user before any consent lookup', async () => {
         const request = sharedRequest;
 
         let resp = await request
@@ -468,9 +466,8 @@ describe('Person $access-history Tests', () => {
             .send(consent)
             .set(getHeaders());
         expect(resp).toHaveMergeResponse({ created: true });
-        const consentUuid = resp.body.uuid;
 
-        const fetchConsentSpy = jest.spyOn(DelegatedAccessRulesManager.prototype, 'findConsentByReferenceAsync');
+        const fetchConsentSpy = jest.spyOn(DelegatedAccessRulesManager.prototype, 'fetchConsentResourcesAsync');
         try {
             resp = await request
                 .get(`/4_0_0/Person/${personUuid}/$access-history`)
@@ -487,19 +484,13 @@ describe('Person $access-history Tests', () => {
                         act: {
                             reference: delegatedActorRef,
                             sub: 'delegated-sub-consent-once'
-                        },
-                        entitlements: [`Consent/${consentUuid}`]
+                        }
                     })
                 );
 
             expect(resp.status).toBe(403);
             expect(resp.body.issue[0].details.text).toBe('User does not have access to ACCESSHISTORY method');
-            // Only login reads the Consent, for purposeOfEvent and the AuditEvent policy; the
-            // method gate refuses before the per-request Consent check.
-            expect(fetchConsentSpy).toHaveBeenCalledTimes(1);
-            expect(fetchConsentSpy).toHaveBeenCalledWith(expect.objectContaining({
-                consentReference: `Consent/${consentUuid}`
-            }));
+            expect(fetchConsentSpy).not.toHaveBeenCalled();
         } finally {
             fetchConsentSpy.mockRestore();
         }
