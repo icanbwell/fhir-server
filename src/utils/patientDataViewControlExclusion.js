@@ -237,10 +237,8 @@ class PatientDataViewControlExclusion {
      * @throws {NotFoundError} when the Consent hides the resource
      */
     async assertNotHiddenAsync({ requestInfo, base_version, resourceType, resource, id, operation }) {
-        const { viewControlResourceToExcludeMap: excludeMap } = await this.getConsentLookupAsync({
-            requestInfo, base_version
-        });
-        const isHidden = createViewControlHiddenResourceMatcher(excludeMap);
+        const lookup = await this.getConsentLookupAsync({ requestInfo, base_version });
+        const isHidden = lookup.hiddenMatcher();
         if (isHidden && isHidden({ ...resource, resourceType })) {
             recordViewControlWriteBlocked(operation);
             // built as the write paths build their missing-resource 404, so the two bodies match
@@ -266,10 +264,8 @@ class PatientDataViewControlExclusion {
         if (resources.length === 0) {
             return resources;
         }
-        const { viewControlResourceToExcludeMap: excludeMap } = await this.getConsentLookupAsync({
-            requestInfo, base_version
-        });
-        const isHidden = createViewControlHiddenResourceMatcher(excludeMap);
+        const lookup = await this.getConsentLookupAsync({ requestInfo, base_version });
+        const isHidden = lookup.hiddenMatcher();
         if (!isHidden) {
             return resources;
         }
@@ -278,6 +274,24 @@ class PatientDataViewControlExclusion {
             recordViewControlWriteBlocked(operation);
         }
         return visible;
+    }
+
+    /**
+     * Runs, before a write, the Consent lookup that `hideBlockedReferencesInWriteResponseAsync` will need
+     * for the response, when the written resource holds a Composition. The lookup is memoized per
+     * request, so the response reuses it. Without this, a create has no stored resource and so makes no
+     * lookup before the write: a lookup that then fails after the document is stored gives the caller an
+     * error for a write that happened. A failed lookup propagates (fail closed), so nothing is written.
+     * Does nothing for a resource that holds no Composition.
+     * @param {import('./fhirRequestInfo').FhirRequestInfo|undefined} requestInfo
+     * @param {string} base_version
+     * @param {Object} resource the resource about to be written
+     * @return {Promise<void>}
+     */
+    async prepareWriteResponseAsync({ requestInfo, base_version, resource }) {
+        if (holdsComposition(resource)) {
+            await this.getConsentLookupAsync({ requestInfo, base_version });
+        }
     }
 
     /**
@@ -394,6 +408,9 @@ function failReasonOf(error) {
  * @property {Readonly<{[resourceType: string]: ReadonlyArray<string>}>} viewControlResourceToExcludeMap
  * @property {ReadonlyArray<Object>} viewControlConsentQueries Consent queries run (debug output only)
  * @property {ReadonlyArray<Object>} viewControlConsentQueryOptions their options (debug output only)
+ * @property {function(): (function(Object): boolean)|null} hiddenMatcher not enumerable: the predicate for a
+ *  resource the Consent hides (see createViewControlHiddenResourceMatcher), built once per lookup, or null when
+ *  nothing is hidden
  */
 
 /** @return {ViewControlConsentLookup} */
@@ -419,6 +436,20 @@ function freezeLookup(lookup) {
     for (const ids of Object.values(lookup.viewControlResourceToExcludeMap)) {
         Object.freeze(ids);
     }
+    // The hidden-resource matcher is built on first use and then shared by every write of the request,
+    // so a `$merge` of many entries does not rebuild it per entry. Not enumerable, so the lookup still
+    // compares and serialises as its three data fields.
+    let hiddenMatcher;
+    let hiddenMatcherBuilt = false;
+    Object.defineProperty(lookup, 'hiddenMatcher', {
+        value: () => {
+            if (!hiddenMatcherBuilt) {
+                hiddenMatcher = createViewControlHiddenResourceMatcher(lookup.viewControlResourceToExcludeMap);
+                hiddenMatcherBuilt = true;
+            }
+            return hiddenMatcher;
+        }
+    });
     Object.freeze(lookup.viewControlResourceToExcludeMap);
     Object.freeze(lookup.viewControlConsentQueries);
     Object.freeze(lookup.viewControlConsentQueryOptions);

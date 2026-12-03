@@ -23,6 +23,8 @@ jest.mock('../../../../utils/contextDataBuilder', () => ({
 }));
 jest.mock('deepcopy', () => jest.fn().mockImplementation(x => JSON.parse(JSON.stringify(x))));
 
+const { ViewControlLookupFailedError } = require('../../../../operations/merge/mergeManager');
+
 describe('MergeManager', () => {
     let mergeManager;
     let mockDatabaseQueryFactory;
@@ -351,12 +353,19 @@ describe('MergeManager', () => {
                 expect(mergeManager.mergeExistingAsync).toHaveBeenCalledTimes(1);
             });
 
-            test('fails the entry and merges nothing when the check cannot be made (fail closed)', async () => {
+            test('fails the request and merges nothing when the check cannot be made (fail closed)', async () => {
                 arrange();
-                mockAssertNotHiddenAsync.mockRejectedValue(new Error('consent store unavailable'));
+                const lookupError = Object.assign(new Error('consent store unavailable'), { statusCode: 503 });
+                mockAssertNotHiddenAsync.mockRejectedValue(lookupError);
 
-                await expect(mergeOne()).rejects.toThrow('consent store unavailable');
+                const error = await mergeOne().catch((e) => e);
+
+                expect(error).toBeInstanceOf(ViewControlLookupFailedError);
+                expect(error.message).toBe('consent store unavailable');
+                expect(error.statusCode).toBe(503);
+                expect(error.nested).toBe(lookupError);
                 expect(mergeManager.mergeExistingAsync).not.toHaveBeenCalled();
+                expect(mergeManager.mergeInsertAsync).not.toHaveBeenCalled();
             });
 
             test('is not checked when no stored resource exists (a create)', async () => {
@@ -589,6 +598,19 @@ describe('MergeManager', () => {
             });
             expect(result.resource).toBe(resource);
             expect(result.mergeError).toBeNull();
+        });
+
+        test('rethrows a failed data view control lookup instead of turning it into an error entry', async () => {
+            const lookupError = new ViewControlLookupFailedError({ error: new Error('consent store unavailable') });
+            mergeManager.mergeResourceAsync = jest.fn().mockRejectedValue(lookupError);
+
+            await expect(mergeManager.mergeResourceWithRetryAsync({
+                resourceToMerge: { id: 'p1', _uuid: 'u1', resourceType: 'Patient' },
+                resourceType: 'Patient',
+                base_version: '4_0_0',
+                requestInfo: {},
+                smartMerge: true
+            })).rejects.toBe(lookupError);
         });
 
         test('returns null resource and mergeError on exception', async () => {

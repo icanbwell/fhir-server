@@ -15,8 +15,9 @@ const NOT_FOUND_STATUS = 404;
  * `dataConnectionViewControl` Consent hides. The wrapped loader loads each item's stored document
  * first. Then, for each item that has one, the user's Consent is checked: a hidden document fails
  * the item at the `LOOKUP` stage with the 404 a missing document gets, so a later step never sees
- * it and a PUT can't fall through to create it. An item with no stored document, a failed item and
- * any caller but a user are left alone. A failed Consent lookup is not turned into a failed item: it
+ * it and a PUT can't fall through to create it. A failed item and any caller but a user are left alone,
+ * and so is an item with no stored document, except that with `prepareResponse` its response's Consent
+ * lookup is run now (see below). A failed Consent lookup is not turned into a failed item: it
  * propagates and fails the whole request (fail closed).
  */
 class ViewControlGuardedLoader {
@@ -27,8 +28,17 @@ class ViewControlGuardedLoader {
      * @param {string} operation one of `VIEW_CONTROL_WRITE_OPERATION`, for the blocked-write metric
      * @param {boolean} [idFromItem] name each item by its own id in the 404, as a request that writes
      *  many resources has no single URL id; by default the 404 names the id of the request URL
+     * @param {boolean} [prepareResponse] for an item with no stored document (a create), run the Consent
+     *  lookup its response needs now, before the write, so a failed lookup fails the request and not a
+     *  write that has already happened. For an operation whose response holds the written resource.
      */
-    constructor ({ existingResourceLoader, patientDataViewControlExclusion, operation, idFromItem = false }) {
+    constructor ({
+        existingResourceLoader,
+        patientDataViewControlExclusion,
+        operation,
+        idFromItem = false,
+        prepareResponse = false
+    }) {
         /**
          * @type {{loadAsync: function}}
          */
@@ -48,6 +58,10 @@ class ViewControlGuardedLoader {
          * @type {boolean}
          */
         this.idFromItem = idFromItem;
+        /**
+         * @type {boolean}
+         */
+        this.prepareResponse = prepareResponse;
     }
 
     /**
@@ -60,7 +74,15 @@ class ViewControlGuardedLoader {
         await this.existingResourceLoader.loadAsync({ items, context });
         const { requestInfo, base_version, parsedArgs } = context;
         for (const item of items) {
-            if (!item.isActive || !item.stored) {
+            if (!item.isActive) {
+                continue;
+            }
+            if (!item.stored) {
+                if (this.prepareResponse) {
+                    await this.patientDataViewControlExclusion.prepareWriteResponseAsync({
+                        requestInfo, base_version, resource: item.incoming
+                    });
+                }
                 continue;
             }
             const { resourceType } = item.incoming;

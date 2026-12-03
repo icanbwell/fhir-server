@@ -8,6 +8,7 @@ const { WriteItem } = require('../../writeItem');
 const { WriteContext } = require('../../writeContext');
 const { AccessFilteredFinder } = require('./accessFilteredFinder');
 const { PatientDataViewControlExclusion } = require('../../../../utils/patientDataViewControlExclusion');
+const { assertIsValid, assertTypeEquals } = require('../../../../utils/assertType');
 
 /**
  * The existing-resource loader for the `findExisting` step of PATCH, once for the batch: finds each
@@ -24,19 +25,21 @@ class SearchExistingLoader {
      * @param {SearchManager} searchManager
      * @param {DatabaseQueryFactory} databaseQueryFactory
      * @param {ConfigManager} configManager
-     * @param {PatientDataViewControlExclusion} [patientDataViewControlExclusion] when given, a match the
-     *  user's Consent hides is dropped before the matches are counted
-     * @param {string} [operation] one of `VIEW_CONTROL_WRITE_OPERATION`, for the blocked-write metric
+     * @param {PatientDataViewControlExclusion} patientDataViewControlExclusion required, so a loader that
+     *  does not apply the user's Consent can't be built: a match it hides is dropped before the matches are counted
+     * @param {string} operation one of `VIEW_CONTROL_WRITE_OPERATION`, for the blocked-write metric
      */
     constructor ({ searchManager, databaseQueryFactory, configManager, patientDataViewControlExclusion, operation }) {
         /**
-         * @type {PatientDataViewControlExclusion|undefined}
+         * @type {PatientDataViewControlExclusion}
          */
         this.patientDataViewControlExclusion = patientDataViewControlExclusion;
+        assertTypeEquals(patientDataViewControlExclusion, PatientDataViewControlExclusion);
         /**
-         * @type {string|undefined}
+         * @type {string}
          */
         this.operation = operation;
+        assertIsValid(operation, 'operation is required');
         /**
          * @type {AccessFilteredFinder}
          */
@@ -83,9 +86,9 @@ class SearchExistingLoader {
         });
 
         // a hidden match is dropped before the count, so the "multiple found" error can't name it
-        resources = await this.patientDataViewControlExclusion?.excludeHiddenAsync({
+        resources = await this.patientDataViewControlExclusion.excludeHiddenAsync({
             requestInfo, base_version, resourceType, resources, operation: this.operation
-        }) ?? resources;
+        });
 
         if (resources.length > 1) {
             item.fail({ failure: this._lookupFailure({ item, error: this._multipleFoundError({ id, resources }) }) });

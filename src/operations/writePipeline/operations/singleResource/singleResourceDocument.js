@@ -2,6 +2,7 @@ const deepcopy = require('deepcopy');
 const { FhirResourceSerializer } = require('../../../../fhir/fhirResourceSerializer');
 const { GRIDFS, BLOB_OP } = require('../../../../constants');
 const { WRITE_ITEM_STATUS } = require('../../writeItem');
+const { assertIsValid } = require('../../../../utils/assertType');
 
 /**
  * What the responders of single-resource writes that answer with the written resource (PUT,
@@ -40,10 +41,10 @@ function unchangedEntry (document) {
  * @param {import('../../../../dataLayer/base64DataManager').Base64DataManager} base64DataManager
  * @param {import('../../../../enrich/providers/identifierEnrichmentProvider').IdentifierEnrichmentProvider} identifierEnrichmentProvider
  * @param {import('../../../../enrich/providers/groupExtendedTagEnrichmentProvider').GroupExtendedTagEnrichmentProvider} groupExtendedTagEnrichmentProvider
- * @param {import('../../../../utils/patientDataViewControlExclusion').PatientDataViewControlExclusion} [patientDataViewControlExclusion]
- *   when given, the Composition sections that reference a resource the user's Consent hides are removed
- *   from the response, as on read
- * @param {string} [base_version]
+ * @param {import('../../../../utils/patientDataViewControlExclusion').PatientDataViewControlExclusion} patientDataViewControlExclusion
+ *   required, so a response can't be built without it: the Composition sections that reference a resource
+ *   the user's Consent hides are removed from the response, as on read
+ * @param {string} base_version
  * @returns {Promise<{document: Object, resource: Object}>}
  */
 async function buildResponseDocumentAsync ({
@@ -57,13 +58,14 @@ async function buildResponseDocumentAsync ({
     patientDataViewControlExclusion,
     base_version
 }) {
+    assertIsValid(patientDataViewControlExclusion, 'patientDataViewControlExclusion is required');
     const unchanged = item.status === WRITE_ITEM_STATUS.UNCHANGED;
     let document = deepcopy(unchanged ? item.stored : (savedResource ?? item.candidate));
     document = await databaseAttachmentManager.transformAttachments(document, GRIDFS.RETRIEVE);
     document = await base64DataManager.transformAsync(document, BLOB_OP.RETRIEVE, requestInfo);
     identifierEnrichmentProvider.enrichIdentifierList(document);
     [document] = await groupExtendedTagEnrichmentProvider.enrichAsync({ resources: [document] });
-    await patientDataViewControlExclusion?.hideBlockedReferencesInWriteResponseAsync({
+    await patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync({
         requestInfo, base_version, resource: document
     });
     return { document, resource: FhirResourceSerializer.serialize(document) };

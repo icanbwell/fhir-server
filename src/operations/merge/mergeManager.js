@@ -36,6 +36,13 @@ const { FhirResourceWriteNormalizeSerializer } = require('../../fhir/fhirResourc
 const { COLLECTION } = require('../../constants');
 const { getExtendedGroupMemberWriteError } = require('../../utils/mongoGroupExtendedTag');
 
+/**
+ * A failed data view control Consent lookup during a merge. Unlike any other error of one entry, it
+ * fails the whole request (fail closed) as it does on the write pipeline, instead of becoming an
+ * error entry in a 200 response that would carry the raw error message.
+ */
+class ViewControlLookupFailedError extends RethrownError {}
+
 class MergeManager {
     /**
      * Constructor
@@ -403,7 +410,7 @@ class MergeManager {
                     });
                 } catch (error) {
                     if (error?.statusCode !== 404) {
-                        throw error;
+                        throw new ViewControlLookupFailedError({ error });
                     }
                     return MergeResultEntry.createFromError({ error, resource: resourceToMerge });
                 }
@@ -457,6 +464,9 @@ class MergeManager {
             }
             return null;
         } catch (e) {
+            if (e instanceof ViewControlLookupFailedError) {
+                throw e;
+            }
             logError(
                 'Error with merging resource',
                 {
@@ -635,6 +645,9 @@ class MergeManager {
             });
             return { resource: resourceToMerge, mergeError };
         } catch (error) {
+            if (error instanceof ViewControlLookupFailedError) {
+                throw error;
+            }
             return { resource: null,
                 mergeError: MergeResultEntry.createFromError({ error,
                     resource: resourceToMerge
@@ -1040,5 +1053,6 @@ class MergeManager {
 }
 
 module.exports = {
-    MergeManager
+    MergeManager,
+    ViewControlLookupFailedError
 };

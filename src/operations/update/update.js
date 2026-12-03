@@ -515,6 +515,11 @@ class UpdateOperation {
                 doc = resource_incoming;
             }
             if (doc) {
+                // the response drops what the user's Consent hides, so a failed Consent lookup must fail
+                // the request here, before the write, not after the document is stored
+                await this.patientDataViewControlExclusion.prepareWriteResponseAsync({
+                    requestInfo, base_version, resource: doc
+                });
                 // Validating resource meta tags
                 this.throwIfMetaNotValid(doc, this.resourceValidator.validateResourceMetaSync(doc));
                 if (data && data.meta) {

@@ -23,6 +23,7 @@ const buildItem = (index = 0) => new WriteItem({
 describe('ViewControlGuardedLoader', () => {
     let delegate;
     let assertNotHiddenAsync;
+    let prepareWriteResponseAsync;
     let loader;
 
     beforeEach(() => {
@@ -34,8 +35,10 @@ describe('ViewControlGuardedLoader', () => {
             })
         };
         assertNotHiddenAsync = jest.fn().mockResolvedValue(undefined);
+        prepareWriteResponseAsync = jest.fn().mockResolvedValue(undefined);
         const exclusion = Object.create(PatientDataViewControlExclusion.prototype);
         exclusion.assertNotHiddenAsync = assertNotHiddenAsync;
+        exclusion.prepareWriteResponseAsync = prepareWriteResponseAsync;
         loader = new ViewControlGuardedLoader({
             existingResourceLoader: delegate,
             patientDataViewControlExclusion: exclusion,
@@ -118,6 +121,58 @@ describe('ViewControlGuardedLoader', () => {
         await loader.loadAsync({ items: [buildItem()], context: buildContext() });
 
         expect(assertNotHiddenAsync).not.toHaveBeenCalled();
+    });
+
+    describe('prepareResponse (the Consent lookup a create\'s response needs, run before the write)', () => {
+        const buildLoaderWith = (prepareResponse) => {
+            const exclusion = Object.create(PatientDataViewControlExclusion.prototype);
+            exclusion.assertNotHiddenAsync = assertNotHiddenAsync;
+            exclusion.prepareWriteResponseAsync = prepareWriteResponseAsync;
+            return new ViewControlGuardedLoader({
+                existingResourceLoader: delegate,
+                patientDataViewControlExclusion: exclusion,
+                operation: 'update',
+                prepareResponse
+            });
+        };
+        const arrangeCreate = () => {
+            delegate.loadAsync.mockImplementation(async ({ items }) => {
+                items.forEach((item) => { item.stored = null; });
+            });
+        };
+
+        test('prepares the response lookup for an item with no stored document', async () => {
+            arrangeCreate();
+            const item = buildItem();
+
+            await buildLoaderWith(true).loadAsync({ items: [item], context: buildContext() });
+
+            expect(prepareWriteResponseAsync).toHaveBeenCalledWith({
+                requestInfo: REQUEST_INFO, base_version: '4_0_0', resource: item.incoming
+            });
+            expect(assertNotHiddenAsync).not.toHaveBeenCalled();
+            expect(item.isActive).toBe(true);
+        });
+
+        test.each([
+            ['it is off (the default)', () => buildLoaderWith(false), arrangeCreate],
+            ['the item has a stored document, which is checked instead', () => buildLoaderWith(true), () => {}]
+        ])('does not prepare the response lookup when %s', async (_name, build, arrange) => {
+            arrange();
+
+            await build().loadAsync({ items: [buildItem()], context: buildContext() });
+
+            expect(prepareWriteResponseAsync).not.toHaveBeenCalled();
+        });
+
+        test('propagates a failed lookup and fails the request, so the create is not written', async () => {
+            arrangeCreate();
+            const error = new Error('consent store unavailable');
+            prepareWriteResponseAsync.mockRejectedValue(error);
+
+            await expect(buildLoaderWith(true).loadAsync({ items: [buildItem()], context: buildContext() }))
+                .rejects.toBe(error);
+        });
     });
 
     test.each([
