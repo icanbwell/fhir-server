@@ -107,6 +107,9 @@ With this Consent, the user's reads never return `Encounter/24753e41-956d-4c4a-8
 | GraphQL v1 (`/$graphql`) and v2 (`/$graphqlv2`) | left out, including nested reference resolution |
 | GraphQL v1 mutations (`updateGeneralPractitioner`, the CareTeam mutation) | the resource to change is looked up with the filter, so a hidden one is reported as not found and is not changed |
 | `/mcp` search tools | left out |
+| REST PATCH and PUT | a hidden stored resource is a 404, identical to a missing one, and nothing is written. A PUT to a hidden id is not turned into a create. A PATCH by a source id drops hidden matches before the multiple-match check |
+| `$merge` | a hidden stored resource gets a not-found entry and is not merged; the other entries of the request are unaffected. A failed Consent lookup fails the whole request |
+| PATCH and PUT responses for a Composition | sections that reference a hidden resource are removed, as on a read |
 | Patient and Person `$everything` | left out, including responses served from the Redis cache |
 | `$graph` | left out of every link query: the start resource, forward links and reverse links |
 | `$summary` | left out (it is built on the same graph), and so are Compositions the Consent hides and Composition sections that point at a hidden resource |
@@ -118,6 +121,8 @@ Not filtered:
 - `_include` and `_revinclude`: accepted but not implemented, so no search returns included
   resources. If they are implemented, the included resources need this filter too (a test fails
   when that happens).
+
+REST DELETE is not covered by the write checks above.
 
 A unit test (`06d_patientDataViewControlConsent.test.js`) lists every call to the search operations
 that read paths end in, and requires each to apply the filter or name why it skips it. A new read
@@ -181,6 +186,7 @@ The filter fails closed: if the block can't be determined, no data is returned.
   this is not a failure. The user is linked to no Patient and has no Consent, so the read runs
   with nothing hidden and returns only what the patient scope allows.
 - The Consent lookup fails: REST returns an error status, and GraphQL returns `errors`.
+- The Consent lookup fails before a PATCH, PUT or `$merge` write: the request fails and nothing is written.
 - User `$everything` writes the response as it goes, so a failure there is a 200 with an error
   OperationOutcome and no clinical resources.
 - With the service-token opt-in, the Person and Consent are loaded before the response starts, so a
