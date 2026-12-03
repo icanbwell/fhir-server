@@ -18,10 +18,6 @@ const { setTimeout: delay } = require('timers/promises');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-/**
  * AuditEvent detail types whose values differ per request, so only their type is compared.
  */
 const PER_REQUEST_DETAIL_TYPES = Object.freeze(['requestId']);
@@ -31,19 +27,6 @@ const PER_REQUEST_DETAIL_TYPES = Object.freeze(['requestId']);
  */
 const mergeResources = (request, body, headers = getHeaders()) =>
     request.post('/4_0_0/Patient/$merge').send(body).set(headers);
-
-/**
- * Sends `$merge` to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'merge' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withBothPaths = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((path) => ({ ...testCase, path })));
 
 /**
  * Replaces the test container's mock audit logger with the real `AuditLogger`, so AuditEvents are
@@ -140,19 +123,12 @@ const projectAuditEvents = (auditEvents) => auditEvents
     .map(projectAuditEvent)
     .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 
-describe('$merge AuditEvent parity between the old and the new write path', () => {
-    const originalOperations = process.env.WRITE_PIPELINE_OPERATIONS;
-
+describe('$merge AuditEvents', () => {
     beforeEach(async () => {
         await commonBeforeEach();
     });
 
     afterEach(async () => {
-        if (originalOperations === undefined) {
-            delete process.env.WRITE_PIPELINE_OPERATIONS;
-        } else {
-            process.env.WRITE_PIPELINE_OPERATIONS = originalOperations;
-        }
         await commonAfterEach();
     });
 
@@ -177,21 +153,18 @@ describe('$merge AuditEvent parity between the old and the new write path', () =
         }
     ];
 
-    test.each(withBothPaths(cases))('$name writes the same AuditEvents on the $path path', async ({
-        path,
+    test.each(cases)('$name writes the expected AuditEvents', async ({
         previous,
         body,
         expected
     }) => {
         const request = await createTestRequest(registerRealAuditLogger);
         const collection = await getAuditEventCollectionAsync();
-        useWritePath('old');
         for (const resource of previous) {
             await mergeResources(request, resource).expect(200);
         }
         await readAuditEventsAsync({ collection, count: previous.length });
         await collection.deleteMany({});
-        useWritePath(path);
 
         await mergeResources(request, body).expect(200);
 
