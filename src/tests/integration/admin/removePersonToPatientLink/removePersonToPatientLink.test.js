@@ -7,6 +7,8 @@ const expectedPersonAfterTest1 = require('./fixtures/expected/personAfterTest1.j
 const expectedPersonAfterTest2 = require('./fixtures/expected/personAfterTest2.json');
 const expectedPersonAfterTest3 = require('./fixtures/expected/personAfterTest3.json');
 const expectedTest1Result = require('./fixtures/expected/test1Result.json');
+const expectedPersonAfterRemoveById = require('./fixtures/expected/personAfterRemoveById.json');
+const expectedRemoveByIdResult = require('./fixtures/expected/removeByIdResult.json');
 const expectedTest2Result = require('./fixtures/expected/test2Result.json');
 const expectedTest3Result = require('./fixtures/expected/test3Result.json');
 
@@ -27,6 +29,11 @@ const patientResource = {
 };
 
 describe('Person Tests', () => {
+    /**
+     * @type {MockKafkaClient}
+     */
+    let mockKafkaClient;
+
     beforeEach(async () => {
         await commonBeforeEach();
     });
@@ -40,10 +47,6 @@ describe('Person Tests', () => {
             const ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS = process.env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS;
             process.env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS = '1';
 
-            /**
-             * @type {MockKafkaClient}
-             */
-            let mockKafkaClient;
             const request = await createTestRequest((c) => {
                 c.register(
                     'kafkaClient',
@@ -151,6 +154,122 @@ describe('Person Tests', () => {
                 JSON.stringify({
                     personId: PERSON_UUID,
                     patientId: PATIENT_UUID
+                })
+            );
+            delete mockKafkaClient.cloudEventMessages[0].headers['ce_time'];
+            delete mockKafkaClient.cloudEventMessages[0].headers['ce_id'];
+            expect(mockKafkaClient.cloudEventMessages[0].headers).toStrictEqual(mockHeaders);
+
+            mockKafkaClient.cloudEventMessages = [];
+
+            process.env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS = ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS;
+        });
+
+        test('person to patient link is removed & added using id', async () => {
+            const ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS = process.env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS;
+            process.env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS = '1';
+
+            const request = await createTestRequest((c) => {
+                c.register(
+                    'kafkaClient',
+                    () =>
+                        new MockKafkaClient({
+                            configManager: c.configManager
+                        })
+                );
+                mockKafkaClient = c.kafkaClient;
+                return c;
+            });
+
+            // add the person resource to FHIR server
+            let resp = await request
+                .post('/4_0_0/Person/$merge?validate=true')
+                .send(personResource)
+                .set(getHeadersWithCustomToken('user/*.read user/*.write admin/*.*'))
+                .expect(200);
+
+            expect(resp).toHaveMergeResponse({ created: true });
+
+            resp = await request
+                .get(`/4_0_0/Person/${personResource.id}`)
+                .set(getHeaders())
+                .expect(200);
+
+            // The link is removed from the person resource.
+            expect(resp).toHaveResponse(expectedPersonResources);
+
+            // Remove person to person link using admin panel
+            resp = await request
+                .post('/admin/removePersonToPatientLink')
+                .send({
+                    personId: 'Person/1',
+                    patientId: 'Patient/1'
+                })
+                .set(getHeadersWithCustomToken('user/*.read user/*.write admin/*.*'))
+                .expect(200);
+
+            // Expect removed meesage to be returned
+            expect(resp).toHaveResponse(expectedRemoveByIdResult);
+
+            resp = await request
+                .get(`/4_0_0/Person/${personResource.id}`)
+                .set(getHeaders())
+                .expect(200);
+
+            // The link is removed from the person resource.
+            expect(resp).toHaveResponse(expectedPersonAfterRemoveById);
+
+            // Expect the history collection to be created
+            resp = await request
+                .get(`/4_0_0/Person/${personResource.id}/_history/2`)
+                .set(getHeaders())
+                .expect(200);
+
+            // The history collection is created.
+            expect(resp).toHaveResponse(expectedPersonAfterRemoveById);
+
+            let mockHeaders = {
+                'content-type': 'application/json;charset=utf-8',
+                ce_type: 'PatientPersonManuallyUnlinked',
+                ce_source: 'https://www.icanbwell.com/fhir-server',
+                ce_specversion: '1.0',
+                ce_datacontenttype: 'application/json;charset=utf-8'
+            };
+            expect(mockKafkaClient.cloudEventMessages.length).toBe(1);
+            expect(mockKafkaClient.cloudEventMessages[0].value).toBe(
+                JSON.stringify({
+                    personId: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
+                    patientId: '1'
+                })
+            );
+            delete mockKafkaClient.cloudEventMessages[0].headers['ce_time'];
+            delete mockKafkaClient.cloudEventMessages[0].headers['ce_id'];
+            expect(mockKafkaClient.cloudEventMessages[0].headers).toStrictEqual(mockHeaders);
+
+            mockKafkaClient.cloudEventMessages = [];
+
+            // Add person to patient link using admin panel
+            resp = await request
+                .post('/admin/createPersonToPatientLink')
+                .send({
+                    externalPersonId: 'Person/1',
+                    patientId: 'Patient/1'
+                })
+                .set(getHeadersWithCustomToken('user/*.read user/*.write admin/*.*'))
+                .expect(200);
+
+            mockHeaders = {
+                'content-type': 'application/json;charset=utf-8',
+                ce_type: 'PatientPersonManuallyLinked',
+                ce_source: 'https://www.icanbwell.com/fhir-server',
+                ce_specversion: '1.0',
+                ce_datacontenttype: 'application/json;charset=utf-8'
+            };
+            expect(mockKafkaClient.cloudEventMessages.length).toBe(1);
+            expect(mockKafkaClient.cloudEventMessages[0].value).toBe(
+                JSON.stringify({
+                    personId: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
+                    patientId: '1'
                 })
             );
             delete mockKafkaClient.cloudEventMessages[0].headers['ce_time'];
