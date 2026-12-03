@@ -1176,19 +1176,8 @@ const createContainer = function () {
     ));
     container.register('createOperation', (c) => new CreateOperation(
             {
-                postRequestProcessor: c.postRequestProcessor,
-                auditLogger: c.auditLogger,
-                fhirLoggingManager: c.fhirLoggingManager,
-                scopesValidator: c.scopesValidator,
-                resourceValidator: c.resourceValidator,
-                fastDatabaseBulkInserter: c.fastDatabaseBulkInserter,
-                databaseAttachmentManager: c.databaseAttachmentManager,
-                base64DataManager: c.base64DataManager,
-                identifierEnrichmentProvider: c.identifierEnrichmentProvider,
-                writePipelineSwitch: c.writePipelineSwitch,
                 writePipeline: c.writePipeline,
-                createResponder: c.createResponder,
-                groupMemberMerger: c.groupMemberMerger
+                createResponder: c.createResponder
             }
         )
     );

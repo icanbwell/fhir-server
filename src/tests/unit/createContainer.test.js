@@ -94,6 +94,7 @@ const { InsertBuilder } = require('../../operations/writePipeline/steps/build/in
 const { ReplaceBuilder } = require('../../operations/writePipeline/steps/build/replaceBuilder');
 const { MERGE_WRITE_PROFILE } = require('../../operations/writePipeline/operations/merge/profile');
 const { CREATE_WRITE_PROFILE } = require('../../operations/writePipeline/operations/create/profile');
+const { CreateResponder } = require('../../operations/writePipeline/operations/create/responder');
 const { UPDATE_WRITE_PROFILE } = require('../../operations/writePipeline/operations/update/profile');
 const { UpdateResponder } = require('../../operations/writePipeline/operations/update/responder');
 const { PATCH_WRITE_PROFILE } = require('../../operations/writePipeline/operations/patch/profile');
@@ -226,7 +227,7 @@ describe('createContainer', () => {
         expect(container.mergeManager.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
     });
 
-    test.each(['createOperation', 'updateOperation', 'patchOperation'])(
+    test.each(['updateOperation', 'patchOperation'])(
         '%s is wired to the fast bulk inserter under the databaseBulkInserter property',
         (operationName) => {
             const container = createContainer();
@@ -235,6 +236,14 @@ describe('createContainer', () => {
             expect(operation.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
         }
     );
+
+    test('createOperation is wired to the write pipeline and the create responder', () => {
+        const container = createContainer();
+        const operation = container.createOperation;
+        expect(operation.writePipeline).toBe(container.writePipeline);
+        expect(operation.createResponder).toBeInstanceOf(CreateResponder);
+        expect(operation.createResponder).toBe(container.createResponder);
+    });
 
     test('writePipeline registers the url identify, replace build and httpPreconditions write variants', () => {
         const container = createContainer();

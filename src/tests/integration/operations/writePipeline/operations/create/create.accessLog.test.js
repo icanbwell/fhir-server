@@ -8,9 +8,6 @@ const groupOverLimitWithInvalidFieldResource = require(
 const groupOverLimitResource = require('./fixtures/groupOverLimit.json');
 
 const expectedPersonLinkOtherTenant = require('./fixtures/expected/personLinkOtherTenant.json');
-const expectedGroupOverLimitWithInvalidFieldOldPath = require(
-    './fixtures/expected/groupOverLimitWithInvalidFieldOldPath.json'
-);
 const expectedGroupOverLimitWithInvalidFieldNewPath = require(
     './fixtures/expected/groupOverLimitWithInvalidFieldNewPath.json'
 );
@@ -28,18 +25,9 @@ const { isUuid } = require('../../../../../../utils/uid.util');
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
+ * The environment variables a case may change, restored after every test.
  */
-const PATHS = ['old', 'new'];
-
-/**
- * The environment variables a case or the path switch may change, restored after every test.
- */
-const ENVIRONMENT_KEYS = [
-    'WRITE_PIPELINE_OPERATIONS',
-    'ENABLE_EXTENDED_GROUP',
-    'GROUP_MEMBER_PROMOTION_LIMIT'
-];
+const ENVIRONMENT_KEYS = ['ENABLE_EXTENDED_GROUP', 'GROUP_MEMBER_PROMOTION_LIMIT'];
 
 /**
  * The most times the access log spy is checked for the request's call, once the response is in.
@@ -63,23 +51,10 @@ const createResource = (request, resourceType, body, headers = getHeaders()) =>
     request.post(`/4_0_0/${resourceType}/`).send(body).set(headers);
 
 /**
- * Stores a resource that a case needs to exist already, through `$merge` on the old path.
+ * Stores a resource that a case needs to exist already, through `$merge`.
  */
 const storeResource = (request, resource) =>
     request.post(`/4_0_0/${resource.resourceType}/$merge`).send(resource).set(getHeaders());
-
-/**
- * Sends POST to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'create' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((path) => ({ ...testCase, path })));
 
 /**
  * Replaces the test container's mock access logger with the real `AccessLogger`.
@@ -125,14 +100,6 @@ const waitForAccessLogCallsAsync = async (logAccessLogAsync, expectedCalls = 1) 
 const loggedOperationResult = (operationResult) => JSON.parse(JSON.stringify(operationResult));
 
 /**
- * Returns the operation result a case must log on the given path: the case's
- * `expectedOperationResultByPath` entry for that path when it has one, else its
- * `expectedOperationResult`.
- */
-const operationResultFor = ({ expectedOperationResult, expectedOperationResultByPath, path }) =>
-    expectedOperationResultByPath?.[path] ?? expectedOperationResult;
-
-/**
  * Returns the failed entry a rejected POST logs: the generated id as id and uuid, the resource
  * type, the OperationOutcome and the source assigning authority when one is given.
  */
@@ -152,7 +119,7 @@ const failedEntry = ({ resourceType, operationOutcome, sourceAssigningAuthority 
 const withGeneratedIdMasked = (value, generatedId) =>
     JSON.parse(JSON.stringify(value).replaceAll(generatedId, GENERATED_ID_PLACEHOLDER));
 
-describe('POST access log on the old and the new write path', () => {
+describe('POST access log', () => {
     const originalEnvironment = Object.fromEntries(
         ENVIRONMENT_KEYS.map((key) => [key, process.env[key]])
     );
@@ -226,21 +193,13 @@ describe('POST access log on the old and the new write path', () => {
             body: personLinkOtherTenantResource,
             headers: getHeaders('user/*.* access/client.*'),
             status: 400,
-            expectedOperationResultByPath: {
-                old: [
-                    failedEntry({
-                        resourceType: 'Person',
-                        operationOutcome: expectedPersonLinkOtherTenant
-                    })
-                ],
-                new: [
-                    failedEntry({
-                        resourceType: 'Person',
-                        operationOutcome: expectedPersonLinkOtherTenant,
-                        sourceAssigningAuthority: 'client'
-                    })
-                ]
-            }
+            expectedOperationResult: [
+                failedEntry({
+                    resourceType: 'Person',
+                    operationOutcome: expectedPersonLinkOtherTenant,
+                    sourceAssigningAuthority: 'client'
+                })
+            ]
         },
         {
             name: 'groupOverLimitWithInvalidField logs the failed entry of the check it fails',
@@ -248,20 +207,12 @@ describe('POST access log on the old and the new write path', () => {
             env: { ENABLE_EXTENDED_GROUP: '1', GROUP_MEMBER_PROMOTION_LIMIT: '3' },
             body: groupOverLimitWithInvalidFieldResource,
             status: 400,
-            expectedOperationResultByPath: {
-                old: [
-                    failedEntry({
-                        resourceType: 'Group',
-                        operationOutcome: expectedGroupOverLimitWithInvalidFieldOldPath
-                    })
-                ],
-                new: [
-                    failedEntry({
-                        resourceType: 'Group',
-                        operationOutcome: expectedGroupOverLimitWithInvalidFieldNewPath
-                    })
-                ]
-            }
+            expectedOperationResult: [
+                failedEntry({
+                    resourceType: 'Group',
+                    operationOutcome: expectedGroupOverLimitWithInvalidFieldNewPath
+                })
+            ]
         },
         {
             name: 'groupOverLimit logs the failed entry of the member limit',
@@ -269,45 +220,33 @@ describe('POST access log on the old and the new write path', () => {
             env: { ENABLE_EXTENDED_GROUP: '1', GROUP_MEMBER_PROMOTION_LIMIT: '3' },
             body: groupOverLimitResource,
             status: 400,
-            expectedOperationResultByPath: {
-                old: [
-                    failedEntry({
-                        resourceType: 'Group',
-                        operationOutcome: expectedGroupOverLimit
-                    })
-                ],
-                new: [
-                    failedEntry({
-                        resourceType: 'Group',
-                        operationOutcome: expectedGroupOverLimit,
-                        sourceAssigningAuthority: 'client'
-                    })
-                ]
-            }
+            expectedOperationResult: [
+                failedEntry({
+                    resourceType: 'Group',
+                    operationOutcome: expectedGroupOverLimit,
+                    sourceAssigningAuthority: 'client'
+                })
+            ]
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path', async ({
-        path,
+    test.each(cases)('$name', async ({
         type,
         env = {},
         previous = [],
         body,
         headers = getHeaders(),
         status,
-        expectedOperationResult,
-        expectedOperationResultByPath
+        expectedOperationResult
     }) => {
         const request = await createTestRequest(registerRealAccessLogger);
         const logAccessLogAsync = jest.spyOn(getTestContainer().accessLogger, 'logAccessLogAsync');
-        useWritePath('old');
         for (const resource of previous) {
             await storeResource(request, resource).expect(200);
         }
         await waitForAccessLogCallsAsync(logAccessLogAsync, previous.length);
         logAccessLogAsync.mockClear();
         Object.assign(process.env, env);
-        useWritePath(path);
 
         const resp = await createResource(request, type, body, headers);
 
@@ -325,8 +264,6 @@ describe('POST access log on the old and the new write path', () => {
             const storedUuids = (await readStoredDocuments(type)).map((stored) => stored._uuid);
             expect(storedUuids).toStrictEqual([id]);
         }
-        expect(withGeneratedIdMasked(operationResult, id)).toStrictEqual(
-            operationResultFor({ expectedOperationResult, expectedOperationResultByPath, path })
-        );
+        expect(withGeneratedIdMasked(operationResult, id)).toStrictEqual(expectedOperationResult);
     });
 });
