@@ -1677,21 +1677,14 @@ const createContainer = function () {
         bulkImportEventProducer: c.bulkImportEventProducer,
         bulkImportTaskStateMachine: c.bulkImportTaskStateMachine,
         databaseQueryFactory: c.databaseQueryFactory,
-        fastDatabaseBulkInserter: c.fastDatabaseBulkInserter,
         s3NdjsonReader: c.s3NdjsonReader,
         postRequestProcessor: c.postRequestProcessor,
         requestSpecificCache: c.requestSpecificCache,
         auditLogger: c.auditLogger,
         r4ArgsParser: c.r4ArgsParser,
         searchQueryBuilder: c.searchQueryBuilder,
-        mergeManager: c.mergeManager,
-        databaseBulkLoader: c.databaseBulkLoader,
         sourceAssigningAuthorityColumnHandler: c.sourceAssigningAuthorityColumnHandler,
         uuidColumnHandler: c.uuidColumnHandler,
-        writeAllowedByScopesValidator: c.writeAllowedByScopesValidator,
-        resourceValidator: c.resourceValidator,
-        ownerColumnHandler: c.ownerColumnHandler,
-        writePipelineSwitch: c.writePipelineSwitch,
         importBatchWriter: c.importBatchWriter
     }));
 

@@ -9,7 +9,7 @@
  * - whether a failed range is reported as a completed one
  * - whether security tags (owner / access / sourceAssigningAuthority) survive ingest, and whether
  *   the ifNoneExist existence check can act as a cross-tenant oracle
- * - scope enforcement before mergeManager is reached
+ * - how the entries the import batch writer returns are folded into the range's results
  *
  * Tests that assert CORRECT behavior the current code does NOT implement FAIL by design and
  * are the bug report.
@@ -95,6 +95,36 @@ function makePatient ({ id = 'patient-1', owner, access, sourceAssigningAuthorit
     return patient;
 }
 
+/**
+ * Builds the entry the import batch writer returns for one buffered line.
+ * @param {{fhirResource: Object, byteOffset: number}} resource
+ * @param {'created'|'updated'} outcome
+ * @returns {MergeResultEntry}
+ */
+function entryFor ({ fhirResource, byteOffset }, outcome) {
+    return new MergeResultEntry({
+        id: fhirResource.id,
+        uuid: fhirResource._uuid,
+        sourceAssigningAuthority: fhirResource._sourceAssigningAuthority,
+        resourceType: fhirResource.resourceType,
+        created: outcome === 'created',
+        updated: outcome === 'updated',
+        issue: null,
+        operationOutcome: null
+    }).withSourceByteOffset(byteOffset);
+}
+
+/**
+ * Returns a writer implementation that answers each buffered line with the outcome its id names,
+ * created when it names none.
+ * @param {Object<string, string>} outcomeById
+ */
+function writerAnswering (outcomeById) {
+    return async ({ resources }) => resources.map(
+        (resource) => entryFor(resource, outcomeById[resource.fhirResource.id] ?? 'created')
+    );
+}
+
 describe('BulkImportHandler — worker path', () => {
     let deps;
     let handler;
@@ -138,9 +168,6 @@ describe('BulkImportHandler — worker path', () => {
                     fastFindOneAsync: jestGlobal.fn().mockResolvedValue(null)
                 }))
             },
-            fastDatabaseBulkInserter: {
-                executeAsync: jestGlobal.fn().mockResolvedValue(undefined)
-            },
             s3NdjsonReader: {
                 readNdjsonAsync: jestGlobal.fn(ndjsonLines([])),
                 writeNdjsonAsync: jestGlobal.fn().mockResolvedValue(undefined),
@@ -175,14 +202,6 @@ describe('BulkImportHandler — worker path', () => {
                     query: { identifier: parsedArgs.identifier }
                 }))
             },
-            mergeManager: {
-                mergeResourceAsync: jestGlobal.fn().mockResolvedValue(null),
-                preMergeChecksMultipleAsync: jestGlobal.fn().mockResolvedValue({ mergePreCheckErrors: [], validResources: [] })
-            },
-            databaseBulkLoader: {
-                loadResourcesAsync: jestGlobal.fn().mockResolvedValue(undefined),
-                getResourceFromExistingList: jestGlobal.fn(() => null)
-            },
             sourceAssigningAuthorityColumnHandler: {
                 preSaveAsync: jestGlobal.fn(async ({ resource }) => {
                     resource._sourceAssigningAuthority =
@@ -197,14 +216,8 @@ describe('BulkImportHandler — worker path', () => {
                     return resource;
                 })
             },
-            writeAllowedByScopesValidator: {
-                validate: jestGlobal.fn().mockResolvedValue({ preCheckErrors: [], validatedObjects: [] })
-            },
-            resourceValidator: {
-                validateResourceMetaSync: jestGlobal.fn(() => null)
-            },
-            ownerColumnHandler: {
-                preSaveAsync: jestGlobal.fn(async ({ resource }) => resource)
+            importBatchWriter: {
+                writeBatchAsync: jestGlobal.fn(writerAnswering({}))
             }
         };
 
@@ -642,7 +655,7 @@ describe('BulkImportHandler — worker path', () => {
     // handleImportRangeRequestedAsync — the main worker orchestration method (RULE 8)
     // ========================================================================================
     describe('handleImportRangeRequestedAsync', () => {
-        test('happy path: reports started, merges each line, reports completed, and cleans up', async () => {
+        test('happy path: reports started, writes each line, reports completed, and cleans up', async () => {
             deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(ndjsonLines([
                 makeLine({ lineNumber: 1, byteOffset: 0, resource: makePatient({ id: 'p1', owner: 'client-a' }) })
             ]));
@@ -652,8 +665,7 @@ describe('BulkImportHandler — worker path', () => {
             const published = deps.bulkImportEventProducer.publishRangeProgressEventAsync.mock.calls.map((c) => c[0].type);
             expect(published).toEqual(['ImportRangeStarted', 'ImportRangeCompleted']);
             expect(metrics.recordImportRanges.mock.calls).toEqual([['started'], ['completed']]);
-            expect(deps.mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
-            expect(deps.fastDatabaseBulkInserter.executeAsync).toHaveBeenCalled();
+            expect(deps.importBatchWriter.writeBatchAsync).toHaveBeenCalledTimes(1);
             expect(deps.auditLogger.flushAsync).toHaveBeenCalledTimes(1);
             expect(deps.requestSpecificCache.clearAsync).toHaveBeenCalledTimes(1);
         });
@@ -661,7 +673,7 @@ describe('BulkImportHandler — worker path', () => {
         describe('replayed range messages are a no-op', () => {
             const expectNothingRead = () => {
                 expect(deps.s3NdjsonReader.readNdjsonAsync).not.toHaveBeenCalled();
-                expect(deps.mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
+                expect(deps.importBatchWriter.writeBatchAsync).not.toHaveBeenCalled();
                 expect(deps.bulkImportEventProducer.publishRangeProgressEventAsync).not.toHaveBeenCalled();
             };
 
@@ -702,11 +714,11 @@ describe('BulkImportHandler — worker path', () => {
 
                 await handler.handleImportRangeRequestedAsync(rangeMessage());
 
-                expect(deps.mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
+                expect(deps.importBatchWriter.writeBatchAsync).toHaveBeenCalledTimes(1);
             });
         });
 
-        test('SECURITY: the resource\'s own security tags reach mergeManager unchanged', async () => {
+        test('SECURITY: the resource\'s own security tags reach the writer unchanged', async () => {
             deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(ndjsonLines([
                 makeLine({
                     resource: makePatient({
@@ -717,86 +729,11 @@ describe('BulkImportHandler — worker path', () => {
 
             await handler.handleImportRangeRequestedAsync(rangeMessage());
 
-            const merged = deps.mergeManager.mergeResourceAsync.mock.calls[0][0].resourceToMerge;
-            const codes = merged.meta.security.map((t) => `${t.system}|${t.code}`);
+            const [{ resources }] = deps.importBatchWriter.writeBatchAsync.mock.calls[0];
+            const codes = resources[0].fhirResource.meta.security.map((t) => `${t.system}|${t.code}`);
             expect(codes).toContain(`${SecurityTagSystem.owner}|client-a`);
             expect(codes).toContain(`${SecurityTagSystem.access}|client-a`);
             expect(codes).toContain(`${SecurityTagSystem.sourceAssigningAuthority}|client-a`);
-        });
-
-        test('SECURITY: a scope rejection blocks the merge and is recorded as a failure', async () => {
-            const scopeError = new MergeResultEntry({
-                id: 'p1', uuid: 'uuid-of-p1', resourceType: 'Patient', created: false, updated: false,
-                issue: { severity: 'error', code: 'forbidden' },
-                operationOutcome: { resourceType: 'OperationOutcome' }
-            });
-            deps.writeAllowedByScopesValidator.validate.mockResolvedValue({ preCheckErrors: [scopeError] });
-            deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(ndjsonLines([
-                makeLine({ resource: makePatient({ id: 'p1', owner: 'other-tenant' }) })
-            ]));
-
-            await handler.handleImportRangeRequestedAsync(rangeMessage());
-
-            expect(deps.mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
-            // the rejection lands in the error NDJSON for the range
-            const errorWrite = deps.s3NdjsonReader.writeNdjsonAsync.mock.calls
-                .find((c) => c[0].filepath.includes('/errors/'));
-            expect(errorWrite).toBeDefined();
-        });
-
-        test('SECURITY: a $merge pre-merge check rejection blocks the merge and is recorded as a failure', async () => {
-            const preCheckError = new MergeResultEntry({
-                id: 'p1', uuid: 'uuid-of-p1', resourceType: 'Patient', created: false, updated: false,
-                issue: { severity: 'error', code: 'forbidden' },
-                operationOutcome: { resourceType: 'OperationOutcome' }
-            });
-            deps.mergeManager.preMergeChecksMultipleAsync.mockResolvedValue({
-                mergePreCheckErrors: [preCheckError], validResources: []
-            });
-            deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(ndjsonLines([
-                makeLine({ resource: makePatient({ id: 'p1', owner: 'client-a' }) })
-            ]));
-
-            await handler.handleImportRangeRequestedAsync(rangeMessage());
-
-            expect(deps.mergeManager.preMergeChecksMultipleAsync).toHaveBeenCalledWith(
-                expect.objectContaining({ resourcesToMerge: [expect.objectContaining({ id: 'p1' })] })
-            );
-            expect(deps.writeAllowedByScopesValidator.validate).not.toHaveBeenCalled();
-            expect(deps.mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
-            const errorWrite = deps.s3NdjsonReader.writeNdjsonAsync.mock.calls
-                .find((c) => c[0].filepath.includes('/errors/'));
-            expect(errorWrite).toBeDefined();
-        });
-
-        test('a pipe in a resource id blocks the merge and is recorded as a failure', async () => {
-            deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(ndjsonLines([
-                makeLine({ resource: makePatient({ id: 'p1|other', owner: 'client-a' }) })
-            ]));
-
-            await handler.handleImportRangeRequestedAsync(rangeMessage());
-
-            expect(deps.mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
-            const errorWrite = deps.s3NdjsonReader.writeNdjsonAsync.mock.calls
-                .find((c) => c[0].filepath.includes('/errors/'));
-            expect(JSON.stringify(errorWrite[0])).toContain('Pipe | is not allowed in id field');
-        });
-
-        test('meta validation failure on a new resource blocks the merge and is recorded as a failure', async () => {
-            deps.resourceValidator.validateResourceMetaSync.mockReturnValue({
-                resourceType: 'OperationOutcome',
-                issue: [{ severity: 'error', code: 'invalid', details: { text: 'meta invalid' } }]
-            });
-            deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(ndjsonLines([
-                makeLine({ resource: makePatient({ id: 'p1', owner: 'client-a' }) })
-            ]));
-
-            await handler.handleImportRangeRequestedAsync(rangeMessage());
-
-            expect(deps.mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
-            const errorWrite = deps.s3NdjsonReader.writeNdjsonAsync.mock.calls
-                .find((c) => c[0].filepath.includes('/errors/'));
-            expect(JSON.stringify(errorWrite[0])).toContain('meta invalid');
         });
 
         test('an unparseable NDJSON line is recorded as a failure without aborting the range', async () => {
@@ -807,8 +744,10 @@ describe('BulkImportHandler — worker path', () => {
 
             await handler.handleImportRangeRequestedAsync(rangeMessage());
 
-            // the good line still merged
-            expect(deps.mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
+            const writtenIds = deps.importBatchWriter.writeBatchAsync.mock.calls.flatMap(
+                ([{ resources }]) => resources.map(({ fhirResource }) => fhirResource.id)
+            );
+            expect(writtenIds).toEqual(['p2']);
             // the range still reported completion, with an error file for the bad line
             const types = deps.bulkImportEventProducer.publishRangeProgressEventAsync.mock.calls.map((c) => c[0].type);
             expect(types).toContain('ImportRangeCompleted');
@@ -817,7 +756,7 @@ describe('BulkImportHandler — worker path', () => {
             expect(errorWrite).toBeDefined();
         });
 
-        test('an ifNoneExist match skips the resource entirely (no merge, no attachment transform)', async () => {
+        test('an ifNoneExist match skips the resource entirely (nothing reaches the writer)', async () => {
             deps.databaseQueryFactory.createQuery.mockReturnValue({
                 fastFindOneAsync: jestGlobal.fn().mockResolvedValue({ resourceType: 'Patient', id: 'existing' })
             });
@@ -832,40 +771,41 @@ describe('BulkImportHandler — worker path', () => {
 
             await handler.handleImportRangeRequestedAsync(rangeMessage());
 
-            expect(deps.mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
+            const writtenIds = deps.importBatchWriter.writeBatchAsync.mock.calls.flatMap(
+                ([{ resources }]) => resources.map(({ fhirResource }) => fhirResource.id)
+            );
+            expect(writtenIds).toEqual([]);
             const resultWrite = deps.s3NdjsonReader.writeNdjsonAsync.mock.calls[0][0];
             const reported = JSON.parse(resultWrite.data.trim());
             expect(reported.created).toBe(false);
             expect(reported.updated).toBe(false);
         });
 
-        test('RULE 11 boundary: batchSize=2 flushes once for exactly 2 lines and twice for 3', async () => {
-            deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(ndjsonLines([
-                makeLine({ lineNumber: 1, byteOffset: 0, resource: makePatient({ id: 'p1', owner: 'client-a' }) }),
-                makeLine({ lineNumber: 2, byteOffset: 10, resource: makePatient({ id: 'p2', owner: 'client-a' }) })
-            ]));
-            await handler.handleImportRangeRequestedAsync(rangeMessage());
-            expect(deps.fastDatabaseBulkInserter.executeAsync).toHaveBeenCalledTimes(1);
+        test.each([
+            { lineCount: 2, expectedBatches: [['p1', 'p2']] },
+            { lineCount: 3, expectedBatches: [['p1', 'p2'], ['p3']] }
+        ])('RULE 11 boundary: batchSize=2 writes $expectedBatches.length batch(es) for $lineCount lines', async ({ lineCount, expectedBatches }) => {
+            deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(ndjsonLines(
+                Array.from({ length: lineCount }, (_, index) => makeLine({
+                    lineNumber: index + 1,
+                    byteOffset: index * 10,
+                    resource: makePatient({ id: `p${index + 1}`, owner: 'client-a' })
+                }))
+            ));
 
-            jestGlobal.clearAllMocks();
-            queuedTasks = [];
-            deps.mergeManager.mergeResourceAsync.mockResolvedValue(null);
-            deps.databaseBulkLoader.getResourceFromExistingList.mockReturnValue(null);
-            deps.writeAllowedByScopesValidator.validate.mockResolvedValue({ preCheckErrors: [] });
-            deps.s3NdjsonReader.parseS3Uri.mockImplementation((uri) => {
-                const m = uri.match(/^s3:\/\/([^/]+)\/(.+)$/);
-                return { bucket: m[1], key: m[2] };
-            });
-            deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(ndjsonLines([
-                makeLine({ lineNumber: 1, byteOffset: 0, resource: makePatient({ id: 'p1', owner: 'client-a' }) }),
-                makeLine({ lineNumber: 2, byteOffset: 10, resource: makePatient({ id: 'p2', owner: 'client-a' }) }),
-                makeLine({ lineNumber: 3, byteOffset: 20, resource: makePatient({ id: 'p3', owner: 'client-a' }) })
-            ]));
             await handler.handleImportRangeRequestedAsync(rangeMessage());
-            expect(deps.fastDatabaseBulkInserter.executeAsync).toHaveBeenCalledTimes(2);
+
+            expect(deps.importBatchWriter.writeBatchAsync.mock.calls.map(
+                ([{ resources }]) => resources.map(({ fhirResource }) => fhirResource.id)
+            )).toEqual(expectedBatches);
         });
 
-        test('RULE 11 N>1: a same-batch duplicate _uuid is counted as an update, not a second create', async () => {
+        test('RULE 11 N>1: two lines of one resource go to the writer in one batch and keep its created and updated entries', async () => {
+            deps.importBatchWriter.writeBatchAsync.mockImplementation(
+                async ({ resources }) => resources.map(
+                    (resource, index) => entryFor(resource, index === 0 ? 'created' : 'updated')
+                )
+            );
             deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(ndjsonLines([
                 makeLine({ lineNumber: 1, byteOffset: 0, resource: makePatient({ id: 'dup', owner: 'client-a' }) }),
                 makeLine({ lineNumber: 2, byteOffset: 10, resource: makePatient({ id: 'dup', owner: 'client-a' }) })
@@ -873,6 +813,7 @@ describe('BulkImportHandler — worker path', () => {
 
             await handler.handleImportRangeRequestedAsync(rangeMessage());
 
+            expect(deps.importBatchWriter.writeBatchAsync).toHaveBeenCalledTimes(1);
             const resultWrite = deps.s3NdjsonReader.writeNdjsonAsync.mock.calls[0][0];
             const entries = resultWrite.data.trim().split('\n').map((l) => JSON.parse(l));
             expect(entries).toHaveLength(2);

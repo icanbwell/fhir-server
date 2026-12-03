@@ -6,15 +6,8 @@ const { AuditLogger } = require('../../../../../../utils/auditLogger');
 const { beforeEach, afterEach, expect, jest } = require('@jest/globals');
 const { trace } = require('@opentelemetry/api');
 
-/**
- * The write paths each case runs on. A case that differs on the new path sets `expectedNew`.
- */
-const PATHS = ['old', 'new'];
-
 const FIXTURES_DIRECTORY = path.join(__dirname, 'fixtures');
 const EXPECTED_DIRECTORY = path.join(FIXTURES_DIRECTORY, 'expected');
-const NEW_PATH_DIRECTORY_NAME = 'newPath';
-const BASE_OPERATIONS = 'merge,create,update,patch,admin';
 const TASK_ID = 'import-parity';
 const FILEPATH = 's3://allowed-bucket/Patient.ndjson';
 const SCOPE_ALL = 'user/*.write access/*.*';
@@ -39,10 +32,9 @@ const withOversizedNames = (resource) => {
 };
 
 /**
- * The environment variables a case or a path switch may change, restored after every test.
+ * The environment variables a case may change, restored after every test.
  */
 const ENVIRONMENT_KEYS = [
-    'WRITE_PIPELINE_OPERATIONS',
     'ENABLE_BULK_IMPORT',
     'BULK_IMPORT_ALLOWED_S3_BUCKETS',
     'ENABLE_EVENTS_KAFKA_V2',
@@ -116,38 +108,16 @@ const fixtureChanged = (name, change) => {
 const sizeOfFixture = (name) => Buffer.byteLength(JSON.stringify(fixture(name)), 'utf8');
 
 /**
- * Sends `$import` ranges to the old path or the new one by setting `WRITE_PIPELINE_OPERATIONS`.
+ * Returns the expected file of the case, in `directory`.
  */
-const useWritePath = (writePath) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = writePath === 'new' ? `${BASE_OPERATIONS},import` : BASE_OPERATIONS;
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((writePath) => ({ ...testCase, writePath })));
-
-/**
- * Returns the expected file of the case for the path, in `directory`: the new path's own file
- * (under `newPath`) when the case has `expectedNew` and the path is new, otherwise the file every
- * path shares.
- */
-const expectedFileOf = ({ directory = EXPECTED_DIRECTORY, key, expectedNew, writePath }) =>
-    path.join(
-        expectedNew && writePath === 'new' ? path.join(directory, NEW_PATH_DIRECTORY_NAME) : directory,
-        `${key}.json`
-    );
+const expectedFileOf = ({ directory = EXPECTED_DIRECTORY, key }) =>
+    path.join(directory, `${key}.json`);
 
 /**
  * Returns whether this run writes its expected file in place of comparing with it: only when
- * `WRITE_IMPORT_GOLDENS` is set, and then only the old path writes the file every path shares and
- * only the new path writes a case's own new-path file. The new path of a case without
- * `expectedNew` always compares, so it can never rewrite the old path's file.
+ * `WRITE_IMPORT_GOLDENS` is set.
  */
-const writesExpectedFile = ({ expectedNew, writePath }) =>
-    Boolean(process.env.WRITE_IMPORT_GOLDENS) &&
-    (writePath === 'old' || (writePath === 'new' && Boolean(expectedNew)));
+const writesExpectedFile = () => Boolean(process.env.WRITE_IMPORT_GOLDENS);
 
 /**
  * Compares the recorded output with the expected file, or writes the file instead when the run
@@ -471,7 +441,6 @@ const runImportAsync = async ({ request, lines, scope, realByteOffsets = false }
 };
 
 module.exports = {
-    PATHS,
     EXPECTED_DIRECTORY,
     TASK_ID,
     FILEPATH,
@@ -483,8 +452,6 @@ module.exports = {
     fixtureWithId,
     fixtureChanged,
     sizeOfFixture,
-    useWritePath,
-    withEachPath,
     expectedFileOf,
     writesExpectedFile,
     expectMatchesExpectedFile,
