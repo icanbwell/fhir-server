@@ -1307,25 +1307,6 @@ const createContainer = function () {
     ));
     container.register('patchOperation', (c) => new PatchOperation(
         {
-            databaseQueryFactory: c.databaseQueryFactory,
-            postRequestProcessor: c.postRequestProcessor,
-            preSaveManager: c.preSaveManager,
-            fhirLoggingManager: c.fhirLoggingManager,
-            scopesValidator: c.scopesValidator,
-            fastDatabaseBulkInserter: c.fastDatabaseBulkInserter,
-            databaseAttachmentManager: c.databaseAttachmentManager,
-            base64DataManager: c.base64DataManager,
-            configManager: c.configManager,
-            searchManager: c.searchManager,
-            resourceMerger: c.resourceMerger,
-            resourceValidator: c.resourceValidator,
-            postSaveHandlerFactory: c.postSaveHandlerFactory,
-            identifierEnrichmentProvider: c.identifierEnrichmentProvider,
-            groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider,
-            mongoGroupMemberRepository: c.mongoGroupMemberRepository,
-            auditLogger: c.auditLogger,
-            groupMemberMerger: c.groupMemberMerger,
-            writePipelineSwitch: c.writePipelineSwitch,
             writePipeline: c.writePipeline,
             patchResponder: c.patchResponder
         }
