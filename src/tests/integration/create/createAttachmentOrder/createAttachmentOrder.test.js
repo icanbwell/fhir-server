@@ -6,9 +6,6 @@ const { createTestContainer } = require('../../createTestContainer');
 
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
-// These tests cover the old write path (create.js); the write pipeline is the default in jest.
-process.env.WRITE_PIPELINE_OPERATIONS = '';
-
 /**
  * A caller with write access to the `client` tenant only.
  */
