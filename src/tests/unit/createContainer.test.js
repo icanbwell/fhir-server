@@ -227,13 +227,6 @@ describe('createContainer', () => {
         expect(container.mergeManager.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
     });
 
-    test('patchOperation is wired to the fast bulk inserter under the databaseBulkInserter property', () => {
-        const container = createContainer();
-        const operation = container.patchOperation;
-        expect(operation.databaseBulkInserter).toBeInstanceOf(FastDatabaseBulkInserter);
-        expect(operation.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
-    });
-
     test('createOperation is wired to the write pipeline and the create responder', () => {
         const container = createContainer();
         const operation = container.createOperation;
@@ -284,11 +277,10 @@ describe('createContainer', () => {
         expect(write.patch.writer.groupMemberPatchStrategy).toBe(buildDocument.patch.builder.groupMemberPatchStrategy);
     });
 
-    test('patchOperation is wired to the write pipeline, its switch and the patch responder', () => {
+    test('patchOperation is wired to the write pipeline and the patch responder', () => {
         const container = createContainer();
         const operation = container.patchOperation;
         expect(operation.writePipeline).toBe(container.writePipeline);
-        expect(operation.writePipelineSwitch).toBe(container.writePipelineSwitch);
         expect(operation.patchResponder).toBeInstanceOf(PatchResponder);
         expect(operation.patchResponder).toBe(container.patchResponder);
         expect(container.writePipeline.registeredProfiles.has(PATCH_WRITE_PROFILE)).toBe(true);

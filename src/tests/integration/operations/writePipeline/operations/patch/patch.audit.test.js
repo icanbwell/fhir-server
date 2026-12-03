@@ -13,16 +13,6 @@ const { isUuid } = require('../../../../../../utils/uid.util');
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-
-/**
- * The environment variable the path switch changes, restored after every test.
- */
-const ENVIRONMENT_KEYS = ['WRITE_PIPELINE_OPERATIONS'];
-
-/**
  * The content type of a JSON Patch body, the only one PATCH accepts.
  */
 const JSON_PATCH_CONTENT_TYPE = 'application/json-patch+json';
@@ -94,29 +84,10 @@ const patchResource = (request, { resourceType, id, body, headers }) =>
     request.patch(patchUrl({ resourceType, id })).send(body).set(headers);
 
 /**
- * Stores a resource that a case needs to exist already, through `$merge` on the old path.
+ * Stores a resource that a case needs to exist already, through `$merge`.
  */
 const storeResource = (request, resource) =>
     request.post(`/4_0_0/${resource.resourceType}/$merge`).send(resource).set(getHeaders());
-
-/**
- * Sends PATCH to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'patch' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((path) => ({ ...testCase, path })));
-
-/**
- * Returns the expectations a case has on the given path: the case's `byPath` entry for that path
- * when it has one, else the case itself.
- */
-const expectationFor = (testCase) => ({ ...testCase, ...testCase.byPath?.[testCase.path] });
 
 /**
  * Replaces the test container's mock audit logger with the real `AuditLogger`, so AuditEvents are
@@ -295,23 +266,12 @@ const errorEvent = ({
     ]
 });
 
-describe('PATCH AuditEvents on the old and the new write path', () => {
-    const originalEnvironment = Object.fromEntries(
-        ENVIRONMENT_KEYS.map((key) => [key, process.env[key]])
-    );
-
+describe('PATCH AuditEvents', () => {
     beforeEach(async () => {
         await commonBeforeEach();
     });
 
     afterEach(async () => {
-        for (const [key, value] of Object.entries(originalEnvironment)) {
-            if (value === undefined) {
-                delete process.env[key];
-            } else {
-                process.env[key] = value;
-            }
-        }
         jest.restoreAllMocks();
         await commonAfterEach();
     });
@@ -402,24 +362,8 @@ describe('PATCH AuditEvents on the old and the new write path', () => {
             previous: [patientResource],
             body: [addOtherAccessTagOperation, invalidBirthDateOperation],
             headers: patchHeaders(CLIENT_ONLY_SCOPE),
-            byPath: {
-                old: {
-                    status: 403,
-                    expectedEvents: [
-                        errorEvent({
-                            outcomeDesc: 'user imran can only add or remove access tags it ' +
-                                'has write access to, for resource Patient with id ' +
-                                patientResource.id,
-                            type: '110113',
-                            scope: CLIENT_ONLY_SCOPE
-                        })
-                    ]
-                },
-                new: {
-                    status: 400,
-                    expectedEvents: [errorEvent({ outcomeDesc: 'Bad Request', type: 'rest' })]
-                }
-            },
+            status: 400,
+            expectedEvents: [errorEvent({ outcomeDesc: 'Bad Request', type: 'rest' })],
             expectedCalls: []
         },
         {
@@ -440,9 +384,8 @@ describe('PATCH AuditEvents on the old and the new write path', () => {
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path', async (testCase) => {
+    test.each(cases)('$name', async (testCase) => {
         const {
-            path,
             resourceType = 'Patient',
             id = patientResource.id,
             previous = [],
@@ -451,17 +394,15 @@ describe('PATCH AuditEvents on the old and the new write path', () => {
             status,
             expectedEvents,
             expectedCalls
-        } = expectationFor(testCase);
+        } = testCase;
         const request = await createTestRequest(registerRealAuditLogger);
         const logAuditEntryAsync = jest.spyOn(getTestContainer().auditLogger, 'logAuditEntryAsync');
-        useWritePath('old');
         for (const resource of previous) {
             await storeResource(request, resource).expect(200);
         }
         const auditEventsBefore = await readAuditEventsAsync(previous.length);
         const auditEventIdsBefore = new Set(auditEventsBefore.map((auditEvent) => auditEvent.id));
         logAuditEntryAsync.mockClear();
-        useWritePath(path);
 
         const resp = await patchResource(request, { resourceType, id, body, headers });
 
