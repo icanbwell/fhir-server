@@ -113,28 +113,10 @@
                 "status": "active"
             },
             {
-                "$or": [
-                    {
-                        "patient._uuid": "Patient/person.d5ad4ef0-1a68-4e8c-9871-819cdfa25da9"
-                    },
-                    {
-                        "patient._sourceId": {
-                            "$in": []
-                        }
-                    }
-                ]
+                "patient._uuid": "Patient/person.d5ad4ef0-1a68-4e8c-9871-819cdfa25da9"
             },
             {
-                "$or": [
-                    {
-                        "provision.actor.reference._uuid": "RelatedPerson/fc2b3779-1db9-4780-bea1-73dc941b02a7"
-                    },
-                    {
-                        "provision.actor.reference._sourceId": {
-                            "$in": []
-                        }
-                    }
-                ]
+                "provision.actor.reference._uuid": "RelatedPerson/fc2b3779-1db9-4780-bea1-73dc941b02a7"
             },
             {
                 "provision.type": "permit"
