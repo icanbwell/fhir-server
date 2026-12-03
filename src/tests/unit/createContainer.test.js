@@ -281,15 +281,12 @@ describe('createContainer', () => {
         expect(container.mergeManager.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
     });
 
-    test.each(['updateOperation', 'patchOperation'])(
-        '%s is wired to the fast bulk inserter under the databaseBulkInserter property',
-        (operationName) => {
-            const container = createContainer();
-            const operation = container[operationName];
-            expect(operation.databaseBulkInserter).toBeInstanceOf(FastDatabaseBulkInserter);
-            expect(operation.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
-        }
-    );
+    test('patchOperation is wired to the fast bulk inserter under the databaseBulkInserter property', () => {
+        const container = createContainer();
+        const operation = container.patchOperation;
+        expect(operation.databaseBulkInserter).toBeInstanceOf(FastDatabaseBulkInserter);
+        expect(operation.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
+    });
 
     test('createOperation is wired to the write pipeline and the create responder', () => {
         const container = createContainer();
@@ -313,11 +310,10 @@ describe('createContainer', () => {
         expect(write.httpPreconditions.writer.versionedWriter).toBeInstanceOf(VersionedWriter);
     });
 
-    test('updateOperation is wired to the write pipeline, its switch and the update responder', () => {
+    test('updateOperation is wired to the write pipeline and the update responder', () => {
         const container = createContainer();
         const operation = container.updateOperation;
         expect(operation.writePipeline).toBe(container.writePipeline);
-        expect(operation.writePipelineSwitch).toBe(container.writePipelineSwitch);
         expect(operation.updateResponder).toBeInstanceOf(UpdateResponder);
         expect(operation.updateResponder).toBe(container.updateResponder);
         expect(container.writePipeline.registeredProfiles.has(UPDATE_WRITE_PROFILE)).toBe(true);

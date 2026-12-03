@@ -1232,28 +1232,8 @@ const createContainer = function () {
     );
     container.register('updateOperation', (c) => new UpdateOperation(
             {
-                postRequestProcessor: c.postRequestProcessor,
-                auditLogger: c.auditLogger,
-                databaseQueryFactory: c.databaseQueryFactory,
-                fhirLoggingManager: c.fhirLoggingManager,
-                scopesValidator: c.scopesValidator,
-                resourceValidator: c.resourceValidator,
-                bundleManager: c.bundleManager,
-                resourceLocatorFactory: c.resourceLocatorFactory,
-                fastDatabaseBulkInserter: c.fastDatabaseBulkInserter,
-                resourceMerger: c.resourceMerger,
-                databaseAttachmentManager: c.databaseAttachmentManager,
-                base64DataManager: c.base64DataManager,
-                sourceAssigningAuthorityColumnHandler: c.sourceAssigningAuthorityColumnHandler,
-                uuidColumnHandler: c.uuidColumnHandler,
-                postSaveHandlerFactory: c.postSaveHandlerFactory,
-                identifierEnrichmentProvider: c.identifierEnrichmentProvider,
-                groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider,
-                writePipelineSwitch: c.writePipelineSwitch,
                 writePipeline: c.writePipeline,
-                updateResponder: c.updateResponder,
-                groupMemberMerger: c.groupMemberMerger,
-                patientDataViewControlExclusion: c.patientDataViewControlExclusion
+                updateResponder: c.updateResponder
             }
         )
     );

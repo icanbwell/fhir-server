@@ -37,29 +37,20 @@ const {
 } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-
-/**
  * The folder the golden responses and stored states are read from and recorded to.
  */
 const EXPECTED_DIR = path.join(__dirname, 'fixtures', 'expected');
 
 /**
  * When set to `1`, each run writes its response and stored state to its golden files instead of
- * comparing them. A per-path case is recorded only for the path whose golden name is set.
+ * comparing them.
  */
 const RECORDING = process.env.RECORD_PUT_PARITY_GOLDENS === '1';
 
 /**
- * The environment variables a case or a path switch may change, restored after every test.
+ * The environment variables a case may change, restored after every test.
  */
-const ENVIRONMENT_KEYS = [
-    'WRITE_PIPELINE_OPERATIONS',
-    'ENABLE_EXTENDED_GROUP',
-    'GROUP_MEMBER_PROMOTION_LIMIT'
-];
+const ENVIRONMENT_KEYS = ['ENABLE_EXTENDED_GROUP', 'GROUP_MEMBER_PROMOTION_LIMIT'];
 
 /**
  * The environment variables that externalize Binary.data to a mocked cloud storage bucket for the
@@ -137,14 +128,7 @@ const groupMembers = (count) =>
     }));
 
 /**
- * Sends PUT to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (writePath) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = writePath === 'new' ? 'update' : '';
-};
-
-/**
- * Stores a resource that a case needs to exist already, through `$merge` on the old path.
+ * Stores a resource that a case needs to exist already, through `$merge`.
  */
 const storeResource = (request, resource) =>
     request.post(`/4_0_0/${resource.resourceType}/$merge`).send(resource).set(getHeaders());
@@ -167,35 +151,6 @@ const waitForPostRequestTasks = () =>
  * Waits for the given number of milliseconds.
  */
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
-/**
- * Returns the expectation a case has on the given path: `{ status, golden }`, taken from the
- * case itself when it has one golden, or from its `old` or `newPath` entry when it has one per path.
- */
-const expectationFor = (testCase, writePath) => {
-    if (testCase.old) {
-        return writePath === 'old' ? testCase.old : testCase.newPath;
-    }
-    return { status: testCase.status, golden: testCase.golden };
-};
-
-/**
- * Expands each case into one run per path, split into the runs that have a golden and the
- * per-path runs still waiting for their new-path golden.
- */
-const runsOf = (cases) => {
-    const runs = cases.flatMap((testCase) =>
-        PATHS.map((writePath) => ({
-            ...testCase,
-            path: writePath,
-            expectation: expectationFor(testCase, writePath)
-        }))
-    );
-    return {
-        ready: runs.filter((run) => run.expectation.golden),
-        pending: runs.filter((run) => !run.expectation.golden)
-    };
-};
 
 /**
  * Reads a golden file from the expected folder.
@@ -383,7 +338,7 @@ const patientTwoAccessTags = withSecurity(patientResource, [
 ]);
 const groupOverLimitEnvironment = { ENABLE_EXTENDED_GROUP: '1', GROUP_MEMBER_PROMOTION_LIMIT: '3' };
 
-describe('PUT parity between the old and the new write path', () => {
+describe('PUT', () => {
     const originalEnvironment = Object.fromEntries(
         [...ENVIRONMENT_KEYS, ...Object.keys(BASE64_ENVIRONMENT)].map((key) => [
             key,
@@ -653,8 +608,8 @@ describe('PUT parity between the old and the new write path', () => {
                 name: [{ family: 'Parity', given: ['Gamma'] }]
             }),
             headers: clientOnlyHeaders,
-            old: { status: 500, golden: 'noMetaSecurityScopedCallerOldPath' },
-            newPath: { status: 403, golden: 'noMetaSecurityScopedCallerNewPath' }
+            status: 403,
+            golden: 'noMetaSecurityScopedCallerNewPath'
         },
         {
             name: 'noMetaSecurityFullAccess',
@@ -665,8 +620,8 @@ describe('PUT parity between the old and the new write path', () => {
                 meta: { source: patientByUuidResource.meta.source },
                 name: [{ family: 'Parity', given: ['Gamma'] }]
             }),
-            old: { status: 500, golden: 'noMetaSecurityFullAccessOldPath' },
-            newPath: { status: 200, golden: 'noMetaSecurityFullAccessNewPath' }
+            status: 200,
+            golden: 'noMetaSecurityFullAccessNewPath'
         },
         {
             name: 'createViaPutAccessDenied',
@@ -862,8 +817,8 @@ describe('PUT parity between the old and the new write path', () => {
             previous: [patientResource],
             body: undefined,
             headers: noBodyHeaders,
-            old: { status: 500, golden: 'emptyBodyOldPath' },
-            newPath: { status: 400, golden: 'emptyBodyNewPath' }
+            status: 400,
+            golden: 'emptyBodyNewPath'
         },
         {
             name: 'arrayBody',
@@ -871,8 +826,8 @@ describe('PUT parity between the old and the new write path', () => {
             id: patientResource.id,
             previous: [patientResource],
             body: [patientRenamed, patientRenamed],
-            old: { status: 400, golden: 'arrayBodyOldPath' },
-            newPath: { status: 400, golden: 'arrayBodyNewPath' }
+            status: 400,
+            golden: 'arrayBodyNewPath'
         },
         {
             name: 'typeMismatchWithoutScope',
@@ -881,8 +836,8 @@ describe('PUT parity between the old and the new write path', () => {
             previous: [patientResource],
             body: variant(observationResource, { id: patientResource.id }),
             headers: getHeaders('user/Observation.*'),
-            old: { status: 403, golden: 'typeMismatchWithoutScopeOldPath' },
-            newPath: { status: 400, golden: 'typeMismatchWithoutScopeNewPath' }
+            status: 400,
+            golden: 'typeMismatchWithoutScopeNewPath'
         },
         {
             name: 'invalidSchemaStoredNotAccessible',
@@ -891,8 +846,8 @@ describe('PUT parity between the old and the new write path', () => {
             previous: [patientResource],
             body: variant(patientResource, { birthDate: 'not-a-date' }),
             headers: otherClientOnlyHeaders,
-            old: { status: 403, golden: 'invalidSchemaStoredNotAccessibleOldPath' },
-            newPath: { status: 400, golden: 'invalidSchemaStoredNotAccessibleNewPath' }
+            status: 400,
+            golden: 'invalidSchemaStoredNotAccessibleNewPath'
         },
         {
             name: 'ifMatchMismatchPatientReferenceChanged',
@@ -915,8 +870,8 @@ describe('PUT parity between the old and the new write path', () => {
                 managingOrganization: { reference: 'not-a-reference' }
             }),
             headers: clientOnlyHeaders,
-            old: { status: 400, golden: 'accessTagRemoveNotGrantableInvalidReferenceOldPath' },
-            newPath: { status: 403, golden: 'accessTagRemoveNotGrantableInvalidReferenceNewPath' }
+            status: 403,
+            golden: 'accessTagRemoveNotGrantableInvalidReferenceNewPath'
         },
         {
             name: 'groupOverLimitWithInvalidField',
@@ -925,8 +880,8 @@ describe('PUT parity between the old and the new write path', () => {
             previous: [groupResource],
             env: groupOverLimitEnvironment,
             body: variant(groupResource, { member: groupMembers(4), notAFhirField: 'x' }),
-            old: { status: 400, golden: 'groupOverLimitWithInvalidFieldOldPath' },
-            newPath: { status: 400, golden: 'groupOverLimitWithInvalidFieldNewPath' }
+            status: 400,
+            golden: 'groupOverLimitWithInvalidFieldNewPath'
         },
         {
             name: 'createViaPutPersonLinkOtherTenantAccessDenied',
@@ -940,8 +895,8 @@ describe('PUT parity between the old and the new write path', () => {
                 [accessTag('client'), accessTag('other-client'), ownerTag('client')]
             ),
             headers: clientOnlyHeaders,
-            old: { status: 400, golden: 'createViaPutPersonLinkOtherTenantAccessDeniedOldPath' },
-            newPath: { status: 403, golden: 'createViaPutPersonLinkOtherTenantAccessDeniedNewPath' }
+            status: 403,
+            golden: 'createViaPutPersonLinkOtherTenantAccessDeniedNewPath'
         },
         {
             name: 'noOpGroupOverLoweredLimit',
@@ -960,15 +915,12 @@ describe('PUT parity between the old and the new write path', () => {
             id: binaryResource.id,
             previous: [binaryResource],
             body: variant(binaryResource, { contentType: 'application/xml' }),
-            old: { status: 200, golden: 'base64UnrelatedFieldChangedOldPath' },
-            newPath: { status: 200, golden: 'base64UnrelatedFieldChangedNewPath' }
+            status: 200,
+            golden: 'base64UnrelatedFieldChangedNewPath'
         }
     ];
 
-    const { ready, pending } = runsOf(cases);
-
-    test.each(ready)('$name on the $path path', async ({
-        path: writePath,
+    test.each(cases)('$name', async ({
         type,
         id,
         storeEnv = {},
@@ -977,12 +929,12 @@ describe('PUT parity between the old and the new write path', () => {
         env = {},
         body,
         headers = getHeaders(),
-        expectation,
+        status,
+        golden,
         notInBody = [],
         keepsStoredLastUpdated = false
     }) => {
         const request = await createTestRequest(registerMockClients);
-        useWritePath('old');
         Object.assign(process.env, storeEnv);
         for (const resource of previous) {
             const stored = await storeResource(request, resource);
@@ -996,18 +948,17 @@ describe('PUT parity between the old and the new write path', () => {
         const [storedBefore] = await readStoredDocuments(type);
         const liveKeyBefore = liveKeyOf(storedBefore);
         Object.assign(process.env, env);
-        useWritePath(writePath);
 
         const resp = await putResource(request, { type, id, body, headers });
 
-        expect(resp.status).toBe(expectation.status);
+        expect(resp.status).toBe(status);
         for (const text of notInBody) {
             expect(JSON.stringify(resp.body)).not.toContain(text);
         }
         if ([200, 201].includes(resp.status) && headers.Prefer !== 'return=minimal') {
             expect(resp.body.meta.lastUpdated).toMatch(INSTANT_PATTERN);
         }
-        const goldenState = RECORDING ? undefined : readGolden(`${expectation.golden}State`);
+        const goldenState = RECORDING ? undefined : readGolden(`${golden}State`);
         const documents = await readStoredDocuments(type);
         const history = await readSettledHistoryRows(type, goldenState?.history.length);
         const gridFsFileIds = await readGridFsFileIds();
@@ -1035,15 +986,11 @@ describe('PUT parity between the old and the new write path', () => {
         };
 
         if (RECORDING) {
-            writeGolden(expectation.golden, withoutLastUpdated(resp.body));
-            writeGolden(`${expectation.golden}State`, state);
+            writeGolden(golden, withoutLastUpdated(resp.body));
+            writeGolden(`${golden}State`, state);
             return;
         }
-        expect(resp).toHaveResponse(readGolden(expectation.golden));
+        expect(resp).toHaveResponse(readGolden(golden));
         expect(state).toStrictEqual(goldenState);
     });
-
-    if (pending.length > 0) {
-        test.skip.each(pending)('$name on the $path path (new-path golden not recorded yet)', () => {});
-    }
 });
