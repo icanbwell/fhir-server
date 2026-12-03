@@ -12,16 +12,6 @@ const { generateUUIDv5 } = require('../../../../../../utils/uid.util');
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-
-/**
- * The environment variable the path switch changes, restored after every test.
- */
-const ENVIRONMENT_KEYS = ['WRITE_PIPELINE_OPERATIONS'];
-
-/**
  * The content type of a JSON Patch body, the only one PATCH accepts.
  */
 const JSON_PATCH_CONTENT_TYPE = 'application/json-patch+json';
@@ -147,25 +137,6 @@ const storedEntry = ({ created, updated }) => ({
 });
 
 /**
- * Sends PATCH to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'patch' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((path) => ({ ...testCase, path })));
-
-/**
- * Returns the expectations a case has on the given path: the case's `byPath` entry for that path
- * when it has one, else the case itself.
- */
-const expectationFor = (testCase) => ({ ...testCase, ...testCase.byPath?.[testCase.path] });
-
-/**
  * Replaces the test container's mock access logger with the real `AccessLogger`.
  */
 const registerRealAccessLogger = (container) => {
@@ -179,7 +150,7 @@ const registerRealAccessLogger = (container) => {
 };
 
 /**
- * Stores a resource that a case needs to exist already, through `$merge` on the old path.
+ * Stores a resource that a case needs to exist already, through `$merge`.
  */
 const storeResource = (request, resource) =>
     request.post(`/4_0_0/${resource.resourceType}/$merge`).send(resource).set(getHeaders());
@@ -204,23 +175,12 @@ const waitForAccessLogCallsAsync = async (logAccessLogAsync, expectedCalls = 1) 
 const loggedOperationResult = (operationResult) =>
     operationResult === undefined ? undefined : JSON.parse(JSON.stringify(operationResult));
 
-describe('PATCH access log on the old and the new write path', () => {
-    const originalEnvironment = Object.fromEntries(
-        ENVIRONMENT_KEYS.map((key) => [key, process.env[key]])
-    );
-
+describe('PATCH access log', () => {
     beforeEach(async () => {
         await commonBeforeEach();
     });
 
     afterEach(async () => {
-        for (const [key, value] of Object.entries(originalEnvironment)) {
-            if (value === undefined) {
-                delete process.env[key];
-            } else {
-                process.env[key] = value;
-            }
-        }
         jest.restoreAllMocks();
         await commonAfterEach();
     });
@@ -234,17 +194,11 @@ describe('PATCH access log on the old and the new write path', () => {
             expectedOperationResult: [storedEntry({ created: false, updated: true })]
         },
         {
-            name: 'a no-op PATCH logs the stored resource as neither created nor updated on the ' +
-                'new path and nothing on the old path',
+            name: 'a no-op PATCH logs the stored resource as neither created nor updated',
             previous: [patientResource],
             body: [unchangedFamilyOperation],
             status: 200,
-            byPath: {
-                old: { expectedOperationResult: undefined },
-                new: {
-                    expectedOperationResult: [storedEntry({ created: false, updated: false })]
-                }
-            }
+            expectedOperationResult: [storedEntry({ created: false, updated: false })]
         },
         {
             name: 'a patch that is not a valid Patient logs the failed entry of the stored ' +
@@ -272,17 +226,10 @@ describe('PATCH access log on the old and the new write path', () => {
             previous: [patientResource],
             body: [addOtherAccessTagOperation, invalidBirthDateOperation],
             headers: patchHeaders(CLIENT_ONLY_SCOPE),
-            byPath: {
-                old: { status: 403, expectedOperationResult: undefined },
-                new: {
-                    status: 400,
-                    expectedOperationResult: [
-                        failedEntry({
-                            operationOutcome: invalidBirthDateOutcome(patientResource.id)
-                        })
-                    ]
-                }
-            }
+            status: 400,
+            expectedOperationResult: [
+                failedEntry({ operationOutcome: invalidBirthDateOutcome(patientResource.id) })
+            ]
         },
         {
             name: 'a 404 for an id that is not stored logs no operation result',
@@ -323,7 +270,7 @@ describe('PATCH access log on the old and the new write path', () => {
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path', async (testCase) => {
+    test.each(cases)('$name', async (testCase) => {
         const {
             id = patientResource.id,
             previous = [],
@@ -331,16 +278,14 @@ describe('PATCH access log on the old and the new write path', () => {
             headers = patchHeaders(),
             status,
             expectedOperationResult
-        } = expectationFor(testCase);
+        } = testCase;
         const request = await createTestRequest(registerRealAccessLogger);
         const logAccessLogAsync = jest.spyOn(getTestContainer().accessLogger, 'logAccessLogAsync');
-        useWritePath('old');
         for (const resource of previous) {
             await storeResource(request, resource).expect(200);
         }
         await waitForAccessLogCallsAsync(logAccessLogAsync, previous.length);
         logAccessLogAsync.mockClear();
-        useWritePath(testCase.path);
 
         const resp = await request.patch(`/4_0_0/Patient/${id}`).send(body).set(headers);
 

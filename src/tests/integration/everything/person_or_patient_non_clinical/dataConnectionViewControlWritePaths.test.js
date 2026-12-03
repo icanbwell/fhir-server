@@ -75,18 +75,8 @@ const composition = () => ({
     ]
 });
 
-/**
- * The write paths under test. `old` is the code a deployment without the write pipeline runs.
- */
-const WRITE_PATHS = ['old', 'new'];
-
-const useWritePath = (writePath) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = writePath === 'new' ? 'update,patch,merge' : '';
-};
-
-describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and PUT (%s write path)', (writePath) => {
+describe('dataConnectionViewControl Consent on user PATCH and PUT', () => {
     let savedEnrolled;
-    let savedPipeline;
     let request;
 
     const merge = async (type, resource) => {
@@ -129,12 +119,10 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             id: 'data-group', meaning: 'instance', reference: { reference: `Group/${HIDDEN_GROUP}` }
         });
         await merge('Consent', consent);
-        useWritePath(writePath);
     }
 
     beforeEach(async () => {
         savedEnrolled = process.env.CLIENTS_WITH_DATA_CONNECTION_VIEW_CONTROL;
-        savedPipeline = process.env.WRITE_PIPELINE_OPERATIONS;
         process.env.CLIENTS_WITH_DATA_CONNECTION_VIEW_CONTROL = OWNER;
         await commonBeforeEach();
     });
@@ -148,7 +136,6 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             }
         };
         restore('CLIENTS_WITH_DATA_CONNECTION_VIEW_CONTROL', savedEnrolled);
-        restore('WRITE_PIPELINE_OPERATIONS', savedPipeline);
         await commonAfterEach();
     });
 
@@ -341,7 +328,7 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             expect(stored[VISIBLE].title).toBe(NEW_TITLE);
         });
 
-        test('a failed Consent lookup fails the whole $merge request on both write paths and writes nothing', async () => {
+        test('a failed Consent lookup fails the whole $merge request and writes nothing', async () => {
             const spy = jestObj.spyOn(PatientDataViewControlManager.prototype, 'getConsentAsync')
                 .mockRejectedValue(new Error('consent store unavailable'));
             try {
