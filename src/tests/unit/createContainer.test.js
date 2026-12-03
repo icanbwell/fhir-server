@@ -410,10 +410,9 @@ describe('createContainer', () => {
         expect(runner.requestSpecificCache).toBe(container.requestSpecificCache);
     });
 
-    test('adminPersonPatientLinkManager is wired to the write pipeline switch and the admin write runner', () => {
+    test('adminPersonPatientLinkManager is wired to the admin write runner', () => {
         const container = createContainer();
         const manager = container.adminPersonPatientLinkManager;
-        expect(manager.writePipelineSwitch).toBe(container.writePipelineSwitch);
         expect(manager.adminWriteRunner).toBe(container.adminWriteRunner);
     });
 

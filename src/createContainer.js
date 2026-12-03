@@ -1505,10 +1505,8 @@ const createContainer = function () {
         adminResourceWriter: c.adminResourceWriter,
         fhirOperationsManager: c.fhirOperationsManager,
         postSaveProcessor: c.postSaveProcessor,
-        patientFilterManager: c.patientFilterManager,
         removeHelper: c.removeHelper,
         patientPersonManualLinkingEventProducer: c.patientPersonManualLinkingEventProducer,
-        writePipelineSwitch: c.writePipelineSwitch,
         adminWriteRunner: c.adminWriteRunner
     }));
 

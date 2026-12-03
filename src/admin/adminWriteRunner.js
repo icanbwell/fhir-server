@@ -36,7 +36,7 @@ const CONDITIONAL_HEADERS = new Set(['if-match', 'if-none-match']);
 
 /**
  * Runs one admin write operation through the shared write pipeline as its own request, as
- * `AdminResourceWriter` runs an old admin write: under a fresh request id, so its request cache
+ * `AdminResourceWriter` runs an admin write: under a fresh request id, so its request cache
  * and post-request tasks are its own, with the post-request tasks (the audit) run once the write
  * succeeded and the request cache cleared on success and on error.
  */
