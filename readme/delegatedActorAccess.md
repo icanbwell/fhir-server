@@ -45,7 +45,8 @@ When `ENABLE_DELEGATED_ACCESS_DETECTION` is disabled, the `act` claim is complet
 
 A `RelatedPerson` token names its Consent in the JWT `entitlements` claim, next to its purpose-of-use code:
 `"entitlements": ["Consent/<consent uuid>", "FAMRQT"]`. Authentication keeps the claim on `actor.entitlements`
-and does not read the Consent. On each request, `ScopesValidator` calls
+and reads the named Consent for `purposeOfEvent` and `agent.policy` (see "Audit Logging"). A Consent it cannot
+find is refused there with 403. On each request, `ScopesValidator` calls
 `DelegatedAccessRulesManager.getFilteringRulesAsync` (through `hasValidConsentAsync`) before any query runs. It:
 
 1. takes the single `Consent/<id>` entry from `actor.entitlements`;
@@ -72,8 +73,9 @@ Every refusal is Forbidden 403 `"User does not have valid permission for delegat
 - the Consent is not found
 - any check in step 3 fails
 
-Each refusal logs `Delegated Consent refused` with the Consent reference and a `reason` (the response does not
-carry it). The reason is the first check that failed:
+A Consent that is not found is refused at authentication, which logs `Auth rejected` with
+`reason: delegated_actor_consent_not_found`. Every other refusal logs `Delegated Consent refused` with the Consent
+reference and a `reason` (the response does not carry it). The reason is the first check that failed:
 
 | `reason` | Refused because |
 |---|---|
@@ -94,7 +96,7 @@ carry it). The reason is the first check that failed:
 | `actor_mismatch` | no `provision.actor` is `act.reference` |
 
 A transient database error on
-the read is a 503 with a generic message. An invalid `act` claim format (when detection is enabled) is 401
+either read is a 503 with a generic message. An invalid `act` claim format (when detection is enabled) is 401
 Unauthorized: the `act` must be an object with `reference` and `sub` fields.
 
 ## Organization Actors
@@ -285,16 +287,16 @@ The `source.observer` references the delegated actor.
 If the delegated user's JWT carries an `entitlements` array, its purpose-of-use codes are set on `context.purposeOfUse` during authentication and then surface as `purposeOfEvent.coding` on the two-agent AuditEvent. `entitlements` supports three shapes:
 
 1. **Legacy: bare v3-ActReason code(s)** — e.g. `"entitlements": ["FAMRQT"]`. Each code is copied through **as-is**, with no validation or mapping, and becomes one `purposeOfEvent[].coding[]` entry. A `RelatedPerson` token of this shape authenticates but every request is refused with 403, because it names no Consent.
-2. **`RelatedPerson` actor: Consent reference plus code(s)** — e.g. `"entitlements": ["Consent/<uuid>", "FAMRQT"]`. The codes are copied as-is and the `Consent/` entry is dropped, so `purposeOfEvent` carries only `FAMRQT`. The Consent is not read at authentication, and its `provision.purpose` is not used; the Consent entry only names the Consent the per-request check reads (see "Delegated Actor Consent Read" above).
+2. **`RelatedPerson` actor: Consent reference plus code(s)** — e.g. `"entitlements": ["Consent/<uuid>", "FAMRQT"]`. During authentication, `AuthService.processUserInfo` calls `DelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync`, which replaces the `Consent/` entry with that Consent's `provision.purpose[].code` values and copies the bare codes as-is, so `purposeOfEvent` carries the Consent's purpose codes and `FAMRQT`. The per-request check reads the same Consent again (see "Delegated Actor Consent Read" above).
 3. **`Organization` actor: Consent reference** — e.g. `"entitlements": ["Consent/<id>"]`. The entry points at the org-level `Consent` created during client onboarding. An `Organization` token may instead carry bare codes (shape 1); they are copied to `context.purposeOfUse` as-is, with no check against an allowed list. During authentication, `AuthService.processUserInfo` detects the `Consent/<id>` shape and calls `DelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync` to dereference the `Consent`, substituting its `provision.purpose[].code` values in place of the raw reference before it is ever stored on `context.purposeOfUse`. A bare-code `entitlements` array skips this resolution entirely and stays synchronous.
 
-**If the Consent named in an `Organization` actor's `entitlements` cannot be resolved** (deleted or wrong id; a transient DB error is a 503 instead), authentication fails closed: `processUserInfo` rejects with `done(null, false, { reason: 'delegated_actor_consent_not_found' })` (401), the same way any other malformed/unverifiable claim is rejected. This is a fail-closed change from an earlier iteration that silently proceeded with an empty `purposeOfEvent` — a `Consent/<id>` entitlement is supposed to be verifiable proof of a purpose, so failing to verify it now denies the request rather than degrading quietly. This is distinct from "the Consent was found but has no `provision.purpose` codes," which still just produces an empty `purposeOfEvent` on an otherwise-successful request (a data-quality issue, not an authorization failure).
+**If the Consent named in an `Organization` actor's `entitlements` cannot be resolved** (deleted or wrong id; a transient DB error is a 503 instead), authentication fails closed: `processUserInfo` rejects with `done(null, false, { reason: 'delegated_actor_consent_not_found' })` (401), the same way any other malformed/unverifiable claim is rejected. This is a fail-closed change from an earlier iteration that silently proceeded with an empty `purposeOfEvent` — a `Consent/<id>` entitlement is supposed to be verifiable proof of a purpose, so failing to verify it now denies the request rather than degrading quietly. **For a `RelatedPerson` actor** the same case is refused with 403 `"User does not have valid permission for delegated access"`, never 401, because a 401 logs the user out. This is distinct from "the Consent was found but has no `provision.purpose` codes," which still just produces an empty `purposeOfEvent` on an otherwise-successful request (a data-quality issue, not an authorization failure).
 
 In every case the resulting codes are rendered into `purposeOfEvent[].coding[]` with `system` always `http://terminology.hl7.org/CodeSystem/v3-ActReason`. If the JWT has no `entitlements` array (or it is empty), or a resolved Consent has no purpose codes, `purposeOfEvent` is omitted from the audit event.
 
 ### Consent Policy (agent.policy)
 
-Separately from `purposeOfEvent`, a successfully-resolved `Consent/<id>` entitlement is also recorded as-is (the raw reference, not dereferenced further) on `context.actor.consentPolicy`, and `AuditLogger.buildAgents` surfaces it as the delegated actor agent's `agent.policy` — FHIR's designated slot for "the specific patient consent, guarantor funding, etc." that authorized the event. This is the same field `hasValidConsentAsync` sets for the per-person grantor↔actor Consent in the `RelatedPerson` flow; whichever flow applies to a given actor sets it.
+Separately from `purposeOfEvent`, a successfully-resolved `Consent/<id>` entitlement is also recorded as-is (the raw reference, not dereferenced further) on `context.actor.consentPolicy`, and `AuditLogger.buildAgents` surfaces it as the delegated actor agent's `agent.policy` — FHIR's designated slot for "the specific patient consent, guarantor funding, etc." that authorized the event. For a `RelatedPerson` actor, `hasValidConsentAsync` overwrites it with `Consent/<uuid>?version=<n>` when the per-request check passes. A refused request keeps the raw reference, so its error AuditEvent still names the Consent the token claimed.
 
 For example, a JWT with `"entitlements": ["FAMRQT"]` produces:
 

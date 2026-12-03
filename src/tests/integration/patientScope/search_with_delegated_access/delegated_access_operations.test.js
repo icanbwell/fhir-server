@@ -368,12 +368,15 @@ describe('Delegated Access Operations Tests', () => {
         const resp = await request.get('/4_0_0/Observation/').set(delegatedHeaders);
         expect(resp).toHaveStatusCode(200);
 
-        // The Consent is read by id once; the second call hits the actor._filteringRules cache.
-        // Login does not read it for a RelatedPerson token.
-        expect(fetchConsentSpy).toHaveBeenCalledTimes(1);
-        expect(fetchConsentSpy).toHaveBeenCalledWith(expect.objectContaining({
-            consentReference: `Consent/${activeConsent.id}`
-        }));
+        // The Consent is read twice: at login, for purposeOfEvent and the AuditEvent policy, and
+        // once by the Consent check; the second getFilteringRulesAsync call hits the
+        // actor._filteringRules cache.
+        expect(fetchConsentSpy).toHaveBeenCalledTimes(2);
+        for (const [args] of fetchConsentSpy.mock.calls) {
+            expect(args).toEqual(expect.objectContaining({
+                consentReference: `Consent/${activeConsent.id}`
+            }));
+        }
 
         fetchConsentSpy.mockRestore();
     });
@@ -432,6 +435,57 @@ describe('Delegated Access Operations Tests', () => {
         const resp = await request.get('/4_0_0/Observation/').set(getHeadersWithCustomPayload(payload));
 
         expect(resp).toHaveStatusCode(403);
+    });
+
+    // Login reads the named Consent, so a Consent that does not exist is refused there, with 403
+    // and never 401 (a 401 logs the user out), before $everything streams or GraphQL executes.
+    const missingConsentPayload = {
+        ...delegatedPayload,
+        entitlements: ['Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b', 'FAMRQT']
+    };
+    const noValidPermissionMessage = 'User does not have valid permission for delegated access';
+
+    test.each([
+        ['search', (request) => request.get('/4_0_0/Observation/').set(getHeadersWithCustomPayload(missingConsentPayload))],
+        [
+            '$everything',
+            (request) => request
+                .get('/4_0_0/Patient/patient1/$everything')
+                .set(getHeadersWithCustomPayload(missingConsentPayload))
+        ]
+    ])('a token naming a Consent that does not exist is refused at login with 403 on %s', async (_label, send) => {
+        const request = await createTestRequest((c) => {
+            c.register('configManager', () => new MockConfigManager());
+            return c;
+        });
+        await seedData(request);
+
+        const resp = await send(request);
+
+        expect(resp).toHaveStatusCode(403);
+        expect(resp.body.resourceType).toBe('OperationOutcome');
+        expect(resp.body.issue[0]).toEqual(expect.objectContaining({
+            code: 'forbidden',
+            details: expect.objectContaining({ text: noValidPermissionMessage })
+        }));
+    });
+
+    test('a token naming a Consent that does not exist is refused at login with 403 on GraphQL', async () => {
+        const request = await createTestRequest((c) => {
+            c.register('configManager', () => new MockConfigManager());
+            return c;
+        });
+        await seedData(request);
+
+        const resp = await request
+            .post('/$graphql')
+            .send({ operationName: null, variables: {}, query: `query { observation { entry { resource { id status } } } }` })
+            .set(getCustomGraphQLHeaders(missingConsentPayload));
+
+        expect(resp).toHaveStatusCode(403);
+        expect(resp.body).toEqual({
+            errors: [{ message: noValidPermissionMessage, extensions: { code: 'FORBIDDEN' } }]
+        });
     });
 
     // A valid Consent stored with a non-uuid id. The server stores it under
@@ -534,12 +588,14 @@ describe('Delegated Access Operations Tests', () => {
                 .get('/4_0_0/Observation/')
                 .set(getHeadersWithCustomPayload(delegatedPayload));
 
+            // Login reads the Consent first, so the auth middleware answers the 503.
             expect(consentReadFailed).toBe(true);
             expect(resp).toHaveStatusCode(503);
             expect(resp.body.resourceType).toBe('OperationOutcome');
-            expect(resp.body.issue[0].details.text).toBe(
-                'Unexpected Error: Consent lookup temporarily unavailable'
-            );
+            expect(resp.body.issue[0]).toEqual(expect.objectContaining({
+                code: 'transient',
+                diagnostics: 'Authentication service temporarily unavailable'
+            }));
             expect(JSON.stringify(resp.body)).not.toContain(driverErrorText);
         } finally {
             toArraySpy.mockRestore();

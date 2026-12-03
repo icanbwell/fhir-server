@@ -15,6 +15,7 @@ const {ConfigManager} = require("../utils/configManager");
 const {DelegatedAccessRulesManager} = require('../utils/delegatedAccessRulesManager');
 const {ReferenceParser} = require('../utils/referenceParser');
 const {filterToV2LetterScopes} = require('../operations/security/smartScopeParser');
+const {ForbiddenError} = require('../utils/httpErrors');
 
 /**
  * @typedef {Object} UserInfo
@@ -364,17 +365,12 @@ class AuthService {
                         }
                     }
 
-                    if (Array.isArray(jwt_payload.entitlements) && !result.actor.isOrganizationActor) {
-                        // RelatedPerson: the Consent is read and checked per request by
-                        // DelegatedAccessRulesManager.getFilteringRulesAsync, which refuses with
-                        // 403. Login never fails on it, because a 401 logs the user out. Purpose
-                        // of use is the token's own codes; the Consent entry is only a pointer.
-                        context.actor.entitlements = jwt_payload.entitlements;
-                        context.purposeOfUse = jwt_payload.entitlements.filter(
-                            (entitlement) => typeof entitlement === 'string' &&
-                                !DelegatedAccessRulesManager.isConsentReference(entitlement)
-                        );
-                    } else if (Array.isArray(jwt_payload.entitlements)) {
+                    if (Array.isArray(jwt_payload.entitlements)) {
+                        if (!result.actor.isOrganizationActor) {
+                            // RelatedPerson: DelegatedAccessRulesManager.getFilteringRulesAsync reads
+                            // the Consent named here and checks it on each request.
+                            context.actor.entitlements = jwt_payload.entitlements;
+                        }
                         context.purposeOfUse = jwt_payload.entitlements;
                         // Only take the async Consent-dereference path when entitlements
                         // actually names one -- bare codes stay fully synchronous.
@@ -386,15 +382,20 @@ class AuthService {
                                 entitlements: jwt_payload.entitlements,
                                 actor: context.actor
                             });
-                            // null = Consent genuinely unresolvable -> fail closed (401). A
-                            // transient lookup error rejects instead (503 via verify()'s catch).
+                            // null = Consent genuinely unresolvable -> fail closed. A transient
+                            // lookup error rejects instead (503 via verify()'s catch).
                             if (resolvedPurposeOfUse === null) {
                                 logWarn('Auth rejected', {
                                     reason: 'delegated_actor_consent_not_found',
                                     username,
                                     subject
                                 });
-                                done(null, false, { reason: 'delegated_actor_consent_not_found' });
+                                if (result.actor.isOrganizationActor) {
+                                    done(null, false, { reason: 'delegated_actor_consent_not_found' });
+                                } else {
+                                    // RelatedPerson: 403, never 401, because a 401 logs the user out.
+                                    done(new ForbiddenError('User does not have valid permission for delegated access'));
+                                }
                                 return;
                             }
                             context.purposeOfUse = resolvedPurposeOfUse;

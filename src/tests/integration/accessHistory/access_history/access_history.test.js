@@ -442,7 +442,7 @@ describe('Person $access-history Tests', () => {
         expect(resp).toHaveResponse(expected);
     });
 
-    test('$access-history rejects a delegated user before any consent lookup', async () => {
+    test('$access-history rejects a delegated user before the per-request consent check', async () => {
         const request = sharedRequest;
 
         let resp = await request
@@ -494,7 +494,12 @@ describe('Person $access-history Tests', () => {
 
             expect(resp.status).toBe(403);
             expect(resp.body.issue[0].details.text).toBe('User does not have access to ACCESSHISTORY method');
-            expect(fetchConsentSpy).not.toHaveBeenCalled();
+            // Only login reads the Consent, for purposeOfEvent and the AuditEvent policy; the
+            // method gate refuses before the per-request Consent check.
+            expect(fetchConsentSpy).toHaveBeenCalledTimes(1);
+            expect(fetchConsentSpy).toHaveBeenCalledWith(expect.objectContaining({
+                consentReference: `Consent/${consentUuid}`
+            }));
         } finally {
             fetchConsentSpy.mockRestore();
         }

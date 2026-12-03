@@ -167,16 +167,24 @@ describe('/mcp resource authorization', () => {
                 entitlements: [`Consent/${generateUUIDv5('mcp-sec2-consent|client')}`]
             });
 
-            // No Consent authorizing this actor yet -- DelegatedAccessRulesManager.hasValidConsentAsync
-            // (called from inside ScopesValidator.isScopesValidAsync, shared by every entry point) must
-            // deny before any query is built.
-            const { rpc: deniedRpc } = await callMcpTool(request, delegatedToken, 'search_observation', {
-                patient: `Patient/${grantorPatientId}`
-            });
-            expect(deniedRpc.result.isError).toBe(true);
-            const deniedOutcome = JSON.parse(deniedRpc.result.content[0].text);
-            expect(deniedOutcome.issue[0].code).toBe('forbidden');
-            expect(deniedOutcome.issue[0].details.text).toContain(
+            // The Consent the token names does not exist yet, so login refuses with 403 before the
+            // MCP handler runs; the response is an OperationOutcome, not a JSON-RPC envelope.
+            const deniedResp = await request
+                .post('/mcp')
+                .set({
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json, text/event-stream',
+                    Authorization: `Bearer ${delegatedToken}`
+                })
+                .send({
+                    jsonrpc: '2.0',
+                    id: 1,
+                    method: 'tools/call',
+                    params: { name: 'search_observation', arguments: { patient: `Patient/${grantorPatientId}` } }
+                });
+            expect(deniedResp.status).toBe(403);
+            expect(deniedResp.body.issue[0].code).toBe('forbidden');
+            expect(deniedResp.body.issue[0].details.text).toContain(
                 'User does not have valid permission for delegated access'
             );
 
