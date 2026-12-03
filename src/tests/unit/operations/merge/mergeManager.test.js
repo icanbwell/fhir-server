@@ -1,6 +1,6 @@
 /**
  * Unit tests for MergeManager
- * Top 3 largest methods: mergeResourceAsync, mergeResourceListAsync, performMergeDbUpdateAsync
+ * Top 3 largest methods: mergeResourceAsync, preMergeChecksMultipleAsync, performMergeDbUpdateAsync
  */
 const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
 
@@ -421,113 +421,6 @@ describe('MergeManager', () => {
                     smartMerge: true
                 })
             ).rejects.toThrow();
-        });
-    });
-
-    describe('mergeResourceListAsync - loop boundaries', () => {
-        test('handles empty resources array', async () => {
-            const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
-            const { assertTypeEquals } = require('../../../../utils/assertType');
-            assertTypeEquals.mockImplementation(() => {});
-
-            const requestInfo = Object.create(FhirRequestInfo.prototype);
-            requestInfo.user = 'u';
-            requestInfo.requestId = 'req-1';
-
-            const result = await mergeManager.mergeResourceListAsync({
-                resources_incoming: [],
-                resourceType: 'Patient',
-                base_version: '4_0_0',
-                requestInfo,
-                smartMerge: true
-            });
-            expect(result).toEqual([]);
-        });
-
-        test('handles single resource', async () => {
-            const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
-            const { assertTypeEquals } = require('../../../../utils/assertType');
-            assertTypeEquals.mockImplementation(() => {});
-
-            mergeManager.mergeResourceWithRetryAsync = jest.fn().mockResolvedValue({
-                resource: { id: 'p1', _uuid: 'u1', resourceType: 'Patient' },
-                mergeError: null
-            });
-
-            const requestInfo = Object.create(FhirRequestInfo.prototype);
-            requestInfo.user = 'u';
-            requestInfo.requestId = 'req-1';
-
-            const result = await mergeManager.mergeResourceListAsync({
-                resources_incoming: [{ id: 'p1', _uuid: 'u1', resourceType: 'Patient' }],
-                resourceType: 'Patient',
-                base_version: '4_0_0',
-                requestInfo,
-                smartMerge: true
-            });
-            expect(result).toHaveLength(1);
-        });
-
-        test('handles >1 resources', async () => {
-            const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
-            const { assertTypeEquals } = require('../../../../utils/assertType');
-            assertTypeEquals.mockImplementation(() => {});
-
-            mergeManager.mergeResourceWithRetryAsync = jest.fn()
-                .mockResolvedValueOnce({ resource: { id: 'p1', _uuid: 'u1' }, mergeError: null })
-                .mockResolvedValueOnce({ resource: { id: 'p2', _uuid: 'u2' }, mergeError: null })
-                .mockResolvedValueOnce({ resource: { id: 'p3', _uuid: 'u3' }, mergeError: null });
-
-            const requestInfo = Object.create(FhirRequestInfo.prototype);
-            requestInfo.user = 'u';
-            requestInfo.requestId = 'req-1';
-
-            const result = await mergeManager.mergeResourceListAsync({
-                resources_incoming: [
-                    { id: 'p1', _uuid: 'u1', resourceType: 'Patient' },
-                    { id: 'p2', _uuid: 'u2', resourceType: 'Patient' },
-                    { id: 'p3', _uuid: 'u3', resourceType: 'Patient' }
-                ],
-                resourceType: 'Patient',
-                base_version: '4_0_0',
-                requestInfo,
-                smartMerge: true
-            });
-            expect(result).toHaveLength(3);
-        });
-    });
-
-    describe('mergeResourceWithRetryAsync', () => {
-        test('returns resource and null mergeError on success', async () => {
-            mergeManager.mergeResourceAsync = jest.fn().mockResolvedValue(null);
-            const resource = { id: 'p1', _uuid: 'u1', resourceType: 'Patient' };
-
-            const result = await mergeManager.mergeResourceWithRetryAsync({
-                resourceToMerge: resource,
-                resourceType: 'Patient',
-                base_version: '4_0_0',
-                requestInfo: {},
-                smartMerge: true
-            });
-            expect(result.resource).toBe(resource);
-            expect(result.mergeError).toBeNull();
-        });
-
-        test('returns null resource and mergeError on exception', async () => {
-            mergeManager.mergeResourceAsync = jest.fn().mockRejectedValue(
-                new Error('merge failed')
-            );
-            const resource = { id: 'p1', _uuid: 'u1', resourceType: 'Patient' };
-
-            const result = await mergeManager.mergeResourceWithRetryAsync({
-                resourceToMerge: resource,
-                resourceType: 'Patient',
-                base_version: '4_0_0',
-                requestInfo: {},
-                smartMerge: true
-            });
-            expect(result.resource).toBeNull();
-            expect(result.mergeError).toBeDefined();
         });
     });
 
