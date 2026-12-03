@@ -23,6 +23,7 @@ const fixture = (path) => require(`../everything/person_or_patient_non_clinical/
 
 const SENSITIVITY_SYSTEM = 'https://www.icanbwell.com/sensitivity-category';
 const ACTOR_REFERENCE = 'RelatedPerson/rp-actor-a';
+const DELEGATED_CONSENT_ID = '3e7b9c41-5a2d-4f86-b0c3-9d1e6a4f2b78';
 const LETTER_SCOPE = 'patient/*.rs access/*.rs';
 const CARE_PLAN_IDS = ['care-plan-1', 'care-plan-2'];
 const VISIBLE_OBSERVATION = '2354-InAgeCohort';
@@ -53,6 +54,7 @@ const delegatedHeaders = (scope, overrides = {}) =>
         ...USER_PAYLOAD,
         scope,
         act: { reference: ACTOR_REFERENCE, sub: 'actor-a-sub' },
+        entitlements: [`Consent/${DELEGATED_CONSENT_ID}`, 'FAMRQT'],
         ...overrides
     });
 
@@ -63,6 +65,8 @@ const delegatedHeaders = (scope, overrides = {}) =>
  */
 const delegatedConsent = () => {
     const consent = deepcopy(fixture('Consent/consentDelegatedActor.json'));
+    // the token names this Consent by uuid in its entitlements
+    consent.id = DELEGATED_CONSENT_ID;
     const start = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const end = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
     consent.provision.period = { start, end };
