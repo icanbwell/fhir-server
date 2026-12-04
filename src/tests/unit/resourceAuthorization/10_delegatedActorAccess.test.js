@@ -9,7 +9,7 @@
  *
  *   1. Detection            - AuthService.processForDelegatedActor / processUserInfo
  *   2. Operation restriction - DelegatedAccessManager.verifyAccess
- *   3. Pre-query consent gate - DelegatedAccessScopeManager.isAccessAllowedAsync
+ *   3. Pre-query consent gate - DelegatedAccessScopeManager.decideAccessAsync
  *   4. Query path            - not re-tested here (covered by the patient-scope routing tests)
  *   5. Sensitive-data exclusion - DataSharingManager.updateQueryForDelegatedAccessSensitiveData,
  *      composed with the REAL DelegatedAccessRulesManager (only its DB/tracer collaborators are
@@ -23,7 +23,7 @@
  * from CI (see jest.config.js testPathIgnorePatterns) because it asserts against an inline
  * stand-in class instead of the real DelegatedAccessScopeManager, producing a fabricated
  * "CRITICAL: null actor fail-open" finding that does NOT reproduce against the real code. The
- * real `isAccessAllowedAsync` already returns `false` for a null/undefined actor or personId -
+ * real `decideAccessAsync` already refuses a null/undefined actor or personId -
  * this file proves that against the real class instead of repeating the fabrication.
  */
 const { describe, test, it, expect, beforeEach, jest } = require('@jest/globals');
@@ -35,6 +35,7 @@ const {
 } = require('../../../utils/wellKnownConfiguration/wellKnownConfigurationManager');
 
 const { DelegatedAccessManager } = require('../../../utils/delegatedAccessManager');
+const { WritePipelineSwitch } = require('../../../operations/writePipeline/writePipelineSwitch');
 const {
     DelegatedAccessScopeManager
 } = require('../../../operations/security/delegatedAccessScopeManager');
@@ -389,7 +390,11 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
         let delegatedAccessManager;
 
         beforeEach(() => {
-            delegatedAccessManager = new DelegatedAccessManager({ configManager: new ConfigManager() });
+            const configManager = new ConfigManager();
+            delegatedAccessManager = new DelegatedAccessManager({
+                configManager,
+                writePipelineSwitch: new WritePipelineSwitch({ configManager })
+            });
         });
 
         test.each(DELEGATED_ACCESS.ALLOWED_OPERATIONS)(
@@ -445,84 +450,109 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
     });
 
     // ------------------------------------------------------------------
-    // 3. Pre-query consent gate - DelegatedAccessScopeManager.isAccessAllowedAsync
+    // 3. Pre-query consent gate - DelegatedAccessScopeManager.decideAccessAsync
     // ------------------------------------------------------------------
     describe('3. Pre-query consent gate (DelegatedAccessScopeManager)', () => {
         /** @type {DelegatedAccessScopeManager} */
         let delegatedAccessScopeManager;
         /** @type {{ hasValidConsentAsync: jest.Mock }} */
         let mockDelegatedAccessRulesManager;
+        const NO_CONSENT = { allowed: false, reason: 'no_consent' };
 
         beforeEach(() => {
             // The collaborator (DelegatedAccessRulesManager) is mocked here per the assignment -
             // DelegatedAccessScopeManager is the class under test, not its collaborator.
             mockDelegatedAccessRulesManager = createMockInstance(DelegatedAccessRulesManager);
             mockDelegatedAccessRulesManager.hasValidConsentAsync = jest.fn();
+            mockDelegatedAccessRulesManager.getFilteringRulesAsync = jest.fn();
+
+            const mockConfigManager = createMockInstance(ConfigManager);
+            Object.defineProperty(mockConfigManager, 'enableDelegatedReadConsentResourcePermissions', {
+                get: () => false,
+                configurable: true
+            });
 
             delegatedAccessScopeManager = new DelegatedAccessScopeManager({
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                configManager: mockConfigManager
             });
         });
 
-        test('null actor is denied WITHOUT calling into the rules manager (fails closed, not open)', async () => {
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+        test('null actor is refused WITHOUT calling into the rules manager (fails closed, not open)', async () => {
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor: null,
-                personIdFromJwtToken: 'person-1'
+                personIdFromJwtToken: 'person-1',
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
-            expect(result).toBe(false);
+            expect(result).toEqual(NO_CONSENT);
             expect(mockDelegatedAccessRulesManager.hasValidConsentAsync).not.toHaveBeenCalled();
         });
 
-        test('undefined actor is denied without throwing', async () => {
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+        test('undefined actor is refused without throwing', async () => {
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor: undefined,
-                personIdFromJwtToken: 'person-1'
+                personIdFromJwtToken: 'person-1',
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
-            expect(result).toBe(false);
+            expect(result).toEqual(NO_CONSENT);
         });
 
-        test('null personIdFromJwtToken is denied WITHOUT calling into the rules manager', async () => {
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+        test('null personIdFromJwtToken is refused WITHOUT calling into the rules manager', async () => {
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor: { reference: 'RelatedPerson/rp-1' },
-                personIdFromJwtToken: null
+                personIdFromJwtToken: null,
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
-            expect(result).toBe(false);
+            expect(result).toEqual(NO_CONSENT);
             expect(mockDelegatedAccessRulesManager.hasValidConsentAsync).not.toHaveBeenCalled();
         });
 
-        test('empty-string personIdFromJwtToken is denied (falsy check)', async () => {
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+        test('empty-string personIdFromJwtToken is refused (falsy check)', async () => {
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor: { reference: 'RelatedPerson/rp-1' },
-                personIdFromJwtToken: ''
+                personIdFromJwtToken: '',
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
-            expect(result).toBe(false);
+            expect(result).toEqual(NO_CONSENT);
         });
 
-        test('valid actor + personId with consent found delegates to hasValidConsentAsync and returns true', async () => {
+        test('valid actor + personId with consent found delegates to hasValidConsentAsync and allows a read while the read flag is off', async () => {
             mockDelegatedAccessRulesManager.hasValidConsentAsync.mockResolvedValue(true);
+            mockDelegatedAccessRulesManager.getFilteringRulesAsync.mockResolvedValue({
+                filteringRules: { consentId: 'consent-1' }
+            });
             const actor = { reference: 'RelatedPerson/rp-1' };
 
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor,
-                personIdFromJwtToken: 'person-1'
+                personIdFromJwtToken: 'person-1',
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
 
-            expect(result).toBe(true);
+            expect(result).toEqual({ allowed: true, reason: null });
             expect(mockDelegatedAccessRulesManager.hasValidConsentAsync).toHaveBeenCalledWith({
                 actor,
-                personIdFromJwtToken: 'person-1'
+                personIdFromJwtToken: 'person-1',
+                base_version: undefined
             });
         });
 
-        test('valid actor + personId with NO consent found returns false', async () => {
+        test('valid actor + personId with NO consent found is refused with no_consent', async () => {
             mockDelegatedAccessRulesManager.hasValidConsentAsync.mockResolvedValue(false);
 
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor: { reference: 'RelatedPerson/rp-1' },
-                personIdFromJwtToken: 'person-1'
+                personIdFromJwtToken: 'person-1',
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
 
-            expect(result).toBe(false);
+            expect(result).toEqual(NO_CONSENT);
         });
     });
 

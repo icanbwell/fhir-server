@@ -1,0 +1,368 @@
+process.env.WRITE_PIPELINE_OPERATIONS = 'create,update,patch,merge';
+
+const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
+
+const {
+    commonBeforeEach,
+    commonAfterEach,
+    createTestRequest,
+    getHeaders
+} = require('../../common');
+const { DatabaseCursor } = require('../../../../dataLayer/databaseCursor');
+const {
+    CONSENT_FORBIDDEN_TEXT,
+    LABEL,
+    UNCLASSIFIED,
+    SENSITIVITY_SYSTEM,
+    SUPPRESS_HEADER,
+    DelegatedWritesConfigManager,
+    delegatedHeaders,
+    delegatedPatchHeaders,
+    patientHeaders,
+    serviceHeaders,
+    observation,
+    diagnosticReport,
+    seedAsync,
+    readStoredAsync,
+    sensitivityCodes,
+    UPDATE_WRITES,
+    ALL_WRITES,
+    writeOutcome
+} = require('./delegatedWritesCommon');
+
+/**
+ * The suite config with delegated writes on.
+ */
+class MockConfigManager extends DelegatedWritesConfigManager {
+    get enableDelegatedAccessWrites() {
+        return true;
+    }
+}
+
+const ALLOWED = { status: 200, text: undefined };
+const REFUSED = { status: 403, text: CONSENT_FORBIDDEN_TEXT };
+
+/**
+ * Returns the result id of a create or `$merge` response.
+ * @param {import('supertest').Response} resp
+ * @returns {string}
+ */
+function resultId(resp) {
+    return Array.isArray(resp.body) ? resp.body[0].id : resp.body.id;
+}
+
+describe('Delegated writes and sensitivity labels, writes flag on', () => {
+    let request;
+    let hintSpy;
+
+    beforeEach(async () => {
+        hintSpy = jest.spyOn(DatabaseCursor.prototype, 'hint').mockReturnThis();
+        await commonBeforeEach();
+        request = await createTestRequest((c) => {
+            c.register('configManager', () => new MockConfigManager());
+            return c;
+        });
+    });
+
+    afterEach(async () => {
+        await commonAfterEach();
+        hintSpy.mockRestore();
+    });
+
+    describe('Stored labels', () => {
+        const table = [
+            ['HL-SENS-HIVST (denied)', [LABEL.HIVST], REFUSED],
+            ['HL-SENS-MHSM (denied)', [LABEL.MHSM], REFUSED],
+            ['BWELL-SENS-MAMMO (permitted)', [LABEL.MAMMO], ALLOWED],
+            ['HL-SENS-HIVST and BWELL-SENS-MAMMO', [LABEL.HIVST, LABEL.MAMMO], REFUSED],
+            ['HL-SENS-STI (permitted)', [LABEL.STI], ALLOWED],
+            ['no label', [], ALLOWED],
+            ['unclassified', [UNCLASSIFIED], REFUSED],
+            ['a label neither permitted nor denied', [LABEL.UNLISTED], REFUSED]
+        ];
+        const cases = table.flatMap(([name, labels, expected]) =>
+            Object.keys(UPDATE_WRITES).map((operation) => [operation, name, labels, expected])
+        );
+
+        test.each(cases)(
+            '%s onto a stored resource with %s',
+            async (operation, _name, labels, expected) => {
+                const stored = observation({ labels });
+                await seedAsync(request, { resources: [stored] });
+
+                const resp = await UPDATE_WRITES[operation](request, stored);
+
+                expect(writeOutcome(operation, resp)).toEqual(expected);
+                const saved = await readStoredAsync('Observation', stored.id);
+                if (expected.status === 200) {
+                    expect(saved.status).toBe('amended');
+                    expect(sensitivityCodes(saved)).toEqual([UNCLASSIFIED]);
+                } else {
+                    expect(saved.status).toBe('final');
+                    expect(sensitivityCodes(saved)).toEqual([...labels].sort());
+                }
+            }
+        );
+
+        const untaggedTable = [
+            ['a permitted label', [LABEL.MAMMO], ALLOWED],
+            ['two permitted labels', [LABEL.MAMMO, LABEL.STI], ALLOWED],
+            ['no label', [], ALLOWED],
+            ['a denied label', [LABEL.HIVST], REFUSED],
+            ['a label neither permitted nor denied', [LABEL.UNLISTED], REFUSED],
+            ['unclassified', [UNCLASSIFIED], REFUSED]
+        ];
+        const untaggedCases = untaggedTable.flatMap(([name, labels, expected]) =>
+            Object.keys(UPDATE_WRITES).map((operation) => [operation, name, labels, expected])
+        );
+
+        test.each(untaggedCases)(
+            '%s onto a stored resource of a type not tagged unclassified with %s keeps the stored labels',
+            async (operation, _name, labels, expected) => {
+                const stored = diagnosticReport({ labels });
+                await seedAsync(request, { resources: [stored] });
+
+                const resp = await UPDATE_WRITES[operation](request, stored);
+
+                expect(writeOutcome(operation, resp)).toEqual(expected);
+                const saved = await readStoredAsync('DiagnosticReport', stored.id);
+                expect(saved.status).toBe(expected.status === 200 ? 'amended' : 'final');
+                expect(sensitivityCodes(saved)).toEqual([...labels].sort());
+            }
+        );
+
+        test.each(['create', 'merge'])('%s with nothing stored is allowed', async (operation) => {
+            await seedAsync(request);
+
+            const resp = await ALL_WRITES[operation](request, observation());
+
+            expect(resp.status).toBe(operation === 'create' ? 201 : 200);
+            expect(resp.body.operationOutcome).toBeUndefined();
+            expect(await readStoredAsync('Observation', resultId(resp))).not.toBeNull();
+        });
+    });
+
+    describe('Sensitivity labels on what is saved', () => {
+        test.each([
+            ['a denied label', [LABEL.HIVST]],
+            ['a permitted label', [LABEL.MAMMO]]
+        ])('create with %s in the body is saved with only unclassified', async (_name, labels) => {
+            await seedAsync(request);
+
+            const resp = await ALL_WRITES.create(request, observation({ labels }));
+
+            expect(resp.status).toBe(201);
+            expect(sensitivityCodes(await readStoredAsync('Observation', resp.body.id))).toEqual([
+                UNCLASSIFIED
+            ]);
+        });
+
+        test.each(['update', 'merge'])(
+            '%s with a denied label in the body is saved with only unclassified',
+            async (operation) => {
+                const stored = observation();
+                await seedAsync(request, { resources: [stored] });
+
+                const resp = await UPDATE_WRITES[operation](
+                    request,
+                    observation({ labels: [LABEL.HIVST] })
+                );
+
+                expect(writeOutcome(operation, resp)).toEqual(ALLOWED);
+                expect(sensitivityCodes(await readStoredAsync('Observation', stored.id))).toEqual([
+                    UNCLASSIFIED
+                ]);
+            }
+        );
+
+        test.each(['update', 'merge'])(
+            '%s with a permitted label read and sent back is saved with only unclassified',
+            async (operation) => {
+                const stored = observation({ labels: [LABEL.MAMMO] });
+                await seedAsync(request, { resources: [stored] });
+                const read = await request
+                    .get(`/4_0_0/Observation/${stored.id}`)
+                    .set(delegatedHeaders());
+                expect(read.status).toBe(200);
+                expect(sensitivityCodes(read.body)).toEqual([LABEL.MAMMO]);
+
+                const resp = await UPDATE_WRITES[operation](request, read.body);
+
+                expect(writeOutcome(operation, resp)).toEqual(ALLOWED);
+                expect(sensitivityCodes(await readStoredAsync('Observation', stored.id))).toEqual([
+                    UNCLASSIFIED
+                ]);
+            }
+        );
+
+        test('patch onto a stored permitted label is saved with only unclassified', async () => {
+            const stored = observation({ labels: [LABEL.MAMMO] });
+            await seedAsync(request, { resources: [stored] });
+
+            const resp = await UPDATE_WRITES.patch(request, stored);
+
+            expect(resp.status).toBe(200);
+            expect(sensitivityCodes(await readStoredAsync('Observation', stored.id))).toEqual([
+                UNCLASSIFIED
+            ]);
+        });
+
+        test('patch adding only a sensitivity label never saves the added label', async () => {
+            const stored = observation();
+            await seedAsync(request, { resources: [stored] });
+
+            const resp = await request
+                .patch(`/4_0_0/Observation/${stored.id}`)
+                .send([
+                    {
+                        op: 'add',
+                        path: '/meta/security/-',
+                        value: { system: SENSITIVITY_SYSTEM, code: LABEL.HIVST }
+                    }
+                ])
+                .set(delegatedPatchHeaders());
+
+            expect(resp.status).toBe(200);
+            const savedCodes = sensitivityCodes(await readStoredAsync('Observation', stored.id));
+            expect(savedCodes).not.toContain(LABEL.HIVST);
+            expect(savedCodes.filter((code) => code !== UNCLASSIFIED)).toEqual([]);
+        });
+
+        test('patch adding a sensitivity label and changing a field saves only unclassified', async () => {
+            const stored = observation();
+            await seedAsync(request, { resources: [stored] });
+
+            const resp = await request
+                .patch(`/4_0_0/Observation/${stored.id}`)
+                .send([
+                    {
+                        op: 'add',
+                        path: '/meta/security/-',
+                        value: { system: SENSITIVITY_SYSTEM, code: LABEL.HIVST }
+                    },
+                    { op: 'replace', path: '/status', value: 'amended' }
+                ])
+                .set(delegatedPatchHeaders());
+
+            expect(resp.status).toBe(200);
+            const saved = await readStoredAsync('Observation', stored.id);
+            expect(saved.status).toBe('amended');
+            expect(sensitivityCodes(saved)).toEqual([UNCLASSIFIED]);
+        });
+
+        test('smart $merge onto a stored permitted label is saved with only unclassified', async () => {
+            const stored = observation({ labels: [LABEL.MAMMO] });
+            await seedAsync(request, { resources: [stored] });
+
+            const resp = await request
+                .post('/4_0_0/Observation/$merge?smartMerge=true')
+                .send({ ...observation(), status: 'amended' })
+                .set(delegatedHeaders());
+
+            expect(writeOutcome('merge', resp)).toEqual(ALLOWED);
+            const saved = await readStoredAsync('Observation', stored.id);
+            expect(saved.status).toBe('amended');
+            expect(sensitivityCodes(saved)).toEqual([UNCLASSIFIED]);
+        });
+    });
+
+    describe('Sensitivity labels of a type not tagged unclassified', () => {
+        /**
+         * Returns the index of the first sensitivity label in the stored resource's meta.security.
+         * @param {Object} saved
+         * @returns {number}
+         */
+        const labelIndex = (saved) => saved.meta.security.findIndex((s) => s.system === SENSITIVITY_SYSTEM);
+
+        const bodyChanges = [
+            ['a different label', [LABEL.STI]],
+            ['no label', []],
+            ['an extra label and unclassified', [LABEL.MAMMO, LABEL.GD, UNCLASSIFIED]]
+        ];
+        const bodyCases = bodyChanges.flatMap(([name, labels]) =>
+            ['update', 'merge'].map((operation) => [operation, name, labels])
+        );
+
+        test.each(bodyCases)(
+            '%s sending %s cannot change the stored label',
+            async (operation, _name, labels) => {
+                const stored = diagnosticReport({ labels: [LABEL.MAMMO] });
+                await seedAsync(request, { resources: [stored] });
+
+                const resp = await UPDATE_WRITES[operation](request, diagnosticReport({ labels }));
+
+                expect(writeOutcome(operation, resp)).toEqual(ALLOWED);
+                const saved = await readStoredAsync('DiagnosticReport', stored.id);
+                expect(saved.status).toBe('amended');
+                expect(sensitivityCodes(saved)).toEqual([LABEL.MAMMO]);
+            }
+        );
+
+        test.each([
+            ['replacing the label', (index) => [{ op: 'replace', path: `/meta/security/${index}/code`, value: LABEL.STI }]],
+            ['removing the label', (index) => [{ op: 'remove', path: `/meta/security/${index}` }]],
+            [
+                'adding unclassified',
+                () => [{ op: 'add', path: '/meta/security/-', value: { system: SENSITIVITY_SYSTEM, code: UNCLASSIFIED } }]
+            ]
+        ])('patch %s cannot change the stored label', async (_name, operations) => {
+            const stored = diagnosticReport({ labels: [LABEL.MAMMO] });
+            await seedAsync(request, { resources: [stored] });
+            const index = labelIndex(await readStoredAsync('DiagnosticReport', stored.id));
+
+            const resp = await request
+                .patch(`/4_0_0/DiagnosticReport/${stored.id}`)
+                .send([...operations(index), { op: 'replace', path: '/status', value: 'amended' }])
+                .set(delegatedPatchHeaders());
+
+            expect(resp.status).toBe(200);
+            const saved = await readStoredAsync('DiagnosticReport', stored.id);
+            expect(saved.status).toBe('amended');
+            expect(sensitivityCodes(saved)).toEqual([LABEL.MAMMO]);
+        });
+
+        test.each(['create', 'merge'])(
+            '%s with labels in the body is saved with no sensitivity label',
+            async (operation) => {
+                await seedAsync(request);
+
+                const resp = await ALL_WRITES[operation](
+                    request,
+                    diagnosticReport({ labels: [LABEL.MAMMO, LABEL.HIVST, UNCLASSIFIED] })
+                );
+
+                expect(resp.status).toBe(operation === 'create' ? 201 : 200);
+                expect(resp.body.operationOutcome).toBeUndefined();
+                const saved = await readStoredAsync('DiagnosticReport', resultId(resp));
+                expect(saved).not.toBeNull();
+                expect(sensitivityCodes(saved)).toEqual([]);
+            }
+        );
+    });
+
+    describe('Suppress unclassified header', () => {
+        test.each([
+            ['a delegated token', () => delegatedHeaders(), [UNCLASSIFIED]],
+            ['a patient token with access/*.*', () => patientHeaders(), [UNCLASSIFIED]],
+            ['a patient token without access/*.*', () => patientHeaders(false), [UNCLASSIFIED]],
+            ['a service token with access/*.*', () => serviceHeaders(), []],
+            [
+                'a service token without access/*.*',
+                () => getHeaders('user/*.read user/*.write access/client.*'),
+                [UNCLASSIFIED]
+            ]
+        ])('create by %s with the header', async (_name, headers, expectedCodes) => {
+            await seedAsync(request);
+
+            const resp = await request
+                .post('/4_0_0/Observation')
+                .send(observation())
+                .set({ ...headers(), [SUPPRESS_HEADER]: 'true' });
+
+            expect(resp.status).toBe(201);
+            expect(sensitivityCodes(await readStoredAsync('Observation', resp.body.id))).toEqual(
+                expectedCodes
+            );
+        });
+    });
+});
