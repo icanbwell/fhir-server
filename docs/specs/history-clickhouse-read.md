@@ -118,8 +118,8 @@ Entries get the same attachment/base64 transforms, `response` fill-in and enrich
 - Any ClickHouse error or timeout returns 500. There is no fallback to MongoDB; the per-type flag
   is the rollback.
 - The ClickHouse history table has no TTL, so every version that reached it is kept. A type's history is
-  complete only if it was backfilled in full; a version the earlier 13-month TTL already deleted is not in
-  ClickHouse, so it is not returned (history is truncated, a version read returns 404).
+  complete only if it was backfilled in full; a version deleted by the TTL the table used to have is not
+  in ClickHouse, so it is not returned (history is truncated, a version read returns 404).
 - `Group` and `GroupMember` are not supported yet. A Group's roster at a version is rebuilt from
   GroupMember history, so incomplete GroupMember history would return incomplete rosters. GroupMember is not
   covered by this change and neither is backfilled in full. Do not add

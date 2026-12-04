@@ -148,7 +148,7 @@ describe('migrateHistoryToKafka script', () => {
         const managerReturning = (rows) => ({ queryAsync: jest.fn().mockResolvedValue(rows) });
 
         test.each([
-            ['a table created with the old TTL', 'CREATE TABLE fhir.Resource_4_0_0_History (...) ENGINE = ReplacingMergeTree TTL toDateTime(_recorded) + toIntervalMonth(13) WHERE resource_type IN (...)', true],
+            ['a table created with the old TTL', 'CREATE TABLE fhir.Resource_4_0_0_History (...) ENGINE = ReplacingMergeTree TTL toDateTime(_recorded) + toIntervalMonth(1) WHERE resource_type IN (...)', true],
             ['a table without a TTL', 'CREATE TABLE fhir.Resource_4_0_0_History (...) ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(_recorded)', false]
         ])('for %s', async (_name, createTableQuery, expected) => {
             const manager = managerReturning([{ create_table_query: createTableQuery }]);
@@ -167,7 +167,7 @@ describe('migrateHistoryToKafka script', () => {
 
     describe('resolveHistoryTableHasTtlAsync', () => {
         const manager = (queryAsync) => ({ queryAsync, closeAsync: jest.fn().mockResolvedValue(undefined) });
-        const ttlRow = [{ create_table_query: 'CREATE TABLE t (...) TTL toDateTime(_recorded) + toIntervalMonth(13)' }];
+        const ttlRow = [{ create_table_query: 'CREATE TABLE t (...) TTL toDateTime(_recorded) + toIntervalMonth(1)' }];
         const noTtlRow = [{ create_table_query: 'CREATE TABLE t (...) PARTITION BY toYYYYMM(_recorded)' }];
 
         test('a dry run checks nothing', async () => {

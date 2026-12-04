@@ -282,10 +282,10 @@ describe('applyClickHouseDDL admin runner', () => {
         }, 60000);
 
         test.each(['Patient', 'Composition', 'Consent', 'Group', 'SomeFutureResourceType'])(
-            'keeps a 14-month-old %s row after a merge',
+            'keeps a 3-year-old %s row after a merge',
             async (resourceType) => {
                 const old = new Date();
-                old.setUTCMonth(old.getUTCMonth() - 14);
+                old.setUTCFullYear(old.getUTCFullYear() - 3);
                 await clickHouseClientManager.insertAsync({
                     table: TABLE,
                     values: [
@@ -317,7 +317,7 @@ describe('applyClickHouseDDL admin runner', () => {
         ENGINE = ReplacingMergeTree()
         ORDER BY (resource_type, _uuid, _recorded, version_id)
         PARTITION BY toYYYYMM(_recorded)
-        TTL toDateTime(_recorded) + INTERVAL 13 MONTH DELETE WHERE resource_type IN ('Patient')
+        TTL toDateTime(_recorded) + INTERVAL 1 MONTH DELETE WHERE resource_type IN ('Patient')
         SETTINGS ttl_only_drop_parts = 1`;
 
         const runMigrationAsync = () =>
@@ -327,14 +327,14 @@ describe('applyClickHouseDDL admin runner', () => {
             await clickHouseClientManager.queryAsync({ query: LEGACY_DDL });
         });
 
-        test('removes the TTL so a 14-month-old row survives a merge', async () => {
+        test('removes the TTL so a row older than it survives a merge', async () => {
             await runMigrationAsync();
 
             const ddlRows = await clickHouseClientManager.queryAsync({ query: `SHOW CREATE TABLE ${TABLE}` });
             expect(Object.values(ddlRows[0])[0]).not.toContain('TTL');
 
             const old = new Date();
-            old.setUTCMonth(old.getUTCMonth() - 14);
+            old.setUTCMonth(old.getUTCMonth() - 2);
             await clickHouseClientManager.insertAsync({
                 table: TABLE,
                 values: [{

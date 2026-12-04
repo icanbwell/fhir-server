@@ -376,7 +376,7 @@ prior versions of all resource types (current resources stay in MongoDB). It is 
 | Engine | `ReplacingMergeTree()`: duplicates on the sort key collapse on merge; read with `FINAL` |
 | Sort key | `(resource_type, _uuid, _recorded, version_id)` |
 | Partition | `toYYYYMM(_recorded)` (month only, as AuditEvent; `resource_type` leads the sort key so type-filtered reads still prune by primary index) |
-| Retention | No TTL: every version of every resource type is kept until a history retention policy is agreed. Tables created with the earlier 13-month TTL have it removed by `clickhouse-migrations/12-resource-history-remove-ttl.sql`; rows that TTL already deleted are not restored. |
+| Retention | No TTL: every version of every resource type is kept until a history retention policy is agreed. Tables created with the earlier TTL have it removed by `clickhouse-migrations/12-resource-history-remove-ttl.sql`; rows that TTL already deleted are not restored. |
 
 Because the sort key includes `_recorded`, two rows only dedup when all four key columns match.
 Partitioning by month only keeps a mixed-type ClickPipes batch well under the default
