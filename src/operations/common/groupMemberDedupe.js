@@ -211,5 +211,7 @@ function referenceUuidOf(entity, sourceAssigningAuthority) {
 module.exports = {
     mergeMemberEntry,
     mergeDuplicateMembers,
-    unchangedStoredEntries
+    unchangedStoredEntries,
+    memberUuidOf,
+    referenceUuidOf
 };

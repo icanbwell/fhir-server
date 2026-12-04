@@ -123,8 +123,11 @@ class PatchBuilder {
      * Sets `memberWrites` and returns the operations to apply to the document. For a Group whose
      * members are kept outside the document ('extended' or 'externalStorage'), the member
      * operations are prepared as member writes and only the other operations are returned. For an
-     * embedded Group and any other resource, `memberWrites` is null and every operation is
-     * returned. The member type is only worked out when the patch has member operations.
+     * embedded Group, `memberWrites` is null and every operation is returned, with its
+     * remove-by-entity operations rewritten into index removes (see
+     * GroupMemberPatchStrategy.resolveEmbeddedRemoveByEntityOps). For any other resource,
+     * `memberWrites` is null and every operation is returned as it is. The member type is only
+     * worked out when the patch has member operations.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @returns {Promise<Object[]>}
@@ -174,6 +177,12 @@ class PatchBuilder {
                 events: { eventsToAdd, eventsToRemove }
             };
             return nonMemberOps;
+        }
+        if (groupMemberType === 'embedded') {
+            return this.groupMemberPatchStrategy.resolveEmbeddedRemoveByEntityOps({
+                patchContent: item.patch,
+                foundResource: item.stored
+            });
         }
         return item.patch;
     }
