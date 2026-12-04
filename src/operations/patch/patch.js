@@ -45,6 +45,8 @@ const { WritePipelineSwitch } = require('../writePipeline/writePipelineSwitch');
 const { WritePipeline } = require('../writePipeline/writePipeline');
 const { PatchResponder } = require('../writePipeline/operations/patch/responder');
 const { PATCH_WRITE_PROFILE } = require('../writePipeline/operations/patch/profile');
+const { PatientDataViewControlExclusion } = require('../../utils/patientDataViewControlExclusion');
+const { VIEW_CONTROL_WRITE_OPERATION } = require('../../utils/metrics');
 
 class PatchOperation {
     /**
@@ -70,6 +72,7 @@ class PatchOperation {
      * @param {WritePipelineSwitch} writePipelineSwitch
      * @param {WritePipeline} writePipeline
      * @param {PatchResponder} patchResponder
+     * @param {PatientDataViewControlExclusion} patientDataViewControlExclusion
      */
     constructor (
         {
@@ -93,7 +96,8 @@ class PatchOperation {
             groupMemberMerger,
             writePipelineSwitch,
             writePipeline,
-            patchResponder
+            patchResponder,
+            patientDataViewControlExclusion
         }
     ) {
         /**
@@ -237,6 +241,12 @@ class PatchOperation {
          */
         this.patchResponder = patchResponder;
         assertTypeEquals(patchResponder, PatchResponder);
+
+        /**
+         * @type {PatientDataViewControlExclusion}
+         */
+        this.patientDataViewControlExclusion = patientDataViewControlExclusion;
+        assertTypeEquals(patientDataViewControlExclusion, PatientDataViewControlExclusion);
     }
 
     /**
@@ -384,7 +394,16 @@ class PatchOperation {
             /**
              * @type {[Resource] | null}
              */
-            const resources = (await cursor.toArrayAsync()).map((r) => FhirResourceWriteSerializer.serialize({ obj: r }));
+            const matches = (await cursor.toArrayAsync()).map((r) => FhirResourceWriteSerializer.serialize({ obj: r }));
+            // a match the user's Consent hides is dropped before the count, so the "multiple found"
+            // error can't name it and a hidden-only match is a 404 as on read
+            const resources = await this.patientDataViewControlExclusion.excludeHiddenAsync({
+                requestInfo,
+                base_version,
+                resourceType,
+                resources: matches,
+                operation: VIEW_CONTROL_WRITE_OPERATION.PATCH
+            });
 
             if (resources.length > 1) {
                 const sourceAssigningAuthorities = resources.flatMap(
@@ -722,6 +741,9 @@ class PatchOperation {
             // enrich resource
             this.identifierEnrichmentProvider.enrichIdentifierList(resource);
             [resource] = await this.groupExtendedTagEnrichmentProvider.enrichAsync({ resources: [resource] });
+            await this.patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync({
+                requestInfo, base_version, resource
+            });
             resource = FhirResourceSerializer.serialize(resource);
 
             return {

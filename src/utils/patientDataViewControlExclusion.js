@@ -4,9 +4,10 @@ const { ConfigManager } = require('./configManager');
 const { PatientDataViewControlManager } = require('./patientDataViewController');
 const { PatientScopeManager } = require('../operations/security/patientScopeManager');
 const { ScopesManager } = require('../operations/security/scopesManager');
-const { ForbiddenError } = require('./httpErrors');
+const { ForbiddenError, NotFoundError } = require('./httpErrors');
 const {
     recordViewControlOutcome,
+    recordViewControlWriteBlocked,
     VIEW_CONTROL_OUTCOME,
     VIEW_CONTROL_SUBJECT,
     VIEW_CONTROL_FAIL_REASON
@@ -16,6 +17,11 @@ const { QueryParameterValue } = require('../operations/query/queryParameterValue
 const { searchParameterQueries } = require('../searchParameters/searchParameters');
 const { HTTP_CONTEXT_KEYS } = require('../constants');
 const { ViewControlSubject } = require('./viewControlSubject');
+const { createViewControlHiddenResourceMatcher } = require('./viewControlHiddenResourceMatcher');
+const {
+    buildBlockedIdSetByType,
+    filterCompositionBlockedReferenceSections
+} = require('./compositionSectionFilter');
 
 /**
  * Applies a Person's `dataConnectionViewControl` Consent to a read: the lookup every read path shares
@@ -213,6 +219,105 @@ class PatientDataViewControlExclusion {
     }
 
     /**
+     * Refuses a user's write to a stored resource its Consent hides, with the 404 a read-by-id gives, so a
+     * write response can't show a resource the user can't read. It is called with the stored resource
+     * after it was found, never as a query filter: a filter would make a hidden resource look
+     * missing, and a PUT would then create it. The stored `_uuid` and source id are matched the way
+     * the read filter matches them, so every id form in the URL is covered.
+     *
+     * Only the user in the token is checked, so service and admin tokens, and users of clients that
+     * are not enrolled, pass untouched. A failed lookup propagates (fail closed).
+     * @param {import('./fhirRequestInfo').FhirRequestInfo|undefined} requestInfo
+     * @param {string} base_version
+     * @param {string} resourceType
+     * @param {Object} resource the stored resource, as loaded for the write
+     * @param {string} id the id the request used, so the error reads the same as for a missing resource
+     * @param {string} operation one of VIEW_CONTROL_WRITE_OPERATION
+     * @return {Promise<void>}
+     * @throws {NotFoundError} when the Consent hides the resource
+     */
+    async assertNotHiddenAsync({ requestInfo, base_version, resourceType, resource, id, operation }) {
+        const lookup = await this.getConsentLookupAsync({ requestInfo, base_version });
+        const isHidden = lookup.hiddenMatcher();
+        if (isHidden && isHidden({ ...resource, resourceType })) {
+            recordViewControlWriteBlocked(operation);
+            // built as the write paths build their missing-resource 404, so the two bodies match
+            throw new NotFoundError(new Error(`Resource not found: ${resourceType}/${id}`));
+        }
+    }
+
+    /**
+     * Drops the resources the user's Consent hides from the matches of a write's search, so a
+     * hidden resource is neither counted nor named in the "multiple resources found" error, and a
+     * lookup that finds only hidden resources reads as a missing one. Use it on a search's matches,
+     * before they are counted; `assertNotHiddenAsync` is for a resource loaded by uuid. Any token
+     * but a user's gets every match back. A failed lookup propagates (fail closed).
+     * @param {import('./fhirRequestInfo').FhirRequestInfo|undefined} requestInfo
+     * @param {string} base_version
+     * @param {string} resourceType
+     * @param {Object[]} resources the matches, as loaded for the write
+     * @param {string} operation one of VIEW_CONTROL_WRITE_OPERATION
+     * @return {Promise<Object[]>} the matches the user may see
+     */
+    async excludeHiddenAsync({ requestInfo, base_version, resourceType, resources, operation }) {
+        // nothing matched, so there is nothing to hide: no Consent lookup
+        if (resources.length === 0) {
+            return resources;
+        }
+        const lookup = await this.getConsentLookupAsync({ requestInfo, base_version });
+        const isHidden = lookup.hiddenMatcher();
+        if (!isHidden) {
+            return resources;
+        }
+        const visible = resources.filter((resource) => !isHidden({ ...resource, resourceType }));
+        if (visible.length < resources.length) {
+            recordViewControlWriteBlocked(operation);
+        }
+        return visible;
+    }
+
+    /**
+     * Runs, before a write, the Consent lookup that `hideBlockedReferencesInWriteResponseAsync` will need
+     * for the response, when the written resource holds a Composition. The lookup is memoized per
+     * request, so the response reuses it. Without this, a create has no stored resource and so makes no
+     * lookup before the write: a lookup that then fails after the document is stored gives the caller an
+     * error for a write that happened. A failed lookup propagates (fail closed), so nothing is written.
+     * Does nothing for a resource that holds no Composition.
+     * @param {import('./fhirRequestInfo').FhirRequestInfo|undefined} requestInfo
+     * @param {string} base_version
+     * @param {Object} resource the resource about to be written
+     * @return {Promise<void>}
+     */
+    async prepareWriteResponseAsync({ requestInfo, base_version, resource }) {
+        if (holdsComposition(resource)) {
+            await this.getConsentLookupAsync({ requestInfo, base_version });
+        }
+    }
+
+    /**
+     * Removes, in place, the Composition sections of a write response that reference a resource the
+     * user's Consent hides, as the read paths do, so a write response can't show what a read hides.
+     * Does nothing for a response that holds no Composition (no lookup is made), and for any token
+     * but a user's. A failed lookup propagates (fail closed).
+     * @param {import('./fhirRequestInfo').FhirRequestInfo|undefined} requestInfo
+     * @param {string} base_version
+     * @param {Object} resource the response resource, which the caller owns (not a stored copy others share)
+     * @return {Promise<void>}
+     */
+    async hideBlockedReferencesInWriteResponseAsync({ requestInfo, base_version, resource }) {
+        if (!holdsComposition(resource)) {
+            return;
+        }
+        const { viewControlResourceToExcludeMap: excludeMap } = await this.getConsentLookupAsync({
+            requestInfo, base_version
+        });
+        const blockedIdSetByType = buildBlockedIdSetByType(excludeMap);
+        if (blockedIdSetByType.size > 0) {
+            filterComposition(resource, blockedIdSetByType);
+        }
+    }
+
+    /**
      * Adds the Consent-driven `_id:not` filter to parsedArgs (in place).
      * @param {import('../operations/query/parsedArgs').ParsedArgs} parsedArgs
      * @param {string} resourceType
@@ -259,6 +364,28 @@ class PatientDataViewControlExclusion {
 }
 
 /**
+ * @param {Object} resource
+ * @return {boolean} whether the resource is a Composition or contains one
+ */
+function holdsComposition(resource) {
+    return resource?.resourceType === 'Composition' || (resource?.contained || []).some(holdsComposition);
+}
+
+/**
+ * Filters a Composition and any Composition among its contained resources, in place.
+ * @param {Object} resource
+ * @param {Map<string, Set<string>>} blockedIdSetByType
+ */
+function filterComposition(resource, blockedIdSetByType) {
+    if (resource?.resourceType === 'Composition') {
+        filterCompositionBlockedReferenceSections(resource, blockedIdSetByType);
+    }
+    for (const contained of resource?.contained || []) {
+        filterComposition(contained, blockedIdSetByType);
+    }
+}
+
+/**
  * @param {Error} error
  * @return {string} a VIEW_CONTROL_FAIL_REASON, so the metric label stays bounded
  */
@@ -281,6 +408,9 @@ function failReasonOf(error) {
  * @property {Readonly<{[resourceType: string]: ReadonlyArray<string>}>} viewControlResourceToExcludeMap
  * @property {ReadonlyArray<Object>} viewControlConsentQueries Consent queries run (debug output only)
  * @property {ReadonlyArray<Object>} viewControlConsentQueryOptions their options (debug output only)
+ * @property {function(): (function(Object): boolean)|null} hiddenMatcher not enumerable: the predicate for a
+ *  resource the Consent hides (see createViewControlHiddenResourceMatcher), built once per lookup, or null when
+ *  nothing is hidden
  */
 
 /** @return {ViewControlConsentLookup} */
@@ -306,6 +436,20 @@ function freezeLookup(lookup) {
     for (const ids of Object.values(lookup.viewControlResourceToExcludeMap)) {
         Object.freeze(ids);
     }
+    // The hidden-resource matcher is built on first use and then shared by every write of the request,
+    // so a `$merge` of many entries does not rebuild it per entry. Not enumerable, so the lookup still
+    // compares and serialises as its three data fields.
+    let hiddenMatcher;
+    let hiddenMatcherBuilt = false;
+    Object.defineProperty(lookup, 'hiddenMatcher', {
+        value: () => {
+            if (!hiddenMatcherBuilt) {
+                hiddenMatcher = createViewControlHiddenResourceMatcher(lookup.viewControlResourceToExcludeMap);
+                hiddenMatcherBuilt = true;
+            }
+            return hiddenMatcher;
+        }
+    });
     Object.freeze(lookup.viewControlResourceToExcludeMap);
     Object.freeze(lookup.viewControlConsentQueries);
     Object.freeze(lookup.viewControlConsentQueryOptions);

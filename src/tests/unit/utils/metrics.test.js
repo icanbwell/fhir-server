@@ -73,6 +73,9 @@ const {
     UNKNOWN,
     recordViewControlOutcome,
     viewControlOutcomeCounter,
+    recordViewControlWriteBlocked,
+    viewControlWriteBlockedCounter,
+    VIEW_CONTROL_WRITE_OPERATION,
     VIEW_CONTROL_OUTCOME,
     VIEW_CONTROL_SUBJECT,
     VIEW_CONTROL_FAIL_REASON,
@@ -644,6 +647,19 @@ describe('metrics.js', () => {
 
             expect(viewControlOutcomeCounter.add).toHaveBeenCalledTimes(1);
             expect(viewControlOutcomeCounter.add).toHaveBeenCalledWith(1, labels);
+        });
+    });
+
+    describe('recordViewControlWriteBlocked', () => {
+        test.each([
+            [VIEW_CONTROL_WRITE_OPERATION.PATCH, 'patch'],
+            [VIEW_CONTROL_WRITE_OPERATION.UPDATE, 'update'],
+            ['an operation with a resource id', UNKNOWN]
+        ])('operation %s emits %s', (operation, expected) => {
+            recordViewControlWriteBlocked(operation);
+
+            expect(viewControlWriteBlockedCounter.add).toHaveBeenCalledTimes(1);
+            expect(viewControlWriteBlockedCounter.add).toHaveBeenCalledWith(1, { operation: expected });
         });
     });
 

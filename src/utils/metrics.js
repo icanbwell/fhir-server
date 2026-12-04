@@ -188,6 +188,13 @@ const VIEW_CONTROL_FAIL_REASON = Object.freeze({
     ERROR: 'error'
 });
 
+// The user write the data view control refused because it targeted a resource the Consent hides.
+const VIEW_CONTROL_WRITE_OPERATION = Object.freeze({
+    PATCH: 'patch',
+    UPDATE: 'update',
+    MERGE: 'merge'
+});
+
 // Where a Consent-save cache invalidation failed after its retries.
 const CACHE_INVALIDATION_FAILURE = Object.freeze({
     INCREMENT: 'increment',
@@ -450,6 +457,10 @@ const mongoPoolWaitQueueSizeUpDownCounter = meter.createUpDownCounter('fhir_mong
 
 const viewControlOutcomeCounter = meter.createCounter('fhir_view_control_outcome_total', {
     description: 'Data view control lookups, once per subject per request, by outcome (hidden|no_consent|not_enrolled|no_person|fail_closed), subject (user|opt_in) and, for fail_closed, reason. hidden / (hidden + no_consent) is how often the block changes a response; fail_closed is a read refused because the Consent could not be checked; opt_in is service-token use of _applyDataViewControl.'
+});
+
+const viewControlWriteBlockedCounter = meter.createCounter('fhir_view_control_write_blocked_total', {
+    description: 'User writes refused with a 404 because the target resource is hidden by the data view control Consent, by operation (patch|update|merge). A PATCH that drops a hidden duplicate and still writes the visible one is counted too. A request whose Consent lookup failed is not counted here: it is counted as fail_closed in fhir_view_control_outcome_total.'
 });
 
 const everythingCacheInvalidationFailedCounter = meter.createCounter('fhir_everything_cache_invalidation_failed_total', {
@@ -890,6 +901,16 @@ function recordViewControlOutcome (outcome, subject, reason) {
 }
 
 /**
+ * Emit fhir_view_control_write_blocked_total.
+ * @param {string} operation one of VIEW_CONTROL_WRITE_OPERATION
+ */
+function recordViewControlWriteBlocked (operation) {
+    viewControlWriteBlockedCounter.add(1, {
+        [LABEL.OPERATION]: Object.values(VIEW_CONTROL_WRITE_OPERATION).includes(operation) ? operation : UNKNOWN
+    });
+}
+
+/**
  * Emit fhir_everything_cache_invalidation_failed_total.
  * @param {string} reason one of CACHE_INVALIDATION_FAILURE
  */
@@ -956,6 +977,7 @@ module.exports = {
     mongoPoolConnectionsInUseUpDownCounter,
     mongoPoolWaitQueueSizeUpDownCounter,
     viewControlOutcomeCounter,
+    viewControlWriteBlockedCounter,
     everythingCacheInvalidationFailedCounter,
     graphqlErrorsCounter,
     graphqlPartialResponsesCounter,
@@ -989,6 +1011,7 @@ module.exports = {
     recordMongoPoolConnectionsInUseChange,
     recordMongoPoolWaitQueueSizeChange,
     recordViewControlOutcome,
+    recordViewControlWriteBlocked,
     recordEverythingCacheInvalidationFailed,
     recordGraphQlError,
     recordGraphQlPartialResponse,
@@ -1009,6 +1032,7 @@ module.exports = {
     VIEW_CONTROL_OUTCOME,
     VIEW_CONTROL_SUBJECT,
     VIEW_CONTROL_FAIL_REASON,
+    VIEW_CONTROL_WRITE_OPERATION,
     CACHE_INVALIDATION_FAILURE,
     IMPORT_RANGE_OUTCOME,
     IMPORT_TASK_STATUS,

@@ -17,6 +17,8 @@ const { PreSaveManager } = require('../../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../../preSaveHandlers/preSaveOptions');
 const { ResourceMerger } = require('../common/resourceMerger');
 const { GroupMemberMerger } = require('../common/groupMemberMerger');
+const { PatientDataViewControlExclusion } = require('../../utils/patientDataViewControlExclusion');
+const { VIEW_CONTROL_WRITE_OPERATION } = require('../../utils/metrics');
 const { ResourceValidator } = require('../common/resourceValidator');
 const { RethrownError } = require('../../utils/rethrownError');
 const { ScopesManager } = require('../security/scopesManager');
@@ -33,6 +35,13 @@ const { FhirResourceWriteSerializer } = require('../../fhir/fhirResourceWriteSer
 const { FhirResourceWriteNormalizeSerializer } = require('../../fhir/fhirResourceWriteNormalizeSerializer');
 const { COLLECTION } = require('../../constants');
 const { getExtendedGroupMemberWriteError } = require('../../utils/mongoGroupExtendedTag');
+
+/**
+ * A failed data view control Consent lookup during a merge. Unlike any other error of one entry, it
+ * fails the whole request (fail closed) as it does on the write pipeline, instead of becoming an
+ * error entry in a 200 response that would carry the raw error message.
+ */
+class ViewControlLookupFailedError extends RethrownError {}
 
 class MergeManager {
     /**
@@ -51,6 +60,7 @@ class MergeManager {
      * @param {Base64DataManager} base64DataManager
      * @param {PostRequestProcessor} postRequestProcessor
      * @param {GroupMemberMerger} groupMemberMerger
+     * @param {PatientDataViewControlExclusion} patientDataViewControlExclusion
      */
     constructor (
         {
@@ -67,7 +77,8 @@ class MergeManager {
             databaseAttachmentManager,
             base64DataManager,
             postRequestProcessor,
-            groupMemberMerger
+            groupMemberMerger,
+            patientDataViewControlExclusion
         }
     ) {
         /**
@@ -148,6 +159,11 @@ class MergeManager {
          */
         this.groupMemberMerger = groupMemberMerger;
         assertTypeEquals(groupMemberMerger, GroupMemberMerger);
+        /**
+         * @type {PatientDataViewControlExclusion}
+         */
+        this.patientDataViewControlExclusion = patientDataViewControlExclusion;
+        assertTypeEquals(patientDataViewControlExclusion, PatientDataViewControlExclusion);
     }
 
     /**
@@ -382,6 +398,25 @@ class MergeManager {
                 });
             }
 
+            if (currentResource) {
+                // a stored resource the user's Consent hides is reported as not found, like a PATCH or PUT
+                try {
+                    await this.patientDataViewControlExclusion.assertNotHiddenAsync({
+                        requestInfo,
+                        base_version,
+                        resourceType: resourceToMerge.resourceType,
+                        resource: currentResource,
+                        id: resourceToMerge.id,
+                        operation: VIEW_CONTROL_WRITE_OPERATION.MERGE
+                    });
+                } catch (error) {
+                    if (error?.statusCode !== 404) {
+                        throw new ViewControlLookupFailedError({ error });
+                    }
+                    return MergeResultEntry.createFromError({ error, resource: resourceToMerge });
+                }
+            }
+
             let validationError;
             // check if resource was found in database or not
             if (currentResource && currentResource.meta && resourceToMerge.resourceType !== 'AuditEvent') {
@@ -430,6 +465,9 @@ class MergeManager {
             }
             return null;
         } catch (e) {
+            if (e instanceof ViewControlLookupFailedError) {
+                throw e;
+            }
             logError(
                 'Error with merging resource',
                 {
@@ -608,6 +646,9 @@ class MergeManager {
             });
             return { resource: resourceToMerge, mergeError };
         } catch (error) {
+            if (error instanceof ViewControlLookupFailedError) {
+                throw error;
+            }
             return { resource: null,
                 mergeError: MergeResultEntry.createFromError({ error,
                     resource: resourceToMerge
@@ -1013,5 +1054,6 @@ class MergeManager {
 }
 
 module.exports = {
-    MergeManager
+    MergeManager,
+    ViewControlLookupFailedError
 };
