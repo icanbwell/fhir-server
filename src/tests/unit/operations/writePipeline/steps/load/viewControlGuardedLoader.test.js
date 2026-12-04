@@ -109,7 +109,7 @@ describe('ViewControlGuardedLoader', () => {
 
     test.each([
         ['an item with no stored document (a create)', (item) => { item.stored = null; }],
-        ['an item the wrapped loader already failed', (item) => { item.markUnchanged(); }]
+        ['an item the wrapped loader marked unchanged', (item) => { item.markUnchanged(); }]
     ])('does not check %s', async (_name, arrange) => {
         delegate.loadAsync.mockImplementation(async ({ items }) => {
             items.forEach((item) => {

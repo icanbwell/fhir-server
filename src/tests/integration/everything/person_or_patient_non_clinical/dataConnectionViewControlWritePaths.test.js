@@ -11,10 +11,11 @@ const {
     commonBeforeEach,
     commonAfterEach,
     getHeaders,
+    getHeadersWithCustomPayload,
     createTestRequest,
     getTestContainer
 } = require('../../common');
-const { userHeaders } = require('./viewControlUserFixtures');
+const { userHeaders, USER_PAYLOAD } = require('./viewControlUserFixtures');
 const { generateUUIDv5 } = require('../../../../utils/uid.util');
 
 const fx = (p) => require(`./fixtures/${p}`);
@@ -356,6 +357,39 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             const stored = (await storedCarePlans())[VISIBLE];
             expect(stored.title).not.toBe(NEW_TITLE);
             expect(stored.meta.versionId).toBe('1');
+        });
+
+        test('PUT to a hidden id is a 404 while PUT to an id nothing stored is a create', async () => {
+            const hidden = await putTitle(HIDDEN_UUID, 'carePlan.json', userHeaders());
+            const missing = await putTitle('care-plan-new', 'carePlan2.json', userHeaders());
+
+            expect(hidden.status).toBe(404);
+            expect(missing.status).toBe(201);
+            const stored = await storedCarePlans();
+            expect(stored[HIDDEN].title).toBe(ORIGINAL_TITLE);
+            expect(stored[HIDDEN].meta.versionId).toBe('1');
+        });
+
+        describe('a second user linked to the same Patient, with no Consent of their own', () => {
+            const OTHER_USER_PERSON_ID = generateUUIDv5('person-with-common-patient|healthsystem1');
+            const otherUserHeaders = () => getHeadersWithCustomPayload({
+                ...USER_PAYLOAD, clientFhirPersonId: OTHER_USER_PERSON_ID
+            });
+
+            beforeEach(async () => {
+                await merge('Person', fx('Person/personWithCommonPatient.json'));
+            });
+
+            test.each([
+                ['PATCH', () => patchTitle(HIDDEN_UUID, otherUserHeaders())],
+                ['PUT', () => putTitle(HIDDEN_UUID, 'carePlan.json', otherUserHeaders())],
+                ['$merge', () => mergeTitle(HIDDEN, 'carePlan.json', otherUserHeaders())]
+            ])('%s of the resource the first user hid is written: one user\'s Consent never limits another user', async (_name, send) => {
+                const resp = await send();
+
+                expect(resp.status).toBe(200);
+                expect((await storedCarePlans())[HIDDEN].title).toBe(NEW_TITLE);
+            });
         });
 
         describe('PUT that creates a Composition', () => {
