@@ -40,8 +40,6 @@ const {
     registerImportTestHooks,
     fixture,
     fixtureWithId,
-    useWritePath,
-    withEachPath,
     expectedFileOf,
     writesExpectedFile,
     expectMatchesExpectedFile,
@@ -110,19 +108,17 @@ const recordEmittedAsync = async ({ request, lines }) => {
     }));
 };
 
-describe('$import change events and import metrics on the old and the new write path', () => {
+describe('$import change events and import metrics', () => {
     registerImportTestHooks();
 
     /**
      * Each case has a stable `key`, which names its expected file under `expected/audit`, the
-     * resources to `previous`ly store and the NDJSON `lines`. A case that differs on the new path
-     * sets `expectedNew` to the row of the plan's differences that it shows.
+     * resources to `previous`ly store and the NDJSON `lines`.
      */
     const cases = [
         {
             key: 'mixedBatch',
             name: 'emits change events and import metrics for a batch with created, updated, unchanged, failed and skipped lines and an AuditEvent',
-            expectedNew: 'difference 2: an unchanged line is reported neither created nor updated, so the import metrics do not count it',
             previous: [fixture('patient'), fixture('observation'), fixture('patientWithIdentifier')],
             lines: [
                 fixture('patientUpdated'),
@@ -147,24 +143,21 @@ describe('$import change events and import metrics on the old and the new write 
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $writePath path', async ({
+    test.each(cases)('$name', async ({
         key,
-        writePath,
-        expectedNew,
         previous,
         lines
     }) => {
         const request = await createTestRequest();
         await seedAsync(request, previous);
         process.env.KAFKA_ENABLED_RESOURCES = 'Patient,Observation,Group,AuditEvent';
-        useWritePath(writePath);
 
         const recorded = await recordEmittedAsync({ request, lines });
 
         expectMatchesExpectedFile({
             recorded,
-            file: expectedFileOf({ directory: AUDIT_EXPECTED_DIRECTORY, key, expectedNew, writePath }),
-            write: writesExpectedFile({ expectedNew, writePath })
+            file: expectedFileOf({ directory: AUDIT_EXPECTED_DIRECTORY, key }),
+            write: writesExpectedFile()
         });
     });
 });

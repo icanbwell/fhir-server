@@ -8,8 +8,8 @@ const { WriteFailure, WRITE_FAILURE_STAGE } = require('./writeFailure');
 /**
  * Runs the structural checks `$merge` and `$import` apply to each incoming resource before any
  * write step: an id, a resourceType, a supported resourceType, and either a UUID id or an owner or
- * source assigning authority tag. They are the checks `MergeManager.preMergeChecksAsync` runs
- * first, with the same error entries.
+ * source assigning authority tag. A failing check returns the error entry that
+ * `MergeManager.createMergeError` builds.
  */
 class ResourceStructureChecker {
     /**

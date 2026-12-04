@@ -27,9 +27,6 @@ jestGlobal.mock('../../../../../utils/metrics', () => ({
 }));
 
 const { BulkImportHandler } = require('../../../../../operations/asyncJobs/bulkImport/handler');
-const {
-    WritePipelineSwitch
-} = require('../../../../../operations/writePipeline/writePipelineSwitch');
 const { FhirRequestInfo } = require('../../../../../utils/fhirRequestInfo');
 const { MergeResultEntry } = require('../../../../../operations/common/mergeResultEntry');
 const {
@@ -139,12 +136,10 @@ function writerAnswering(outcomeById) {
 describe('BulkImportHandler, write pipeline path', () => {
     let deps;
     let queuedTasks;
-    let writePipelineOperations;
 
     beforeEach(() => {
         jestGlobal.clearAllMocks();
         queuedTasks = [];
-        writePipelineOperations = ['import'];
 
         const configValues = {
             bulkImportAllowedS3Buckets: ['allowed-bucket'],
@@ -156,10 +151,6 @@ describe('BulkImportHandler, write pipeline path', () => {
         for (const [key, value] of Object.entries(configValues)) {
             Object.defineProperty(configManager, key, { get: () => value, configurable: true });
         }
-        Object.defineProperty(configManager, 'writePipelineOperations', {
-            get: () => writePipelineOperations,
-            configurable: true
-        });
 
         deps = {
             configManager,
@@ -178,9 +169,6 @@ describe('BulkImportHandler, write pipeline path', () => {
                 createQuery: jestGlobal.fn(() => ({
                     fastFindOneAsync: jestGlobal.fn().mockResolvedValue(null)
                 }))
-            },
-            fastDatabaseBulkInserter: {
-                executeAsync: jestGlobal.fn().mockResolvedValue(undefined)
             },
             s3NdjsonReader: {
                 readNdjsonAsync: jestGlobal.fn(ndjsonLines([])),
@@ -215,16 +203,6 @@ describe('BulkImportHandler, write pipeline path', () => {
                     query: { identifier: parsedArgs.identifier }
                 }))
             },
-            mergeManager: {
-                mergeResourceAsync: jestGlobal.fn().mockResolvedValue(null),
-                preMergeChecksMultipleAsync: jestGlobal
-                    .fn()
-                    .mockResolvedValue({ mergePreCheckErrors: [], validResources: [] })
-            },
-            databaseBulkLoader: {
-                loadResourcesAsync: jestGlobal.fn().mockResolvedValue(undefined),
-                getResourceFromExistingList: jestGlobal.fn(() => null)
-            },
             sourceAssigningAuthorityColumnHandler: {
                 preSaveAsync: jestGlobal.fn(async ({ resource }) => {
                     resource._sourceAssigningAuthority = resource.meta?.security?.find(
@@ -239,18 +217,6 @@ describe('BulkImportHandler, write pipeline path', () => {
                     return resource;
                 })
             },
-            writeAllowedByScopesValidator: {
-                validate: jestGlobal
-                    .fn()
-                    .mockResolvedValue({ preCheckErrors: [], validatedObjects: [] })
-            },
-            resourceValidator: {
-                validateResourceMetaSync: jestGlobal.fn(() => null)
-            },
-            ownerColumnHandler: {
-                preSaveAsync: jestGlobal.fn(async ({ resource }) => resource)
-            },
-            writePipelineSwitch: new WritePipelineSwitch({ configManager }),
             importBatchWriter: {
                 writeBatchAsync: jestGlobal.fn(writerAnswering({}))
             }
@@ -338,7 +304,7 @@ describe('BulkImportHandler, write pipeline path', () => {
         );
     }
 
-    test('switch on: a flush goes to the writer, not the old preload, merge or flush', async () => {
+    test('a flush goes to the writer', async () => {
         deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(
             ndjsonLines([
                 makeLine({ lineNumber: 1, byteOffset: 0, resource: makePatient('dup') }),
@@ -368,12 +334,6 @@ describe('BulkImportHandler, write pipeline path', () => {
             ],
             [{ keys: ['fhirResource', 'byteOffset'], uuid: 'uuid-of-other', byteOffset: 20 }]
         ]);
-        expect(deps.mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
-        expect(deps.mergeManager.preMergeChecksMultipleAsync).not.toHaveBeenCalled();
-        expect(deps.writeAllowedByScopesValidator.validate).not.toHaveBeenCalled();
-        expect(deps.ownerColumnHandler.preSaveAsync).not.toHaveBeenCalled();
-        expect(deps.databaseBulkLoader.loadResourcesAsync).not.toHaveBeenCalled();
-        expect(deps.fastDatabaseBulkInserter.executeAsync).not.toHaveBeenCalled();
         expect(publishedTypes()).toEqual(['ImportRangeStarted', 'ImportRangeCompleted']);
         expect(deps.postRequestProcessor.executeAsync).toHaveBeenCalledTimes(1);
         expect(deps.auditLogger.flushAsync).toHaveBeenCalledTimes(1);
@@ -406,41 +366,6 @@ describe('BulkImportHandler, write pipeline path', () => {
             { created: false, updated: false, failed: true },
             { created: true, updated: false, failed: false }
         ]);
-    });
-
-    test.each([
-        {
-            name: 'the switch lists other operations only',
-            arrange: () => {
-                writePipelineOperations = ['merge'];
-            }
-        },
-        {
-            name: 'no switch is given',
-            arrange: () => {
-                delete deps.writePipelineSwitch;
-            }
-        },
-        {
-            name: 'no writer is given',
-            arrange: () => {
-                delete deps.importBatchWriter;
-            }
-        }
-    ])('the old merge runs and the writer is never called when $name', async ({ arrange }) => {
-        const writeBatchAsync = deps.importBatchWriter.writeBatchAsync;
-        arrange();
-        deps.s3NdjsonReader.readNdjsonAsync.mockImplementation(
-            ndjsonLines([makeLine({ lineNumber: 1, byteOffset: 0, resource: makePatient('p1') })])
-        );
-
-        await runRangeAsync();
-
-        expect(writeBatchAsync).not.toHaveBeenCalled();
-        expect(deps.databaseBulkLoader.loadResourcesAsync).toHaveBeenCalledTimes(1);
-        expect(deps.mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
-        expect(deps.fastDatabaseBulkInserter.executeAsync).toHaveBeenCalledTimes(1);
-        expect(loggedCounters()).toEqual({ created: 1, updated: 0, failed: 0, skipped: 0 });
     });
 
     test.each([
