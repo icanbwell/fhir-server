@@ -80,18 +80,32 @@ describe('Patient Search with Origin Service External Request Restrictions', () 
             ...getPatientHeaders(),
             'origin-service': 'external-service'
         });
-        // Default params and headers are applied, returns global uuid and next url with relative URLs
-        expect(resp.body.link).toMatchObject([
+        // Default params and headers are applied, returns global uuid. The page is shorter than
+        // the default limit, so there is no next link.
+        expect(resp.body.link).toEqual([
             {
                 relation: 'self',
                 url: 'http://example.com/Patient?_debug=1&_explain=1'
-            },
-            {
-                relation: 'next',
-                url: 'http://example.com/Patient?_debug=1&_explain=1&id%3Aabove=b2d3e4f5-a6b7-48c9-90d1-e2f3a4b5c6d7'
             }
         ]);
         expect(resp).toHaveResponse(expectedPatientSearchResponseExternalService);
+
+        // A full page (_count=1 with more than one visible patient) has a next url with the prefix
+        resp = await request.get('/4_0_0/Patient?_count=1').set({
+            ...getPatientHeaders(),
+            'origin-service': 'external-service'
+        });
+        expect(resp.body.entry).toHaveLength(1);
+        expect(resp.body.link).toMatchObject([
+            {
+                relation: 'self',
+                url: 'http://example.com/Patient?_count=1'
+            },
+            {
+                relation: 'next',
+                url: expect.stringMatching(/^http:\/\/example\.com\/Patient\?_count=1&id%3Aabove=[0-9a-f-]+$/)
+            }
+        ]);
 
         // prefer: global_id=false overrides the default header, returns source IDs
         resp = await request.get('/4_0_0/Patient?_debug=1&_explain=1').set({
