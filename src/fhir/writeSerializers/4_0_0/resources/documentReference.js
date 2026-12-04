@@ -457,6 +457,27 @@ class DocumentReferenceSerializer extends BaseSerializer {
         _uuid: null,
         _sourceId: null
     };
+
+    constructor() {
+        super();
+        // The database write keeps `_blobMeta` on root extension attachments externalized by
+        // Base64DataManager. FHIR normalization and responses keep the shared Extension serializer.
+        let documentReferenceExtensionConfig;
+        const getDocumentReferenceExtensionConfig = () => {
+            if (!documentReferenceExtensionConfig) {
+                documentReferenceExtensionConfig = {
+                    serializeFunction: 'serializeArray',
+                    serializerClass: require('../customSerializers/documentReferenceExtension.js')
+                };
+            }
+            return documentReferenceExtensionConfig;
+        };
+        this.allPropertyToSerializerMap = {
+            ...this.allPropertyToSerializerMap,
+            extension: getDocumentReferenceExtensionConfig,
+            modifierExtension: getDocumentReferenceExtensionConfig
+        };
+    }
 }
 
 module.exports = new DocumentReferenceSerializer();

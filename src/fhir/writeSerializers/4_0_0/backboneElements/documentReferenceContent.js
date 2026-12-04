@@ -65,6 +65,26 @@ class DocumentReferenceContentSerializer extends BaseSerializer {
     };
 
     allPropertyToSerializerMap = this.fhirPropertyToSerializerMap;
+
+    constructor() {
+        super();
+        // The database write keeps `_blobMeta` on attachments externalized by Base64DataManager.
+        // FHIR normalization and responses keep the shared Attachment serializer. A new map is
+        // built because allPropertyToSerializerMap is the same object as fhirPropertyToSerializerMap.
+        let documentReferenceAttachmentConfig;
+        this.allPropertyToSerializerMap = {
+            ...this.allPropertyToSerializerMap,
+            attachment: () => {
+                if (!documentReferenceAttachmentConfig) {
+                    documentReferenceAttachmentConfig = {
+                        serializeFunction: 'serialize',
+                        serializerClass: require('../customSerializers/documentReferenceAttachment.js')
+                    };
+                }
+                return documentReferenceAttachmentConfig;
+            }
+        };
+    }
 }
 
 module.exports = new DocumentReferenceContentSerializer();
