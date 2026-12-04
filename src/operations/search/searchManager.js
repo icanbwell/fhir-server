@@ -863,7 +863,7 @@ class SearchManager {
             // projected — otherwise Base64DataManager.transformAsync(RETRIEVE) has nothing
             // to rehydrate, so the sidecar would just be dead weight in the result.
             const base64Entries = this.base64DataManager.resourcePaths[resourceType];
-            if (base64Entries) {
+            if (base64Entries && this.base64DataManager.isResourceTypeEnabled(resourceType)) {
                 for (const entry of base64Entries) {
                     const dataProjectionPath = entry.dataPath
                         .replace(/^\//, '')

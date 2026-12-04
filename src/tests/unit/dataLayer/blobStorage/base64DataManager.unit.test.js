@@ -6,6 +6,7 @@ const { MockS3Client } = require('../../../integration/export/mocks/s3Client');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { RequestSpecificCache } = require('../../../../utils/requestSpecificCache');
 const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
+const { getLogger } = require('../../../../winstonInit');
 
 // These unit tests deliberately cover ONLY the paths the Binary integration suite
 // (blobStorage*.test.js, putPatchCleanup, danglingReferenceRace, *Reconciliation) can't reach:
@@ -724,5 +725,170 @@ describe('Base64DataManager — deleteLiveObjectAsync (live-folder sweep)', () =
         await expect(ctx.mgr.deleteLiveObjectAsync('Binary', 'uuid-sweep-4', new Date(2000))).resolves.toBeUndefined();
 
         expect(deleteSpy).not.toHaveBeenCalled();
+    });
+});
+
+describe('Base64DataManager — DocumentReference attachments behind their own flag', () => {
+    const DATA = 'U3ludGhldGljIGF0dGFjaG1lbnQgYnl0ZXM=';
+    const NEW_DATA = 'TmV3IHN5bnRoZXRpYyBieXRlcw==';
+    const FLAG_KEYS = [
+        'BASE64_FIELD_CLOUD_STORAGE_ENABLED',
+        'BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED',
+        'BASE64_FIELD_DATA_THRESHOLD_KB'
+    ];
+
+    function setEnvValue(key, value) {
+        if (value === undefined) {
+            delete process.env[key];
+        } else {
+            process.env[key] = value;
+        }
+    }
+
+    // Builds a manager with the given flags (threshold 0 KB, so any data is externalized) and
+    // restores the env right away: the manager reads its config in the constructor.
+    function makeDocumentReferenceManager({ globalFlag = '1', documentReferenceFlag, client }) {
+        const saved = FLAG_KEYS.map((key) => process.env[key]);
+        setEnvValue(FLAG_KEYS[0], globalFlag);
+        setEnvValue(FLAG_KEYS[1], documentReferenceFlag);
+        setEnvValue(FLAG_KEYS[2], '0');
+        try {
+            const s3Client = client || new MockS3Client({ bucketName: 'b', region: 'us-east-1' });
+            const mgr = new Base64DataManager({
+                base64FieldCloudStorageClient: s3Client,
+                historyResourceCloudStorageClient: s3Client,
+                configManager: new ConfigManager(),
+                requestSpecificCache: new RequestSpecificCache(),
+                preSaveManager: new PreSaveManager({ preSaveHandlers: [] })
+            });
+            return { mgr, client: s3Client };
+        } finally {
+            FLAG_KEYS.forEach((key, i) => setEnvValue(key, saved[i]));
+        }
+    }
+
+    const ATTACHMENT_PATHS = [
+        ['content[].attachment', (attachment) => ({ content: [{ attachment }] }), (doc) => doc.content[0].attachment],
+        ['extension[].valueAttachment', (valueAttachment) => ({ extension: [{ url: 'http://example.org/a', valueAttachment }] }), (doc) => doc.extension[0].valueAttachment],
+        ['modifierExtension[].valueAttachment', (valueAttachment) => ({ modifierExtension: [{ url: 'http://example.org/m', valueAttachment }] }), (doc) => doc.modifierExtension[0].valueAttachment]
+    ];
+
+    function documentReference(uuid, body) {
+        return {
+            resourceType: 'DocumentReference', id: 'doc-1', _uuid: uuid,
+            meta: { lastUpdated: new Date('2026-07-10T00:00:00.000Z') }, ...body
+        };
+    }
+
+    test.each([
+        ['Binary', undefined, true],
+        ['Binary', '1', true],
+        ['DocumentReference', undefined, false],
+        ['DocumentReference', '1', true]
+    ])('isResourceTypeEnabled(%p) with the DocumentReference flag %p is %p', (resourceType, documentReferenceFlag, expected) => {
+        const { mgr } = makeDocumentReferenceManager({ documentReferenceFlag });
+
+        expect(mgr.isResourceTypeEnabled(resourceType)).toBe(expected);
+    });
+
+    test.each(ATTACHMENT_PATHS)('flag on: data at %s is uploaded on write and read back', async (_name, build, leafOf) => {
+        const { mgr, client } = makeDocumentReferenceManager({ documentReferenceFlag: '1' });
+        const doc = documentReference('uuid-on', build({ contentType: 'text/plain', data: DATA }));
+
+        await mgr.transformAsync(doc, BLOB_OP.INSERT, { requestId: 'write' });
+        const written = leafOf(doc);
+        await mgr.transformAsync(doc, BLOB_OP.RETRIEVE, { requestId: 'read' });
+
+        expect(written._blobMeta.hash).toBe(await computeContentHashAsync(DATA));
+        expect(Object.values(client.uploadedData)).toContain(DATA);
+        expect(leafOf(doc).data).toBe(DATA);
+    });
+
+    test.each(ATTACHMENT_PATHS)('flag off: data at %s stays inline and nothing is uploaded', async (_name, build, leafOf) => {
+        const { mgr, client } = makeDocumentReferenceManager({});
+        const doc = documentReference('uuid-off', build({ contentType: 'text/plain', data: DATA }));
+
+        await mgr.transformAsync(doc, BLOB_OP.INSERT, { requestId: 'write' });
+
+        expect(leafOf(doc).data).toBe(DATA);
+        expect(leafOf(doc)._blobMeta).toBeUndefined();
+        expect(client.uploadedData).toEqual({});
+    });
+
+    test('flag off: new data or a new GridFS file drops the pointer, an untouched leaf keeps it, the old object stays', async () => {
+        const { mgr, client } = makeDocumentReferenceManager({});
+        const lastUpdated = new Date('2026-07-01T00:00:00.000Z');
+        const pointer = () => ({ hash: 'stored-hash', rawSize: 1, lastUpdated });
+        const oldKey = mgr._buildLiveKey('DocumentReference', 'uuid-drop', lastUpdated.getTime());
+        client.uploadedData[oldKey] = DATA;
+        const doc = documentReference('uuid-drop', {
+            content: [
+                { attachment: { data: NEW_DATA, _blobMeta: pointer() } },
+                { attachment: { _file_id: '65a000000000000000000001', _blobMeta: pointer() } },
+                { attachment: { _blobMeta: pointer() } }
+            ]
+        });
+        const requestInfo = { requestId: 'write-off' };
+
+        await mgr.transformAsync(doc, BLOB_OP.INSERT, requestInfo);
+        await mgr.cleanupPreviousLiveObjectAsync(doc, requestInfo);
+
+        expect(doc.content.map((c) => c.attachment._blobMeta !== undefined)).toEqual([false, false, true]);
+        expect(doc.content[0].attachment.data).toBe(NEW_DATA);
+        expect(client.uploadedData).toEqual({ [oldKey]: DATA });
+    });
+
+    test('flag off then on again: the stored pointer is read without data and no error, then with the same data', async () => {
+        const { mgr: onManager, client } = makeDocumentReferenceManager({ documentReferenceFlag: '1' });
+        const stored = documentReference('uuid-rollback', { content: [{ attachment: { data: DATA } }] });
+        await onManager.transformAsync(stored, BLOB_OP.INSERT, { requestId: 'write' });
+        const { mgr: offManager } = makeDocumentReferenceManager({ client });
+        const { mgr: onAgainManager } = makeDocumentReferenceManager({ documentReferenceFlag: '1', client });
+        const readWithFlagOff = structuredClone(stored);
+        const readWithFlagOnAgain = structuredClone(stored);
+
+        await offManager.transformAsync(readWithFlagOff, BLOB_OP.RETRIEVE, { requestId: 'read-off' });
+        await onAgainManager.transformAsync(readWithFlagOnAgain, BLOB_OP.RETRIEVE, { requestId: 'read-on' });
+
+        expect(readWithFlagOff.content[0].attachment.data).toBeUndefined();
+        expect(readWithFlagOff.content[0].attachment._blobMeta).toEqual(stored.content[0].attachment._blobMeta);
+        expect(readWithFlagOnAgain.content[0].attachment.data).toBe(DATA);
+    });
+
+    test('flag off: delete keeps the history copy of a stored pointer but does not externalize inline data', async () => {
+        const { mgr, client } = makeDocumentReferenceManager({});
+        const lastUpdated = new Date('2026-07-01T00:00:00.000Z');
+        const hash = await computeContentHashAsync(DATA);
+        client.uploadedData[mgr._buildLiveKey('DocumentReference', 'uuid-del', lastUpdated.getTime())] = DATA;
+        const doc = documentReference('uuid-del', {
+            content: [
+                { attachment: { _blobMeta: { hash, rawSize: 1, lastUpdated } } },
+                { attachment: { data: NEW_DATA } }
+            ]
+        });
+
+        await mgr.transformAsync(doc, BLOB_OP.DELETE);
+
+        expect(client.uploadedData[mgr._buildHistoryKey('DocumentReference', 'uuid-del', hash)]).toBe(DATA);
+        expect(doc.content[1].attachment).toEqual({ data: NEW_DATA });
+        expect(Object.keys(client.uploadedData)).toHaveLength(2);
+    });
+
+    test.each([
+        ['0', '1', 1],
+        ['1', '1', 0],
+        ['0', undefined, 0]
+    ])('global flag %p and DocumentReference flag %p log %p warning(s)', (globalFlag, documentReferenceFlag, warnings) => {
+        const warnSpy = jest.spyOn(getLogger(), 'warn');
+        try {
+            makeDocumentReferenceManager({ globalFlag, documentReferenceFlag });
+
+            const flagWarnings = warnSpy.mock.calls.filter(
+                ([message]) => String(message).includes('BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED')
+            );
+            expect(flagWarnings).toHaveLength(warnings);
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

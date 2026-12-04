@@ -5,7 +5,7 @@ const { PreSaveManager } = require('../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../preSaveHandlers/preSaveOptions');
 const { RethrownError } = require('../utils/rethrownError');
 const { BLOB_OP, BINARY_DATA_VALUE_PLACEHOLDER } = require('../constants');
-const { logError, logInfo } = require('../operations/common/logging');
+const { logError, logInfo, logWarn } = require('../operations/common/logging');
 const base64DataResources = require('./base64DataResources.json');
 const { CloudStorageClient } = require('../utils/cloudStorageClient');
 const { computeContentHashAsync } = require('../utils/contentHash');
@@ -79,6 +79,14 @@ class Base64DataManager {
         assertTypeEquals(preSaveManager, PreSaveManager);
         this.enableBase64FieldCloudStorage = configManager.enableBase64FieldCloudStorage;
         this.base64FieldDataThresholdKB = configManager.base64FieldDataThresholdKB;
+        this.enableForDocumentReference = configManager.enableBase64FieldCloudStorageForDocumentReference;
+        if (configManager.base64FieldCloudStorageDocumentReferenceFlag && !this.enableBase64FieldCloudStorage) {
+            logWarn(
+                'BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED is ignored because ' +
+                'BASE64_FIELD_CLOUD_STORAGE_ENABLED is off; DocumentReference attachments stay on GridFS',
+                { source: 'Base64DataManager' }
+            );
+        }
 
         if (this.enableBase64FieldCloudStorage) {
             assertTypeEquals(base64FieldCloudStorageClient, CloudStorageClient)
@@ -123,7 +131,12 @@ class Base64DataManager {
         if (!entries) {
             return resource;
         }
-        if (operation === BLOB_OP.INSERT) {
+        const typeEnabled = this.isResourceTypeEnabled(resource.resourceType);
+        if (operation === BLOB_OP.INSERT && !typeEnabled) {
+            for (const entry of entries) {
+                this._dropReplacedPointers(resource, entry);
+            }
+        } else if (operation === BLOB_OP.INSERT) {
             // Keys are derived from `_uuid`; on create/update paths preSave hasn't populated it yet.
             // preSave is idempotent, so running it here (and again later) is safe.
             if (!resource._uuid && requestInfo) {
@@ -135,16 +148,49 @@ class Base64DataManager {
             for (const entry of entries) {
                 await this._processEntry(resource, entry, requestInfo, options.alwaysCreateNew);
             }
-        } else if (operation === BLOB_OP.RETRIEVE) {
+        } else if (operation === BLOB_OP.RETRIEVE && typeEnabled) {
             for (const entry of entries) {
                 await this._processRetrieveEntry(resource, entry, requestInfo, options.historyRead === true);
             }
         } else if (operation === BLOB_OP.DELETE) {
             for (const entry of entries) {
-                await this._processDeleteEntry(resource, entry);
+                await this._processDeleteEntry(resource, entry, typeEnabled);
             }
         }
         return resource;
+    }
+
+    /**
+     * Whether `resourceType`'s configured leaves are externalized on write and hydrated on read.
+     * DocumentReference also needs its own flag. The global flag is checked by each entry point.
+     * With the DocumentReference flag off, the methods that keep a stored `_blobMeta` pointer
+     * consistent (hash matching, reconcile, history, delete) still run, so the pointer is kept and
+     * turning the flag on again serves the same data.
+     * @param {string} resourceType
+     * @returns {boolean}
+     */
+    isResourceTypeEnabled (resourceType) {
+        return resourceType !== 'DocumentReference' || this.enableForDocumentReference;
+    }
+
+    /**
+     * Write for a resource type that is not enabled: nothing is uploaded, but a leaf that carries
+     * new content (inline `data`, or the GridFS `_file_id` written for it) drops its `_blobMeta`,
+     * so the old pointer can't shadow the new content. The old live object is left in place.
+     * @param {Object} resource - mutated in place.
+     * @param {{dataPath: string, blobMetaPath: string}} entry
+     * @returns {void}
+     * @private
+     */
+    _dropReplacedPointers (resource, entry) {
+        const dataSegments = this._parseJsonPointer(entry.dataPath);
+        const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+        const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+        this._processPathsSync(resource, dataSegments, [], ({ parent, value }) => {
+            if (parent && parent[blobMetaLeaf] && (typeof value === 'string' || parent._file_id)) {
+                this._clearField(parent, blobMetaLeaf);
+            }
+        });
     }
 
     /**
@@ -962,10 +1008,12 @@ class Base64DataManager {
      * leaf that was never externalized and stays under the live-write threshold is left untouched.
      * @param {Object} resource - mutated in place.
      * @param {{dataPath: string, blobMetaPath: string}} entry - JSON-Pointers to the base64 field and its sidecar.
+     * @param {boolean} [externalizeInline] - false when the resource type is not enabled: a leaf
+     *        that was never externalized stays inline, whatever its size.
      * @returns {Promise<void>}
      * @private
      */
-    async _processDeleteEntry (resource, entry) {
+    async _processDeleteEntry (resource, entry, externalizeInline = true) {
         const dataSegments = this._parseJsonPointer(entry.dataPath);
         const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
         const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
@@ -995,6 +1043,9 @@ class Base64DataManager {
             }
             // Never externalized: only act if this content is over the live-write threshold — e.g.
             // the feature was disabled when this version was written.
+            if (!externalizeInline) {
+                return;
+            }
             const byteLength = typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0;
             if (byteLength <= thresholdBytes) {
                 return; // stays inline — unchanged from today's behavior

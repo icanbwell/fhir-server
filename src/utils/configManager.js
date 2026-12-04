@@ -990,6 +990,25 @@ class ConfigManager {
     }
 
     /**
+     * Raw value of the flag that moves DocumentReference attachment `data` from GridFS to
+     * cloud storage. Use `enableBase64FieldCloudStorageForDocumentReference` to decide behavior.
+     * @returns {boolean}
+     */
+    get base64FieldCloudStorageDocumentReferenceFlag() {
+        return isTrue(env.BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED);
+    }
+
+    /**
+     * Whether DocumentReference attachment `data` is written and read through Base64DataManager
+     * instead of GridFS. Needs `enableBase64FieldCloudStorage` as well: without it
+     * Base64DataManager does nothing, so DocumentReference stays on GridFS.
+     * @returns {boolean}
+     */
+    get enableBase64FieldCloudStorageForDocumentReference() {
+        return this.enableBase64FieldCloudStorage && this.base64FieldCloudStorageDocumentReferenceFlag;
+    }
+
+    /**
      * Cloud storage client implementation for live base64 payloads
      * (e.g. CLOUD_STORAGE_CLIENTS.S3_CLIENT).
      * The history-side client reuses the existing `historyResourceCloudStorageClient`.
