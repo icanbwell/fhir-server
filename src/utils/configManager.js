@@ -62,6 +62,15 @@ class ConfigManager {
     }
 
     /**
+     * whether to log each read by a patient-scoped token of a resource type that has no patient
+     * or person filter. Changes no response; off by default.
+     * @return {boolean}
+     */
+    get logPatientScopeNonPatientResourceReads() {
+        return isTrue(env.LOG_PATIENT_SCOPE_NON_PATIENT_RESOURCE_READS);
+    }
+
+    /**
      * current environment value
      * @return {string|null}
      */
