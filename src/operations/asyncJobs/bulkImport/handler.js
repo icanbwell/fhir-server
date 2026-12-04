@@ -254,9 +254,9 @@ class BulkImportHandler {
      * - MergeManager.preMergeChecksMultipleAsync: id and resourceType present, supported resource
      *   type, uuid id or an owner/sourceAssigningAuthority tag, `u` on the resource type for the
      *   requester's scope (the resource gate), and the resource size limit
-     * - the `|`-in-id rule from MergeResourceValidator
+     * - the `|`-in-id rule: a `|` in the id is rejected
      * - ResourceValidator.validateResourceMetaSync for a resource that does not exist yet (meta.source
-     *   and exactly one owner tag), as MergeResourceValidator does for new resources
+     *   and exactly one owner tag), as the `$merge` write pipeline does for new resources
      *
      * The access gate (`u` on the resource's access tags) is checked separately afterwards by
      * WriteAllowedByScopesValidator, in the same order as the $merge validator chain.
@@ -1254,8 +1254,8 @@ class BulkImportHandler {
                             });
 
                             // mergeManager.mergeResourceAsync requires _uuid to already be set --
-                            // mirrors MergeResourceValidator's own pre-merge assignment (the same
-                            // rule $merge's API path uses) since serialize() doesn't compute it.
+                            // same assignment the $merge write pipeline makes, since serialize()
+                            // doesn't compute it.
                             if (isUuid(fhirResource.id)) {
                                 fhirResource._uuid = fhirResource.id;
                             } else {
