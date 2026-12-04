@@ -362,7 +362,37 @@ async function historyTableHasTtlAsync (clickHouseClientManager) {
     if (rows.length === 0) {
         throw new Error(`ClickHouse table ${TABLES.RESOURCE_HISTORY} does not exist`);
     }
-    return /\bTTL\b/.test(rows[0].create_table_query);
+    const createTableQuery = rows[0].create_table_query;
+    if (typeof createTableQuery !== 'string') {
+        throw new Error(`ClickHouse returned no definition for ${TABLES.RESOURCE_HISTORY}`);
+    }
+    return /\bTTL\b/.test(createTableQuery);
+}
+
+/**
+ * Whether the ClickHouse history table still has a TTL, for the refusal check. A dry run deletes nothing,
+ * so it is not checked (false). Closes the ClickHouse client once the check is done.
+ * @param {Object} params
+ * @param {boolean} params.dryRun
+ * @param {{queryAsync: Function, closeAsync: Function}|null} params.clickHouseClientManager null when
+ *     ENABLE_CLICKHOUSE is off
+ * @returns {Promise<boolean>}
+ * @throws {Error} when the TTL cannot be checked; the message says why
+ */
+async function resolveHistoryTableHasTtlAsync ({ dryRun, clickHouseClientManager }) {
+    if (dryRun) {
+        return false;
+    }
+    if (!clickHouseClientManager) {
+        throw new Error('ENABLE_CLICKHOUSE is off, so the ClickHouse history table TTL cannot be checked');
+    }
+    try {
+        return await historyTableHasTtlAsync(clickHouseClientManager);
+    } catch (error) {
+        throw new Error(`cannot check the ClickHouse history table TTL: ${error.message}`);
+    } finally {
+        await clickHouseClientManager.closeAsync();
+    }
 }
 
 /**
@@ -504,24 +534,14 @@ async function main () {
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer } = container;
     const { resourceType } = options;
 
-    let historyTableHasTtl = false;
-    if (!options.dryRun) {
-        const { clickHouseClientManager } = container;
-        if (!clickHouseClientManager) {
-            logError('Refusing to migrate: ENABLE_CLICKHOUSE is off, so the ClickHouse history table TTL cannot be checked',
-                { resourceType });
-            return 1;
-        }
-        try {
-            historyTableHasTtl = await historyTableHasTtlAsync(clickHouseClientManager);
-        } catch (error) {
-            logError('Refusing to migrate: cannot check the ClickHouse history table TTL', {
-                resourceType, error: error.message
-            });
-            return 1;
-        } finally {
-            await clickHouseClientManager.closeAsync();
-        }
+    let historyTableHasTtl;
+    try {
+        historyTableHasTtl = await resolveHistoryTableHasTtlAsync({
+            dryRun: options.dryRun, clickHouseClientManager: container.clickHouseClientManager
+        });
+    } catch (error) {
+        logError(`Refusing to migrate: ${error.message}`, { resourceType });
+        return 1;
     }
 
     const refusal = findRefusalReason({
@@ -627,6 +647,7 @@ module.exports = {
     buildWindows,
     resolveRecorded,
     historyTableHasTtlAsync,
+    resolveHistoryTableHasTtlAsync,
     findRefusalReason,
     toHistoryEntry,
     processDocsAsync,

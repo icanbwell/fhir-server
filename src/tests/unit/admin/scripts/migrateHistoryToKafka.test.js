@@ -14,6 +14,7 @@ const {
     buildWindows,
     resolveRecorded,
     historyTableHasTtlAsync,
+    resolveHistoryTableHasTtlAsync,
     findRefusalReason,
     processDocsAsync,
     migrateWindowAsync,
@@ -155,8 +156,47 @@ describe('migrateHistoryToKafka script', () => {
             expect(manager.queryAsync.mock.calls[0][0].query_params).toEqual({ database: 'fhir', table: 'Resource_4_0_0_History' });
         });
 
-        test('throws when the table does not exist', async () => {
-            await expect(historyTableHasTtlAsync(managerReturning([]))).rejects.toThrow('does not exist');
+        test.each([
+            ['the table does not exist', [], 'does not exist'],
+            ['the row has no definition', [{}], 'no definition']
+        ])('throws when %s', async (_name, rows, error) => {
+            await expect(historyTableHasTtlAsync(managerReturning(rows))).rejects.toThrow(error);
+        });
+    });
+
+    describe('resolveHistoryTableHasTtlAsync', () => {
+        const manager = (queryAsync) => ({ queryAsync, closeAsync: jest.fn().mockResolvedValue(undefined) });
+        const ttlRow = [{ create_table_query: 'CREATE TABLE t (...) TTL toDateTime(_recorded) + toIntervalMonth(13)' }];
+        const noTtlRow = [{ create_table_query: 'CREATE TABLE t (...) PARTITION BY toYYYYMM(_recorded)' }];
+
+        test('a dry run checks nothing', async () => {
+            const m = manager(jest.fn());
+
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: true, clickHouseClientManager: m })).resolves.toBe(false);
+            expect(m.queryAsync).not.toHaveBeenCalled();
+        });
+
+        test('refuses when ClickHouse is not enabled', async () => {
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: false, clickHouseClientManager: null }))
+                .rejects.toThrow('ENABLE_CLICKHOUSE is off');
+        });
+
+        test.each([
+            ['the table still has a TTL', ttlRow, true],
+            ['the table has no TTL', noTtlRow, false]
+        ])('reports whether %s and closes the client', async (_name, rows, expected) => {
+            const m = manager(jest.fn().mockResolvedValue(rows));
+
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: false, clickHouseClientManager: m })).resolves.toBe(expected);
+            expect(m.closeAsync).toHaveBeenCalledTimes(1);
+        });
+
+        test('refuses and closes the client when the check fails', async () => {
+            const m = manager(jest.fn().mockRejectedValue(new Error('connection refused')));
+
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: false, clickHouseClientManager: m }))
+                .rejects.toThrow('cannot check the ClickHouse history table TTL: connection refused');
+            expect(m.closeAsync).toHaveBeenCalledTimes(1);
         });
     });
 

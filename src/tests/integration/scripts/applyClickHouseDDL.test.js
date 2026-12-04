@@ -16,6 +16,10 @@ const { AdminLogger } = require('../../../admin/adminLogger');
 const { ApplyClickHouseDDLRunner } = require('../../../admin/runners/applyClickHouseDDLRunner');
 
 const DDL_DIR = path.resolve(__dirname, '../../../../clickhouse-init');
+const REMOVE_TTL_MIGRATION = path.resolve(
+    __dirname,
+    '../../../../clickhouse-migrations/12-resource-history-remove-ttl.sql'
+);
 
 const EXPECTED_TABLES = [
     'Group_4_0_0_MemberEvents',
@@ -296,5 +300,63 @@ describe('applyClickHouseDDL admin runner', () => {
             },
             60000
         );
+    });
+
+    describe('12-resource-history-remove-ttl.sql migration', () => {
+        const TABLE = 'fhir.Resource_4_0_0_History';
+        // The table as created before the TTL was removed.
+        const LEGACY_DDL = `CREATE TABLE ${TABLE} (
+            resource_type LowCardinality(String),
+            _uuid String,
+            _recorded DateTime64(3, 'UTC'),
+            version_id String,
+            access_tags Array(String),
+            raw JSON(max_dynamic_paths=256)
+        )
+        ENGINE = ReplacingMergeTree()
+        ORDER BY (resource_type, _uuid, _recorded, version_id)
+        PARTITION BY toYYYYMM(_recorded)
+        TTL toDateTime(_recorded) + INTERVAL 13 MONTH DELETE WHERE resource_type IN ('Patient')
+        SETTINGS ttl_only_drop_parts = 1`;
+
+        const runMigrationAsync = () =>
+            makeRunner({ clickHouseClientManager, mongoDatabaseManager, file: REMOVE_TTL_MIGRATION }).processAsync();
+
+        beforeEach(async () => {
+            await clickHouseClientManager.queryAsync({ query: LEGACY_DDL });
+        });
+
+        test('removes the TTL so a 14-month-old row survives a merge', async () => {
+            await runMigrationAsync();
+
+            const ddlRows = await clickHouseClientManager.queryAsync({ query: `SHOW CREATE TABLE ${TABLE}` });
+            expect(Object.values(ddlRows[0])[0]).not.toContain('TTL');
+
+            const old = new Date();
+            old.setUTCMonth(old.getUTCMonth() - 14);
+            await clickHouseClientManager.insertAsync({
+                table: TABLE,
+                values: [{
+                    resource_type: 'Patient',
+                    _uuid: 'synthetic-old',
+                    _recorded: old.toISOString().replace('T', ' ').replace('Z', ''),
+                    version_id: '1',
+                    access_tags: ['https://example.org/tag|synthetic'],
+                    raw: { resourceType: 'Patient', id: 'synthetic-1' }
+                }]
+            });
+            await clickHouseClientManager.queryAsync({ query: `OPTIMIZE TABLE ${TABLE} FINAL` });
+            const rows = await clickHouseClientManager.queryAsync({ query: `SELECT _uuid FROM ${TABLE}` });
+
+            expect(rows.map((r) => r._uuid)).toEqual(['synthetic-old']);
+        }, 60000);
+
+        test('fails on a second run, when the table has no TTL left', async () => {
+            await runMigrationAsync();
+
+            const error = await runMigrationAsync().then(() => null, (e) => e);
+
+            expect(error?.original_error?.message).toContain("Table doesn't have any table TTL expression");
+        }, 60000);
     });
 });
