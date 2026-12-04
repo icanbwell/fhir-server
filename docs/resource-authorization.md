@@ -321,6 +321,33 @@ unlocks debug/explain query parameters (`_explain`, `_debug`, `_setIndexHint`). 
 does not, by itself, bypass access-tag filtering — that only happens if the caller *also* has the
 `access/*` wildcard.
 
+### Patient-scoped tokens on resource types with no patient filter
+
+The identity-graph filter (§5) applies to resource types that have a patient or person mapping in
+`PatientFilterManager`. For any other type, a patient-scoped token is authorized by its
+`user`/`system` resource-type scope and filtered by its access codes, like a service account.
+
+`ScopesValidator.isBlockedByNonPatientResourceGuard` adds an allow-list for that case: a token
+with a `patient/` scope may read a type with no patient or person filter only if the type is
+listed, whatever `user`, `system` and `access` scopes it carries.
+
+| Setting | Values |
+|---|---|
+| `PATIENT_SCOPE_NON_PATIENT_RESOURCE_GUARD` | `off` (default): no change. `log`: log each read of a type outside the allow-list, reject nothing. `enforce`: reject it with 403. Any other non-empty value means `enforce`. |
+| `PATIENT_SCOPE_NON_PATIENT_RESOURCE_TYPES` | Comma-separated allow-list. Default: `ActivityDefinition`, `CodeSystem`, `ConceptMap`, `InsurancePlan`, `Location`, `Medication`, `Organization`, `Practitioner`, `Questionnaire`. |
+
+- The guard only applies when the token has a `patient/` scope. Service-account tokens are not
+  affected.
+- Allow-listed types are for shared reference data. Only add a type whose records any member may
+  read.
+- Roll out with `log` first. The log line is
+  `Patient scoped token requested a non-patient resource type outside the allow-list`, with
+  `resourceType`, `action` and `enforced`. Add the types members need, then switch to `enforce`.
+  Operations that skip a type the caller has no scope for (`$everything`, `$graph`) drop it
+  without an error, so use the log line, not 403 counts, to find missing types.
+
+Tests: `src/tests/unit/operations/security/scopesValidator.nonPatientResourceGuard.test.js`.
+
 ## 8. Tag-based filters independent of the tenant/consent model
 
 These apply regardless of scope type, on top of everything above:

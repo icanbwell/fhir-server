@@ -104,6 +104,26 @@ class ScopesValidator {
     }
 
     /**
+     * Limits a patient-scoped token to an allow-list of reference data types when the resource
+     * type has no patient or person filter, whatever resource-type and access scopes it carries.
+     * @param {{user: string, scope: string, resourceType: string, action: string}} params
+     * @return {boolean} true when the request must be rejected
+     */
+    isBlockedByNonPatientResourceGuard({user, scope, resourceType, action}) {
+        const mode = this.configManager.patientScopeNonPatientResourceGuard;
+        if (mode === 'off' || !this.scopesManager.hasPatientScope({scope})) {
+            return false;
+        }
+        if (this.configManager.patientScopeNonPatientResourceTypes.includes(resourceType)) {
+            return false;
+        }
+        logInfo('Patient scoped token requested a non-patient resource type outside the allow-list', {
+            user, resourceType, action, enforced: mode === 'enforce'
+        });
+        return mode === 'enforce';
+    }
+
+    /**
      * Central scope validation — checks delegated actor consent + standard scopes.
      * @param {FhirRequestInfo} requestInfo
      * @param {string} resourceType
@@ -169,6 +189,10 @@ class ScopesValidator {
                         }));
                     } else {
                         error = 'Write not allowed using user scopes if patient scope is present';
+                    }
+                    if (success && this.isBlockedByNonPatientResourceGuard({user, scope, resourceType, action})) {
+                        success = false;
+                        error = 'Patient scoped access is not allowed for this resource type';
                     }
                 }
 

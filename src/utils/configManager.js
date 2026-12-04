@@ -62,6 +62,37 @@ class ConfigManager {
     }
 
     /**
+     * What happens when a patient-scoped token reads a resource type that has no patient or
+     * person filter and is not in patientScopeNonPatientResourceTypes. 'off' leaves the decision
+     * to the resource-type scope, 'log' also logs the read, 'enforce' rejects it. Any other
+     * non-empty value means 'enforce', so a typo cannot switch the guard off.
+     * @return {('off'|'log'|'enforce')}
+     */
+    get patientScopeNonPatientResourceGuard() {
+        const mode = (env.PATIENT_SCOPE_NON_PATIENT_RESOURCE_GUARD || 'off').trim().toLowerCase();
+        return mode === 'off' || mode === 'log' ? mode : 'enforce';
+    }
+
+    /**
+     * Resource types without a patient or person filter that a patient-scoped token may read.
+     * Only shared reference data belongs here.
+     * @return {string[]}
+     */
+    get patientScopeNonPatientResourceTypes() {
+        return this._parseCommaSeparatedList(env.PATIENT_SCOPE_NON_PATIENT_RESOURCE_TYPES, [
+            'ActivityDefinition',
+            'CodeSystem',
+            'ConceptMap',
+            'InsurancePlan',
+            'Location',
+            'Medication',
+            'Organization',
+            'Practitioner',
+            'Questionnaire'
+        ]);
+    }
+
+    /**
      * current environment value
      * @return {string|null}
      */
