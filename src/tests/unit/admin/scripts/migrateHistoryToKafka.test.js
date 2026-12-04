@@ -235,7 +235,7 @@ describe('migrateHistoryToKafka script', () => {
 
     describe('checkRefusalAsync', () => {
         const ddlRow = (ddl) => [{ create_table_query: ddl }];
-        const containerWith = (queryAsync) => ({
+        const dependenciesWith = (queryAsync) => ({
             historyKafkaProducer: { isEnabledFor: () => true },
             historyReadRouter: { readsFromClickHouse: () => true },
             configManager: { cloudStorageHistoryResources: [] },
@@ -249,7 +249,7 @@ describe('migrateHistoryToKafka script', () => {
             ['ClickHouse is not enabled', null, 'ENABLE_CLICKHOUSE is off']
         ])('when %s', async (_name, queryAsync, expected) => {
             const reason = await checkRefusalAsync({
-                resourceType: 'Composition', dryRun: false, container: containerWith(queryAsync)
+                resourceType: 'Composition', dryRun: false, ...dependenciesWith(queryAsync)
             });
 
             if (expected === null) {

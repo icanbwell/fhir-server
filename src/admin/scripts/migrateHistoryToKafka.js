@@ -438,26 +438,24 @@ function findRefusalReason ({
  * @param {Object} params
  * @param {string} params.resourceType
  * @param {boolean} params.dryRun
- * @param {Object} params.container the IoC container (historyKafkaProducer, historyReadRouter, configManager,
- *     clickHouseClientManager)
+ * @param {{isEnabledFor: (resourceType: string) => boolean}} params.historyKafkaProducer
+ * @param {{readsFromClickHouse: (resourceType: string) => boolean}} params.historyReadRouter
+ * @param {{cloudStorageHistoryResources: string[]}} params.configManager
+ * @param {{queryAsync: Function, closeAsync: Function}|null} params.clickHouseClientManager null when
+ *     ENABLE_CLICKHOUSE is off
  * @returns {Promise<string|null>}
  */
-async function checkRefusalAsync ({ resourceType, dryRun, container }) {
+async function checkRefusalAsync ({
+    resourceType, dryRun, historyKafkaProducer, historyReadRouter, configManager, clickHouseClientManager
+}) {
     let historyTableHasTtl;
     try {
-        historyTableHasTtl = await resolveHistoryTableHasTtlAsync({
-            dryRun, clickHouseClientManager: container.clickHouseClientManager
-        });
+        historyTableHasTtl = await resolveHistoryTableHasTtlAsync({ dryRun, clickHouseClientManager });
     } catch (error) {
         return error.message;
     }
     return findRefusalReason({
-        resourceType,
-        dryRun,
-        historyKafkaProducer: container.historyKafkaProducer,
-        historyReadRouter: container.historyReadRouter,
-        configManager: container.configManager,
-        historyTableHasTtl
+        resourceType, dryRun, historyKafkaProducer, historyReadRouter, configManager, historyTableHasTtl
     });
 }
 
@@ -563,7 +561,14 @@ async function main () {
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer } = container;
     const { resourceType } = options;
 
-    const refusal = await checkRefusalAsync({ resourceType, dryRun: options.dryRun, container });
+    const refusal = await checkRefusalAsync({
+        resourceType,
+        dryRun: options.dryRun,
+        historyKafkaProducer,
+        historyReadRouter: container.historyReadRouter,
+        configManager: container.configManager,
+        clickHouseClientManager: container.clickHouseClientManager
+    });
     if (refusal) {
         logError(`Refusing to migrate: ${refusal}`, { resourceType, start: options.start.toISOString() });
         return 1;
