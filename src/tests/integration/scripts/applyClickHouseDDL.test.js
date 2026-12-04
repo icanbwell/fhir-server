@@ -14,6 +14,7 @@ const { ConfigManager } = require('../../../utils/configManager');
 const { MongoDatabaseManager } = require('../../../utils/mongoDatabaseManager');
 const { AdminLogger } = require('../../../admin/adminLogger');
 const { ApplyClickHouseDDLRunner } = require('../../../admin/runners/applyClickHouseDDLRunner');
+const { historyTableHasTtlAsync } = require('../../../admin/scripts/migrateHistoryToKafka');
 
 const DDL_DIR = path.resolve(__dirname, '../../../../clickhouse-init');
 const REMOVE_TTL_MIGRATION = path.resolve(
@@ -349,6 +350,20 @@ describe('applyClickHouseDDL admin runner', () => {
             const rows = await clickHouseClientManager.queryAsync({ query: `SELECT _uuid FROM ${TABLE}` });
 
             expect(rows.map((r) => r._uuid)).toEqual(['synthetic-old']);
+        }, 60000);
+
+        test('the backfill TTL check reads the legacy table as having a TTL, and not after the migration', async () => {
+            await expect(historyTableHasTtlAsync(clickHouseClientManager)).resolves.toBe(true);
+
+            await runMigrationAsync();
+
+            await expect(historyTableHasTtlAsync(clickHouseClientManager)).resolves.toBe(false);
+        }, 60000);
+
+        test('the backfill TTL check throws when the table does not exist', async () => {
+            await clickHouseClientManager.queryAsync({ query: `DROP TABLE ${TABLE}` });
+
+            await expect(historyTableHasTtlAsync(clickHouseClientManager)).rejects.toThrow('does not exist');
         }, 60000);
 
         test('fails on a second run, when the table has no TTL left', async () => {

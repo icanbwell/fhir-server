@@ -433,6 +433,35 @@ function findRefusalReason ({
 }
 
 /**
+ * Runs every pre-flight check, including the ClickHouse history table TTL, and returns why the script must
+ * not run, or null when it may.
+ * @param {Object} params
+ * @param {string} params.resourceType
+ * @param {boolean} params.dryRun
+ * @param {Object} params.container the IoC container (historyKafkaProducer, historyReadRouter, configManager,
+ *     clickHouseClientManager)
+ * @returns {Promise<string|null>}
+ */
+async function checkRefusalAsync ({ resourceType, dryRun, container }) {
+    let historyTableHasTtl;
+    try {
+        historyTableHasTtl = await resolveHistoryTableHasTtlAsync({
+            dryRun, clickHouseClientManager: container.clickHouseClientManager
+        });
+    } catch (error) {
+        return error.message;
+    }
+    return findRefusalReason({
+        resourceType,
+        dryRun,
+        historyKafkaProducer: container.historyKafkaProducer,
+        historyReadRouter: container.historyReadRouter,
+        configManager: container.configManager,
+        historyTableHasTtl
+    });
+}
+
+/**
  * Migrates (or, on a dry run, counts) the records of one window.
  * @param {Object} params
  * @param {{start: Date, end: Date}} params.window
@@ -534,24 +563,7 @@ async function main () {
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer } = container;
     const { resourceType } = options;
 
-    let historyTableHasTtl;
-    try {
-        historyTableHasTtl = await resolveHistoryTableHasTtlAsync({
-            dryRun: options.dryRun, clickHouseClientManager: container.clickHouseClientManager
-        });
-    } catch (error) {
-        logError(`Refusing to migrate: ${error.message}`, { resourceType });
-        return 1;
-    }
-
-    const refusal = findRefusalReason({
-        resourceType,
-        dryRun: options.dryRun,
-        historyKafkaProducer,
-        historyReadRouter: container.historyReadRouter,
-        configManager: container.configManager,
-        historyTableHasTtl
-    });
+    const refusal = await checkRefusalAsync({ resourceType, dryRun: options.dryRun, container });
     if (refusal) {
         logError(`Refusing to migrate: ${refusal}`, { resourceType, start: options.start.toISOString() });
         return 1;
@@ -649,6 +661,7 @@ module.exports = {
     historyTableHasTtlAsync,
     resolveHistoryTableHasTtlAsync,
     findRefusalReason,
+    checkRefusalAsync,
     toHistoryEntry,
     processDocsAsync,
     migrateWindowAsync,

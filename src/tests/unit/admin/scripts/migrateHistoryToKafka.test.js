@@ -16,6 +16,7 @@ const {
     historyTableHasTtlAsync,
     resolveHistoryTableHasTtlAsync,
     findRefusalReason,
+    checkRefusalAsync,
     processDocsAsync,
     migrateWindowAsync,
     runWorkersAsync
@@ -224,6 +225,33 @@ describe('migrateHistoryToKafka script', () => {
             }, null]
         ])('when %s', (_name, overrides, expected) => {
             const reason = findRefusalReason({ ...allowed, ...overrides });
+            if (expected === null) {
+                expect(reason).toBeNull();
+            } else {
+                expect(reason).toContain(expected);
+            }
+        });
+    });
+
+    describe('checkRefusalAsync', () => {
+        const ddlRow = (ddl) => [{ create_table_query: ddl }];
+        const containerWith = (queryAsync) => ({
+            historyKafkaProducer: { isEnabledFor: () => true },
+            historyReadRouter: { readsFromClickHouse: () => true },
+            configManager: { cloudStorageHistoryResources: [] },
+            clickHouseClientManager: queryAsync && { queryAsync, closeAsync: jest.fn().mockResolvedValue(undefined) }
+        });
+
+        test.each([
+            ['the table has no TTL', jest.fn().mockResolvedValue(ddlRow('CREATE TABLE t (...) PARTITION BY x')), null],
+            ['the table still has a TTL', jest.fn().mockResolvedValue(ddlRow('CREATE TABLE t (...) TTL x')), '12-resource-history-remove-ttl.sql'],
+            ['the TTL check fails', jest.fn().mockRejectedValue(new Error('connection refused')), 'connection refused'],
+            ['ClickHouse is not enabled', null, 'ENABLE_CLICKHOUSE is off']
+        ])('when %s', async (_name, queryAsync, expected) => {
+            const reason = await checkRefusalAsync({
+                resourceType: 'Composition', dryRun: false, container: containerWith(queryAsync)
+            });
+
             if (expected === null) {
                 expect(reason).toBeNull();
             } else {
