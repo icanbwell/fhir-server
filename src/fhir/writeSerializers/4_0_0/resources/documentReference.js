@@ -457,6 +457,20 @@ class DocumentReferenceSerializer extends BaseSerializer {
         _uuid: null,
         _sourceId: null
     };
+
+    constructor () {
+        super();
+        // a valueAttachment of the extensions at the root keeps its `_blobMeta` sidecar
+        const extensionConfig = () => ({
+            serializeFunction: 'serializeArray',
+            serializerClass: require('../customSerializers/documentReferenceExtension.js')
+        });
+        this.allPropertyToSerializerMap = {
+            ...this.allPropertyToSerializerMap,
+            extension: extensionConfig,
+            modifierExtension: extensionConfig
+        };
+    }
 }
 
 module.exports = new DocumentReferenceSerializer();

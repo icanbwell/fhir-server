@@ -21,7 +21,12 @@ from generatorScripts.fhir_xml_schema_parser import FhirEntity, FhirXmlSchemaPar
 # Each custom template should contain all custom imports and methods
 # For making custom serializer, copy the main jinja file and modify as needed,
 # then add an entry here with the entity name and template path
-CUSTOM_SERIALIZERS_CONFIG = {"Coding": "custom_serializers/coding.jinja2"}
+CUSTOM_SERIALIZERS_CONFIG = {
+    "Coding": "custom_serializers/coding.jinja2",
+    # The attachments of a DocumentReference keep `_blobMeta`; the shared Attachment does not
+    "DocumentReference": "custom_serializers/documentReference.jinja2",
+    "DocumentReferenceContent": "custom_serializers/documentReferenceContent.jinja2",
+}
 
 CUSTOM_SERIALIZER_PROPERTIES_CONFIG = {
     "Resource": [
@@ -74,8 +79,12 @@ def _load_blob_meta_targets() -> Dict[str, List[Dict[str, Any]]]:
             segments = [s for s in blob_meta_path.split("/") if s and s != "[]"]
             if segments == ["_blobMeta"]:
                 target_entity = resource_type
-            elif segments[-2:] == ["attachment", "_blobMeta"]:
-                target_entity = "Attachment"
+            elif segments[-2:] in (
+                ["attachment", "_blobMeta"],
+                ["valueAttachment", "_blobMeta"],
+            ):
+                # served by the DocumentReference custom serializers, not the shared Attachment
+                continue
             else:
                 target_entity = resource_type
             targets.setdefault(target_entity, [])
