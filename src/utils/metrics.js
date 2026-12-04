@@ -460,7 +460,7 @@ const viewControlOutcomeCounter = meter.createCounter('fhir_view_control_outcome
 });
 
 const viewControlWriteBlockedCounter = meter.createCounter('fhir_view_control_write_blocked_total', {
-    description: 'User writes refused with a 404 because the target resource is hidden by the data view control Consent, by operation (patch|update). A request whose Consent lookup failed is not counted here: it is counted as fail_closed in fhir_view_control_outcome_total.'
+    description: 'User writes refused with a 404 because the target resource is hidden by the data view control Consent, by operation (patch|update|merge). A PATCH that drops a hidden duplicate and still writes the visible one is counted too. A request whose Consent lookup failed is not counted here: it is counted as fail_closed in fhir_view_control_outcome_total.'
 });
 
 const everythingCacheInvalidationFailedCounter = meter.createCounter('fhir_everything_cache_invalidation_failed_total', {
