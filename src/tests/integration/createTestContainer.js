@@ -7,6 +7,7 @@ const { MockAccessLogger } = require('./mocks/mockAccessLogger');
 const { MockAuditLogger } = require('./mocks/mockAuditLogger');
 const { MockCronTasksProcessor } = require('./mocks/mockCronTasksProcessor');
 const { MockS3NdjsonReader } = require('./mocks/mockS3NdjsonReader');
+const { FakeAttachmentScanner } = require('./fakeAttachmentScanner');
 
 /**
  * Creates a container and sets up all the services
@@ -53,6 +54,8 @@ const createTestContainer = function (fnUpdateContainer) {
     container.register('mongoDatabaseManager', (c) => new TestMongoDatabaseManager({
         configManager: c.configManager
     }));
+    // tests script the scanner through `getTestContainer().attachmentScanner.script`
+    container.register('attachmentScanner', () => new FakeAttachmentScanner());
     container.register('s3NdjsonReader', (c) => new MockS3NdjsonReader({
         configManager: c.configManager
     }));

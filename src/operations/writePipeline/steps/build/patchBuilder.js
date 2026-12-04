@@ -95,6 +95,7 @@ class PatchBuilder {
             effectivePatch,
             requestInfo
         });
+        item.scanBaseline = hydrated;
         const resource = await this.applyPatchAsync({ hydrated, effectivePatch, requestInfo });
         const schemaFailure = await this.schemaFailureAsync({
             stored: item.stored,

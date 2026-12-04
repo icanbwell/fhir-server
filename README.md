@@ -129,6 +129,11 @@ Use `/health` as the url for health check in Kubernetes or other systems
 The FHIR server can optionally send various Kafka Events
 [Kafka Events](readme/kafkaEvents.md)
 
+## Attachment Malware Scanning
+
+The FHIR server can optionally have the attachment bytes of `Binary` and `DocumentReference` writes scanned for malware by the document-scanner service before they are stored. It is off by default and is switched on and off with `ATTACHMENT_SCAN_MODE`.
+[Attachment Malware Scanning](readme/attachmentScanning.md)
+
 ## ClickHouse Integration
 
 For Groups approaching MongoDB's 16MB document limit, the FHIR server supports event-sourced ClickHouse storage for scalable member queries

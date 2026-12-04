@@ -117,6 +117,7 @@ describe('meta.security tag duplication on concurrent $merge', () => {
         mergeManager.configManager = mockConfigManager;
         mergeManager.databaseAttachmentManager = mockDatabaseAttachmentManager;
         mergeManager.base64DataManager = mockBase64DataManager;
+        mergeManager.attachmentScanManager = { scanAsync: jest.fn().mockResolvedValue(undefined) };
         mergeManager.resourceValidator = mockResourceValidator;
         mergeManager.auditLogger = { logAuditEntryAsync: jest.fn() };
         mergeManager.postRequestProcessor = { add: jest.fn() };

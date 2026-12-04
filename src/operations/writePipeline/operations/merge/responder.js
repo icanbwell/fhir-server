@@ -4,6 +4,7 @@ const { ParametersResourceValidator } = require('../../../merge/validators/param
 const { MergeManager } = require('../../../merge/mergeManager');
 const { BundleManager } = require('../../../common/bundleManager');
 const { MergeResultEntry } = require('../../../common/mergeResultEntry');
+const { AttachmentScanError } = require('../../../../attachmentScan/attachmentScanError');
 const { buildOperationOutcomeFromIssues } = require('../../../../utils/operationOutcomeBuilder');
 const { FhirResourceSerializer } = require('../../../../fhir/fhirResourceSerializer');
 const BundleSerializer = require('../../../../fhir/serializers/4_0_0/resources/bundle');
@@ -193,6 +194,22 @@ class MergeResponder extends WriteResponder {
                 updated: false,
                 issue: failure.operationOutcome.issue?.[0] || null,
                 operationOutcome: failure.operationOutcome
+            });
+        }
+        const scanError = [failure.error, failure.error?.nested].find((e) => e instanceof AttachmentScanError);
+        if (scanError) {
+            // A refused attachment keeps its OperationOutcome (with the stable code) as the entry's
+            // outcome; the generic error entry would drop it.
+            const operationOutcome = buildOperationOutcomeFromIssues(scanError.issue);
+            return new MergeResultEntry({
+                id,
+                uuid,
+                sourceAssigningAuthority,
+                resourceType,
+                created: false,
+                updated: false,
+                issue: operationOutcome.issue[0] || null,
+                operationOutcome
             });
         }
         return MergeResultEntry.createFromError({

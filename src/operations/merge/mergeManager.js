@@ -7,6 +7,8 @@ const { BLOB_OP } = require('../../constants');
 const { ConfigManager } = require('../../utils/configManager');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
+const { AttachmentScanManager } = require('../../attachmentScan/attachmentScanManager');
+const { AttachmentScanError } = require('../../attachmentScan/attachmentScanError');
 const { FastDatabaseBulkInserter } = require('../../dataLayer/fastDatabaseBulkInserter');
 const { DatabaseBulkLoader } = require('../../dataLayer/databaseBulkLoader');
 const { DatabaseQueryFactory } = require('../../dataLayer/databaseQueryFactory');
@@ -49,6 +51,7 @@ class MergeManager {
      * @param {ConfigManager} configManager
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
+     * @param {AttachmentScanManager} attachmentScanManager
      * @param {PostRequestProcessor} postRequestProcessor
      * @param {GroupMemberMerger} groupMemberMerger
      */
@@ -66,6 +69,7 @@ class MergeManager {
             configManager,
             databaseAttachmentManager,
             base64DataManager,
+            attachmentScanManager,
             postRequestProcessor,
             groupMemberMerger
         }
@@ -136,6 +140,11 @@ class MergeManager {
          */
         this.base64DataManager = base64DataManager;
         assertTypeEquals(base64DataManager, Base64DataManager);
+        /**
+         * @type {AttachmentScanManager}
+         */
+        this.attachmentScanManager = attachmentScanManager;
+        assertTypeEquals(attachmentScanManager, AttachmentScanManager);
 
         /**
          * @type {PostRequestProcessor}
@@ -205,6 +214,15 @@ class MergeManager {
             return buildOperationOutcomeFromIssues(extendedGroupMemberWriteError.issue);
         }
 
+        // Scan before the merge: the merge deactivates the stored files the entry replaces, which a
+        // rejected entry must not do. A rejection is this entry's outcome, like a validation error.
+        const scanOutcome = await this.scanAttachmentsAsync({
+            resourceToMerge, storedResource: currentResource, requestInfo
+        });
+        if (scanOutcome) {
+            return scanOutcome;
+        }
+
         /**
          * @type {Object|null}
          */
@@ -259,6 +277,27 @@ class MergeManager {
     }
 
     /**
+     * Has the attachment bytes of an entry scanned. A rejection is returned as the entry's
+     * OperationOutcome so the other entries of the request go on.
+     * @param {Object} params
+     * @param {Object} params.resourceToMerge
+     * @param {Object} [params.storedResource]
+     * @param {FhirRequestInfo} params.requestInfo
+     * @returns {Promise<Object|null>} an OperationOutcome when the scan refuses the entry, else null
+     */
+    async scanAttachmentsAsync ({ resourceToMerge, storedResource, requestInfo }) {
+        try {
+            await this.attachmentScanManager.scanAsync({ resource: resourceToMerge, storedResource, requestInfo });
+            return null;
+        } catch (e) {
+            if (e instanceof AttachmentScanError) {
+                return buildOperationOutcomeFromIssues(e.issue);
+            }
+            throw e;
+        }
+    }
+
+    /**
      * merge insert
      * @param {string} base_version
      * @param {FhirRequestInfo} requestInfo
@@ -305,6 +344,11 @@ class MergeManager {
 
         if (validationOperationOutcome) {
             return validationOperationOutcome;
+        }
+
+        const scanOutcome = await this.scanAttachmentsAsync({ resourceToMerge, requestInfo });
+        if (scanOutcome) {
+            return scanOutcome;
         }
 
         await this.performMergeDbInsertAsync({

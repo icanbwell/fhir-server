@@ -7,6 +7,7 @@ const { AttachmentsStep } = require('../../../../../operations/writePipeline/ste
 const { WriteItem, WRITE_ITEM_STATUS } = require('../../../../../operations/writePipeline/writeItem');
 const { WriteContext } = require('../../../../../operations/writePipeline/writeContext');
 const { BLOB_OP } = require('../../../../../constants');
+const { buildDisabledAttachmentScanManager } = require('../../../attachmentScan/disabledAttachmentScanManager');
 
 const requestInfo = { requestId: 'request-1', headers: {}, path: '/4_0_0/Patient/patient-1' };
 
@@ -35,6 +36,7 @@ const buildStep = ({ base64Calls, options = {} }) => {
         preSaveManager,
         databaseAttachmentManager,
         base64DataManager,
+        attachmentScanManager: buildDisabledAttachmentScanManager(),
         configManager: new ConfigManager(),
         ...options
     });
