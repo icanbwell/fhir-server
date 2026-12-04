@@ -5,6 +5,10 @@ const { buildContextDataForHybridStorage, USE_EXTERNAL_STORAGE_HEADER } = requir
 const { isTrue } = require('../../../utils/isTrue');
 const { enrichMemberReferences } = require('../../../utils/referenceEnricher');
 const { FhirResourceSerializer } = require('../../../fhir/fhirResourceSerializer');
+const { FhirResourceWriteNormalizeSerializer } = require('../../../fhir/fhirResourceWriteNormalizeSerializer');
+const { logInfo } = require('../../common/logging');
+const { recordGroupMemberRemoveByEntity, GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME } = require('../../../utils/metrics');
+const { isRemoveByEntityOp, resolveRemoveByEntityOps } = require('./embeddedMemberRemoveByEntity');
 const deepcopy = require('deepcopy');
 
 /**
@@ -29,7 +33,8 @@ const deepcopy = require('deepcopy');
  * Both types bypass MongoDB array updates on Group.member itself -- only the Group's own
  * metadata (versionId/lastUpdated) is written to Group_4_0_0. A plain embedded Group (neither
  * type) takes membership changes through the standard FHIR PATCH flow further down in
- * patch.js -- this strategy never runs for it (see determineGroupMemberType).
+ * patch.js; this strategy only rewrites its remove-by-entity ops into index removes first
+ * (see resolveEmbeddedRemoveByEntityOps).
  *
  * Design: Single Responsibility Principle
  * - Encapsulates all Group member PATCH logic
@@ -131,6 +136,45 @@ class GroupMemberPatchStrategy {
         }
 
         return 'embedded';
+    }
+
+    /**
+     * Rewrites the remove-by-entity ops (`remove` on `/member/-` or `/member/` naming the member
+     * in value.entity.reference) of an embedded Group's PATCH into `remove /member/<index>` ops,
+     * one per entry of that member, so the standard PATCH flow applies the whole patch as
+     * ordinary JSON Patch. The ops are resolved in request order against a normalized copy of
+     * the Group, the form the standard flow validates the patch against. See
+     * resolveRemoveByEntityOps for matching.
+     *
+     * @param {Object} params
+     * @param {Object[]} params.patchContent - the request's JSON Patch ops; not modified
+     * @param {Resource} params.foundResource - the loaded, access-checked embedded Group; not modified
+     * @returns {Object[]} patchContent itself when it has no remove-by-entity op
+     * @throws {BadRequestError} when a remove-by-entity op has no value.entity.reference
+     */
+    resolveEmbeddedRemoveByEntityOps({ patchContent, foundResource }) {
+        if (!patchContent.some(isRemoveByEntityOp)) {
+            return patchContent;
+        }
+        const {
+            patchContent: resolvedPatchContent,
+            removeByEntityOpsCount,
+            removedEntriesCount,
+            notFoundOpsCount
+        } = resolveRemoveByEntityOps({
+            patchContent,
+            group: FhirResourceWriteNormalizeSerializer.serialize({ obj: deepcopy(foundResource) }),
+            storedMembers: foundResource.member,
+            sourceAssigningAuthority: foundResource._sourceAssigningAuthority
+        });
+        recordGroupMemberRemoveByEntity(GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME.REMOVED, removedEntriesCount);
+        recordGroupMemberRemoveByEntity(GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME.NOT_FOUND, notFoundOpsCount);
+        logInfo('Group member remove-by-entity ops resolved to index removes', {
+            groupId: foundResource.id,
+            removeByEntityOpsCount,
+            removedEntriesCount
+        });
+        return resolvedPatchContent;
     }
 
     /**
