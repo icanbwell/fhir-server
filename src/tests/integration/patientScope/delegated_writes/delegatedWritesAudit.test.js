@@ -15,12 +15,14 @@ const {
     CONSENTS,
     PERSON_A_ID,
     ACTOR_REFERENCE,
+    ORGANIZATION_ACTOR_REFERENCE,
     CONSENT_FORBIDDEN_TEXT,
     LABEL,
     UNCLASSIFIED,
     DelegatedWritesConfigManager,
     delegatedHeaders,
     delegatedPatchHeaders,
+    organizationActorHeaders,
     observation,
     seedAsync,
     readStoredAsync,
@@ -61,9 +63,10 @@ function headersWithEntitlement(consent, patch = false) {
  * Returns the AuditEvents whose agents include the delegated actor, polling until at least
  * `minimum` exist (the route's error audit is queued without being awaited).
  * @param {number} minimum
+ * @param {string} [actorReference]
  * @returns {Promise<Object[]>}
  */
-async function actorAuditEventsAsync(minimum) {
+async function actorAuditEventsAsync(minimum, actorReference = ACTOR_REFERENCE) {
     const container = getTestContainer();
     const collection = (await container.mongoDatabaseManager.getAuditDbAsync()).collection(
         'AuditEvent_4_0_0'
@@ -71,7 +74,7 @@ async function actorAuditEventsAsync(minimum) {
     let events = [];
     for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt++) {
         await container.auditLogger.flushAsync();
-        events = await collection.find({ 'agent.who.reference': ACTOR_REFERENCE }).toArray();
+        events = await collection.find({ 'agent.who.reference': actorReference }).toArray();
         if (events.length >= minimum) {
             return events;
         }
@@ -84,15 +87,16 @@ async function actorAuditEventsAsync(minimum) {
  * Asserts the AuditEvent carries the two delegated agents: the grantor patient, not the requestor,
  * and the actor, the requestor, with the given policy.
  * @param {Object} auditEvent
- * @param {string} policy
+ * @param {string|undefined} policy
+ * @param {string} [actorReference]
  */
-function expectDelegatedAgents(auditEvent, policy) {
+function expectDelegatedAgents(auditEvent, policy, actorReference = ACTOR_REFERENCE) {
     expect(auditEvent.agent).toHaveLength(2);
     expect(auditEvent.agent[0].who.reference).toBe(`Patient/person.${PERSON_A_ID}`);
     expect(auditEvent.agent[0].requestor).toBe(false);
-    expect(auditEvent.agent[1].who.reference).toBe(ACTOR_REFERENCE);
+    expect(auditEvent.agent[1].who.reference).toBe(actorReference);
     expect(auditEvent.agent[1].requestor).toBe(true);
-    expect(auditEvent.agent[1].policy).toEqual([policy]);
+    expect(auditEvent.agent[1].policy).toEqual(policy ? [policy] : undefined);
 }
 
 describe('Delegated write AuditEvents, writes flag on', () => {
@@ -179,6 +183,34 @@ describe('Delegated write AuditEvents, writes flag on', () => {
             expect(events[0].type.code).toBe(SECURITY_ALERT_CODE);
             expect(events[0].outcome).toBe('4');
             expectDelegatedAgents(events[0], policy);
+        }
+    );
+
+    test.each([
+        [
+            'with a Consent id in its token',
+            () => ({ entitlements: [`Consent/${CONSENTS.write.id}`] }),
+            () => `Consent/${CONSENTS.write.id}`
+        ],
+        ['without a Consent id in its token', () => ({}), () => undefined]
+    ])(
+        'an Organization actor write refused at the gate %s writes a Security Alert AuditEvent with the two delegated agents',
+        async (_name, overrides, policy) => {
+            await seedAsync(request, { consent: CONSENTS.write, resources: [] });
+
+            const resp = await ALL_WRITES.create(
+                request,
+                observation(),
+                organizationActorHeaders(overrides())
+            );
+            await waitForRequestAsync(resp);
+
+            expect(resp.status).toBe(403);
+            const events = await actorAuditEventsAsync(1, ORGANIZATION_ACTOR_REFERENCE);
+            expect(events).toHaveLength(1);
+            expect(events[0].type.code).toBe(SECURITY_ALERT_CODE);
+            expect(events[0].outcome).toBe('4');
+            expectDelegatedAgents(events[0], policy(), ORGANIZATION_ACTOR_REFERENCE);
         }
     );
 

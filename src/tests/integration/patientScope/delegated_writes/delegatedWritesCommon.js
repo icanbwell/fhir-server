@@ -124,11 +124,13 @@ function delegatedPatchHeaders(overrides = {}) {
 
 /**
  * Returns the JSON headers of a delegated token whose actor is an Organization.
+ * @param {Object} [overrides] extra token claims, such as `entitlements`
  * @returns {Object<string, string>}
  */
-function organizationActorHeaders() {
+function organizationActorHeaders(overrides = {}) {
     return delegatedHeaders({
-        act: { reference: ORGANIZATION_ACTOR_REFERENCE, sub: 'synthetic-organization-sub' }
+        act: { reference: ORGANIZATION_ACTOR_REFERENCE, sub: 'synthetic-organization-sub' },
+        ...overrides
     });
 }
 
@@ -371,6 +373,7 @@ module.exports = {
     PATIENT_A_ID,
     PATIENT_B_ID,
     ACTOR_REFERENCE,
+    ORGANIZATION_ACTOR_REFERENCE,
     DELEGATED_SCOPE,
     SENSITIVITY_SYSTEM,
     UNCLASSIFIED,
