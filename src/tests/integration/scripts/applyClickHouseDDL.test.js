@@ -208,7 +208,6 @@ describe('applyClickHouseDDL admin runner', () => {
     describe('Resource_4_0_0_History table', () => {
         const TABLE = 'fhir.Resource_4_0_0_History';
 
-        // Timestamps are relative to now so rows stay inside the 13-month TTL window.
         const toClickHouseTime = (date) => date.toISOString().replace('T', ' ').replace('Z', '');
         const daysAgo = (days) => toClickHouseTime(new Date(Date.now() - days * 24 * 3600 * 1000));
 
@@ -234,16 +233,14 @@ describe('applyClickHouseDDL admin runner', () => {
             return clickHouseClientManager.queryAsync({ query });
         }
 
-        test('is created with the engine, key, partitioning and TTL from the design', async () => {
+        test('is created with the engine, key and partitioning from the design, and no TTL', async () => {
             const rows = await selectAsync(`SHOW CREATE TABLE ${TABLE}`);
             const ddl = Object.values(rows[0])[0];
 
             expect(ddl).toContain('ReplacingMergeTree');
             expect(ddl).toContain('PARTITION BY toYYYYMM(_recorded)');
             expect(ddl).toContain('ORDER BY (resource_type, _uuid, _recorded, version_id)');
-            expect(ddl).toContain('TTL toDateTime(_recorded) + toIntervalMonth(13)');
-            expect(ddl).toContain('resource_type IN');
-            expect(ddl).toContain('ttl_only_drop_parts = 1');
+            expect(ddl).not.toContain('TTL');
         }, 60000);
 
         test('FINAL collapses a duplicate row redelivered in a separate insert', async () => {
@@ -279,46 +276,25 @@ describe('applyClickHouseDDL admin runner', () => {
             expect(Number(rows[0].c)).toBe(3);
         }, 60000);
 
-        test('TTL drops rows older than 13 months', async () => {
-            const old = new Date();
-            old.setUTCMonth(old.getUTCMonth() - 14);
-            await clickHouseClientManager.insertAsync({
-                table: TABLE,
-                values: [
-                    row({ _uuid: 'synthetic-old', _recorded: toClickHouseTime(old) }),
-                    row({ _uuid: 'synthetic-new', _recorded: daysAgo(0) })
-                ]
-            });
+        test.each(['Patient', 'Composition', 'Consent', 'Group', 'SomeFutureResourceType'])(
+            'keeps a 14-month-old %s row after a merge',
+            async (resourceType) => {
+                const old = new Date();
+                old.setUTCMonth(old.getUTCMonth() - 14);
+                await clickHouseClientManager.insertAsync({
+                    table: TABLE,
+                    values: [
+                        row({ resource_type: resourceType, _uuid: 'synthetic-old', _recorded: toClickHouseTime(old) }),
+                        row({ resource_type: resourceType, _uuid: 'synthetic-new', _recorded: daysAgo(0) })
+                    ]
+                });
 
-            await clickHouseClientManager.queryAsync({ query: `OPTIMIZE TABLE ${TABLE} FINAL` });
-            const rows = await selectAsync(`SELECT _uuid FROM ${TABLE}`);
+                await clickHouseClientManager.queryAsync({ query: `OPTIMIZE TABLE ${TABLE} FINAL` });
+                const rows = await selectAsync(`SELECT _uuid FROM ${TABLE} ORDER BY _uuid`);
 
-            expect(rows.map((r) => r._uuid)).toEqual(['synthetic-new']);
-        }, 60000);
-
-        test.each([
-            ['Consent', 'kept'],
-            ['Group', 'kept'],
-            ['SomeFutureResourceType', 'kept'],
-            ['Patient', 'dropped']
-        ])('TTL on a 14-month-old %s row: %s', async (resourceType, outcome) => {
-            const old = new Date();
-            old.setUTCMonth(old.getUTCMonth() - 14);
-            await clickHouseClientManager.insertAsync({
-                table: TABLE,
-                values: [
-                    row({
-                        resource_type: resourceType,
-                        _uuid: 'synthetic-old',
-                        _recorded: toClickHouseTime(old)
-                    })
-                ]
-            });
-
-            await clickHouseClientManager.queryAsync({ query: `OPTIMIZE TABLE ${TABLE} FINAL` });
-            const rows = await selectAsync(`SELECT _uuid FROM ${TABLE}`);
-
-            expect(rows).toHaveLength(outcome === 'kept' ? 1 : 0);
-        }, 60000);
+                expect(rows.map((r) => r._uuid)).toEqual(['synthetic-new', 'synthetic-old']);
+            },
+            60000
+        );
     });
 });

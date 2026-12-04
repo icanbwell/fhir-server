@@ -13,7 +13,6 @@ const {
     parseArgs,
     buildWindows,
     resolveRecorded,
-    historyRetentionCutoff,
     findRefusalReason,
     processDocsAsync,
     migrateWindowAsync,
@@ -142,20 +141,10 @@ describe('migrateHistoryToKafka script', () => {
         });
     });
 
-    test.each([
-        ['a type with a ClickHouse TTL gets now minus 13 months', 'Composition', '2025-10-12T08:30:00.000Z'],
-        ['a type without a TTL has no cutoff', 'Consent', null]
-    ])('historyRetentionCutoff: %s', (_name, resourceType, expected) => {
-        const cutoff = historyRetentionCutoff(resourceType, new Date('2026-11-12T08:30:00.000Z'));
-        expect(cutoff ? cutoff.toISOString() : null).toBe(expected);
-    });
-
     describe('findRefusalReason', () => {
         const allowed = {
             resourceType: 'Composition',
-            start: new Date('2026-11-01T00:00:00Z'),
             dryRun: false,
-            retentionCutoff: new Date('2025-10-12T00:00:00Z'),
             historyKafkaProducer: { isEnabledFor: () => true },
             historyReadRouter: { readsFromClickHouse: () => true },
             configManager: { cloudStorageHistoryResources: ['Binary'] }
@@ -166,7 +155,6 @@ describe('migrateHistoryToKafka script', () => {
             ['Kafka produce is off for the type', { historyKafkaProducer: { isEnabledFor: () => false } }, 'RESOURCE_HISTORY_KAFKA_RESOURCES'],
             ['history is still read from MongoDB', { historyReadRouter: { readsFromClickHouse: () => false } }, 'RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES'],
             ['history is kept in cloud storage', { resourceType: 'Binary' }, 'cloud storage'],
-            ['--start is past the ClickHouse retention', { start: new Date('2025-01-01T00:00:00Z') }, 'retention'],
             ['a dry run, even when nothing else holds', {
                 dryRun: true,
                 historyKafkaProducer: { isEnabledFor: () => false },
@@ -292,22 +280,31 @@ describe('migrateHistoryToKafka script', () => {
             expect(collection.deleteMany).toHaveBeenCalledWith({ 'resource._uuid': { $in: ['u2'] }, _id: { $in: ['m2'] } });
         });
 
-        test.each([
-            ['a cloud-storage stub', (doc) => Object.assign(doc, { _ref: 'synthetic-blob-pointer' }), 'cloud storage'],
-            ['a record older than the ClickHouse retention', (doc) => Object.assign(doc, { _recorded: new Date('2024-01-01T00:00:00Z') }), 'retention']
-        ])('leaves %s in MongoDB and still moves the rest', async (_name, makeBad, error) => {
+        test('leaves a cloud-storage stub in MongoDB and still moves the rest', async () => {
             const collection = fakeCollection();
+            const stub = Object.assign(historyDoc({ mongoId: 'bad', uuid: 'u1' }), { _ref: 'synthetic-blob-pointer' });
 
             const result = await processDocsAsync({
-                docs: [makeBad(historyDoc({ mongoId: 'bad', uuid: 'u1' })), historyDoc({ mongoId: 'm2', uuid: 'u2' })],
-                resourceType: 'Composition', collection, historyKafkaProducer: producer, requestId: 'r1',
-                retentionCutoff: new Date('2025-10-01T00:00:00Z')
+                docs: [stub, historyDoc({ mongoId: 'm2', uuid: 'u2' })],
+                resourceType: 'Composition', collection, historyKafkaProducer: producer, requestId: 'r1'
             });
 
             expect(result).toEqual({ produced: 1, deleted: 1, failed: 1 });
             expect(collection.deleteMany).toHaveBeenCalledWith({ 'resource._uuid': { $in: ['u2'] }, _id: { $in: ['m2'] } });
             expect(kafkaClientV2.sendCloudEventMessageAsync.mock.calls[0][0].messages.map((m) => m.key)).toEqual(['Composition:u2']);
-            expect(logError.mock.calls.some(([, args]) => args?.mongoId === 'bad' && args.error.includes(error))).toBe(true);
+            expect(logError.mock.calls.some(([, args]) => args?.mongoId === 'bad' && args.error.includes('cloud storage'))).toBe(true);
+        });
+
+        test('moves a record of any age, since ClickHouse history has no TTL', async () => {
+            const collection = fakeCollection();
+            const old = Object.assign(historyDoc({ mongoId: 'm1', uuid: 'u1' }), { _recorded: new Date('2020-01-01T00:00:00Z') });
+
+            const result = await processDocsAsync({
+                docs: [old], resourceType: 'Composition', collection, historyKafkaProducer: producer, requestId: 'r1'
+            });
+
+            expect(result).toEqual({ produced: 1, deleted: 1, failed: 0 });
+            expect(collection.deleteMany).toHaveBeenCalledWith({ 'resource._uuid': { $in: ['u1'] }, _id: { $in: ['m1'] } });
         });
 
         test('refuses to delete anything when the produce is not enabled for the type', async () => {

@@ -23,8 +23,7 @@
  * broker rejection, timeout with an unknown outcome) stays in MongoDB and is logged by its MongoDB `_id`
  * only. Re-running is safe: the key, `ce_id` and `_recorded` are derived from the document, so a
  * record sent twice collapses into one row in ClickHouse.
- * A cloud-storage stub, or a record older than the ClickHouse history TTL for its type, is also left in
- * MongoDB: the first cannot be read from ClickHouse and the second would be dropped there.
+ * A cloud-storage stub is also left in MongoDB, because it cannot be read from ClickHouse.
  *
  * Usage:
  *   node src/admin/scripts/migrateHistoryToKafka.js --start 01-11-2026T00:00 --end 02-11-2026T00:00
@@ -37,17 +36,6 @@ const { logInfo, logError, logWarn } = require('../../operations/common/logging'
 
 const WINDOW_MS = 60 * 1000;
 const DELETE_RECORDED_OFFSET_MS = 5;
-// Retention of fhir.Resource_4_0_0_History (clickhouse-init/08-resource-history.sql): rows of these types are
-// dropped once `_recorded` is older than 13 months. Keep this list in step with the TTL clause there.
-const HISTORY_TTL_MONTHS = 13;
-const HISTORY_TTL_RESOURCE_TYPES = new Set([
-    'Composition', 'MedicationStatement', 'ExplanationOfBenefit', 'Provenance',
-    'Observation', 'AllergyIntolerance', 'Person', 'Patient',
-    'QuestionnaireResponse', 'Condition', 'Schedule', 'DocumentReference',
-    'Binary', 'Coverage', 'SubscriptionStatus', 'Task',
-    'CoverageEligibilityResponse', 'Specimen', 'Slot', 'ServiceRequest',
-    'HealthcareService'
-]);
 const WINDOW_ARG_PATTERN = /^(\d{2})-(\d{2})-(\d{4})T(\d{2}):(\d{2})$/;
 
 const USAGE = `
@@ -58,8 +46,7 @@ resource.meta.lastUpdated in 1-minute windows. MongoDB and Kafka connections com
 standard FHIR server environment. The resource type must be listed in
 RESOURCE_HISTORY_KAFKA_RESOURCES and RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES, and
 ENABLE_EVENTS_KAFKA_V2 must be on. Types whose history
-is kept in cloud storage (CLOUD_STORAGE_HISTORY_RESOURCES) are refused, and for types with a
-ClickHouse history TTL --start must be within the last 13 months.
+is kept in cloud storage (CLOUD_STORAGE_HISTORY_RESOURCES) are refused.
 
 Options:
   --start <time>          Start of the range, e.g. 01-11-2026T00:00 (required)
@@ -212,31 +199,14 @@ function resolveRecorded (doc) {
 }
 
 /**
- * The oldest `_recorded` ClickHouse keeps for a resource type, or null when the type has no TTL. A record
- * older than this would be dropped by the TTL right after it lands, so it must stay in MongoDB.
- * @param {string} resourceType
- * @param {Date} [now]
- * @returns {Date|null}
- */
-function historyRetentionCutoff (resourceType, now = new Date()) {
-    if (!HISTORY_TTL_RESOURCE_TYPES.has(resourceType)) {
-        return null;
-    }
-    const cutoff = new Date(now.getTime());
-    cutoff.setUTCMonth(cutoff.getUTCMonth() - HISTORY_TTL_MONTHS);
-    return cutoff;
-}
-
-/**
  * Wraps a MongoDB history document in the entry HistoryKafkaProducer takes. The document is copied with
  * the resolved `_recorded`; the MongoDB document itself is not changed.
  * @param {Object} doc
  * @param {string} resourceType
- * @param {Date|null} [retentionCutoff] records whose `_recorded` is older are refused
  * @returns {BulkInsertUpdateEntry}
  * @throws {Error} when the document cannot become a history message
  */
-function toHistoryEntry (doc, resourceType, retentionCutoff = null) {
+function toHistoryEntry (doc, resourceType) {
     // A cloud-storage stub holds a pointer instead of the resource, and ClickHouse history reads reject it.
     if (doc[RESOURCE_CLOUD_STORAGE_PATH_KEY]) {
         throw new Error('history entry is stored in cloud storage');
@@ -248,11 +218,7 @@ function toHistoryEntry (doc, resourceType, retentionCutoff = null) {
     if (resource.meta?.versionId === undefined || resource.meta?.versionId === null) {
         throw new Error('resource.meta.versionId is missing');
     }
-    const recorded = resolveRecorded(doc);
-    if (retentionCutoff && recorded < retentionCutoff) {
-        throw new Error('_recorded is older than the ClickHouse history retention');
-    }
-    const document = { ...doc, _recorded: recorded };
+    const document = { ...doc, _recorded: resolveRecorded(doc) };
     return new BulkInsertUpdateEntry({
         operationType: 'insert',
         isCreateOperation: false,
@@ -289,15 +255,14 @@ function deliveredFilter (ids, uuids) {
  * @param {import('mongodb').Collection} params.collection
  * @param {import('../../dataLayer/historyKafkaProducer').HistoryKafkaProducer} params.historyKafkaProducer
  * @param {string} params.requestId
- * @param {Date|null} [params.retentionCutoff] records older than this stay in MongoDB
  * @param {number|null} [params.kafkaBatchSize] messages per produce call; null uses the producer's setting
  * @returns {Promise<{produced: number, deleted: number, failed: number}>}
  */
 async function processDocsAsync ({
-    docs, resourceType, collection, historyKafkaProducer, requestId, retentionCutoff = null, kafkaBatchSize = null
+    docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize = null
 }) {
     const result = await produceAndDeleteAsync({
-        docs, resourceType, collection, historyKafkaProducer, requestId, retentionCutoff, kafkaBatchSize
+        docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize
     });
     logInfo('Batch done', {
         resourceType,
@@ -315,7 +280,7 @@ async function processDocsAsync ({
  * @returns {Promise<{produced: number, deleted: number, failed: number}>}
  */
 async function produceAndDeleteAsync ({
-    docs, resourceType, collection, historyKafkaProducer, requestId, retentionCutoff, kafkaBatchSize
+    docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize
 }) {
     // produceAsync treats a type it is not enabled for as "nothing to send" and reports no failures,
     // which here would delete records that never reached Kafka.
@@ -326,7 +291,7 @@ async function produceAndDeleteAsync ({
     const entries = [];
     for (const doc of docs) {
         try {
-            entries.push(toHistoryEntry(doc, resourceType, retentionCutoff));
+            entries.push(toHistoryEntry(doc, resourceType));
         } catch (error) {
             failed++;
             logError('History record cannot be converted; left in MongoDB', {
@@ -382,16 +347,14 @@ function windowFilter (window) {
  * it is never refused.
  * @param {Object} params
  * @param {string} params.resourceType
- * @param {Date} params.start
  * @param {boolean} params.dryRun
- * @param {Date|null} params.retentionCutoff
  * @param {{isEnabledFor: (resourceType: string) => boolean}} params.historyKafkaProducer
  * @param {{readsFromClickHouse: (resourceType: string) => boolean}} params.historyReadRouter
  * @param {{cloudStorageHistoryResources: string[]}} params.configManager
  * @returns {string|null}
  */
 function findRefusalReason ({
-    resourceType, start, dryRun, retentionCutoff, historyKafkaProducer, historyReadRouter, configManager
+    resourceType, dryRun, historyKafkaProducer, historyReadRouter, configManager
 }) {
     if (dryRun) {
         return null;
@@ -408,10 +371,6 @@ function findRefusalReason ({
     if (configManager.cloudStorageHistoryResources.includes(resourceType)) {
         return 'history of this resource type is kept in cloud storage and cannot be read from ClickHouse';
     }
-    if (retentionCutoff && start < retentionCutoff) {
-        return `--start is older than the ClickHouse history retention (${retentionCutoff.toISOString()}); ` +
-            'records that old would be dropped by the TTL after leaving MongoDB';
-    }
     return null;
 }
 
@@ -424,13 +383,11 @@ function findRefusalReason ({
  * @param {import('../../dataLayer/historyKafkaProducer').HistoryKafkaProducer} params.historyKafkaProducer
  * @param {number} params.readBatchSize
  * @param {boolean} params.dryRun
- * @param {Date|null} [params.retentionCutoff] records older than this stay in MongoDB
  * @param {number|null} [params.kafkaBatchSize] messages per produce call; null uses the producer's setting
  * @returns {Promise<{read: number, produced: number, deleted: number, failed: number}>}
  */
 async function migrateWindowAsync ({
-    window, resourceType, collection, historyKafkaProducer, readBatchSize, dryRun, retentionCutoff = null,
-    kafkaBatchSize = null
+    window, resourceType, collection, historyKafkaProducer, readBatchSize, dryRun, kafkaBatchSize = null
 }) {
     const totals = { read: 0, produced: 0, deleted: 0, failed: 0 };
     if (dryRun) {
@@ -441,7 +398,7 @@ async function migrateWindowAsync ({
     const cursor = collection.find(windowFilter(window)).batchSize(readBatchSize);
     const flushAsync = async (docs) => {
         const result = await processDocsAsync({
-            docs, resourceType, collection, historyKafkaProducer, requestId, retentionCutoff, kafkaBatchSize
+            docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize
         });
         totals.produced += result.produced;
         totals.deleted += result.deleted;
@@ -519,12 +476,9 @@ async function main () {
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer } = container;
     const { resourceType } = options;
 
-    const retentionCutoff = historyRetentionCutoff(resourceType);
     const refusal = findRefusalReason({
         resourceType,
-        start: options.start,
         dryRun: options.dryRun,
-        retentionCutoff,
         historyKafkaProducer,
         historyReadRouter: container.historyReadRouter,
         configManager: container.configManager
@@ -576,7 +530,6 @@ async function main () {
                     historyKafkaProducer,
                     readBatchSize: options.readBatchSize,
                     dryRun: options.dryRun,
-                    retentionCutoff,
                     kafkaBatchSize: options.kafkaBatchSize
                 });
                 totals.windows++;
@@ -624,7 +577,6 @@ module.exports = {
     parseArgs,
     buildWindows,
     resolveRecorded,
-    historyRetentionCutoff,
     findRefusalReason,
     toHistoryEntry,
     processDocsAsync,

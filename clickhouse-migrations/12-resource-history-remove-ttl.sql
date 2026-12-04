@@ -1,0 +1,14 @@
+-- Removes the 13-month TTL from fhir.Resource_4_0_0_History so every history version is kept.
+-- Rows the TTL already deleted are not restored.
+--
+-- Run once per environment whose table was created with the TTL (dev, staging, client-sandbox, prod):
+--
+--   node src/admin/scripts/applyClickHouseDDL.js --file clickhouse-migrations/12-resource-history-remove-ttl.sql --skip-database-creation
+--
+-- ClickHouse has no REMOVE TTL IF EXISTS: on a table with no TTL (already migrated, or created from the
+-- current clickhouse-init/08-resource-history.sql) this fails with BAD_ARGUMENTS
+-- "Table doesn't have any table TTL expression, cannot remove", which means there is nothing to do.
+--
+-- Verify: SELECT create_table_query FROM system.tables
+--     WHERE database = 'fhir' AND name = 'Resource_4_0_0_History';   -- no TTL clause
+ALTER TABLE fhir.Resource_4_0_0_History REMOVE TTL;
