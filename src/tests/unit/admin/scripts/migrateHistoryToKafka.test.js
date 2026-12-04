@@ -13,8 +13,10 @@ const {
     parseArgs,
     buildWindows,
     resolveRecorded,
-    historyRetentionCutoff,
+    historyTableHasTtlAsync,
+    resolveHistoryTableHasTtlAsync,
     findRefusalReason,
+    checkRefusalAsync,
     processDocsAsync,
     migrateWindowAsync,
     runWorkersAsync
@@ -142,23 +144,71 @@ describe('migrateHistoryToKafka script', () => {
         });
     });
 
-    test.each([
-        ['a type with a ClickHouse TTL gets now minus 13 months', 'Composition', '2025-10-12T08:30:00.000Z'],
-        ['a type without a TTL has no cutoff', 'Consent', null]
-    ])('historyRetentionCutoff: %s', (_name, resourceType, expected) => {
-        const cutoff = historyRetentionCutoff(resourceType, new Date('2026-11-12T08:30:00.000Z'));
-        expect(cutoff ? cutoff.toISOString() : null).toBe(expected);
+    describe('historyTableHasTtlAsync', () => {
+        const managerReturning = (rows) => ({ queryAsync: jest.fn().mockResolvedValue(rows) });
+
+        test.each([
+            ['a table created with the old TTL', 'CREATE TABLE fhir.Resource_4_0_0_History (...) ENGINE = ReplacingMergeTree TTL toDateTime(_recorded) + toIntervalMonth(1) WHERE resource_type IN (...)', true],
+            ['a table without a TTL', 'CREATE TABLE fhir.Resource_4_0_0_History (...) ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(_recorded)', false]
+        ])('for %s', async (_name, createTableQuery, expected) => {
+            const manager = managerReturning([{ create_table_query: createTableQuery }]);
+
+            await expect(historyTableHasTtlAsync(manager)).resolves.toBe(expected);
+            expect(manager.queryAsync.mock.calls[0][0].query_params).toEqual({ database: 'fhir', table: 'Resource_4_0_0_History' });
+        });
+
+        test.each([
+            ['the table does not exist', [], 'does not exist'],
+            ['the row has no definition', [{}], 'no definition']
+        ])('throws when %s', async (_name, rows, error) => {
+            await expect(historyTableHasTtlAsync(managerReturning(rows))).rejects.toThrow(error);
+        });
+    });
+
+    describe('resolveHistoryTableHasTtlAsync', () => {
+        const manager = (queryAsync) => ({ queryAsync, closeAsync: jest.fn().mockResolvedValue(undefined) });
+        const ttlRow = [{ create_table_query: 'CREATE TABLE t (...) TTL toDateTime(_recorded) + toIntervalMonth(1)' }];
+        const noTtlRow = [{ create_table_query: 'CREATE TABLE t (...) PARTITION BY toYYYYMM(_recorded)' }];
+
+        test('a dry run checks nothing', async () => {
+            const m = manager(jest.fn());
+
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: true, clickHouseClientManager: m })).resolves.toBe(false);
+            expect(m.queryAsync).not.toHaveBeenCalled();
+        });
+
+        test('refuses when ClickHouse is not enabled', async () => {
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: false, clickHouseClientManager: null }))
+                .rejects.toThrow('ENABLE_CLICKHOUSE is off');
+        });
+
+        test.each([
+            ['the table still has a TTL', ttlRow, true],
+            ['the table has no TTL', noTtlRow, false]
+        ])('reports whether %s and closes the client', async (_name, rows, expected) => {
+            const m = manager(jest.fn().mockResolvedValue(rows));
+
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: false, clickHouseClientManager: m })).resolves.toBe(expected);
+            expect(m.closeAsync).toHaveBeenCalledTimes(1);
+        });
+
+        test('refuses and closes the client when the check fails', async () => {
+            const m = manager(jest.fn().mockRejectedValue(new Error('connection refused')));
+
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: false, clickHouseClientManager: m }))
+                .rejects.toThrow('cannot check the ClickHouse history table TTL: connection refused');
+            expect(m.closeAsync).toHaveBeenCalledTimes(1);
+        });
     });
 
     describe('findRefusalReason', () => {
         const allowed = {
             resourceType: 'Composition',
-            start: new Date('2026-11-01T00:00:00Z'),
             dryRun: false,
-            retentionCutoff: new Date('2025-10-12T00:00:00Z'),
             historyKafkaProducer: { isEnabledFor: () => true },
             historyReadRouter: { readsFromClickHouse: () => true },
-            configManager: { cloudStorageHistoryResources: ['Binary'] }
+            configManager: { cloudStorageHistoryResources: ['Binary'] },
+            historyTableHasTtl: false
         };
 
         test.each([
@@ -166,14 +216,42 @@ describe('migrateHistoryToKafka script', () => {
             ['Kafka produce is off for the type', { historyKafkaProducer: { isEnabledFor: () => false } }, 'RESOURCE_HISTORY_KAFKA_RESOURCES'],
             ['history is still read from MongoDB', { historyReadRouter: { readsFromClickHouse: () => false } }, 'RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES'],
             ['history is kept in cloud storage', { resourceType: 'Binary' }, 'cloud storage'],
-            ['--start is past the ClickHouse retention', { start: new Date('2025-01-01T00:00:00Z') }, 'retention'],
+            ['the ClickHouse history table still has a TTL', { historyTableHasTtl: true }, '12-resource-history-remove-ttl.sql'],
             ['a dry run, even when nothing else holds', {
                 dryRun: true,
                 historyKafkaProducer: { isEnabledFor: () => false },
-                historyReadRouter: { readsFromClickHouse: () => false }
+                historyReadRouter: { readsFromClickHouse: () => false },
+                historyTableHasTtl: true
             }, null]
         ])('when %s', (_name, overrides, expected) => {
             const reason = findRefusalReason({ ...allowed, ...overrides });
+            if (expected === null) {
+                expect(reason).toBeNull();
+            } else {
+                expect(reason).toContain(expected);
+            }
+        });
+    });
+
+    describe('checkRefusalAsync', () => {
+        const ddlRow = (ddl) => [{ create_table_query: ddl }];
+        const dependenciesWith = (queryAsync) => ({
+            historyKafkaProducer: { isEnabledFor: () => true },
+            historyReadRouter: { readsFromClickHouse: () => true },
+            configManager: { cloudStorageHistoryResources: [] },
+            clickHouseClientManager: queryAsync && { queryAsync, closeAsync: jest.fn().mockResolvedValue(undefined) }
+        });
+
+        test.each([
+            ['the table has no TTL', jest.fn().mockResolvedValue(ddlRow('CREATE TABLE t (...) PARTITION BY x')), null],
+            ['the table still has a TTL', jest.fn().mockResolvedValue(ddlRow('CREATE TABLE t (...) TTL x')), '12-resource-history-remove-ttl.sql'],
+            ['the TTL check fails', jest.fn().mockRejectedValue(new Error('connection refused')), 'connection refused'],
+            ['ClickHouse is not enabled', null, 'ENABLE_CLICKHOUSE is off']
+        ])('when %s', async (_name, queryAsync, expected) => {
+            const reason = await checkRefusalAsync({
+                resourceType: 'Composition', dryRun: false, ...dependenciesWith(queryAsync)
+            });
+
             if (expected === null) {
                 expect(reason).toBeNull();
             } else {
@@ -292,22 +370,31 @@ describe('migrateHistoryToKafka script', () => {
             expect(collection.deleteMany).toHaveBeenCalledWith({ 'resource._uuid': { $in: ['u2'] }, _id: { $in: ['m2'] } });
         });
 
-        test.each([
-            ['a cloud-storage stub', (doc) => Object.assign(doc, { _ref: 'synthetic-blob-pointer' }), 'cloud storage'],
-            ['a record older than the ClickHouse retention', (doc) => Object.assign(doc, { _recorded: new Date('2024-01-01T00:00:00Z') }), 'retention']
-        ])('leaves %s in MongoDB and still moves the rest', async (_name, makeBad, error) => {
+        test('leaves a cloud-storage stub in MongoDB and still moves the rest', async () => {
             const collection = fakeCollection();
+            const stub = Object.assign(historyDoc({ mongoId: 'bad', uuid: 'u1' }), { _ref: 'synthetic-blob-pointer' });
 
             const result = await processDocsAsync({
-                docs: [makeBad(historyDoc({ mongoId: 'bad', uuid: 'u1' })), historyDoc({ mongoId: 'm2', uuid: 'u2' })],
-                resourceType: 'Composition', collection, historyKafkaProducer: producer, requestId: 'r1',
-                retentionCutoff: new Date('2025-10-01T00:00:00Z')
+                docs: [stub, historyDoc({ mongoId: 'm2', uuid: 'u2' })],
+                resourceType: 'Composition', collection, historyKafkaProducer: producer, requestId: 'r1'
             });
 
             expect(result).toEqual({ produced: 1, deleted: 1, failed: 1 });
             expect(collection.deleteMany).toHaveBeenCalledWith({ 'resource._uuid': { $in: ['u2'] }, _id: { $in: ['m2'] } });
             expect(kafkaClientV2.sendCloudEventMessageAsync.mock.calls[0][0].messages.map((m) => m.key)).toEqual(['Composition:u2']);
-            expect(logError.mock.calls.some(([, args]) => args?.mongoId === 'bad' && args.error.includes(error))).toBe(true);
+            expect(logError.mock.calls.some(([, args]) => args?.mongoId === 'bad' && args.error.includes('cloud storage'))).toBe(true);
+        });
+
+        test('moves a record of any age, since ClickHouse history has no TTL', async () => {
+            const collection = fakeCollection();
+            const old = Object.assign(historyDoc({ mongoId: 'm1', uuid: 'u1' }), { _recorded: new Date('2020-01-01T00:00:00Z') });
+
+            const result = await processDocsAsync({
+                docs: [old], resourceType: 'Composition', collection, historyKafkaProducer: producer, requestId: 'r1'
+            });
+
+            expect(result).toEqual({ produced: 1, deleted: 1, failed: 0 });
+            expect(collection.deleteMany).toHaveBeenCalledWith({ 'resource._uuid': { $in: ['u1'] }, _id: { $in: ['m1'] } });
         });
 
         test('refuses to delete anything when the produce is not enabled for the type', async () => {
