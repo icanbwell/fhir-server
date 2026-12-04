@@ -162,7 +162,7 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         // Leaf 0 diverged → R's data wins: re-uploaded to a fresh key (R's own was gone), sidecar
         // now carries R's hash.
         expect(result.content[0].attachment._blobMeta.hash).toBe('r0');
-        const freshKey = `DocRefFake_4_0_0/${uuid}/${result.content[0].attachment._blobMeta.lastUpdated.getTime()}`;
+        const freshKey = `DocRefFake_4_0_0/${uuid}/r0/${result.content[0].attachment._blobMeta.lastUpdated.getTime()}`;
         expect(ctx.client.uploadedData[freshKey]).toBe('R-bytes-0');
         // Leaf 1 matched the current version → untouched (no re-upload, keeps current's sidecar).
         expect(result.content[1].attachment._blobMeta.hash).toBe('same1');
@@ -231,6 +231,110 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         expect(ctx.client.uploadedData[ownReusedKey]).toBe('just-committed');
         expect(ctx.client.uploadedData[raceLostKey]).toBe('superseded-by-this-write');
         expect(ctx.client.uploadedData[strayOlderKey]).toBeUndefined();
+    });
+
+    describe('live key', () => {
+        const DATA = 'QQ==';
+        const versionMs = Date.parse('2026-07-10T00:00:00.000Z');
+        const resourceWith = (resourceType, body) => ({
+            resourceType, id: 'k1', _uuid: 'uuid-key', meta: { lastUpdated: new Date(versionMs) }, ...body
+        });
+
+        test.each([
+            ['a path without an array keeps the {uuid}/{ms} key', 'Binary', { data: DATA },
+                () => `Binary_4_0_0/uuid-key/${versionMs}`],
+            ['an array path puts the content hash before the ms', 'DocRefFake', { content: [{ attachment: { data: DATA } }] },
+                (hash) => `DocRefFake_4_0_0/uuid-key/${hash}/${versionMs}`]
+        ])('%s', async (_name, resourceType, body, expectedKey) => {
+            const resource = resourceWith(resourceType, body);
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-key' });
+
+            expect(Object.keys(ctx.client.uploadedData)).toEqual([expectedKey(await computeContentHashAsync(DATA))]);
+        });
+
+        test('six different payloads in one write each get the version ms, with no collision retry', async () => {
+            const datas = ['QQ==', 'Qg==', 'Qw==', 'RA==', 'RQ==', 'Rg=='];
+            const resource = resourceWith('DocRefFake', { content: datas.map((data) => ({ attachment: { data } })) });
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-six' });
+
+            expect(resource.content.map((c) => c.attachment._blobMeta.lastUpdated.getTime()))
+                .toEqual(datas.map(() => versionMs));
+            expect(Object.values(ctx.client.uploadedData).sort()).toEqual([...datas].sort());
+        });
+
+        test('the same payload twice in one write gets two keys, and each leaf reads its own', async () => {
+            const resource = resourceWith('DocRefFake', {
+                content: [{ attachment: { data: DATA } }, { attachment: { data: DATA } }]
+            });
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-same-write' });
+            const hash = await computeContentHashAsync(DATA);
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.RETRIEVE, { requestId: 'r-same-read' });
+
+            expect(Object.keys(ctx.client.uploadedData).sort()).toEqual([
+                `DocRefFake_4_0_0/uuid-key/${hash}/${versionMs}`,
+                `DocRefFake_4_0_0/uuid-key/${hash}/${versionMs + 1}`
+            ]);
+            expect(resource.content.map((c) => c.attachment.data)).toEqual([DATA, DATA]);
+        });
+
+        test('six copies of the same payload in one write each get their own key, and each leaf reads its own', async () => {
+            const resource = resourceWith('DocRefFake', {
+                content: Array.from({ length: 6 }, () => ({ attachment: { data: DATA } }))
+            });
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-six-same-write' });
+            const hash = await computeContentHashAsync(DATA);
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.RETRIEVE, { requestId: 'r-six-same-read' });
+
+            expect(Object.keys(ctx.client.uploadedData).sort()).toEqual(
+                [0, 1, 2, 3, 4, 5].map((i) => `DocRefFake_4_0_0/uuid-key/${hash}/${versionMs + i}`).sort()
+            );
+            expect(resource.content.map((c) => c.attachment.data)).toEqual(Array(6).fill(DATA));
+        });
+
+        test('a list failure after a collision falls back to the next ms', async () => {
+            jest.spyOn(ctx.client, 'listObjectsAsync').mockRejectedValue(new Error('list unavailable'));
+            const resource = resourceWith('DocRefFake', {
+                content: [{ attachment: { data: DATA } }, { attachment: { data: DATA } }]
+            });
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-list-fails' });
+
+            expect(resource.content.map((c) => c.attachment._blobMeta.lastUpdated.getTime()))
+                .toEqual([versionMs, versionMs + 1]);
+        });
+
+        test('an unchanged array leaf finds its object under the hash key and uploads nothing', async () => {
+            const hash = await computeContentHashAsync(DATA);
+            const storedMs = versionMs - 1000;
+            const storedKey = `DocRefFake_4_0_0/uuid-key/${hash}/${storedMs}`;
+            ctx.client.uploadedData[storedKey] = DATA;
+            const resource = resourceWith('DocRefFake', {
+                content: [{ attachment: { data: DATA, _blobMeta: { hash, rawSize: 1, lastUpdated: new Date(storedMs) } } }]
+            });
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-unchanged' });
+
+            expect(resource.content[0].attachment._blobMeta.lastUpdated.getTime()).toBe(storedMs);
+            expect(Object.keys(ctx.client.uploadedData)).toEqual([storedKey]);
+        });
+
+        test('rolling back this request\'s upload deletes the hash key of the array leaf', async () => {
+            const requestInfo = { requestId: 'r-own-hash' };
+            const ownKey = `DocRefFake_4_0_0/uuid-key/own-hash/${versionMs}`;
+            ctx.client.uploadedData[ownKey] = DATA;
+            ctx.mgr._stashOriginalData(requestInfo, 'uuid-key', ['content', '[]', 'attachment', 'data'], [0], { changed: true });
+            const resource = resourceWith('DocRefFake', {
+                content: [{ attachment: { _blobMeta: { hash: 'own-hash', rawSize: 1, lastUpdated: new Date(versionMs) } } }]
+            });
+
+            await ctx.mgr.deleteOwnUploadedLiveObjectsAsync(resource, requestInfo);
+
+            expect(ctx.client.uploadedData).toEqual({});
+        });
     });
 
     describe('superseded-object sweep', () => {
@@ -859,7 +963,7 @@ describe('Base64DataManager — DocumentReference attachments behind their own f
         const { mgr, client } = makeDocumentReferenceManager({});
         const lastUpdated = new Date('2026-07-01T00:00:00.000Z');
         const hash = await computeContentHashAsync(DATA);
-        client.uploadedData[mgr._buildLiveKey('DocumentReference', 'uuid-del', lastUpdated.getTime())] = DATA;
+        client.uploadedData[`DocumentReference_4_0_0/uuid-del/${hash}/${lastUpdated.getTime()}`] = DATA;
         const doc = documentReference('uuid-del', {
             content: [
                 { attachment: { _blobMeta: { hash, rawSize: 1, lastUpdated } } },
