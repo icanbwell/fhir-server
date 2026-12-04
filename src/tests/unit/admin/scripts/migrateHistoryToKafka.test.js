@@ -13,6 +13,7 @@ const {
     parseArgs,
     buildWindows,
     resolveRecorded,
+    historyTableHasTtlAsync,
     findRefusalReason,
     processDocsAsync,
     migrateWindowAsync,
@@ -141,13 +142,32 @@ describe('migrateHistoryToKafka script', () => {
         });
     });
 
+    describe('historyTableHasTtlAsync', () => {
+        const managerReturning = (rows) => ({ queryAsync: jest.fn().mockResolvedValue(rows) });
+
+        test.each([
+            ['a table created with the old TTL', 'CREATE TABLE fhir.Resource_4_0_0_History (...) ENGINE = ReplacingMergeTree TTL toDateTime(_recorded) + toIntervalMonth(13) WHERE resource_type IN (...)', true],
+            ['a table without a TTL', 'CREATE TABLE fhir.Resource_4_0_0_History (...) ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(_recorded)', false]
+        ])('for %s', async (_name, createTableQuery, expected) => {
+            const manager = managerReturning([{ create_table_query: createTableQuery }]);
+
+            await expect(historyTableHasTtlAsync(manager)).resolves.toBe(expected);
+            expect(manager.queryAsync.mock.calls[0][0].query_params).toEqual({ database: 'fhir', table: 'Resource_4_0_0_History' });
+        });
+
+        test('throws when the table does not exist', async () => {
+            await expect(historyTableHasTtlAsync(managerReturning([]))).rejects.toThrow('does not exist');
+        });
+    });
+
     describe('findRefusalReason', () => {
         const allowed = {
             resourceType: 'Composition',
             dryRun: false,
             historyKafkaProducer: { isEnabledFor: () => true },
             historyReadRouter: { readsFromClickHouse: () => true },
-            configManager: { cloudStorageHistoryResources: ['Binary'] }
+            configManager: { cloudStorageHistoryResources: ['Binary'] },
+            historyTableHasTtl: false
         };
 
         test.each([
@@ -155,10 +175,12 @@ describe('migrateHistoryToKafka script', () => {
             ['Kafka produce is off for the type', { historyKafkaProducer: { isEnabledFor: () => false } }, 'RESOURCE_HISTORY_KAFKA_RESOURCES'],
             ['history is still read from MongoDB', { historyReadRouter: { readsFromClickHouse: () => false } }, 'RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES'],
             ['history is kept in cloud storage', { resourceType: 'Binary' }, 'cloud storage'],
+            ['the ClickHouse history table still has a TTL', { historyTableHasTtl: true }, '12-resource-history-remove-ttl.sql'],
             ['a dry run, even when nothing else holds', {
                 dryRun: true,
                 historyKafkaProducer: { isEnabledFor: () => false },
-                historyReadRouter: { readsFromClickHouse: () => false }
+                historyReadRouter: { readsFromClickHouse: () => false },
+                historyTableHasTtl: true
             }, null]
         ])('when %s', (_name, overrides, expected) => {
             const reason = findRefusalReason({ ...allowed, ...overrides });

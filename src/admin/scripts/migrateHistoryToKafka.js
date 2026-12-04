@@ -24,6 +24,9 @@
  * only. Re-running is safe: the key, `ce_id` and `_recorded` are derived from the document, so a
  * record sent twice collapses into one row in ClickHouse.
  * A cloud-storage stub is also left in MongoDB, because it cannot be read from ClickHouse.
+ * The script refuses to run while the ClickHouse history table still has a TTL (before
+ * clickhouse-migrations/12-resource-history-remove-ttl.sql has been applied), because records older than
+ * the TTL would be deleted from MongoDB and then dropped by ClickHouse.
  *
  * Usage:
  *   node src/admin/scripts/migrateHistoryToKafka.js --start 01-11-2026T00:00 --end 02-11-2026T00:00
@@ -32,6 +35,7 @@
 const { ObjectId } = require('mongodb');
 const { BulkInsertUpdateEntry } = require('../../dataLayer/bulkInsertUpdateEntry');
 const { RESOURCE_CLOUD_STORAGE_PATH_KEY } = require('../../constants');
+const { TABLES } = require('../../constants/clickHouseConstants');
 const { logInfo, logError, logWarn } = require('../../operations/common/logging');
 
 const WINDOW_MS = 60 * 1000;
@@ -46,7 +50,8 @@ resource.meta.lastUpdated in 1-minute windows. MongoDB and Kafka connections com
 standard FHIR server environment. The resource type must be listed in
 RESOURCE_HISTORY_KAFKA_RESOURCES and RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES, and
 ENABLE_EVENTS_KAFKA_V2 must be on. Types whose history
-is kept in cloud storage (CLOUD_STORAGE_HISTORY_RESOURCES) are refused.
+is kept in cloud storage (CLOUD_STORAGE_HISTORY_RESOURCES) are refused, and so is any run while
+the ClickHouse history table still has a TTL (ENABLE_CLICKHOUSE must be on so it can be checked).
 
 Options:
   --start <time>          Start of the range, e.g. 01-11-2026T00:00 (required)
@@ -343,6 +348,24 @@ function windowFilter (window) {
 }
 
 /**
+ * Whether the ClickHouse history table still has a TTL, read from its definition in `system.tables`.
+ * @param {{queryAsync: Function}} clickHouseClientManager
+ * @returns {Promise<boolean>}
+ * @throws {Error} when the table does not exist
+ */
+async function historyTableHasTtlAsync (clickHouseClientManager) {
+    const [database, table] = TABLES.RESOURCE_HISTORY.split('.');
+    const rows = await clickHouseClientManager.queryAsync({
+        query: 'SELECT create_table_query FROM system.tables WHERE database = {database:String} AND name = {table:String}',
+        query_params: { database, table }
+    });
+    if (rows.length === 0) {
+        throw new Error(`ClickHouse table ${TABLES.RESOURCE_HISTORY} does not exist`);
+    }
+    return /\bTTL\b/.test(rows[0].create_table_query);
+}
+
+/**
  * Why the script must not run for this type and range, or null when it may. A dry run changes nothing, so
  * it is never refused.
  * @param {Object} params
@@ -351,10 +374,11 @@ function windowFilter (window) {
  * @param {{isEnabledFor: (resourceType: string) => boolean}} params.historyKafkaProducer
  * @param {{readsFromClickHouse: (resourceType: string) => boolean}} params.historyReadRouter
  * @param {{cloudStorageHistoryResources: string[]}} params.configManager
+ * @param {boolean} params.historyTableHasTtl whether the ClickHouse history table still has a TTL
  * @returns {string|null}
  */
 function findRefusalReason ({
-    resourceType, dryRun, historyKafkaProducer, historyReadRouter, configManager
+    resourceType, dryRun, historyKafkaProducer, historyReadRouter, configManager, historyTableHasTtl
 }) {
     if (dryRun) {
         return null;
@@ -370,6 +394,10 @@ function findRefusalReason ({
     }
     if (configManager.cloudStorageHistoryResources.includes(resourceType)) {
         return 'history of this resource type is kept in cloud storage and cannot be read from ClickHouse';
+    }
+    if (historyTableHasTtl) {
+        return `${TABLES.RESOURCE_HISTORY} still has a TTL, so records older than it would be lost; apply ` +
+            'clickhouse-migrations/12-resource-history-remove-ttl.sql first';
     }
     return null;
 }
@@ -476,12 +504,33 @@ async function main () {
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer } = container;
     const { resourceType } = options;
 
+    let historyTableHasTtl = false;
+    if (!options.dryRun) {
+        const { clickHouseClientManager } = container;
+        if (!clickHouseClientManager) {
+            logError('Refusing to migrate: ENABLE_CLICKHOUSE is off, so the ClickHouse history table TTL cannot be checked',
+                { resourceType });
+            return 1;
+        }
+        try {
+            historyTableHasTtl = await historyTableHasTtlAsync(clickHouseClientManager);
+        } catch (error) {
+            logError('Refusing to migrate: cannot check the ClickHouse history table TTL', {
+                resourceType, error: error.message
+            });
+            return 1;
+        } finally {
+            await clickHouseClientManager.closeAsync();
+        }
+    }
+
     const refusal = findRefusalReason({
         resourceType,
         dryRun: options.dryRun,
         historyKafkaProducer,
         historyReadRouter: container.historyReadRouter,
-        configManager: container.configManager
+        configManager: container.configManager,
+        historyTableHasTtl
     });
     if (refusal) {
         logError(`Refusing to migrate: ${refusal}`, { resourceType, start: options.start.toISOString() });
@@ -577,6 +626,7 @@ module.exports = {
     parseArgs,
     buildWindows,
     resolveRecorded,
+    historyTableHasTtlAsync,
     findRefusalReason,
     toHistoryEntry,
     processDocsAsync,
