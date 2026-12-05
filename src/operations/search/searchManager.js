@@ -877,7 +877,12 @@ class SearchManager {
                             .replace(/^\//, '')
                             .replace(/\/\[\]/g, '')
                             .replace(/\//g, '.');
-                        projection[blobMetaProjectionPath] = 1;
+                        // a nested sidecar (content.attachment._blobMeta) already comes with its
+                        // projected top-level field; projecting both is a MongoDB path collision
+                        const blobMetaTopLevelKey = blobMetaProjectionPath.split('.')[0];
+                        if (!projection[blobMetaTopLevelKey]) {
+                            projection[blobMetaProjectionPath] = 1;
+                        }
                     }
                 }
             }
