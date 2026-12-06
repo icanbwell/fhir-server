@@ -75,6 +75,15 @@ class ConfigManager {
     }
 
     /**
+     * whether to log each read by a patient-scoped token of a resource type that has no patient
+     * or person filter. Changes no response; off by default.
+     * @return {boolean}
+     */
+    get logPatientScopeNonPatientResourceReads() {
+        return isTrue(env.LOG_PATIENT_SCOPE_NON_PATIENT_RESOURCE_READS);
+    }
+
+    /**
      * current environment value
      * @return {string|null}
      */
@@ -1462,8 +1471,8 @@ class ConfigManager {
      * Resource types whose MongoDB history write is replaced by the Kafka produce. Only takes effect
      * for types also listed in RESOURCE_HISTORY_KAFKA_RESOURCES. A history document whose produce
      * fails is still written to MongoDB. Enable a type only once its history reads are served
-     * from ClickHouse and the ClickHouse history table's TTL (13 months by default) matches the required
-     * history retention; MongoDB history has no expiry. Empty (default) keeps writing MongoDB history.
+     * from ClickHouse. Neither MongoDB history nor the ClickHouse history table expires rows.
+     * Empty (default) keeps writing MongoDB history.
      * Configuration: RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES=Observation,Condition
      * @return {string[]}
      */
@@ -1819,6 +1828,16 @@ class ConfigManager {
      */
     get enableDelegatedConsentResourcePermissions() {
         return isTrue(env.ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS);
+    }
+
+    /**
+     * A RelatedPerson delegated token is evaluated on its SMART v2 letter scopes only. Needs
+     * ENABLE_SMART_V2_CRUDS_SCOPES on too: with that flag off the letters do not parse, so the
+     * delegate is denied. Default off.
+     * @return {boolean}
+     */
+    get enableDelegatedV2ScopesOnly() {
+        return isTrue(env.ENABLE_DELEGATED_V2_SCOPES_ONLY);
     }
 
     /**

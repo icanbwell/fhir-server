@@ -6,7 +6,7 @@
   "repository": "https://github.com/icanbwell/fhir-server",
   "license": "MIT",
   "engines": {
-    "node": ">=24.22.1"
+    "node": ">=24.22.3"
   },
   "scripts": {
     "start": "NODE_ENV=production node src/index.js",
@@ -149,7 +149,7 @@
     "lru-cache": "^11.5.0",
     "moment": "^2.31.0",
     "moment-timezone": "^0.6.5",
-    "mongodb": "7.7.0",
+    "mongodb": "7.9.1",
     "object-hash": "^3.0.0",
     "object-sizeof": "^2.6.5",
     "passport": "^0.7.0",

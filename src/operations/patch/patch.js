@@ -420,12 +420,12 @@ class PatchOperation {
             // ============ EXECUTE GROUP MEMBER OPERATIONS (AFTER VALIDATION) ============
             // Now that we've validated the resource exists and user has access, determine which
             // group member type (if any) should handle the member ops. A plain embedded Group
-            // determines to 'embedded' and falls through to the standard patch flow below, which
-            // applies its ops as ordinary JSON Patch and then keeps one entry per member (see
-            // groupMemberMerger below). 'extended' and 'externalStorage' are two entirely
-            // separate branches below, each calling its own dedicated strategy
-            // method -- they don't share a commit path, so a change to one type's write
-            // semantics can't silently affect the other.
+            // determines to 'embedded': its remove-by-entity ops are rewritten into index removes,
+            // then it falls through to the standard patch flow below, which applies its ops as
+            // ordinary JSON Patch and then keeps one entry per member (see groupMemberMerger below).
+            // 'extended' and 'externalStorage' are two entirely separate branches below, each
+            // calling its own dedicated strategy method -- they don't share a commit path, so a
+            // change to one type's write semantics can't silently affect the other.
             const groupMemberType = memberOpsResult
                 ? this.groupMemberPatchStrategy.determineGroupMemberType({ requestInfo, foundResource })
                 : null;
@@ -472,6 +472,11 @@ class PatchOperation {
                 // Always continue with the non-member flow below -- it now handles member-only
                 // (effectivePatchContent empty, forced to bump via hasPendingMemberWrites) and
                 // mixed patches identically.
+            } else if (groupMemberType === 'embedded') {
+                // Remove-by-entity ops become index removes, so the standard flow below applies
+                // the whole patch as ordinary JSON Patch.
+                effectivePatchContent = this.groupMemberPatchStrategy
+                    .resolveEmbeddedRemoveByEntityOps({ patchContent, foundResource });
             }
             // ====================================================================
 
