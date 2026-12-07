@@ -105,7 +105,8 @@ components:
           type: object
           description: >-
             The history BundleEntry as written (id, resource in internal JSON form, request, and response
-            when present) plus its _recorded stamp. MongoDB's internal _id is not included.
+            when present) plus its _recorded stamp. MongoDB's internal _id is not included. A history
+            cloud-storage stub carries _ref (its file id in the history bucket) and no request.
       required:
         - resource_type
         - _uuid
