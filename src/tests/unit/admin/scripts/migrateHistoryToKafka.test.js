@@ -21,9 +21,6 @@ const {
     migrateWindowAsync,
     runWorkersAsync
 } = require('../../../../admin/scripts/migrateHistoryToKafka');
-const {
-    isCloudStorageHistoryEnabled
-} = require('../../../../operations/history/historyCloudStorageStubs');
 const { HistoryKafkaProducer } = require('../../../../dataLayer/historyKafkaProducer');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { KafkaClientV2 } = require('../../../../utils/kafkaClientV2');
@@ -493,12 +490,11 @@ describe('migrateHistoryToKafka script', () => {
         });
 
         test.each([
-            ['Binary', 'listed', { read: 1, produced: 1, deleted: 1, failed: 0 }, 1],
-            ['Composition', 'not listed', { read: 1, produced: 0, deleted: 0, failed: 1 }, 0]
+            ['Binary', true, { read: 1, produced: 1, deleted: 1, failed: 0 }, 1],
+            ['Composition', false, { read: 1, produced: 0, deleted: 0, failed: 1 }, 0]
         ])(
-            'moves a %s stub only when the type is %s in CLOUD_STORAGE_HISTORY_RESOURCES',
-            async (resourceType, _listed, expected, sends) => {
-                const configManager = { cloudStorageHistoryResources: ['Binary'] };
+            'moves a %s stub only when stubs are accepted (accepted: %s)',
+            async (resourceType, acceptsCloudStorageStubs, expected, sends) => {
                 const stub = Object.assign(
                     historyDoc({ mongoId: 'm1', uuid: 'u1', recorded: '2026-11-01T10:00:31.000Z' }),
                     { _ref: 'synthetic-file-id' }
@@ -520,7 +516,7 @@ describe('migrateHistoryToKafka script', () => {
                     historyKafkaProducer: producer,
                     readBatchSize: 10,
                     dryRun: false,
-                    acceptsCloudStorageStubs: isCloudStorageHistoryEnabled({ configManager, resourceType })
+                    acceptsCloudStorageStubs
                 });
 
                 expect(result).toEqual(expected);

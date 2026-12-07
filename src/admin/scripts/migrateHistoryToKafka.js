@@ -23,8 +23,9 @@
  * broker rejection, timeout with an unknown outcome) stays in MongoDB and is logged by its MongoDB `_id`
  * only. Re-running is safe: the key, `ce_id` and `_recorded` are derived from the document, so a
  * record sent twice collapses into one row in ClickHouse.
- * A cloud-storage stub (`_ref`) of a type listed in CLOUD_STORAGE_HISTORY_RESOURCES is moved as it is,
- * and its content stays in the history bucket. A stub of any other type is left in MongoDB.
+ * A Binary cloud-storage stub (`_ref`) is moved as it is, and its content stays in the history bucket.
+ * `_blobMeta` entries (configurable per resource type) are moved as they are too. A `_ref` stub of any
+ * other type is left in MongoDB.
  * The script refuses to run while the ClickHouse history table still has a TTL, because records older
  * than the TTL would be deleted from MongoDB and then dropped by ClickHouse.
  *
@@ -38,7 +39,7 @@ const { RESOURCE_CLOUD_STORAGE_PATH_KEY } = require('../../constants');
 const { TABLES } = require('../../constants/clickHouseConstants');
 const { logInfo, logError, logWarn } = require('../../operations/common/logging');
 const {
-    historyCloudStoragePrefix, isCloudStorageHistoryEnabled
+    historyCloudStoragePrefix, isCloudStorageStubType
 } = require('../../operations/history/historyCloudStorageStubs');
 
 const WINDOW_MS = 60 * 1000;
@@ -53,9 +54,8 @@ resource.meta.lastUpdated in 1-minute windows. MongoDB and Kafka connections com
 standard FHIR server environment. The resource type must be listed in
 RESOURCE_HISTORY_KAFKA_RESOURCES and RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES, and
 ENABLE_EVENTS_KAFKA_V2 must be on. Any run is refused while the ClickHouse history table still has a
-TTL (ENABLE_CLICKHOUSE must be on so it can be checked). Cloud-storage stubs of types listed in
-CLOUD_STORAGE_HISTORY_RESOURCES are moved as they are (their S3 content stays in the history bucket);
-stubs of other types stay in MongoDB.
+TTL (ENABLE_CLICKHOUSE must be on so it can be checked). Binary cloud-storage stubs (_ref) are moved
+as they are (their S3 content stays in the history bucket); _ref stubs of other types stay in MongoDB.
 
 Options:
   --start <time>          Start of the range, e.g. 01-11-2026T00:00 (required)
@@ -567,10 +567,8 @@ async function main () {
     const container = createContainer();
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer } = container;
     const { resourceType } = options;
-    // cloud-storage stubs are moved as they are when the type's history is held in the bucket
-    const acceptsCloudStorageStubs = isCloudStorageHistoryEnabled({
-        configManager: container.configManager, resourceType
-    });
+    // `_ref` stubs exist only in Binary history; they are moved as they are
+    const acceptsCloudStorageStubs = isCloudStorageStubType(resourceType);
 
     const refusal = await checkRefusalAsync({
         resourceType,

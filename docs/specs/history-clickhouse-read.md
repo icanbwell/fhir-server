@@ -72,8 +72,7 @@ Examples use a synthetic uuid `11111111-1111-4111-8111-111111111111`. All need a
   dropped. `_historyCursor` is accepted only for flagged resource types, and are not
   added to the global strict-mode allow-list.
 - A history entry that was moved to cloud storage (a stub) is resolved from the history bucket as on
-  MongoDB (path `<Type>_4_0_0_History/<uuid>/<ref>.json`), for the types in
-  `CLOUD_STORAGE_HISTORY_RESOURCES`. A download failure is a 500; a missing object leaves the stub
+  MongoDB (path `<Type>_4_0_0_History/<uuid>/<ref>.json`); stubs are Binary history only. A download failure is a 500; a missing object leaves the stub
   without its data, as on MongoDB.
 - `_count` is the page size; it defaults to `DB_SEARCH_LIMIT` (100) and is capped by
   `RESOURCE_HISTORY_CLICKHOUSE_MAX_PAGE_SIZE` (default 100).

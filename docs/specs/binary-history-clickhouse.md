@@ -48,7 +48,7 @@ S3 during migration:
 
 ### Migration (`src/admin/scripts/migrateHistoryToKafka.js`)
 
-- `findRefusalReason` no longer refuses a type listed in `CLOUD_STORAGE_HISTORY_RESOURCES`.
+- `findRefusalReason` no longer refuses cloud-storage types. `_ref` stubs are Binary-only (not configurable); a `_ref` stub of any other type stays in MongoDB. `_blobMeta` entries stay configurable per resource type through `base64DataResources.json`.
 - The other refusals stay: Kafka produce and ClickHouse reads must be on for Binary, and the table must
   have no TTL.
 - `toHistoryEntry` accepts a `_ref` stub. The stub becomes `raw` as is (without MongoDB `_id`), with
@@ -69,17 +69,16 @@ S3 during migration:
   resource type, not from `collectionName`.
 - `_history` (instance, type-level, `_id` list): after a page is read, the `_ref` paths of its entries
   are downloaded with `downloadInBatchAsync` (batch `CLOUD_STORAGE_BATCH_DOWNLOAD_SIZE`) when the history
-  cloud storage client is configured and the type is in `CLOUD_STORAGE_HISTORY_RESOURCES`, and passed to
+  cloud storage client is configured (whatever `CLOUD_STORAGE_HISTORY_RESOURCES` says), and passed to
   `buildHistoryBundleAsync` as `downloadedData`.
 - vread: the existing stub branch runs for a ClickHouse result too, with the path above.
 - `assertNoCloudStorageStubs` is removed.
 - Everything after the stub is replaced is unchanged: `_blobMeta` is resolved from the history
   bucket, attachments are transformed, `_ref`, `_blobMeta` and `_recorded` do not reach the response.
 - A missing S3 object behaves as on MongoDB today: the stub is served as is (with `resourceType` set).
-- On a ClickHouse read of a type in `CLOUD_STORAGE_HISTORY_RESOURCES`, a stub with no history cloud
-  storage client configured, or whose `resource._uuid` is not a uuid or whose `_ref` is not a plain file
+- On a ClickHouse read, a stub with no history cloud storage client configured, or whose `resource._uuid` is not a uuid or whose `_ref` is not a plain file
   name (letters, digits, `-`, `_`, `.`, no `..`), fails the read with a 500 (no identifiers in the
-  message); a type not in that list serves its stubs as is, and the MongoDB read keeps its silent guard.
+  message); the MongoDB read keeps its silent guard and its `CLOUD_STORAGE_HISTORY_RESOURCES` gating.
 - A missing S3 object on a ClickHouse read is counted as `missing` in the stub-download metric
   (`fhir_history_stub_downloads_total`, by resource type and outcome; `_history` and vread) and, on a
   `_history` page, warned with counts only, so operators can alert on it.

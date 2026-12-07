@@ -13,6 +13,22 @@ const { isUuid } = require('../../utils/uid.util');
 const SAFE_PATH_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
 /**
+ * Resource types whose history can hold `_ref` stubs: only Binary history was ever moved to the history
+ * bucket whole, by the legacy migrateToCloudStorage cron (src/cronJob/cronJobRunner.js). Other types keep
+ * large `data` in `_blobMeta` (base64DataResources.json), which is configurable per resource type.
+ */
+const CLOUD_STORAGE_STUB_RESOURCE_TYPES = Object.freeze(['Binary']);
+
+/**
+ * Whether history entries of the type can be `_ref` stubs (Binary only; not configurable)
+ * @param {string} resourceType
+ * @return {boolean}
+ */
+function isCloudStorageStubType(resourceType) {
+    return CLOUD_STORAGE_STUB_RESOURCE_TYPES.includes(resourceType);
+}
+
+/**
  * Whether history of the type is held in the history cloud storage bucket
  * (CLOUD_STORAGE_HISTORY_RESOURCES)
  * @param {Object} params
@@ -173,6 +189,7 @@ async function downloadCloudStorageStubsAsync({
 }
 
 module.exports = {
+    isCloudStorageStubType,
     isCloudStorageHistoryEnabled,
     historyCloudStoragePrefix,
     cloudStorageStubPath,

@@ -12,7 +12,8 @@ const {
     cloudStorageStubPath,
     downloadCloudStorageStubsAsync,
     downloadStubAsync,
-    isCloudStorageHistoryEnabled
+    isCloudStorageHistoryEnabled,
+    isCloudStorageStubType
 } = require('../../../../operations/history/historyCloudStorageStubs');
 
 const PREFIX = 'Binary_4_0_0_History';
@@ -167,6 +168,16 @@ describe('downloadCloudStorageStubsAsync for a type held in cloud storage', () =
 
         expect(metrics.recordHistoryStubDownloadError).toHaveBeenCalledWith('Binary', 1, expect.any(Number));
         expect(metrics.recordHistoryStubDownload).not.toHaveBeenCalled();
+    });
+});
+
+describe('isCloudStorageStubType', () => {
+    test.each([
+        ['Binary', true],
+        ['Composition', false],
+        ['Patient', false]
+    ])('is the type %s able to hold _ref stubs: %s', (resourceType, expected) => {
+        expect(isCloudStorageStubType(resourceType)).toBe(expected);
     });
 });
 
