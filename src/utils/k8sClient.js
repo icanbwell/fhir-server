@@ -5,6 +5,33 @@ const { logError, logInfo } = require('../operations/common/logging');
 const { generateUUID } = require('./uid.util');
 const { RethrownError } = require('./rethrownError');
 
+const MEMORY_UNITS = { '': 1, K: 1e3, M: 1e6, G: 1e9, Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3 };
+const MAX_MEMORY_BYTES = 16 * 1e9; // 16G
+const MAX_CPU = 4;
+
+/**
+ * Returns value if it is a bounded memory quantity, otherwise the default
+ */
+function safeMemory(value, defaultValue) {
+    const match = typeof value === 'string' && /^([0-9]+)(K|M|G|Ki|Mi|Gi)?$/.exec(value);
+    if (!match) {
+        return defaultValue;
+    }
+    const bytes = Number(match[1]) * MEMORY_UNITS[match[2] || ''];
+    return bytes > 0 && bytes <= MAX_MEMORY_BYTES ? value : defaultValue;
+}
+
+/**
+ * Returns value if it is a bounded cpu quantity, otherwise the default
+ */
+function safeCpu(value, defaultValue) {
+    if (typeof value !== 'string' || !/^[0-9]+$/.test(value)) {
+        return defaultValue;
+    }
+    const cpu = Number(value);
+    return cpu > 0 && cpu <= MAX_CPU ? value : defaultValue;
+}
+
 class K8sClient {
     /**
      * constructor
@@ -116,11 +143,11 @@ class K8sClient {
             container.envFrom = [envFromSource];
             const resourceRequirements = new k8s.V1ResourceRequirements();
             resourceRequirements.requests = {
-                cpu: context?.ram ?? '1',
-                memory: context?.requestsMemory ?? '2G'
+                cpu: safeCpu(context?.ram, '1'),
+                memory: safeMemory(context?.requestsMemory, '2G')
             };
             resourceRequirements.limits = {
-                memory: context?.limitsMemory ?? '8G'
+                memory: safeMemory(context?.limitsMemory, '8G')
             };
             container.resources = resourceRequirements;
             container.args = scriptCommand.split(' ');
