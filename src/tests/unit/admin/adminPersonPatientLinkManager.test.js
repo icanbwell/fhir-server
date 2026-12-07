@@ -40,7 +40,7 @@ const { FhirOperationsManager } = require('../../../operations/fhirOperationsMan
 const { PostSaveProcessor } = require('../../../dataLayer/postSaveProcessor');
 const { PatientFilterManager } = require('../../../fhir/patientFilterManager');
 const { RemoveHelper } = require('../../../operations/remove/removeHelper');
-const { PatientPersonManualLinkingEventProducer } = require('../../../utils/patientPersonManualLinkingEventProducer');
+const { CompositionGenerationEventProducer } = require('../../../utils/compositionGenerationEventProducer');
 const { WritePipelineSwitch } = require('../../../operations/writePipeline/writePipelineSwitch');
 const { AdminWriteRunner } = require('../../../admin/adminWriteRunner');
 
@@ -57,7 +57,7 @@ describe('AdminPersonPatientLinkManager', () => {
     let mockPostSaveProcessor;
     let mockPatientFilterManager;
     let mockRemoveHelper;
-    let mockPatientPersonManualLinkingEventProducer;
+    let mockCompositionGenerationEventProducer;
     let mockWritePipelineSwitch;
     let mockAdminWriteRunner;
 
@@ -69,11 +69,11 @@ describe('AdminPersonPatientLinkManager', () => {
         mockPostSaveProcessor = createMockInstance(PostSaveProcessor);
         mockPatientFilterManager = createMockInstance(PatientFilterManager);
         mockRemoveHelper = createMockInstance(RemoveHelper);
-        mockPatientPersonManualLinkingEventProducer = createMockInstance(PatientPersonManualLinkingEventProducer);
+        mockCompositionGenerationEventProducer = createMockInstance(CompositionGenerationEventProducer);
 
         mockFhirOperationsManager.getRequestInfo = jestGlobal.fn().mockReturnValue({ requestId: 'req-1' });
         mockPostSaveProcessor.afterSaveAsync = jestGlobal.fn().mockResolvedValue(undefined);
-        mockPatientPersonManualLinkingEventProducer.produceEventAsync = jestGlobal.fn().mockResolvedValue(undefined);
+        mockCompositionGenerationEventProducer.produceEventAsync = jestGlobal.fn().mockResolvedValue(undefined);
         mockWritePipelineSwitch = createMockInstance(WritePipelineSwitch);
         mockWritePipelineSwitch.useNewPathFor = jestGlobal.fn().mockReturnValue(false);
         mockAdminWriteRunner = createMockInstance(AdminWriteRunner);
@@ -86,7 +86,7 @@ describe('AdminPersonPatientLinkManager', () => {
             postSaveProcessor: mockPostSaveProcessor,
             patientFilterManager: mockPatientFilterManager,
             removeHelper: mockRemoveHelper,
-            patientPersonManualLinkingEventProducer: mockPatientPersonManualLinkingEventProducer,
+            compositionGenerationEventProducer: mockCompositionGenerationEventProducer,
             writePipelineSwitch: mockWritePipelineSwitch,
             adminWriteRunner: mockAdminWriteRunner
         });
@@ -150,7 +150,7 @@ describe('AdminPersonPatientLinkManager', () => {
                 });
                 expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
                 expect(mockAdminResourceWriter.writeAsync).not.toHaveBeenCalled();
-                expect(mockPatientPersonManualLinkingEventProducer.produceEventAsync).not.toHaveBeenCalled();
+                expect(mockCompositionGenerationEventProducer.produceEventAsync).not.toHaveBeenCalled();
             }
         );
 
@@ -176,10 +176,9 @@ describe('AdminPersonPatientLinkManager', () => {
                 const result = await manager[`${method}`]({ req, ...ids });
 
                 expect(result).toBe(json);
-                expect(mockPatientPersonManualLinkingEventProducer.produceEventAsync).toHaveBeenCalledTimes(1);
-                expect(mockPatientPersonManualLinkingEventProducer.produceEventAsync).toHaveBeenCalledWith({
+                expect(mockCompositionGenerationEventProducer.produceEventAsync).toHaveBeenCalledTimes(1);
+                expect(mockCompositionGenerationEventProducer.produceEventAsync).toHaveBeenCalledWith({
                     personId: PERSON_UUID,
-                    patientId: PATIENT_UUID,
                     isLinking
                 });
             }
@@ -198,7 +197,7 @@ describe('AdminPersonPatientLinkManager', () => {
                 })
             ).rejects.toBe(error);
 
-            expect(mockPatientPersonManualLinkingEventProducer.produceEventAsync).not.toHaveBeenCalled();
+            expect(mockCompositionGenerationEventProducer.produceEventAsync).not.toHaveBeenCalled();
         });
 
         const PARENT_UUID = '00000000-0000-4000-8000-0000000000d1';
@@ -619,9 +618,8 @@ describe('AdminPersonPatientLinkManager', () => {
             expect(createdPerson.meta.source).toBe('http://example.com');
             expect(createdPerson.meta.security).toEqual(patient.meta.security);
             expect(createdPerson.link).toEqual([{ target: { reference: 'Patient/patient-1' } }]);
-            expect(mockPatientPersonManualLinkingEventProducer.produceEventAsync).toHaveBeenCalledWith({
+            expect(mockCompositionGenerationEventProducer.produceEventAsync).toHaveBeenCalledWith({
                 personId: createdPerson._uuid,
-                patientId: 'patient-uuid-1',
                 isLinking: true
             });
         });
@@ -750,9 +748,8 @@ describe('AdminPersonPatientLinkManager', () => {
                 patientId: 'patient-1'
             });
 
-            expect(mockPatientPersonManualLinkingEventProducer.produceEventAsync).toHaveBeenCalledWith({
+            expect(mockCompositionGenerationEventProducer.produceEventAsync).toHaveBeenCalledWith({
                 personId: 'person-uuid-1',
-                patientId: 'patient-1',
                 isLinking: true
             });
         });
@@ -885,9 +882,8 @@ describe('AdminPersonPatientLinkManager', () => {
                 patientId: 'patient-1'
             });
 
-            expect(mockPatientPersonManualLinkingEventProducer.produceEventAsync).toHaveBeenCalledWith({
+            expect(mockCompositionGenerationEventProducer.produceEventAsync).toHaveBeenCalledWith({
                 personId: 'person-uuid-1',
-                patientId: 'patient-1',
                 isLinking: false
             });
         });
@@ -939,7 +935,7 @@ describe('AdminPersonPatientLinkManager', () => {
                 personId: 'person-1',
                 patientId: 'patient-1'
             })).rejects.toThrow('write failed');
-            expect(mockPatientPersonManualLinkingEventProducer.produceEventAsync).not.toHaveBeenCalled();
+            expect(mockCompositionGenerationEventProducer.produceEventAsync).not.toHaveBeenCalled();
         });
     });
 

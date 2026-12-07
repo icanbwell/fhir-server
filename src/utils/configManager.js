@@ -289,7 +289,7 @@ class ConfigManager {
     }
 
     /**
-     *  whether to send fhir person patient manual linking/unlinking events to kafka
+     *  whether to request composition regeneration on manual person patient link/unlink
      */
     get kafkaEnablePersonPatientManualLinkingEvents() {
         return isTrue(env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS);
