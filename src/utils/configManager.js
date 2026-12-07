@@ -1171,6 +1171,17 @@ class ConfigManager {
     }
 
     /**
+     * Allowlisted issuer (iss) claim values parsed from AUTH_ISSUER_WHITELIST env var.
+     * When empty, the issuer claim is not checked (backwards-compatible default), so trust is by
+     * signing key only. When set, a token whose iss is not listed is rejected even if its
+     * signature verifies against a trusted key.
+     * @returns {string[]}
+     */
+    get authIssuerWhitelist() {
+        return this._parseCommaSeparatedList(env.AUTH_ISSUER_WHITELIST, []);
+    }
+
+    /**
      * Denylisted audience (aud) claim values parsed from AUTH_AUDIENCE_BLACKLIST env var.
      * When empty, no audience is denied (backwards-compatible default).
      * @returns {string[]}

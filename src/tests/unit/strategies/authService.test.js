@@ -142,6 +142,18 @@ describe('AuthService', () => {
             expect(svc.audienceWhitelist).toEqual(['aud-1', 'aud-2']);
         });
 
+        test('sets issuerWhitelist from config', () => {
+            Object.defineProperty(mockConfigManager, 'authIssuerWhitelist', { get: () => ['iss-1', 'iss-2'], configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            const svc = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+            expect(svc.issuerWhitelist).toEqual(['iss-1', 'iss-2']);
+        });
+
         test('sets audienceBlacklist from config', () => {
             Object.defineProperty(mockConfigManager, 'authAudienceBlacklist', { get: () => ['aud-1', 'aud-2'], configurable: true });
             AuthService.jwksCache = undefined;
@@ -1446,6 +1458,53 @@ describe('AuthService', () => {
                 done
             });
             expect(request.jwtPayload).toEqual({ scope: 'user/*.read', client_id: 'c1' });
+        });
+
+        test.each([
+            ['iss is not on the allowlist', { iss: 'https://other.example.com' }],
+            ['iss is missing', {}]
+        ])('rejects when %s', (_name, claims) => {
+            authService.issuerWhitelist = ['https://allowed.example.com'];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { ...claims, scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(null, false, { reason: 'issuer_not_allowed' });
+        });
+
+        test('accepts when iss is on the allowlist', () => {
+            authService.issuerWhitelist = ['https://other.example.com', 'https://allowed.example.com'];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://allowed.example.com', scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(
+                null,
+                expect.objectContaining({ id: 'c1' }),
+                expect.any(Object)
+            );
+        });
+
+        test('skips issuer check when issuerWhitelist is empty', () => {
+            authService.issuerWhitelist = [];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://anything.example.com', scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(
+                null,
+                expect.objectContaining({ id: 'c1' }),
+                expect.any(Object)
+            );
         });
 
         test('rejects when audience is not in whitelist', () => {
