@@ -815,16 +815,30 @@ describe('SearchByVersionIdOperation', () => {
                 expect(stubDownloadSpy).not.toHaveBeenCalled();
             });
 
-            test('is served as it is when the type is not held in cloud storage', async () => {
+            test('is still resolved from the bucket when the type has left the cloud storage list', async () => {
                 const cloudStorageClient = createMockInstance(CloudStorageClient);
-                cloudStorageClient.downloadAsync = jest.fn();
+                cloudStorageClient.downloadAsync = jest.fn().mockResolvedValue(
+                    JSON.stringify({
+                        id: 'e1',
+                        resource: {
+                            resourceType: 'Patient', id: 'test-id', gender: 'unknown',
+                            meta: { versionId: '2', lastUpdated: '2024-01-01T00:00:00.000Z' }
+                        }
+                    })
+                );
                 withStub({ enabled: false, cloudStorageClient });
 
                 const result = await run();
 
-                expect(cloudStorageClient.downloadAsync).not.toHaveBeenCalled();
-                // the stub's own resource is served, without a download
-                expect(result).toStrictEqual(STUB.resource);
+                expect(cloudStorageClient.downloadAsync)
+                    .toHaveBeenCalledWith(`Patient_4_0_0_History/${UUID}/f1.json`);
+                expect(result.gender).toBe('unknown');
+            });
+
+            test('fails the read when the type has left the list and there is no cloud storage client', async () => {
+                withStub({ enabled: false, cloudStorageClient: null });
+
+                await expect(run()).rejects.toThrow('History cloud storage client is not configured');
             });
 
             test('records an error outcome and rethrows when the download fails', async () => {

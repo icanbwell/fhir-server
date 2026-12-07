@@ -369,16 +369,19 @@ class SearchByVersionIdOperation {
                 let { resource: historyResource, collectionName } = result;
 
                 // replace with cloud storage data if present
-                const isStub =
-                    isCloudStorageHistoryEnabled({ configManager: this.configManager, resourceType }) &&
-                    historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY];
-                if (isStub && readsFromClickHouse) {
+                // a ClickHouse row holding a stub is always resolved (or fails), whatever the list says
+                const hasStub = Boolean(historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]);
+                if (hasStub && readsFromClickHouse) {
                     historyResource = await this.resolveClickHouseStubAsync({
                         resourceType,
                         cloudStoragePrefix: collectionName,
                         historyResource
                     });
-                } else if (isStub && this.historyResourceCloudStorageClient) {
+                } else if (
+                    hasStub &&
+                    isCloudStorageHistoryEnabled({ configManager: this.configManager, resourceType }) &&
+                    this.historyResourceCloudStorageClient
+                ) {
                     const stubPath = cloudStorageStubPath({
                         cloudStoragePrefix: collectionName,
                         entry: historyResource

@@ -29,10 +29,9 @@ const fakeClient = () => ({
     downloadInBatchAsync: jest.fn().mockResolvedValue({ [STUB_PATH]: '{}' })
 });
 
-const download = (client, entries, enabledForType = true) =>
+const download = (client, entries) =>
     downloadCloudStorageStubsAsync({
         cloudStorageClient: client,
-        enabledForType,
         batchSize: 10,
         resourceType: 'Binary',
         cloudStoragePrefix: PREFIX,
@@ -72,20 +71,17 @@ describe('cloudStorageStubPath', () => {
 
 describe('downloadCloudStorageStubsAsync', () => {
     test.each([
-        ['type not enabled', fakeClient(), false, [STUB], {}, null],
-        ['type not enabled and no client', null, false, [STUB], {}, null],
-        ['no client and no stubs', null, true, [INLINE], {}, null],
-        ['no stubs', fakeClient(), true, [INLINE], {}, null],
+        ['no client and no stubs', null, [INLINE], {}, null],
+        ['no stubs', fakeClient(), [INLINE], {}, null],
         [
             'stubs',
             fakeClient(),
-            true,
             [STUB, INLINE],
             { [STUB_PATH]: '{}' },
             { filePaths: [STUB_PATH], batch: 10 }
         ]
-    ])('%s', async (_name, client, enabledForType, entries, expected, expectedCall) => {
-        const result = await download(client, entries, enabledForType);
+    ])('%s', async (_name, client, entries, expected, expectedCall) => {
+        const result = await download(client, entries);
 
         expect(result).toStrictEqual(expected);
         if (client) {

@@ -509,9 +509,6 @@ class BaseHistoryOperationProcessor {
             const cloudStoragePrefix = historyCloudStoragePrefix(resourceType);
             const downloadedData = await downloadCloudStorageStubsAsync({
                 cloudStorageClient: this.historyResourceCloudStorageClient,
-                enabledForType: isCloudStorageHistoryEnabled({
-                    configManager: this.configManager, resourceType
-                }),
                 batchSize: this.configManager.cloudStorageBatchDownloadSize,
                 resourceType,
                 cloudStoragePrefix,

@@ -121,11 +121,11 @@ async function downloadStubAsync({ cloudStorageClient, path, resourceType }) {
 }
 
 /**
- * Downloads the whole entries of the stubs among `entries`. When the type is held in cloud storage a
- * stub must be served from the bucket, so a missing client or a malformed stub fails the read.
+ * Downloads the whole entries of the stubs among `entries`. A ClickHouse row that holds a stub must be
+ * served from the bucket whatever CLOUD_STORAGE_HISTORY_RESOURCES says (a type dropped from the list
+ * still has stubs), so a missing client or a malformed stub fails the read.
  * @param {Object} params
  * @param {import('../../utils/cloudStorageClient').CloudStorageClient|null} params.cloudStorageClient
- * @param {boolean} params.enabledForType whether history of this type is held in cloud storage
  * @param {number} params.batchSize
  * @param {string} params.resourceType
  * @param {string} params.cloudStoragePrefix history-bucket prefix of the type
@@ -137,15 +137,11 @@ async function downloadStubAsync({ cloudStorageClient, path, resourceType }) {
  */
 async function downloadCloudStorageStubsAsync({
     cloudStorageClient,
-    enabledForType,
     batchSize,
     resourceType,
     cloudStoragePrefix,
     entries
 }) {
-    if (!enabledForType) {
-        return {};
-    }
     const stubs = entries.filter((entry) => entry?.[RESOURCE_CLOUD_STORAGE_PATH_KEY]);
     if (stubs.length === 0) {
         return {};
