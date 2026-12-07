@@ -138,6 +138,7 @@ const {CLOUD_STORAGE_CLIENTS} = require('./constants');
 const {MetaUuidEnrichmentProvider} = require('./enrich/providers/metaUuidEnrichmentProvider');
 const {GroupMemberEnrichmentProvider} = require('./enrich/providers/groupMemberEnrichmentProvider');
 const {GroupExtendedTagEnrichmentProvider} = require('./enrich/providers/groupExtendedTagEnrichmentProvider');
+const {GroupMemberPatientScopeFilterEnrichmentProvider} = require('./enrich/providers/groupMemberPatientScopeFilterEnrichmentProvider');
 const {CompositionSectionFilterEnrichmentProvider} = require('./enrich/providers/compositionSectionFilterEnrichmentProvider');
 const {DataViewControlCompositionEnrichmentProvider} = require('./enrich/providers/dataViewControlCompositionEnrichmentProvider');
 const {EverythingHelper} = require('./operations/everything/everythingHelper');
@@ -289,13 +290,16 @@ const createContainer = function () {
                 clickHouseClientManager: c.clickHouseClientManager,
                 configManager: c.configManager
             }),
-            c.groupExtendedTagEnrichmentProvider
+            c.groupExtendedTagEnrichmentProvider,
+            // last, so the quantity rule sees the count GroupMemberEnrichmentProvider set
+            c.groupMemberPatientScopeFilterEnrichmentProvider
         ]
     }));
     container.register('identifierEnrichmentProvider', (c) => new IdentifierEnrichmentProvider({
         fhirTypesManager: c.fhirTypesManager
     }));
     container.register('groupExtendedTagEnrichmentProvider', () => new GroupExtendedTagEnrichmentProvider());
+    container.register('groupMemberPatientScopeFilterEnrichmentProvider', () => new GroupMemberPatientScopeFilterEnrichmentProvider());
     container.register('compositionSectionFilterEnrichmentProvider', (c) => new CompositionSectionFilterEnrichmentProvider({
         configManager: c.configManager
     }));
@@ -313,7 +317,8 @@ const createContainer = function () {
             identifierEnrichmentProvider: c.identifierEnrichmentProvider,
             compositionSectionFilterEnrichmentProvider: c.compositionSectionFilterEnrichmentProvider,
             groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider,
-            dataViewControlCompositionEnrichmentProvider: c.dataViewControlCompositionEnrichmentProvider
+            dataViewControlCompositionEnrichmentProvider: c.dataViewControlCompositionEnrichmentProvider,
+            groupMemberPatientScopeFilterEnrichmentProvider: c.groupMemberPatientScopeFilterEnrichmentProvider
         }
     ));
     container.register('preSaveManager', (c) => new PreSaveManager({
@@ -1121,7 +1126,8 @@ const createContainer = function () {
                 auditLogger: c.auditLogger,
                 postRequestProcessor: c.postRequestProcessor,
                 mongoGroupMemberRepository: c.mongoGroupMemberRepository,
-                patientDataViewControlExclusion: c.patientDataViewControlExclusion
+                patientDataViewControlExclusion: c.patientDataViewControlExclusion,
+                patientScopeManager: c.patientScopeManager
             }
         )
     );
@@ -1144,7 +1150,8 @@ const createContainer = function () {
         auditLogger: c.auditLogger,
         postRequestProcessor: c.postRequestProcessor,
         redisStreamManager: c.redisStreamManager,
-        redisManager: c.redisManager
+        redisManager: c.redisManager,
+        patientScopeManager: c.patientScopeManager
     }));
 
     container.register('everythingRelatedResourceMapper', (c) => new EverythingRelatedResourcesMapper());
@@ -1162,7 +1169,8 @@ const createContainer = function () {
                 scopesValidator: c.scopesValidator,
                 bundleManager: c.bundleManager,
                 configManager: c.configManager,
-                postRequestProcessor: c.postRequestProcessor
+                postRequestProcessor: c.postRequestProcessor,
+                patientScopeManager: c.patientScopeManager
             }
         )
     );
@@ -1175,7 +1183,8 @@ const createContainer = function () {
                 scopesValidator: c.scopesValidator,
                 bundleManager: c.bundleManager,
                 configManager: c.configManager,
-                postRequestProcessor: c.postRequestProcessor
+                postRequestProcessor: c.postRequestProcessor,
+                patientScopeManager: c.patientScopeManager
             }
         )
     );
@@ -1193,7 +1202,8 @@ const createContainer = function () {
             databaseAttachmentManager: c.databaseAttachmentManager,
             base64DataManager: c.base64DataManager,
             postRequestProcessor: c.postRequestProcessor,
-            mongoGroupMemberRepository: c.mongoGroupMemberRepository
+            mongoGroupMemberRepository: c.mongoGroupMemberRepository,
+            patientScopeManager: c.patientScopeManager
         }
     ));
     container.register('createOperation', (c) => new CreateOperation(

@@ -231,6 +231,36 @@ describe('PatientScopeManager', () => {
         });
     });
 
+    describe('getPatientScopeIdsForRequestAsync', () => {
+        test.each([
+            ['isUser false', { isUser: false, personIdFromJwtToken: 'person-1', user: 'u', scope: 'user/*.read' }],
+            ['isUser missing', { personIdFromJwtToken: 'person-1' }],
+            ['no requestInfo', undefined]
+        ])('resolves undefined when %s', async (_label, requestInfo) => {
+            const result = await patientScopeManager.getPatientScopeIdsForRequestAsync({
+                base_version: '4_0_0',
+                requestInfo
+            });
+
+            expect(result).toBeUndefined();
+            expect(mockPersonToPatientIdsExpander.getPatientIdsFromPersonAsync).not.toHaveBeenCalled();
+        });
+
+        test('resolves the proxy patient plus linked patients for a patient-scoped request', async () => {
+            const result = await patientScopeManager.getPatientScopeIdsForRequestAsync({
+                base_version: '4_0_0',
+                requestInfo: {
+                    isUser: true,
+                    personIdFromJwtToken: 'person-1',
+                    user: 'u',
+                    scope: 'patient/*.read'
+                }
+            });
+
+            expect(result).toEqual([`${PERSON_PROXY_PREFIX}person-1`, 'patient-1', 'patient-2']);
+        });
+    });
+
     // ========== getValueOfPropertyFromResource ==========
     describe('getValueOfPropertyFromResource', () => {
         test('returns undefined when property is null', () => {

@@ -37,6 +37,7 @@ const { Base64DataManager } = require('../../../../dataLayer/base64DataManager')
 const { PostRequestProcessor } = require('../../../../utils/postRequestProcessor');
 const { ParsedArgs } = require('../../../../operations/query/parsedArgs');
 const { MongoGroupMemberRepository } = require('../../../../dataLayer/repositories/mongoGroupMemberRepository');
+const { PatientScopeManager } = require('../../../../operations/security/patientScopeManager');
 const { MONGO_GROUP_EXTENDED_FIELD } = require('../../../../utils/mongoGroupExtendedTag');
 
 function createMockInstance(ClassType) {
@@ -61,7 +62,8 @@ describe('SearchByIdOperation', () => {
             databaseAttachmentManager: createMockInstance(DatabaseAttachmentManager),
             base64DataManager: createMockInstance(Base64DataManager),
             postRequestProcessor: createMockInstance(PostRequestProcessor),
-            mongoGroupMemberRepository: createMockInstance(MongoGroupMemberRepository)
+            mongoGroupMemberRepository: createMockInstance(MongoGroupMemberRepository),
+            patientScopeManager: createMockInstance(PatientScopeManager)
         };
 
         // Setup default mocks
@@ -82,6 +84,7 @@ describe('SearchByIdOperation', () => {
         mocks.auditLogger.logAuditEntryAsync = jest.fn().mockResolvedValue(undefined);
         mocks.mongoGroupMemberRepository.getMemberCursorAsync = jest.fn();
         mocks.searchManager.streamGroupMemberArrayAsync = jest.fn().mockResolvedValue(undefined);
+        mocks.patientScopeManager.getPatientScopeIdsForRequestAsync = jest.fn().mockResolvedValue(undefined);
 
         Object.defineProperty(mocks.configManager, 'useAccessIndex', { get: () => false, configurable: true });
 
@@ -358,6 +361,45 @@ describe('SearchByIdOperation', () => {
                         groupResourceJson: expect.objectContaining({ id: 'group-1', _uuid: 'uuid-group-1' }),
                         res: mockRes
                     });
+                } finally {
+                    process.env.ENABLE_EXTENDED_GROUP = savedEnableExtendedGroup;
+                }
+            });
+
+            test.each([
+                ['a token without patient scope streams every row', undefined, undefined],
+                ['a patient-scoped token streams only its own rows', ['own-uuid', 'person.p1'], ['Patient/own-uuid', 'Patient/person.p1']]
+            ])('%s of an extended Group', async (_label, patientScopeIds, expectedMemberUuids) => {
+                const foundResource = {
+                    id: 'group-1',
+                    _uuid: 'uuid-group-1',
+                    resourceType: 'Group',
+                    meta: { versionId: '1', security: [] },
+                    [MONGO_GROUP_EXTENDED_FIELD]: true
+                };
+                mocks.databaseQueryFactory.createQuery.mockReturnValue({
+                    findAsync: jest.fn().mockResolvedValue({
+                        toArrayAsync: jest.fn().mockResolvedValue([foundResource])
+                    })
+                });
+                mocks.mongoGroupMemberRepository.getMemberCursorAsync = jest.fn().mockResolvedValue({ toArrayAsync: jest.fn() });
+                mocks.patientScopeManager.getPatientScopeIdsForRequestAsync = jest.fn().mockResolvedValue(patientScopeIds);
+
+                const savedEnableExtendedGroup = process.env.ENABLE_EXTENDED_GROUP;
+                process.env.ENABLE_EXTENDED_GROUP = '1';
+                try {
+                    await searchByIdOp.searchByIdAsync({
+                        requestInfo: makeRequestInfo(),
+                        parsedArgs: mockParsedArgs,
+                        resourceType: 'Group',
+                        res: { on: jest.fn() }
+                    });
+
+                    const [[cursorArgs]] = mocks.mongoGroupMemberRepository.getMemberCursorAsync.mock.calls;
+                    expect(cursorArgs.memberUuids).toEqual(expectedMemberUuids);
+                    expect(mocks.enrichmentManager.enrichAsync).toHaveBeenCalledWith(expect.objectContaining({
+                        enrichmentContext: expect.objectContaining({ patientScopeIds })
+                    }));
                 } finally {
                     process.env.ENABLE_EXTENDED_GROUP = savedEnableExtendedGroup;
                 }

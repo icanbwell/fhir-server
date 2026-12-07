@@ -10,6 +10,7 @@ const { BundleManager } = require('../common/bundleManager');
 const { RethrownError } = require('../../utils/rethrownError');
 const { SearchManager } = require('../search/searchManager');
 const { ScopesValidator } = require('../security/scopesValidator');
+const { PatientScopeManager } = require('../security/patientScopeManager');
 const { EnrichmentManager } = require('../../enrich/enrich');
 const { R4ArgsParser } = require('../query/r4ArgsParser');
 const { ParsedArgs } = require('../query/parsedArgs');
@@ -197,6 +198,7 @@ class EverythingHelper {
      * @property {MongoGroupMemberRepository} mongoGroupMemberRepository
      * @property {AuditLogger} auditLogger
      * @property {PostRequestProcessor} postRequestProcessor
+     * @property {PatientScopeManager} patientScopeManager
      *
      * @param {EverythingHelperParams}
      * @param {RedisStreamManager} redisStreamManager
@@ -220,7 +222,8 @@ class EverythingHelper {
         auditLogger,
         postRequestProcessor,
         redisStreamManager,
-        redisManager
+        redisManager,
+        patientScopeManager
     }) {
         /**
          * @type {DatabaseQueryFactory}
@@ -351,6 +354,12 @@ class EverythingHelper {
          */
         this.redisManager = redisManager;
         assertTypeEquals(redisManager, RedisManager);
+
+        /**
+         * @type {PatientScopeManager}
+         */
+        this.patientScopeManager = patientScopeManager;
+        assertTypeEquals(patientScopeManager, PatientScopeManager);
     }
 
     /**
@@ -697,7 +706,10 @@ class EverythingHelper {
                         enrichmentContext: {
                             userType: requestInfo.userType,
                             actor: requestInfo.actor,
-                            viewControlExcludeMap
+                            viewControlExcludeMap,
+                            patientScopeIds: await this.patientScopeManager.getPatientScopeIdsForRequestAsync({
+                                base_version, requestInfo
+                            })
                         }
                     });
                 } catch (err) {
@@ -1352,7 +1364,10 @@ class EverythingHelper {
                     enrichmentContext: {
                         userType: requestInfo.userType,
                         actor: requestInfo.actor,
-                        viewControlExcludeMap: resourceToExcludeIdsMap
+                        viewControlExcludeMap: resourceToExcludeIdsMap,
+                        patientScopeIds: await this.patientScopeManager.getPatientScopeIdsForRequestAsync({
+                            base_version, requestInfo
+                        })
                     }
                 });
             }
@@ -2127,6 +2142,10 @@ class EverythingHelper {
          * @type {Map<string, boolean>}
          */
         const memberOfParentsByGroupUuid = new Map();
+        // the caller's patient ids when the token has a patient/ scope, else undefined
+        const patientScopeIds = await this.patientScopeManager.getPatientScopeIdsForRequestAsync({
+            base_version: parentParsedArgs.base_version, requestInfo
+        });
         while (await cursor.hasNext()) {
             this.assertClientConnected({ responseStreamer });
             /**
@@ -2313,7 +2332,8 @@ class EverythingHelper {
                                     enrichmentContext: {
                                         userType: requestInfo.userType,
                                         actor: requestInfo.actor,
-                                        viewControlExcludeMap
+                                        viewControlExcludeMap,
+                                        patientScopeIds
                                     }
                                 });
 

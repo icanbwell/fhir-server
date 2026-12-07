@@ -11,7 +11,7 @@ const { commonBeforeEach, commonAfterEach, createTestRequest, getHeaders } = req
 const OWNER_PATIENT_REF = 'Patient/patient1';
 const FOREIGN_PATIENT_REF = 'Patient/someone-else';
 const PATIENT_SCOPE = 'patient/*.* access/*.*';
-const MISMATCH_TEXT = 'did not match with patient reference';
+const MISMATCH_TEXT = 'Patient reference cannot be changed';
 
 const security = [
     { system: 'https://www.icanbwell.com/owner', code: 'client' },

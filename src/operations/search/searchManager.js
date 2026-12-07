@@ -39,6 +39,7 @@ const { PatientQueryCreator } = require('../common/patientQueryCreator');
 const { SearchParametersManager } = require('../../searchParameters/searchParametersManager');
 const { ClinicalNoteSearchClient } = require('../../utils/clinicalNoteSearchClient');
 const { FilterById } = require('../query/filters/id');
+const { restrictGroupMemberSearchToPatientIds } = require('../../utils/groupMemberPatientScopeFilter');
 const {
     DB_SEARCH_LIMIT_FOR_IDS,
     DB_SEARCH_LIMIT,
@@ -384,14 +385,27 @@ class SearchManager {
              */
             let shouldUpdateColumns = false;
 
+            // a patient-scoped Group search may name only the caller's own patients in `member`
+            let queryParsedArgs = parsedArgs;
+            let memberSearchMatchesNothing = false;
+            if (accessViaPatientScopes && resourceType === 'Group') {
+                ({ parsedArgs: queryParsedArgs, matchesNothing: memberSearchMatchesNothing } =
+                    restrictGroupMemberSearchToPatientIds({
+                        parsedArgs, patientIds: new Set(allPatientIdsFromJwtToken)
+                    }));
+            }
+
             ({ query, columns } = this.searchQueryBuilder.buildSearchQueryBasedOnVersion({
                 base_version,
-                parsedArgs,
+                parsedArgs: queryParsedArgs,
                 resourceType,
                 useHistoryTable,
                 operation,
                 isUser
             }));
+            if (memberSearchMatchesNothing) {
+                query = { _uuid: '__invalid__' };
+            }
 
             if (contentSearchIdFilter) {
                 query = this.r4SearchQueryCreator.appendAndQuery({ query, andQuery: contentSearchIdFilter });

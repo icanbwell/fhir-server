@@ -351,13 +351,15 @@ class ResourceValidator {
                 referenceMatched = currentValue === newValue;
             }
 
-            // Return operationOutcome is patientReference are not same to avoid patientReference change
+            // Return operationOutcome is patientReference are not same to avoid patientReference change.
+            // The text names no references: for a patient-scoped caller the stored values may belong
+            // to other patients. It applies to every caller, since non-patient callers are refused here too.
             if (!referenceMatched) {
                 return buildOperationOutcome({
                     severity: 'error',
                     code: 'invalid',
                     details: {
-                        text: `Patient Reference ${newValue} did not match with patient reference ${currentValue} reference present in database`
+                        text: 'Patient reference cannot be changed'
                     }
                 });
             }
