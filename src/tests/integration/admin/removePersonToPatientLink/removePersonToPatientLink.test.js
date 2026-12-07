@@ -12,7 +12,7 @@ const expectedTest3Result = require('./fixtures/expected/test3Result.json');
 
 const { commonBeforeEach, commonAfterEach, getHeaders, createTestRequest, getHeadersWithCustomToken, getTestContainer } = require('../../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
-const { MockKafkaClient } = require('../../mocks/mockKafkaClient');
+const { MockKafkaClientV2 } = require('../../mocks/mockKafkaClientV2');
 
 const PERSON_UUID = 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1';
 const PATIENT_UUID = 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1';
@@ -39,20 +39,22 @@ describe('Person Tests', () => {
         test('person to patient links are removed & added using uuid', async () => {
             const ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS = process.env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS;
             process.env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS = '1';
+            const ENABLE_EVENTS_KAFKA_V2 = process.env.ENABLE_EVENTS_KAFKA_V2;
+            process.env.ENABLE_EVENTS_KAFKA_V2 = '1';
 
             /**
-             * @type {MockKafkaClient}
+             * @type {MockKafkaClientV2}
              */
             let mockKafkaClient;
             const request = await createTestRequest((c) => {
                 c.register(
-                    'kafkaClient',
+                    'kafkaClientV2',
                     () =>
-                        new MockKafkaClient({
+                        new MockKafkaClientV2({
                             configManager: c.configManager
                         })
                 );
-                mockKafkaClient = c.kafkaClient;
+                mockKafkaClient = c.kafkaClientV2;
                 return c;
             });
 
@@ -164,6 +166,11 @@ describe('Person Tests', () => {
             mockKafkaClient.cloudEventMessages = [];
 
             process.env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS = ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS;
+            if (ENABLE_EVENTS_KAFKA_V2 === undefined) {
+                delete process.env.ENABLE_EVENTS_KAFKA_V2;
+            } else {
+                process.env.ENABLE_EVENTS_KAFKA_V2 = ENABLE_EVENTS_KAFKA_V2;
+            }
         });
 
         test('person to patient link is removed using id and sourceAssigningAuthority', async () => {
