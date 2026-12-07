@@ -11,6 +11,7 @@ const {
     historyCloudStoragePrefix,
     cloudStorageStubPath,
     downloadCloudStorageStubsAsync,
+    downloadStubAsync,
     isCloudStorageHistoryEnabled
 } = require('../../../../operations/history/historyCloudStorageStubs');
 
@@ -182,5 +183,47 @@ describe('isCloudStorageHistoryEnabled', () => {
         const configManager = { cloudStorageHistoryResources };
 
         expect(isCloudStorageHistoryEnabled({ configManager, resourceType })).toBe(expected);
+    });
+});
+
+describe('downloadStubAsync', () => {
+    const downloadOne = (client, path = STUB_PATH) =>
+        downloadStubAsync({ cloudStorageClient: client, path, resourceType: 'Binary' });
+
+    test('returns the body and records the stub as found', async () => {
+        const client = { downloadAsync: jest.fn().mockResolvedValue('{"a":1}') };
+
+        const result = await downloadOne(client);
+
+        expect(result).toBe('{"a":1}');
+        expect(client.downloadAsync).toHaveBeenCalledWith(STUB_PATH);
+        expect(metrics.recordHistoryStubDownload).toHaveBeenCalledWith('Binary', 1, 1, expect.any(Number));
+        expect(metrics.recordHistoryStubDownloadError).not.toHaveBeenCalled();
+    });
+
+    test.each([['null', null], ['undefined', undefined]])(
+        'returns null and records the stub as missing when the bucket returns %s',
+        async (_name, body) => {
+            const client = { downloadAsync: jest.fn().mockResolvedValue(body) };
+
+            const result = await downloadOne(client);
+
+            expect(result).toBeNull();
+            expect(metrics.recordHistoryStubDownload).toHaveBeenCalledWith(
+                'Binary', 1, 0, expect.any(Number)
+            );
+        }
+    );
+
+    test('records an error and rethrows when the download throws', async () => {
+        const error = new Error('bucket down');
+        const client = { downloadAsync: jest.fn().mockRejectedValue(error) };
+
+        await expect(downloadOne(client)).rejects.toBe(error);
+
+        expect(metrics.recordHistoryStubDownloadError).toHaveBeenCalledWith(
+            'Binary', 1, expect.any(Number)
+        );
+        expect(metrics.recordHistoryStubDownload).not.toHaveBeenCalled();
     });
 });

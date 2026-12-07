@@ -19,9 +19,11 @@ const {
     checkRefusalAsync,
     processDocsAsync,
     migrateWindowAsync,
-    acceptsCloudStorageStubsFor,
     runWorkersAsync
 } = require('../../../../admin/scripts/migrateHistoryToKafka');
+const {
+    isCloudStorageHistoryEnabled
+} = require('../../../../operations/history/historyCloudStorageStubs');
 const { HistoryKafkaProducer } = require('../../../../dataLayer/historyKafkaProducer');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { KafkaClientV2 } = require('../../../../utils/kafkaClientV2');
@@ -518,7 +520,7 @@ describe('migrateHistoryToKafka script', () => {
                     historyKafkaProducer: producer,
                     readBatchSize: 10,
                     dryRun: false,
-                    acceptsCloudStorageStubs: acceptsCloudStorageStubsFor({ configManager, resourceType })
+                    acceptsCloudStorageStubs: isCloudStorageHistoryEnabled({ configManager, resourceType })
                 });
 
                 expect(result).toEqual(expected);
@@ -547,17 +549,6 @@ describe('migrateHistoryToKafka script', () => {
             });
             expect(collection.deleteMany).not.toHaveBeenCalled();
             expect(kafkaClientV2.sendCloudEventMessageAsync).not.toHaveBeenCalled();
-        });
-    });
-
-    describe('acceptsCloudStorageStubsFor', () => {
-        test.each([
-            ['Binary', 'listed in CLOUD_STORAGE_HISTORY_RESOURCES', true],
-            ['Composition', 'not listed', false]
-        ])('returns for %s (%s) %s', (resourceType, _listed, expected) => {
-            const configManager = { cloudStorageHistoryResources: ['Binary'] };
-
-            expect(acceptsCloudStorageStubsFor({ configManager, resourceType })).toBe(expected);
         });
     });
 

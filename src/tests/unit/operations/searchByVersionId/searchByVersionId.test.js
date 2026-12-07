@@ -410,6 +410,48 @@ describe('SearchByVersionIdOperation', () => {
             );
         });
 
+        test.each([
+            ['_uuid is not a uuid', { _uuid: 'not-a-uuid' }, 'v2'],
+            ['_uuid holds a path', { _uuid: '../22222222-2222-4222-8222-222222222222' }, 'v2'],
+            ['_ref is unsafe', { _uuid: '22222222-2222-4222-8222-222222222222' }, '../v2']
+        ])('makes no download and serves the stub as it is when %s (MongoDB)', async (_name, resource, ref) => {
+            const cloudStorageClient = createMockInstance(CloudStorageClient);
+            cloudStorageClient.downloadAsync = jest.fn();
+            mocks.historyResourceCloudStorageClient = cloudStorageClient;
+            Object.defineProperty(mocks.configManager, 'cloudStorageHistoryResources', {
+                get: () => ['Patient'],
+                configurable: true
+            });
+            mocks.databaseHistoryFactory.createDatabaseHistoryManager.mockReturnValue({
+                findOneAsync: jest.fn().mockResolvedValue({
+                    resource: {
+                        id: 'test-id',
+                        resource: { ...resource, meta: { versionId: '2' } },
+                        _ref: ref
+                    },
+                    collectionName: 'Patient_4_0_0_History'
+                })
+            });
+            searchByVersionIdOp = new SearchByVersionIdOperation(mocks);
+
+            const result = await searchByVersionIdOp.searchByVersionIdAsync({
+                requestInfo: {
+                    user: 'admin',
+                    scope: 'user/*.read',
+                    requestId: 'r1',
+                    isUser: false,
+                    personIdFromJwtToken: null,
+                    actor: null,
+                    userType: 'user'
+                },
+                parsedArgs: mockParsedArgs,
+                resourceType: 'Patient'
+            });
+
+            expect(result).toBeDefined();
+            expect(cloudStorageClient.downloadAsync).not.toHaveBeenCalled();
+        });
+
         test('handles database error by throwing NotFoundError', async () => {
             mocks.databaseHistoryFactory.createDatabaseHistoryManager.mockReturnValue({
                 findOneAsync: jest.fn().mockRejectedValue(new Error('DB connection error'))

@@ -516,18 +516,6 @@ async function migrateWindowAsync ({
 }
 
 /**
- * Whether cloud-storage stubs of the type are moved as they are: true when the type's history is held
- * in the history cloud storage bucket (CLOUD_STORAGE_HISTORY_RESOURCES)
- * @param {Object} params
- * @param {{cloudStorageHistoryResources: string[]}} params.configManager
- * @param {string} params.resourceType
- * @returns {boolean}
- */
-function acceptsCloudStorageStubsFor ({ configManager, resourceType }) {
-    return isCloudStorageHistoryEnabled({ configManager, resourceType });
-}
-
-/**
  * Runs `workers` loops that each take the next window from the list until it is empty or the run is
  * aborted. A window that throws stops the whole run, after the windows already in flight finish.
  * @param {Object} params
@@ -579,7 +567,8 @@ async function main () {
     const container = createContainer();
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer } = container;
     const { resourceType } = options;
-    const acceptsCloudStorageStubs = acceptsCloudStorageStubsFor({
+    // cloud-storage stubs are moved as they are when the type's history is held in the bucket
+    const acceptsCloudStorageStubs = isCloudStorageHistoryEnabled({
         configManager: container.configManager, resourceType
     });
 
@@ -693,6 +682,5 @@ module.exports = {
     toHistoryEntry,
     processDocsAsync,
     migrateWindowAsync,
-    acceptsCloudStorageStubsFor,
     runWorkersAsync
 };

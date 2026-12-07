@@ -63,6 +63,64 @@ function cloudStorageStubPath({ cloudStoragePrefix, entry }) {
 }
 
 /**
+ * Runs a download and owns its timing and found / missing / error metrics. A download that throws is
+ * recorded as an error for every stub requested and rethrown as it is.
+ * @param {Object} params
+ * @param {string} params.resourceType
+ * @param {number} params.requested stubs the download asks for
+ * @param {function(): Promise<*>} params.downloadAsync
+ * @param {function(*): number} params.countFound stubs the download result holds a body for
+ * @return {Promise<*>} what `downloadAsync` returned
+ */
+async function recordedDownloadAsync({ resourceType, requested, downloadAsync, countFound }) {
+    const startedAt = Date.now();
+    let result;
+    try {
+        result = await downloadAsync();
+    } catch (error) {
+        metrics.recordHistoryStubDownloadError(
+            resourceType,
+            requested,
+            (Date.now() - startedAt) / 1000
+        );
+        throw error;
+    }
+    metrics.recordHistoryStubDownload(
+        resourceType,
+        requested,
+        countFound(result),
+        (Date.now() - startedAt) / 1000
+    );
+    return result;
+}
+
+/**
+ * Downloads one stub's entry with the client's single download (which retries). Unlike a read that
+ * serves the stub as it is, a missing client or an unusable path fails the read.
+ * @param {Object} params
+ * @param {import('../../utils/cloudStorageClient').CloudStorageClient|null} params.cloudStorageClient
+ * @param {string|null} params.path cloud storage path of the stub (see cloudStorageStubPath)
+ * @param {string} params.resourceType
+ * @return {Promise<string|null>} the entry (JSON text), or null when the bucket does not hold it
+ * @throws {Error} when there is no client, the path is null, or the download fails (rethrown as it is)
+ */
+async function downloadStubAsync({ cloudStorageClient, path, resourceType }) {
+    if (!cloudStorageClient) {
+        throw new Error('History cloud storage client is not configured');
+    }
+    if (!path) {
+        throw new Error('History cloud storage entry is malformed');
+    }
+    const downloaded = await recordedDownloadAsync({
+        resourceType,
+        requested: 1,
+        downloadAsync: () => cloudStorageClient.downloadAsync(path),
+        countFound: (result) => (result ? 1 : 0)
+    });
+    return downloaded || null;
+}
+
+/**
  * Downloads the whole entries of the stubs among `entries`. When the type is held in cloud storage a
  * stub must be served from the bucket, so a missing client or a malformed stub fails the read.
  * @param {Object} params
@@ -99,27 +157,15 @@ async function downloadCloudStorageStubsAsync({
     if (filePaths.includes(null)) {
         throw new Error('History cloud storage entry is malformed');
     }
-    const startedAt = Date.now();
-    let downloaded;
-    try {
-        downloaded =
-            (await cloudStorageClient.downloadInBatchAsync({ filePaths, batch: batchSize })) || {};
-    } catch (error) {
-        metrics.recordHistoryStubDownloadError(
+    const downloaded =
+        (await recordedDownloadAsync({
             resourceType,
-            filePaths.length,
-            (Date.now() - startedAt) / 1000
-        );
-        throw error;
-    }
+            requested: filePaths.length,
+            downloadAsync: () => cloudStorageClient.downloadInBatchAsync({ filePaths, batch: batchSize }),
+            countFound: (result) => Object.values(result || {}).filter(Boolean).length
+        })) || {};
     // the real client can hold a null body for a path; only a value counts as found
     const found = Object.values(downloaded).filter(Boolean).length;
-    metrics.recordHistoryStubDownload(
-        resourceType,
-        filePaths.length,
-        found,
-        (Date.now() - startedAt) / 1000
-    );
     if (found < filePaths.length) {
         logWarn('History cloud storage entries missing', {
             resourceType,
@@ -134,5 +180,6 @@ module.exports = {
     isCloudStorageHistoryEnabled,
     historyCloudStoragePrefix,
     cloudStorageStubPath,
-    downloadCloudStorageStubsAsync
+    downloadCloudStorageStubsAsync,
+    downloadStubAsync
 };

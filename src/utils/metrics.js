@@ -83,6 +83,12 @@ const OUTCOME = Object.freeze({
     ERROR: 'error'
 });
 
+const HISTORY_STUB_OUTCOME = Object.freeze({
+    FOUND: 'found',
+    MISSING: 'missing',
+    ERROR: 'error'
+});
+
 const VALIDATION_STAGE = Object.freeze({
     SCHEMA: 'schema',
     META: 'meta',
@@ -672,8 +678,12 @@ function recordHistoryClickHouseRead (resourceType, success, rows, durationSecon
  */
 function recordHistoryStubDownload (resourceType, requested, found, durationSeconds) {
     const labels = { [LABEL.RESOURCE_TYPE]: resourceType || UNKNOWN };
-    historyStubDownloadsCounter.add(found, { ...labels, [LABEL.OUTCOME]: 'found' });
-    historyStubDownloadsCounter.add(requested - found, { ...labels, [LABEL.OUTCOME]: 'missing' });
+    historyStubDownloadsCounter.add(found, {
+        ...labels, [LABEL.OUTCOME]: HISTORY_STUB_OUTCOME.FOUND
+    });
+    historyStubDownloadsCounter.add(requested - found, {
+        ...labels, [LABEL.OUTCOME]: HISTORY_STUB_OUTCOME.MISSING
+    });
     historyStubDownloadDurationHistogram.record(durationSeconds, labels);
 }
 
@@ -686,7 +696,9 @@ function recordHistoryStubDownload (resourceType, requested, found, durationSeco
  */
 function recordHistoryStubDownloadError (resourceType, requested, durationSeconds) {
     const labels = { [LABEL.RESOURCE_TYPE]: resourceType || UNKNOWN };
-    historyStubDownloadsCounter.add(requested, { ...labels, [LABEL.OUTCOME]: 'error' });
+    historyStubDownloadsCounter.add(requested, {
+        ...labels, [LABEL.OUTCOME]: HISTORY_STUB_OUTCOME.ERROR
+    });
     historyStubDownloadDurationHistogram.record(durationSeconds, labels);
 }
 

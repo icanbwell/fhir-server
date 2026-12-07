@@ -1,9 +1,8 @@
 const { NotFoundError, ForbiddenError, BadRequestError } = require('../../utils/httpErrors');
 const { HistoryReadRouter } = require('../history/historyReadRouter');
 const {
-    historyCloudStoragePrefix, cloudStorageStubPath, isCloudStorageHistoryEnabled
+    historyCloudStoragePrefix, cloudStorageStubPath, isCloudStorageHistoryEnabled, downloadStubAsync
 } = require('../history/historyCloudStorageStubs');
-const metrics = require('../../utils/metrics');
 const {
     assertSupportedHistoryArgs, resolveHistoryUuid, assertNotDelegatedUser
 } = require('../history/historyClickHouseGuards');
@@ -188,24 +187,11 @@ class SearchByVersionIdOperation {
      *     bucket does not hold it
      */
     async resolveClickHouseStubAsync ({ resourceType, cloudStoragePrefix, historyResource }) {
-        if (!this.historyResourceCloudStorageClient) {
-            throw new Error('History cloud storage client is not configured');
-        }
-        const stubPath = cloudStorageStubPath({ cloudStoragePrefix, entry: historyResource });
-        if (!stubPath) {
-            throw new Error('History cloud storage entry is malformed');
-        }
-        const startedAt = Date.now();
-        let downloaded;
-        try {
-            downloaded = await this.historyResourceCloudStorageClient.downloadAsync(stubPath);
-        } catch (error) {
-            metrics.recordHistoryStubDownloadError(resourceType, 1, (Date.now() - startedAt) / 1000);
-            throw error;
-        }
-        metrics.recordHistoryStubDownload(
-            resourceType, 1, downloaded ? 1 : 0, (Date.now() - startedAt) / 1000
-        );
+        const downloaded = await downloadStubAsync({
+            cloudStorageClient: this.historyResourceCloudStorageClient,
+            path: cloudStorageStubPath({ cloudStoragePrefix, entry: historyResource }),
+            resourceType
+        });
         if (downloaded) {
             return JSON.parse(downloaded);
         }
