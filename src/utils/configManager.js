@@ -1171,6 +1171,37 @@ class ConfigManager {
     }
 
     /**
+     * Issuers (iss claim) allowed to carry an all-tenant access scope (`access/*.*`, `access/*.read`, ...),
+     * parsed from AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS. When this and the client list are both
+     * empty the restriction is off; when either is set, a token with such a scope must match one of them.
+     * Values are compared by exact string match. An issuer on this list may hold the scope for any client.
+     * @returns {string[]}
+     */
+    get authAllTenantAccessAllowedIssuers() {
+        return this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS, []).filter(Boolean);
+    }
+
+    /**
+     * Clients allowed to carry an all-tenant access scope, parsed from
+     * AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS as comma-separated `issuer|clientId` pairs. A client id
+     * only counts together with the issuer that issued the token, because client ids are only unique
+     * within one issuer. The client id is the `client_id` claim, or the first claim named in
+     * AUTH_CUSTOM_CLIENT_ID (not `cid`). A malformed entry (no `|`, or an empty side) throws, so a typo
+     * cannot silently turn the restriction off.
+     * @returns {string[]} entries in `issuer|clientId` form
+     */
+    get authAllTenantAccessAllowedClients() {
+        const entries = this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS, []).filter(Boolean);
+        for (const entry of entries) {
+            const separatorAt = entry.indexOf('|');
+            if (separatorAt <= 0 || separatorAt === entry.length - 1) {
+                throw new Error('AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS entries must be issuer|clientId pairs');
+            }
+        }
+        return entries;
+    }
+
+    /**
      * Allowlisted issuer (iss) claim values parsed from AUTH_ISSUER_WHITELIST env var.
      * When empty, the issuer claim is not checked (backwards-compatible default), so trust is by
      * signing key only. When set, a token whose iss is not listed is rejected even if its
