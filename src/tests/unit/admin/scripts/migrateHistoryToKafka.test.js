@@ -216,7 +216,7 @@ describe('migrateHistoryToKafka script', () => {
             ['Kafka produce is off for the type', { historyKafkaProducer: { isEnabledFor: () => false } }, 'RESOURCE_HISTORY_KAFKA_RESOURCES'],
             ['history is still read from MongoDB', { historyReadRouter: { readsFromClickHouse: () => false } }, 'RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES'],
             ['history is kept in cloud storage', { resourceType: 'Binary' }, 'cloud storage'],
-            ['the ClickHouse history table still has a TTL', { historyTableHasTtl: true }, '12-resource-history-remove-ttl.sql'],
+            ['the ClickHouse history table still has a TTL', { historyTableHasTtl: true }, 'REMOVE TTL'],
             ['a dry run, even when nothing else holds', {
                 dryRun: true,
                 historyKafkaProducer: { isEnabledFor: () => false },
@@ -244,7 +244,7 @@ describe('migrateHistoryToKafka script', () => {
 
         test.each([
             ['the table has no TTL', jest.fn().mockResolvedValue(ddlRow('CREATE TABLE t (...) PARTITION BY x')), null],
-            ['the table still has a TTL', jest.fn().mockResolvedValue(ddlRow('CREATE TABLE t (...) TTL x')), '12-resource-history-remove-ttl.sql'],
+            ['the table still has a TTL', jest.fn().mockResolvedValue(ddlRow('CREATE TABLE t (...) TTL x')), 'REMOVE TTL'],
             ['the TTL check fails', jest.fn().mockRejectedValue(new Error('connection refused')), 'connection refused'],
             ['ClickHouse is not enabled', null, 'ENABLE_CLICKHOUSE is off']
         ])('when %s', async (_name, queryAsync, expected) => {

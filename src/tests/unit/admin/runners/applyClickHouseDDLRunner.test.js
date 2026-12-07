@@ -272,8 +272,7 @@ describe('ApplyClickHouseDDLRunner', () => {
             [
                 '10-resource-history-merge-coordinator.sql',
                 "ALTER TABLE fhir.Resource_4_0_0_History MODIFY SETTING shared_merge_tree_merge_coordinator_merges_prepare_count = 'auto'"
-            ],
-            ['12-resource-history-remove-ttl.sql', 'ALTER TABLE fhir.Resource_4_0_0_History REMOVE TTL']
+            ]
         ])('%s runs only its ALTER', (name, expectedAlter) => {
             const runner = makeRunner({});
             const sqlText = fs.readFileSync(path.join(migrationsDir, name), 'utf8');

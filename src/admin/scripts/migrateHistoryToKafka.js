@@ -24,9 +24,8 @@
  * only. Re-running is safe: the key, `ce_id` and `_recorded` are derived from the document, so a
  * record sent twice collapses into one row in ClickHouse.
  * A cloud-storage stub is also left in MongoDB, because it cannot be read from ClickHouse.
- * The script refuses to run while the ClickHouse history table still has a TTL (before
- * clickhouse-migrations/12-resource-history-remove-ttl.sql has been applied), because records older than
- * the TTL would be deleted from MongoDB and then dropped by ClickHouse.
+ * The script refuses to run while the ClickHouse history table still has a TTL, because records older
+ * than the TTL would be deleted from MongoDB and then dropped by ClickHouse.
  *
  * Usage:
  *   node src/admin/scripts/migrateHistoryToKafka.js --start 01-11-2026T00:00 --end 02-11-2026T00:00
@@ -426,8 +425,8 @@ function findRefusalReason ({
         return 'history of this resource type is kept in cloud storage and cannot be read from ClickHouse';
     }
     if (historyTableHasTtl) {
-        return `${TABLES.RESOURCE_HISTORY} still has a TTL, so records older than it would be lost; apply ` +
-            'clickhouse-migrations/12-resource-history-remove-ttl.sql first';
+        return `${TABLES.RESOURCE_HISTORY} still has a TTL, so records older than it would be lost; remove it first ` +
+            `(ALTER TABLE ${TABLES.RESOURCE_HISTORY} REMOVE TTL)`;
     }
     return null;
 }
