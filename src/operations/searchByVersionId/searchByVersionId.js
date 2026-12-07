@@ -1,8 +1,10 @@
 const { NotFoundError, ForbiddenError, BadRequestError } = require('../../utils/httpErrors');
 const { HistoryReadRouter } = require('../history/historyReadRouter');
-const { TABLES } = require('../../constants/clickHouseConstants');
 const {
-    assertSupportedHistoryArgs, resolveHistoryUuid, assertNotDelegatedUser, assertNoCloudStorageStubs
+    historyCloudStoragePrefix, cloudStorageStubPath, isCloudStorageHistoryEnabled, downloadStubAsync
+} = require('../history/historyCloudStorageStubs');
+const {
+    assertSupportedHistoryArgs, resolveHistoryUuid, assertNotDelegatedUser
 } = require('../history/historyClickHouseGuards');
 const { EnrichmentManager } = require('../../enrich/enrich');
 const { assertTypeEquals, assertIsValid } = require('../../utils/assertType');
@@ -149,7 +151,8 @@ class SearchByVersionIdOperation {
      * @param {Object} params
      * @param {string} params.resourceType
      * @param {ParsedArgs} params.parsedArgs
-     * @return {Promise<{resource: object, collectionName: string}|null>} null when the version is not in ClickHouse
+     * @return {Promise<{resource: object, collectionName: string}|null>} `collectionName` is where the
+     * version's cloud storage copy lives (used when the version is a `_ref` stub); null when the version is not in ClickHouse
      */
     async findVersionInClickHouseAsync ({ resourceType, parsedArgs }) {
         const { version_id: versionId } = parsedArgs;
@@ -168,8 +171,35 @@ class SearchByVersionIdOperation {
         if (!raw) {
             return null;
         }
-        assertNoCloudStorageStubs([raw]);
-        return { resource: raw, collectionName: TABLES.RESOURCE_HISTORY };
+        // on the ClickHouse path `collectionName` is the history-bucket prefix, not a MongoDB collection
+        return { resource: raw, collectionName: historyCloudStoragePrefix(resourceType) };
+    }
+
+    /**
+     * Replaces a ClickHouse cloud storage stub with the entry held in the history bucket. Unlike the
+     * MongoDB read, a missing client or a malformed stub fails the read instead of serving the stub.
+     * Uses the single download (with its retries), not the batch helper.
+     * @param {Object} params
+     * @param {string} params.resourceType
+     * @param {string} params.cloudStoragePrefix history-bucket prefix of the type
+     * @param {Object} params.historyResource the stub
+     * @return {Promise<Object>} the downloaded entry, or the stub (with `resourceType` set) when the
+     *     bucket does not hold it
+     */
+    async resolveClickHouseStubAsync ({ resourceType, cloudStoragePrefix, historyResource }) {
+        const downloaded = await downloadStubAsync({
+            cloudStorageClient: this.historyResourceCloudStorageClient,
+            path: cloudStorageStubPath({ cloudStoragePrefix, entry: historyResource }),
+            resourceType
+        });
+        if (downloaded) {
+            return JSON.parse(downloaded);
+        }
+        // for handling missing history data on cloud storage
+        if (historyResource.resource && !historyResource.resource.resourceType) {
+            historyResource.resource.resourceType = resourceType;
+        }
+        return historyResource;
     }
 
     /**
@@ -272,7 +302,8 @@ class SearchByVersionIdOperation {
              * @type {{resource: object, collectionName: string}|null}
              */
             let result;
-            if (this.historyReadRouter.readsFromClickHouse(resourceType)) {
+            const readsFromClickHouse = this.historyReadRouter.readsFromClickHouse(resourceType);
+            if (readsFromClickHouse) {
                 result = await this.findVersionInClickHouseAsync({ resourceType, parsedArgs });
             } else {
                 /**
@@ -338,15 +369,28 @@ class SearchByVersionIdOperation {
                 let { resource: historyResource, collectionName } = result;
 
                 // replace with cloud storage data if present
-                if (
-                    this.historyResourceCloudStorageClient &&
-                    this.configManager.cloudStorageHistoryResources.includes(resourceType) &&
-                    historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]
+                // a ClickHouse row holding a stub is always resolved (or fails), whatever the list says
+                const hasStub = Boolean(historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]);
+                if (hasStub && readsFromClickHouse) {
+                    historyResource = await this.resolveClickHouseStubAsync({
+                        resourceType,
+                        cloudStoragePrefix: collectionName,
+                        historyResource
+                    });
+                } else if (
+                    hasStub &&
+                    isCloudStorageHistoryEnabled({ configManager: this.configManager, resourceType }) &&
+                    this.historyResourceCloudStorageClient
                 ) {
-                    let downloadedResourceData =
-                        await this.historyResourceCloudStorageClient.downloadAsync(
-                            `${collectionName}/${historyResource?.resource?._uuid}/${historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]}.json`
-                        );
+                    const stubPath = cloudStorageStubPath({
+                        cloudStoragePrefix: collectionName,
+                        entry: historyResource
+                    });
+                    let downloadedResourceData = null;
+                    if (stubPath) {
+                        downloadedResourceData =
+                            await this.historyResourceCloudStorageClient.downloadAsync(stubPath);
+                    }
 
                     if (downloadedResourceData) {
                         historyResource = JSON.parse(downloadedResourceData);

@@ -1,4 +1,4 @@
-const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
+const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
 
 jest.mock('express-http-context', () => {
     const { jest: j } = require('@jest/globals');
@@ -37,6 +37,7 @@ const { AuditLogger } = require('../../../../utils/auditLogger');
 const { PostRequestProcessor } = require('../../../../utils/postRequestProcessor');
 const { generateUUIDv5 } = require('../../../../utils/uid.util');
 const { MONGO_GROUP_EXTENDED_FIELD } = require('../../../../utils/mongoGroupExtendedTag');
+const metrics = require('../../../../utils/metrics');
 
 function createMockInstance(ClassType) {
     return Object.create(ClassType.prototype);
@@ -358,7 +359,7 @@ describe('SearchByVersionIdOperation', () => {
             cloudStorageClient.downloadAsync = jest.fn().mockResolvedValue(
                 JSON.stringify({
                     id: 'test-id',
-                    _uuid: 'uuid-1',
+                    _uuid: '22222222-2222-4222-8222-222222222222',
                     resourceType: 'Patient',
                     meta: { versionId: '2' }
                 })
@@ -370,17 +371,15 @@ describe('SearchByVersionIdOperation', () => {
                 configurable: true
             });
 
+            // A cloud storage stub is a history entry whose resource keeps only the uuid and meta
             const historyResult = {
                 resource: {
                     id: 'test-id',
-                    _uuid: 'uuid-1',
-                    resourceType: 'Patient',
-                    meta: { versionId: '2' }
+                    resource: { _uuid: '22222222-2222-4222-8222-222222222222', meta: { versionId: '2' } },
+                    _ref: 'v2'
                 },
                 collectionName: 'Patient_4_0_0_History'
             };
-            // Add the cloud storage path key (_ref) to historyResource
-            historyResult.resource['_ref'] = 'v2';
 
             mocks.databaseHistoryFactory.createDatabaseHistoryManager.mockReturnValue({
                 findOneAsync: jest.fn().mockResolvedValue(historyResult)
@@ -406,6 +405,51 @@ describe('SearchByVersionIdOperation', () => {
             });
 
             expect(result).toBeDefined();
+            expect(cloudStorageClient.downloadAsync).toHaveBeenCalledWith(
+                'Patient_4_0_0_History/22222222-2222-4222-8222-222222222222/v2.json'
+            );
+        });
+
+        test.each([
+            ['_uuid is not a uuid', { _uuid: 'not-a-uuid' }, 'v2'],
+            ['_uuid holds a path', { _uuid: '../22222222-2222-4222-8222-222222222222' }, 'v2'],
+            ['_ref is unsafe', { _uuid: '22222222-2222-4222-8222-222222222222' }, '../v2']
+        ])('makes no download and serves the stub as it is when %s (MongoDB)', async (_name, resource, ref) => {
+            const cloudStorageClient = createMockInstance(CloudStorageClient);
+            cloudStorageClient.downloadAsync = jest.fn();
+            mocks.historyResourceCloudStorageClient = cloudStorageClient;
+            Object.defineProperty(mocks.configManager, 'cloudStorageHistoryResources', {
+                get: () => ['Patient'],
+                configurable: true
+            });
+            mocks.databaseHistoryFactory.createDatabaseHistoryManager.mockReturnValue({
+                findOneAsync: jest.fn().mockResolvedValue({
+                    resource: {
+                        id: 'test-id',
+                        resource: { ...resource, meta: { versionId: '2' } },
+                        _ref: ref
+                    },
+                    collectionName: 'Patient_4_0_0_History'
+                })
+            });
+            searchByVersionIdOp = new SearchByVersionIdOperation(mocks);
+
+            const result = await searchByVersionIdOp.searchByVersionIdAsync({
+                requestInfo: {
+                    user: 'admin',
+                    scope: 'user/*.read',
+                    requestId: 'r1',
+                    isUser: false,
+                    personIdFromJwtToken: null,
+                    actor: null,
+                    userType: 'user'
+                },
+                parsedArgs: mockParsedArgs,
+                resourceType: 'Patient'
+            });
+
+            expect(result).toBeDefined();
+            expect(cloudStorageClient.downloadAsync).not.toHaveBeenCalled();
         });
 
         test('handles database error by throwing NotFoundError', async () => {
@@ -694,10 +738,120 @@ describe('SearchByVersionIdOperation', () => {
             expect(historyClickHouseRepository.findVersionAsync).not.toHaveBeenCalled();
         });
 
-        test('fails clearly when the version is a cloud storage stub', async () => {
-            historyClickHouseRepository.findVersionAsync.mockResolvedValue({ id: 'e1', _ref: 'path' });
+        test('downloads a cloud storage stub from the type\'s history path and swaps it in', async () => {
+            const stored = {
+                resource: {
+                    resourceType: 'Patient', id: 'test-id', _uuid: UUID,
+                    meta: { versionId: '2', lastUpdated: '2026-01-01T00:00:00.000Z' },
+                    gender: 'unknown'
+                }
+            };
+            historyClickHouseRepository.findVersionAsync.mockResolvedValue({
+                id: 'e1', resource: { _uuid: UUID, meta: { versionId: '2' } }, _ref: 'f1'
+            });
+            const cloudStorageClient = createMockInstance(CloudStorageClient);
+            cloudStorageClient.downloadAsync = jest.fn().mockResolvedValue(JSON.stringify(stored));
+            Object.defineProperty(mocks.configManager, 'cloudStorageHistoryResources', {
+                get: () => ['Patient'], configurable: true
+            });
+            searchByVersionIdOp = new SearchByVersionIdOperation({
+                ...mocks, historyClickHouseRepository, historyResourceCloudStorageClient: cloudStorageClient
+            });
+            const stubDownloadSpy = jest.spyOn(metrics, 'recordHistoryStubDownload').mockImplementation(() => {});
 
-            await expect(run()).rejects.toThrow('cloud storage');
+            const result = await run();
+
+            expect(cloudStorageClient.downloadAsync)
+                .toHaveBeenCalledWith(`Patient_4_0_0_History/${UUID}/f1.json`);
+            expect(stubDownloadSpy).toHaveBeenCalledWith('Patient', 1, 1, expect.any(Number));
+            stubDownloadSpy.mockRestore();
+            expect(result.id).toBe('test-id');
+            // the stored body replaced the stub: its own field is there, the pointer is not
+            expect(result.gender).toBe('unknown');
+            expect(result._ref).toBeUndefined();
+        });
+
+        describe('a cloud storage stub', () => {
+            const STUB = { id: 'e1', resource: { _uuid: UUID, meta: { versionId: '2' } }, _ref: 'f1' };
+            let stubDownloadSpy;
+            let stubDownloadErrorSpy;
+
+            const withStub = ({ stub = STUB, enabled = true, cloudStorageClient = null }) => {
+                historyClickHouseRepository.findVersionAsync.mockResolvedValue(stub);
+                Object.defineProperty(mocks.configManager, 'cloudStorageHistoryResources', {
+                    get: () => (enabled ? ['Patient'] : []), configurable: true
+                });
+                searchByVersionIdOp = new SearchByVersionIdOperation({
+                    ...mocks, historyClickHouseRepository, historyResourceCloudStorageClient: cloudStorageClient
+                });
+            };
+
+            beforeEach(() => {
+                stubDownloadSpy = jest.spyOn(metrics, 'recordHistoryStubDownload').mockImplementation(() => {});
+                stubDownloadErrorSpy = jest.spyOn(metrics, 'recordHistoryStubDownloadError')
+                    .mockImplementation(() => {});
+            });
+
+            afterEach(() => {
+                stubDownloadSpy.mockRestore();
+                stubDownloadErrorSpy.mockRestore();
+            });
+
+            test.each([
+                ['there is no cloud storage client', STUB, false, 'History cloud storage client is not configured'],
+                ['the stub is malformed', { ...STUB, _ref: '../f1' }, true, 'History cloud storage entry is malformed']
+            ])('fails the read when the type is held in cloud storage and %s', async (_name, stub, withClient, message) => {
+                const cloudStorageClient = withClient ? createMockInstance(CloudStorageClient) : null;
+                if (cloudStorageClient) {
+                    cloudStorageClient.downloadAsync = jest.fn();
+                }
+                withStub({ stub, cloudStorageClient });
+
+                await expect(run()).rejects.toThrow(message);
+
+                if (cloudStorageClient) {
+                    expect(cloudStorageClient.downloadAsync).not.toHaveBeenCalled();
+                }
+                expect(stubDownloadSpy).not.toHaveBeenCalled();
+            });
+
+            test('is still resolved from the bucket when the type has left the cloud storage list', async () => {
+                const cloudStorageClient = createMockInstance(CloudStorageClient);
+                cloudStorageClient.downloadAsync = jest.fn().mockResolvedValue(
+                    JSON.stringify({
+                        id: 'e1',
+                        resource: {
+                            resourceType: 'Patient', id: 'test-id', gender: 'unknown',
+                            meta: { versionId: '2', lastUpdated: '2024-01-01T00:00:00.000Z' }
+                        }
+                    })
+                );
+                withStub({ enabled: false, cloudStorageClient });
+
+                const result = await run();
+
+                expect(cloudStorageClient.downloadAsync)
+                    .toHaveBeenCalledWith(`Patient_4_0_0_History/${UUID}/f1.json`);
+                expect(result.gender).toBe('unknown');
+            });
+
+            test('fails the read when the type has left the list and there is no cloud storage client', async () => {
+                withStub({ enabled: false, cloudStorageClient: null });
+
+                await expect(run()).rejects.toThrow('History cloud storage client is not configured');
+            });
+
+            test('records an error outcome and rethrows when the download fails', async () => {
+                const error = new Error('bucket unavailable');
+                const cloudStorageClient = createMockInstance(CloudStorageClient);
+                cloudStorageClient.downloadAsync = jest.fn().mockRejectedValue(error);
+                withStub({ cloudStorageClient });
+
+                await expect(run()).rejects.toBe(error);
+
+                expect(stubDownloadErrorSpy).toHaveBeenCalledWith('Patient', 1, expect.any(Number));
+                expect(stubDownloadSpy).not.toHaveBeenCalled();
+            });
         });
 
         test('a ClickHouse failure is rethrown with no MongoDB fallback', async () => {

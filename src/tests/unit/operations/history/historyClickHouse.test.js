@@ -315,10 +315,64 @@ describe('HistoryOperation reading from ClickHouse', () => {
         expect(repository.findPageAsync).toHaveBeenCalledWith(expect.objectContaining({ limit: 10 }));
     });
 
-    test('fails clearly when an entry is a cloud storage stub', async () => {
-        repository.findPageAsync.mockResolvedValue({ entries: [{ ...entry('1'), _ref: 'path' }], nextCursor: null });
+    test('replaces a cloud storage stub with the entry downloaded from the type\'s history path', async () => {
+        const stub = { id: 'e1', resource: { _uuid: UUID, meta: { versionId: '1' } }, _ref: 'f1' };
+        const stored = entry('1');
+        const path = `Patient_4_0_0_History/${UUID}/f1.json`;
+        repository.findPageAsync.mockResolvedValue({ entries: [entry('2'), stub], nextCursor: null });
+        configManager.cloudStorageHistoryResources = ['Patient'];
+        configManager.cloudStorageBatchDownloadSize = 10;
+        op.historyResourceCloudStorageClient = {
+            downloadInBatchAsync: jest.fn().mockResolvedValue({ [path]: JSON.stringify(stored) })
+        };
 
-        await expect(run(makeArgs({ id: UUID }))).rejects.toThrow('cloud storage');
+        await run(makeArgs({ id: UUID }));
+
+        expect(op.historyResourceCloudStorageClient.downloadInBatchAsync)
+            .toHaveBeenCalledWith({ filePaths: [path], batch: 10 });
+        const call = bundleManager.createRawBundleFromEntries.mock.calls[0][0];
+        expect(call.entries[1]).toStrictEqual(expect.objectContaining({ resource: stored.resource, request: stored.request }));
+    });
+
+    test('resolves a stub from the bucket even when the type has left the cloud storage list', async () => {
+        const stub = { id: 'e1', resource: { _uuid: UUID, meta: { versionId: '1' } }, _ref: 'f1' };
+        repository.findPageAsync.mockResolvedValue({ entries: [stub], nextCursor: null });
+        configManager.cloudStorageHistoryResources = [];
+        const path = `Patient_4_0_0_History/${UUID}/f1.json`;
+        op.historyResourceCloudStorageClient = {
+            downloadInBatchAsync: jest.fn().mockResolvedValue({
+                [path]: JSON.stringify({ id: 'e1', resource: { resourceType: 'Patient', _uuid: UUID, gender: 'unknown' } })
+            })
+        };
+
+        await run(makeArgs({ id: UUID }));
+
+        expect(op.historyResourceCloudStorageClient.downloadInBatchAsync)
+            .toHaveBeenCalledWith(expect.objectContaining({ filePaths: [path] }));
+        const call = bundleManager.createRawBundleFromEntries.mock.calls[0][0];
+        expect(call.entries[0].resource).toStrictEqual(expect.objectContaining({ gender: 'unknown' }));
+    });
+
+    test('fails the read when the type is held in cloud storage but no cloud storage client is configured', async () => {
+        const stub = { id: 'e1', resource: { _uuid: UUID, meta: { versionId: '1' } }, _ref: 'f1' };
+        repository.findPageAsync.mockResolvedValue({ entries: [stub], nextCursor: null });
+        configManager.cloudStorageHistoryResources = ['Patient'];
+        op.historyResourceCloudStorageClient = null;
+
+        await expect(run(makeArgs({ id: UUID }))).rejects.toThrow('History cloud storage client is not configured');
+        expect(bundleManager.createRawBundleFromEntries).not.toHaveBeenCalled();
+    });
+
+    test('propagates a cloud storage download failure', async () => {
+        repository.findPageAsync.mockResolvedValue({
+            entries: [{ ...entry('1'), _ref: 'f1' }], nextCursor: null
+        });
+        configManager.cloudStorageHistoryResources = ['Patient'];
+        op.historyResourceCloudStorageClient = {
+            downloadInBatchAsync: jest.fn().mockRejectedValue(new Error('synthetic S3 failure'))
+        };
+
+        await expect(run(makeArgs({ id: UUID }))).rejects.toThrow('synthetic S3 failure');
     });
 
     test('a type that is not in the flag list still reads from MongoDB', async () => {
