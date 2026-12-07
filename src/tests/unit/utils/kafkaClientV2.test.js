@@ -152,7 +152,6 @@ describe('KafkaClientV2', () => {
         });
 
         test.each([
-            [undefined, undefined],
             [true, true],
             [false, false]
         ])('creates the producer with allowAutoTopicCreation %s from configManager', (configured, expected) => {

@@ -21,6 +21,10 @@ jestObj.mock('../../../utils/rethrownError', () => ({
     }
 }));
 
+jestObj.mock('../../../operations/common/logging', () => ({
+    logWarn: jestObj.fn()
+}));
+
 jestObj.mock('../../../constants', () => ({
     CLOUD_EVENT: { SOURCE: 'https://www.icanbwell.com/fhir-server' }
 }));
@@ -38,6 +42,7 @@ jestObj.mock('cloudevents', () => ({
 }));
 
 const { Kafka } = require('cloudevents');
+const { logWarn } = require('../../../operations/common/logging');
 const {
     CompositionGenerationEventProducer,
     COMPOSITION_GENERATE_REQUESTED_EVENT_TYPE
@@ -45,15 +50,18 @@ const {
 
 describe('CompositionGenerationEventProducer', () => {
     let producer;
-    let mockKafkaClient;
+    let mockKafkaClientV2;
     let mockConfigManager;
 
     beforeEach(() => {
         Kafka.binary.mockClear();
-        mockKafkaClient = { sendCloudEventMessageAsync: jestObj.fn().mockResolvedValue(undefined) };
-        mockConfigManager = { kafkaEnablePersonPatientManualLinkingEvents: true };
+        mockKafkaClientV2 = { sendCloudEventMessageAsync: jestObj.fn().mockResolvedValue(undefined) };
+        mockConfigManager = {
+            kafkaEnablePersonPatientManualLinkingEvents: true,
+            kafkaV2EnableEvents: true
+        };
         producer = new CompositionGenerationEventProducer({
-            kafkaClientV2: mockKafkaClient,
+            kafkaClientV2: mockKafkaClientV2,
             compositionGenerateTopic: 'composition.generate',
             configManager: mockConfigManager
         });
@@ -79,7 +87,7 @@ describe('CompositionGenerationEventProducer', () => {
     test('sends to the composition topic keyed by person id only', async () => {
         await producer.produceEventAsync({ personId: 'person-123', isLinking: true });
 
-        expect(mockKafkaClient.sendCloudEventMessageAsync).toHaveBeenCalledWith({
+        expect(mockKafkaClientV2.sendCloudEventMessageAsync).toHaveBeenCalledWith({
             topic: 'composition.generate',
             messages: [expect.objectContaining({ key: 'person-123' })]
         });
@@ -95,7 +103,7 @@ describe('CompositionGenerationEventProducer', () => {
     test('filters out undefined headers', async () => {
         await producer.produceEventAsync({ personId: 'person-123', isLinking: true });
 
-        const headers = mockKafkaClient.sendCloudEventMessageAsync.mock.calls[0][0].messages[0].headers;
+        const headers = mockKafkaClientV2.sendCloudEventMessageAsync.mock.calls[0][0].messages[0].headers;
         expect(headers.undef).toBeUndefined();
         expect(headers['ce-type']).toBeDefined();
     });
@@ -105,11 +113,23 @@ describe('CompositionGenerationEventProducer', () => {
 
         await producer.produceEventAsync({ personId: 'person-123', isLinking: true });
 
-        expect(mockKafkaClient.sendCloudEventMessageAsync).not.toHaveBeenCalled();
+        expect(mockKafkaClientV2.sendCloudEventMessageAsync).not.toHaveBeenCalled();
+    });
+
+    test('does not send when the V2 Kafka cluster is disabled', async () => {
+        mockConfigManager.kafkaV2EnableEvents = false;
+
+        await producer.produceEventAsync({ personId: 'person-123', isLinking: true });
+
+        expect(mockKafkaClientV2.sendCloudEventMessageAsync).not.toHaveBeenCalled();
+        expect(logWarn).toHaveBeenCalledWith(
+            expect.stringContaining('ENABLE_EVENTS_KAFKA_V2 is off'),
+            { topic: 'composition.generate', isLinking: true }
+        );
     });
 
     test('throws RethrownError when kafka fails', async () => {
-        mockKafkaClient.sendCloudEventMessageAsync.mockRejectedValue(new Error('Kafka error'));
+        mockKafkaClientV2.sendCloudEventMessageAsync.mockRejectedValue(new Error('Kafka error'));
 
         await expect(producer.produceEventAsync({ personId: 'person-123', isLinking: true }))
             .rejects.toThrow('Error in CompositionGenerationEventProducer.produceEventAsync():');

@@ -4,6 +4,7 @@ const { RethrownError } = require('./rethrownError');
 const { ConfigManager } = require('./configManager');
 const { CloudEvent, Kafka } = require('cloudevents');
 const { CLOUD_EVENT } = require('../constants');
+const { logWarn } = require('../operations/common/logging');
 
 /**
  * CloudEvent type of a composition generation request. The consumer routes on `composition_type`
@@ -96,6 +97,15 @@ class CompositionGenerationEventProducer {
     async produceEventAsync({ personId, isLinking }) {
         try {
             if (!this.configManager.kafkaEnablePersonPatientManualLinkingEvents) {
+                return;
+            }
+
+            if (!this.configManager.kafkaV2EnableEvents) {
+                // The V2 client is a no-op in this state, so say so instead of dropping silently.
+                logWarn(
+                    'CompositionGenerationEventProducer: ENABLE_EVENTS_KAFKA_V2 is off, composition generation request not sent',
+                    { topic: this.compositionGenerateTopic, isLinking }
+                );
                 return;
             }
 

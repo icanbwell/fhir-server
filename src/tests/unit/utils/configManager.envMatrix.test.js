@@ -754,10 +754,12 @@ describe('ConfigManager — env var matrix (set / unset / empty / malformed)', (
         test.each([
             [undefined, true],
             ['1', true],
+            ['', true],
             ['true', true],
             ['0', false],
-            ['false', false]
-        ])('kafkaV2AllowAutoTopicCreation is %s -> %s (on unless turned off)', (value, expected) => {
+            ['false', false],
+            ['yes', false]
+        ])('kafkaV2AllowAutoTopicCreation is %s -> %s (on when unset or empty, off for any other non-true value)', (value, expected) => {
             setEnv('KAFKA_V2_ALLOW_AUTO_TOPIC_CREATION', value);
             expect(new ConfigManager().kafkaV2AllowAutoTopicCreation).toBe(expected);
         });
