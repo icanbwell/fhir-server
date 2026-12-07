@@ -31,6 +31,9 @@ Do not set `enforce` until the follow-ups in the design are done (see "Before `e
   depth and in any other element, and the same inside `contained` resources, including a resource nested in one (`Bundle.entry.resource`,
   `Parameters.parameter.resource`), which is typed by its own resource type. A `data` element of another type
   (`SampledData.data`) is not attachment bytes.
+- The scan does not look at the content type or the file name: every inline byte string found above is sent to the
+  scanner, whatever it claims to be (including HTML, SVG, HEIC and `application/octet-stream`). A content-type check, if
+  one is added later, is a separate control and never a reason to skip the scan.
 - Known gaps, not scanned: other resource types (for example `Communication`, `Media`,
   `QuestionnaireResponse`, unless contained in a `DocumentReference` or `Binary`), `data:` URIs, `Attachment.url`, bytes already stored and sent again unchanged,
   `$import`, and the bulk write paths that bypass create, update, patch and `$merge`.
