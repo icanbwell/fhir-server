@@ -259,6 +259,42 @@ describe('ConfigManager', () => {
             expect(new ConfigManager().authAudienceWhitelist).toEqual(['aud1', 'aud2', 'aud3']);
         });
 
+        test.each([
+            ['authAllTenantAccessAllowedIssuers', 'AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS', 'a, b ,c', ['a', 'b', 'c']],
+            ['authAllTenantAccessAllowedClients', 'AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS', 'i1|c1, i2|c2 ,', ['i1|c1', 'i2|c2']]
+        ])('%s parses a trimmed comma list and defaults to empty', (getter, envName, value, expected) => {
+            process.env[envName] = value;
+            expect(new ConfigManager()[getter]).toEqual(expected);
+            process.env[envName] = '   ';
+            expect(new ConfigManager()[getter]).toEqual([]);
+            delete process.env[envName];
+            expect(new ConfigManager()[getter]).toEqual([]);
+        });
+
+        test.each([['no-separator'], ['|clientOnly'], ['issuerOnly|'], ['i1|c1,broken']])(
+            'authAllTenantAccessAllowedClients throws for the malformed entry %s',
+            (value) => {
+                process.env.AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS = value;
+                expect(() => new ConfigManager().authAllTenantAccessAllowedClients).toThrow(/issuer\|clientId/);
+            }
+        );
+
+        test.each([
+            ['splits on comma', 'iss1,iss2', ['iss1', 'iss2']],
+            ['trims whitespace around entries', 'iss1, iss2 ,iss3', ['iss1', 'iss2', 'iss3']],
+            ['returns empty array when empty', '', []],
+            ['returns empty array for a blank value', '   ', []],
+            ['drops empty entries from a trailing comma', 'iss1,', ['iss1']]
+        ])('authIssuerWhitelist %s', (_name, value, expected) => {
+            process.env.AUTH_ISSUER_WHITELIST = value;
+            expect(new ConfigManager().authIssuerWhitelist).toEqual(expected);
+        });
+
+        test('authIssuerWhitelist returns empty array when not set', () => {
+            delete process.env.AUTH_ISSUER_WHITELIST;
+            expect(new ConfigManager().authIssuerWhitelist).toEqual([]);
+        });
+
         test('authAudienceBlacklist splits on comma', () => {
             process.env.AUTH_AUDIENCE_BLACKLIST = 'aud1,aud2';
             expect(new ConfigManager().authAudienceBlacklist).toEqual(['aud1', 'aud2']);

@@ -5,7 +5,7 @@
 
 ## Summary
 
-Every push to `main` creates the next patch release (as a pre-release, with generated notes) and
+Every push to `main` creates the next patch release (marked as Latest, with generated notes) and
 publishes the Docker image for it, replacing the release that is created by hand in the GitHub UI
 after each merge today. A major or minor release created by hand is picked up automatically: the
 next merge continues from it. Separately, the `publish_docker` badge in the README stops showing
@@ -23,7 +23,7 @@ next merge continues from it. Separately, the `publish_docker` badge in the READ
 
 ## Goals
 
-- Each push to `main` produces exactly one new release `X.Y.Z+1` (pre-release, generated notes
+- Each push to `main` produces exactly one new release `X.Y.Z+1` (marked as Latest, generated notes
   starting from the previous version tag) and publishes the Docker image for that tag.
 - Only tags matching `^[0-9]+\.[0-9]+\.[0-9]+$` count as versions. Custom tags (`_test`, `-beta`,
   ticket suffixes, 4-part tags, a `v` prefix, non-version names) are never used as a base and never
@@ -91,7 +91,7 @@ A was chosen: smallest change, no secrets, and the badge is fixed as a side effe
   same commit, and a re-run of an older failed run: without it, the re-run would tag the older commit
   with the newest version and roll Docker `latest` back to stale code.
 - Steps: checkout with full history and tags, compute the next version (or skip, as above), then
-  `gh release create "$NEXT" --target "$GITHUB_SHA" --prerelease --generate-notes --notes-start-tag "$PREVIOUS"`,
+  `gh release create "$NEXT" --target "$GITHUB_SHA" --latest --generate-notes --notes-start-tag "$PREVIOUS"`,
   then `gh workflow run publish_docker.yml --ref main -f tag="$NEXT"`.
 - Values reach `gh` through environment variables, never interpolated into the script text.
 

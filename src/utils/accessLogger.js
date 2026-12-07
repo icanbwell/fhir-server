@@ -9,6 +9,7 @@ const { FhirOperationsManager } = require('../operations/fhirOperationsManager')
 const { get_all_args } = require('../operations/common/get_all_args');
 const { getCircularReplacer } = require('./getCircularReplacer');
 const { truncateUtf8 } = require('./truncateUtf8');
+const { getAuthTokenLogMetadata } = require('./authTokenLogMetadata');
 const {
     OPERATIONS: { READ, WRITE }
 } = require('../constants');
@@ -226,8 +227,10 @@ class AccessLogger {
             details['originService'] = req.headers['origin-service'];
         }
 
-        if (authorizationHeader) {
-            details['authorizationHeader'] = authorizationHeader;
+        const authTokenMetadata = getAuthTokenLogMetadata(authorizationHeader);
+        if (authTokenMetadata) {
+            // never log the credential: only the scheme and unverified iss/aud/client id/exp/kid
+            details['authTokenMetadata'] = JSON.stringify(authTokenMetadata);
         }
 
         if (operationResult) {

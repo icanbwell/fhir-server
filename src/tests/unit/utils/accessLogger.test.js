@@ -382,6 +382,39 @@ describe('AccessLogger', () => {
             expect(accessLogger.queue[0].doc.details.originService).toBe('my-service');
         });
 
+        test('should log token metadata and never the raw Authorization header', async () => {
+            const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+            const signature = 'synthetic-signature-value';
+            const header = b64({ alg: 'RS256', kid: 'key-1' });
+            const payload = b64({
+                iss: 'https://issuer.example.com',
+                aud: 'aud-1',
+                cid: 'client-1',
+                exp: 1700000000,
+                sub: 'secret-subject'
+            });
+            const token = `${header}.${payload}.${signature}`;
+            const req = { resourceType: 'Patient', method: 'GET', url: '/Patient', headers: {} };
+            await accessLogger.logAccessLogAsync({
+                req,
+                statusCode: 401,
+                startTime: Date.now() - 100,
+                authorizationHeader: `Bearer ${token}`
+            });
+            const details = accessLogger.queue[0].doc.details;
+            expect(JSON.parse(details.authTokenMetadata)).toEqual({
+                scheme: 'Bearer',
+                iss: 'https://issuer.example.com',
+                aud: 'aud-1',
+                clientId: 'client-1',
+                exp: 1700000000,
+                kid: 'key-1'
+            });
+            expect(details.authorizationHeader).toBeUndefined();
+            expect(JSON.stringify(accessLogger.queue[0].doc)).not.toContain(signature);
+            expect(JSON.stringify(accessLogger.queue[0].doc)).not.toContain('secret-subject');
+        });
+
         test('should include requestInfo in queue entry when mongoEnabled is true', async () => {
             const req = { resourceType: 'Patient', method: 'GET', url: '/Patient', headers: {} };
             await accessLogger.logAccessLogAsync({

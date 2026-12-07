@@ -13,7 +13,7 @@ const expectedTest3Result = require('./fixtures/expected/oldWrite/test3Result.js
 
 const { commonBeforeEach, commonAfterEach, getHeaders, createTestRequest, getHeadersWithCustomToken, getTestContainer } = require('../../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
-const { MockKafkaClient } = require('../../mocks/mockKafkaClient');
+const { MockKafkaClientV2 } = require('../../mocks/mockKafkaClientV2');
 
 describe('Person Tests', () => {
     beforeEach(async () => {
@@ -28,20 +28,22 @@ describe('Person Tests', () => {
         test('person to patient link is removed & added using id', async () => {
             const ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS = process.env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS;
             process.env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS = '1';
+            const ENABLE_EVENTS_KAFKA_V2 = process.env.ENABLE_EVENTS_KAFKA_V2;
+            process.env.ENABLE_EVENTS_KAFKA_V2 = '1';
 
             /**
-             * @type {MockKafkaClient}
+             * @type {MockKafkaClientV2}
              */
             let mockKafkaClient;
             const request = await createTestRequest((c) => {
                 c.register(
-                    'kafkaClient',
+                    'kafkaClientV2',
                     () =>
-                        new MockKafkaClient({
+                        new MockKafkaClientV2({
                             configManager: c.configManager
                         })
                 );
-                mockKafkaClient = c.kafkaClient;
+                mockKafkaClient = c.kafkaClientV2;
                 return c;
             });
 
@@ -94,16 +96,18 @@ describe('Person Tests', () => {
 
             let mockHeaders = {
                 'content-type': 'application/json;charset=utf-8',
-                ce_type: 'PatientPersonManuallyUnlinked',
+                ce_type: 'composition.generate.requested',
                 ce_source: 'https://www.icanbwell.com/fhir-server',
+                ce_subject: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
                 ce_specversion: '1.0',
                 ce_datacontenttype: 'application/json;charset=utf-8'
             };
             expect(mockKafkaClient.cloudEventMessages.length).toBe(1);
             expect(mockKafkaClient.cloudEventMessages[0].value).toBe(
                 JSON.stringify({
-                    personId: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
-                    patientId: '1'
+                    person_id: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
+                    composition_type: 'all',
+                    reason: 'patient_person_manually_unlinked'
                 })
             );
             delete mockKafkaClient.cloudEventMessages[0].headers['ce_time'];
@@ -124,16 +128,18 @@ describe('Person Tests', () => {
 
             mockHeaders = {
                 'content-type': 'application/json;charset=utf-8',
-                ce_type: 'PatientPersonManuallyLinked',
+                ce_type: 'composition.generate.requested',
                 ce_source: 'https://www.icanbwell.com/fhir-server',
+                ce_subject: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
                 ce_specversion: '1.0',
                 ce_datacontenttype: 'application/json;charset=utf-8'
             };
             expect(mockKafkaClient.cloudEventMessages.length).toBe(1);
             expect(mockKafkaClient.cloudEventMessages[0].value).toBe(
                 JSON.stringify({
-                    personId: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
-                    patientId: '1'
+                    person_id: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
+                    composition_type: 'all',
+                    reason: 'patient_person_manually_linked'
                 })
             );
             delete mockKafkaClient.cloudEventMessages[0].headers['ce_time'];
@@ -143,6 +149,11 @@ describe('Person Tests', () => {
             mockKafkaClient.cloudEventMessages = [];
 
             process.env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS = ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS;
+            if (ENABLE_EVENTS_KAFKA_V2 === undefined) {
+                delete process.env.ENABLE_EVENTS_KAFKA_V2;
+            } else {
+                process.env.ENABLE_EVENTS_KAFKA_V2 = ENABLE_EVENTS_KAFKA_V2;
+            }
         });
 
         test('person to patient link is removed using id and sourceAssigningAuthority', async () => {

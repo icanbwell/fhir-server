@@ -25,6 +25,8 @@ jest.mock('../../../operations/common/logging', () => {
 
 const { AuthService } = require('../../../strategies/authService');
 const { ConfigManager } = require('../../../utils/configManager');
+const { ScopesManager } = require('../../../operations/security/scopesManager');
+const { PatientFilterManager } = require('../../../fhir/patientFilterManager');
 const { WellKnownConfigurationManager } = require('../../../utils/wellKnownConfiguration/wellKnownConfigurationManager');
 const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
 const { logError, logWarn, logInfo } = require('../../../operations/common/logging');
@@ -140,6 +142,22 @@ describe('AuthService', () => {
                 delegatedAccessRulesManager: mockDelegatedAccessRulesManager
             });
             expect(svc.audienceWhitelist).toEqual(['aud-1', 'aud-2']);
+        });
+
+        test('sets issuer and all-tenant access allowlists from config', () => {
+            Object.defineProperty(mockConfigManager, 'authAllTenantAccessAllowedIssuers', { get: () => ['iss-1'], configurable: true });
+            Object.defineProperty(mockConfigManager, 'authAllTenantAccessAllowedClients', { get: () => ['iss-1|cid-1'], configurable: true });
+            Object.defineProperty(mockConfigManager, 'authIssuerWhitelist', { get: () => ['iss-1', 'iss-2'], configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            const svc = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+            expect(svc.allTenantAccessAllowedIssuers).toEqual(['iss-1']);
+            expect(svc.allTenantAccessAllowedClients).toEqual(['iss-1|cid-1']);
+            expect(svc.issuerWhitelist).toEqual(['iss-1', 'iss-2']);
         });
 
         test('sets audienceBlacklist from config', () => {
@@ -657,6 +675,67 @@ describe('AuthService', () => {
     });
 
     describe('processUserInfo', () => {
+        describe('all-tenant access restriction', () => {
+            // hasAllTenantAccessScope must never miss a scope that ScopesManager treats as all-tenant
+            test.each([
+                ['access/*.*'],
+                ['user/*.* access/*.*'],
+                ['access/*.read'],
+                ['access/*.write'],
+                ['patient/*.* access/client.* access/*.read'],
+                ['access/client.*'],
+                ['user/Patient.read'],
+                ['']
+            ])('agrees with ScopesManager for scope "%s"', (scope) => {
+                const scopesManager = new ScopesManager({
+                    configManager: createMockInstance(ConfigManager),
+                    patientFilterManager: new PatientFilterManager()
+                });
+                const isAllTenantForScopesManager = ['read', 'write'].some((action) =>
+                    scopesManager.getAccessCodesFromScopes(action, '', scope).includes('*')
+                );
+                // never under-flag: whatever ScopesManager grants as '*' must be caught by the restriction
+                expect(!isAllTenantForScopesManager || authService.hasAllTenantAccessScope(scope)).toBe(true);
+            });
+
+
+            const allowedIssuer = 'https://internal.example.com';
+            const selfIssuer = 'https://self.example.com';
+            const allowedClient = 'staff-client';
+            const allowedPair = `${selfIssuer}|${allowedClient}`;
+
+            test.each([
+                ['restriction is off', [], [], 'user/*.* access/*.*', selfIssuer, 'any-client', true],
+                ['issuer is allowed', [allowedIssuer], [], 'user/*.* access/*.*', allowedIssuer, 'any-client', true],
+                ['issuer and client id pair is allowed', [allowedIssuer], [allowedPair], 'user/*.* access/*.*', selfIssuer, allowedClient, true],
+                ['allowed client id comes from a different issuer', [], [allowedPair], 'user/*.* access/*.*', 'https://other.example.com', allowedClient, false],
+                ['neither issuer nor client is allowed', [allowedIssuer], [allowedPair], 'user/*.* access/*.*', selfIssuer, 'self-registered', false],
+                ['only a client list is set and client is not on it', [], [allowedPair], 'user/*.* access/*.read', allowedIssuer, 'self-registered', false],
+                ['iss is missing', [allowedIssuer], [allowedPair], 'user/*.* access/*.*', undefined, allowedClient, false],
+                ['client id is missing and only the client list is set', [], [allowedPair], 'user/*.* access/*.*', selfIssuer, undefined, false],
+                ['scope has only a tenant-scoped access code', [allowedIssuer], [], 'user/*.* access/client.*', selfIssuer, 'self-registered', true],
+                ['scope has no access scope', [allowedIssuer], [], 'user/Patient.read', selfIssuer, 'self-registered', true]
+            ])('when %s', (_name, issuers, clients, scope, iss, clientId, expectedAllowed) => {
+                authService.allTenantAccessAllowedIssuers = issuers;
+                authService.allTenantAccessAllowedClients = clients;
+                const done = jest.fn();
+                authService.processUserInfo({
+                    username: 'u',
+                    subject: 's',
+                    isUser: false,
+                    jwt_payload: { iss },
+                    done,
+                    client_id: clientId,
+                    scope
+                });
+                if (expectedAllowed) {
+                    expect(done).toHaveBeenCalledWith(null, expect.objectContaining({ id: clientId }), expect.objectContaining({ scope }));
+                } else {
+                    expect(done).toHaveBeenCalledWith(null, false, { reason: 'all_tenant_access_not_allowed' });
+                }
+            });
+        });
+
         test('calls done with user info for non-user token', () => {
             const done = jest.fn();
             authService.processUserInfo({
@@ -1446,6 +1525,71 @@ describe('AuthService', () => {
                 done
             });
             expect(request.jwtPayload).toEqual({ scope: 'user/*.read', client_id: 'c1' });
+        });
+
+        test.each([
+            ['iss is not on the allowlist', { iss: 'https://other.example.com' }],
+            ['iss is missing', {}],
+            ['iss is an empty string', { iss: '' }],
+            ['iss is an array containing an allowed value', { iss: ['https://allowed.example.com'] }],
+            ['iss is a number', { iss: 123 }],
+            ['iss differs only by a trailing slash', { iss: 'https://allowed.example.com/' }]
+        ])('rejects when %s', (_name, claims) => {
+            authService.issuerWhitelist = ['https://allowed.example.com'];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { ...claims, scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(null, false, { reason: 'issuer_not_allowed' });
+        });
+
+        test('does not call the userinfo endpoint for a rejected issuer', () => {
+            authService.issuerWhitelist = ['https://allowed.example.com'];
+            const userInfoSpy = jest.spyOn(authService, 'getUserInfoFromUserInfoEndpoint');
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://other.example.com' },
+                token: 'tok',
+                done
+            });
+            expect(userInfoSpy).not.toHaveBeenCalled();
+            expect(done).toHaveBeenCalledWith(null, false, { reason: 'issuer_not_allowed' });
+        });
+
+        test('accepts when iss is on the allowlist', () => {
+            authService.issuerWhitelist = ['https://other.example.com', 'https://allowed.example.com'];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://allowed.example.com', scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(
+                null,
+                expect.objectContaining({ id: 'c1' }),
+                expect.any(Object)
+            );
+        });
+
+        test('skips issuer check when issuerWhitelist is empty', () => {
+            authService.issuerWhitelist = [];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://anything.example.com', scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(
+                null,
+                expect.objectContaining({ id: 'c1' }),
+                expect.any(Object)
+            );
         });
 
         test('rejects when audience is not in whitelist', () => {

@@ -50,7 +50,7 @@ jobs:
         run: |
           gh release create "$NEXT" \
             --target "$GITHUB_SHA" \
-            --prerelease \
+            --latest \
             --generate-notes \
             --notes-start-tag "$PREVIOUS"
       - name: Publish Docker image

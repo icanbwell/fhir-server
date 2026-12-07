@@ -177,6 +177,21 @@ class ScopesValidator {
                     const accessCodes = this.scopesManager.getAccessCodesFromScopes(accessRequested, user, scope);
                     // check if atleast one access code with requested access is present or patient scope is present
                     if (accessCodes.length > 0 || accessViaPatientScopes) {
+                        if (
+                            !accessViaPatientScopes &&
+                            this.configManager.logPatientScopeNonPatientResourceReads &&
+                            this.scopesManager.hasPatientScope({scope})
+                        ) {
+                            // no user identifier or scope string: this line is for counting only
+                            logInfo('Patient scoped token read a resource type with no patient filter', {
+                                resourceType,
+                                accessRequested,
+                                action,
+                                userType: requestInfo.userType,
+                                hasWildcardAccess: accessCodes.includes('*'),
+                                hasPersonId: Boolean(requestInfo.personIdFromJwtToken)
+                            });
+                        }
                         return;
                     }
                 }
