@@ -1,4 +1,5 @@
 const MAX_VALUE_LENGTH = 256;
+const KNOWN_SCHEMES = new Set(['bearer', 'basic']);
 
 /**
  * Decodes one base64url JWT segment into an object, or returns undefined if it is not a JSON object.
@@ -44,7 +45,9 @@ function getAuthTokenLogMetadata(authorizationHeader) {
         return undefined;
     }
     const [scheme, token] = authorizationHeader.split(' ');
-    const metadata = { scheme: clamp(scheme) };
+    // the first word is only echoed when it is a known scheme: a header with no space (a bare token or
+    // API key) would otherwise put the credential itself in the log as the "scheme"
+    const metadata = { scheme: KNOWN_SCHEMES.has(String(scheme).toLowerCase()) ? scheme : 'other' };
     const [headerSegment, payloadSegment] = (token || '').split('.');
     const header = decodeSegment(headerSegment);
     const payload = decodeSegment(payloadSegment);

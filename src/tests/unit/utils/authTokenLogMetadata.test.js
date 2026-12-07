@@ -39,6 +39,25 @@ describe('getAuthTokenLogMetadata', () => {
         expect(JSON.stringify(result)).not.toContain('not-a-jwt');
     });
 
+    test.each([
+        ['a bare token with no scheme', 'eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeW50aGV0aWMifQ.sig'],
+        ['a bare API key', 'synthetic-api-key-value'],
+        ['an unknown scheme', 'Token synthetic-secret-value'],
+        ['a long first word', `${'x'.repeat(500)} y`]
+    ])('never echoes the credential for %s', (_name, header) => {
+        const result = getAuthTokenLogMetadata(header);
+        expect(result).toEqual({ scheme: 'other', malformed: true });
+    });
+
+    test.each([['Bearer'], ['bearer'], ['Basic']])('keeps the known scheme %s', (scheme) => {
+        expect(getAuthTokenLogMetadata(`${scheme} not-a-jwt`).scheme).toBe(scheme);
+    });
+
+    test('drops non-string claim types', () => {
+        const result = getAuthTokenLogMetadata(`Bearer ${makeToken({ kid: { a: 1 } }, { iss: { a: 1 }, aud: { a: 1 }, exp: 'x' })}`);
+        expect(result).toEqual({ scheme: 'Bearer', exp: 'x' });
+    });
+
     test('truncates oversized claim values', () => {
         const result = getAuthTokenLogMetadata(`Bearer ${makeToken({ kid: 'k' }, { iss: 'x'.repeat(5000) })}`);
         expect(result.iss).toHaveLength(256);
