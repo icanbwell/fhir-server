@@ -3,6 +3,7 @@
 const { EventEmitter } = require('events');
 const { describe, test, expect, jest: jestObj, beforeEach } = require('@jest/globals');
 const {
+    FAILURE_HALF_LIFE_MS,
     WorkerLoadReporter,
     createIpcSender
 } = require('../../../../utils/cluster/workerLoadReporter');
@@ -42,7 +43,12 @@ describe('WorkerLoadReporter', () => {
 
     test('reports immediately on attach so the primary can start sending connections', () => {
         expect(sent).toEqual([
-            { type: CLUSTER_MESSAGE_TYPES.LOAD_REPORT, inFlight: 0, connectionsReceived: 0 }
+            {
+                type: CLUSTER_MESSAGE_TYPES.LOAD_REPORT,
+                inFlight: 0,
+                connectionsReceived: 0,
+                recentFailures: 0
+            }
         ]);
     });
 
@@ -122,6 +128,58 @@ describe('WorkerLoadReporter', () => {
         channel.emit('message', message, socket);
 
         expect(connections).toHaveLength(0);
+    });
+
+    describe('recent failures', () => {
+        /**
+         * A reporter on a controllable clock, attached to a fake server
+         */
+        const clockedReporter = () => {
+            const clock = { now: 0 };
+            const reports = [];
+            const clockedServer = new EventEmitter();
+            const clocked = new WorkerLoadReporter({
+                channel: new EventEmitter(),
+                send: (message) => reports.push(message),
+                intervalMs: 25,
+                setIntervalFn: () => ({ unref: () => {} }),
+                now: () => clock.now
+            });
+            clocked.attach(clockedServer);
+            const respond = (statusCode) => {
+                const res = Object.assign(new EventEmitter(), { statusCode });
+                clockedServer.emit('request', { socket: {} }, res);
+                res.emit('close');
+            };
+            const lastFailures = () => {
+                clocked.report();
+                return reports.at(-1).recentFailures;
+            };
+            return { clock, respond, lastFailures };
+        };
+
+        test.each([
+            [200, 0],
+            [404, 0],
+            [500, 1],
+            [503, 1]
+        ])('a response with status %d adds %d to recent failures', (statusCode, expected) => {
+            const { respond, lastFailures } = clockedReporter();
+
+            respond(statusCode);
+
+            expect(lastFailures()).toBe(expected);
+        });
+
+        test('recent failures halve every half-life once failing stops', () => {
+            const { clock, respond, lastFailures } = clockedReporter();
+            respond(500);
+            respond(500);
+
+            clock.now = FAILURE_HALF_LIFE_MS;
+
+            expect(lastFailures()).toBeCloseTo(1);
+        });
     });
 
     describe('waitForConnectionsToCloseAsync', () => {

@@ -499,7 +499,7 @@ const delegatedAccessDecisionCounter = meter.createCounter('fhir_delegated_acces
 // connections to workers itself (CLUSTER_SCHEDULING=least_busy). They carry no worker label:
 // worker ids grow with every re-fork, so they would be an unbounded label.
 const clusterConnectionsDispatchedCounter = meter.createCounter('fhir_cluster_connections_dispatched_total', {
-    description: 'Connections the cluster primary handed to a worker. With traefik-internal opening one connection per request this tracks the pod request rate; callers that reuse connections (cluster-local service calls) make it lower than http_server_request_duration_seconds_count.'
+    description: 'Connections the cluster primary handed to a worker. When most requests arrive on their own connection this tracks the pod request rate; callers that reuse connections (cluster-local service calls) make it lower than http_server_request_duration_seconds_count.'
 });
 
 const clusterConnectionsDroppedCounter = meter.createCounter('fhir_cluster_connections_dropped_total', {

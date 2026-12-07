@@ -46,6 +46,8 @@ const IPC_CHANNEL_CLOSED_ERROR_CODE = 'ERR_IPC_CHANNEL_CLOSED';
  * @property {typeof CLUSTER_MESSAGE_TYPES.LOAD_REPORT} type
  * @property {number} inFlight requests the worker is currently handling
  * @property {number} connectionsReceived connections the worker has taken over since it started
+ * @property {number} [recentFailures] server-error responses, decayed with a half-life (see
+ *  WorkerLoadReporter); missing counts as 0
  */
 
 /**

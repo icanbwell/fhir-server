@@ -7,20 +7,19 @@ date: 2026-11-25
 
 ## Context and Problem Statement
 
-Each fhir-server pod runs Node in cluster mode with `WORKER_COUNT` workers (6 in production). By
+Each fhir-server pod runs Node in cluster mode with `WORKER_COUNT` workers. By
 default Node's primary accepts every connection and hands it to the workers in turn
 (round-robin), whatever each worker is doing.
 
-traefik-internal runs with `--serversTransport.maxIdleConnsPerHost=-1`, which turns off backend
-keep-alive. That is deliberate: it spreads requests evenly across pods that run on spot instances,
-and it will not change. So most requests arrive on their own connection. In Groundcover on
-2026-11-25, traefik-internal opened 0.6 to 0.84 new connections per request to the fhir
-deployments, about 1.3 million an hour for fhir-server-pipeline alone.
+The internal ingress in front of the service does not keep backend connections alive. That is
+deliberate: it spreads requests evenly across pods that run on spot instances, and it will not
+change. So most requests arrive on their own connection: measured over a day, the ingress opened
+well over half a new connection per request.
 
 Round-robin therefore already picks a worker for almost every request, and request counts per
-worker are even (busiest worker 1.01 to 1.16 times the pod mean). Request time is not: the
-busiest worker carries 2.1 times the mean in fhir-server-internal and about 1.4 times in
-fhir-server-everything and fhir-server. One CPU-heavy request (bundle serialization, schema
+worker are even (the busiest worker within about 1.2 times the pod mean). Request time is not:
+the busiest worker carries about 1.4 to 2 times the mean, depending on the deployment. One
+CPU-heavy request (bundle serialization, schema
 validation, a large `$everything`) blocks a worker's event loop, and round-robin keeps handing
 that worker every Nth new request, which waits behind it.
 
@@ -29,7 +28,7 @@ How should a pod spread requests across its workers by load?
 ## Decision Drivers
 
 - Requests must go to a worker that can start on them now, not wait behind a blocked event loop.
-- The traefik-internal setting stays as it is.
+- The ingress connection setting stays as it is.
 - No new stack component or vendor (no approved-tech registry entry or Tech Design Doc needed).
 - Graceful shutdown on spot interruption keeps working: no request is dropped while the pod
   drains, and every worker still flushes its buffers.
@@ -41,7 +40,7 @@ How should a pod spread requests across its workers by load?
 2. `NODE_CLUSTER_SCHED_POLICY=none`: workers accept connections from a shared socket themselves.
 3. `SO_REUSEPORT`: each worker listens on its own socket and the kernel spreads connections.
 4. A proxy sidecar in the pod (Envoy `least_request` or HAProxy `leastconn`), one port per worker.
-5. One worker per pod, leaving balancing to Traefik.
+5. One worker per pod, leaving balancing to the ingress.
 6. An npm package.
 
 ## Decision Outcome
@@ -66,6 +65,7 @@ How it works:
     score = in-flight requests (last report)
           + connections sent to the worker that it had not received at its last report
           + max(0, time since last report - 2 × report interval) / CLUSTER_BLOCKED_MS_PER_REQUEST
+          + recent server-error responses (last report, halving every second)
     ```
 
     - The second term changes on every dispatch, so a burst of connections between two reports
@@ -74,11 +74,17 @@ How it works:
       report goes overdue and the score rises for as long as the block lasts. Lateness counts
       only after a grace of two report intervals, so ordinary timer jitter on an idle worker is not read as
       a block.
+    - The fourth term keeps a worker that fails fast (for example while its database pool is
+      paused) from looking idle and drawing most of the pod's connections. Each 5xx response
+      adds 1 and the sum halves every second, so a worker failing at r per second carries about
+      1.4 × r, and gets new connections only while every other worker has that many requests in
+      flight. Once it stops failing it is back in rotation within a few seconds. Round-robin, by
+      comparison, keeps sending such a worker 1/N of the connections.
 
 - A worker gets connections only after its first report, which it sends once its server is up,
   and none after it reports draining.
 - A worker reports draining when Terminus' shutdown delay (`SHUTDOWN_DELAY_MS`) ends, not when
-  SIGTERM arrives. During the delay the endpoint is still in Traefik's list, and every worker in
+  SIGTERM arrives. During the delay the endpoint is still in the ingress's list, and every worker in
   the pod receives SIGTERM at the same moment. Marking them draining on the signal would leave the
   pod with no worker to send traffic to.
 - In this mode each worker's HTTP server listens on a private loopback port (`127.0.0.1:0`,
@@ -118,7 +124,7 @@ How it works:
   work.
 - Bad: we own the scheduling code instead of relying on Node's.
 - Neutral: a connection that carries several requests (a cluster-local caller with keep-alive)
-  stays on one worker, as with round-robin. With traefik-internal that is rare.
+  stays on one worker, as with round-robin. Through the ingress that is rare.
 - Neutral: the choice is made per connection; nothing moves a request that is already waiting.
 
 ### Confirmation
@@ -130,7 +136,7 @@ How it works:
   in a child process: requests spread across workers over real IPC hand-offs, a request avoids a
   worker blocked on a CPU-heavy request, and on SIGTERM a request already in flight completes,
   then every worker flushes and exits 0 before the primary exits.
-- Before rolling out, turn it on for one deployment (fhir-server-internal has the widest spread)
+- Before rolling out, turn it on for one deployment (the one with the widest per-worker spread)
   and compare per-worker request time in Groundcover with round-robin:
   `sum by (process_pid) (rate(http_server_request_duration_seconds_sum[5m]))` against the pod
   mean, along with p95/p99 latency. Every worker also reports
@@ -195,4 +201,4 @@ How it works:
   logs with `console.log` JSON like the rest of the primary code in `src/index.js`, because
   Winston is initialised only in workers.
 - Related: the shutdown timing in `src/server.js` (`SHUTDOWN_DELAY_MS`, `GRACEFUL_TIMEOUT_MS`)
-  and the Helm `preStop` hook in bwell-fhir-server.
+  and the Helm `preStop` hook in the deployment chart.

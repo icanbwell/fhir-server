@@ -8,6 +8,7 @@ const OVERDUE_GRACE_INTERVALS = 2;
  * @typedef {Object} WorkerLoadReport
  * @property {number} inFlight requests the worker is currently handling
  * @property {number} connectionsReceived connections the worker has taken over since it started
+ * @property {number} [recentFailures] server-error responses, decayed; missing counts as 0
  */
 
 /**
@@ -19,6 +20,7 @@ const OVERDUE_GRACE_INTERVALS = 2;
  *   + connections sent to it that it had not yet received at its last report
  *   + (time its next report is overdue, beyond the grace of OVERDUE_GRACE_INTERVALS intervals)
  *     / blockedMsPerRequest
+ *   + recentFailures (last report): each recent server-error response counts as one request
  *
  * The second term is updated synchronously on every dispatch, so a burst of connections arriving
  * between two reports spreads across workers instead of all going to the one that looked least
@@ -28,6 +30,8 @@ const OVERDUE_GRACE_INTERVALS = 2;
  * cannot send its periodic report, so the report goes overdue and the worker's score rises for
  * as long as the block lasts. A backwards-looking measure such as mean event-loop delay would
  * instead penalise a worker after its block has ended, when it is free again.
+ *
+ * The fourth term keeps a worker that fails fast from looking idle (see ADR 0008).
  */
 class WorkerLoadTable {
     /**
@@ -49,7 +53,8 @@ class WorkerLoadTable {
         this.now = now;
         /**
          * @type {Map<number, {ready: boolean, draining: boolean, inFlight: number,
-         *  connectionsReceived: number, connectionsDispatched: number, reportedAt: number}>}
+         *  connectionsReceived: number, connectionsDispatched: number, recentFailures: number,
+         *  reportedAt: number}>}
          */
         this.workers = new Map();
     }
@@ -65,6 +70,7 @@ class WorkerLoadTable {
             inFlight: 0,
             connectionsReceived: 0,
             connectionsDispatched: 0,
+            recentFailures: 0,
             reportedAt: 0
         });
     }
@@ -96,6 +102,7 @@ class WorkerLoadTable {
         }
         state.inFlight = report.inFlight;
         state.connectionsReceived = report.connectionsReceived;
+        state.recentFailures = report.recentFailures ?? 0;
         state.reportedAt = this.now();
         state.ready = true;
         return true;
@@ -169,7 +176,12 @@ class WorkerLoadTable {
             0,
             this.now() - state.reportedAt - OVERDUE_GRACE_INTERVALS * this.reportIntervalMs
         );
-        return state.inFlight + notYetReceived + overdueMs / this.blockedMsPerRequest;
+        return (
+            state.inFlight +
+            notYetReceived +
+            overdueMs / this.blockedMsPerRequest +
+            state.recentFailures
+        );
     }
 
     /**
@@ -209,6 +221,9 @@ function isValidReport(report) {
         return false;
     }
     if (!isNonNegativeNumber(report.inFlight)) {
+        return false;
+    }
+    if (report.recentFailures !== undefined && !isNonNegativeNumber(report.recentFailures)) {
         return false;
     }
     return isNonNegativeNumber(report.connectionsReceived);

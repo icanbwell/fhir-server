@@ -3,6 +3,20 @@ const {
     IPC_CHANNEL_CLOSED_ERROR_CODE
 } = require('./clusterDispatchConstants');
 const { trackInFlightRequests } = require('../inFlightRequestTracker');
+const { DecayingCount } = require('./decayingCount');
+
+/**
+ * Responses with a status at or above this count as failed in the load report
+ */
+const SERVER_ERROR_STATUS = 500;
+
+/**
+ * How fast a failed response stops counting against the worker. A worker that keeps failing
+ * fast carries a penalty of about (failures per second x 1.4) in its score, so it gets new
+ * connections only while every other worker has at least that many requests in flight; once it
+ * stops failing, the penalty halves every interval and it is back in rotation within seconds.
+ */
+const FAILURE_HALF_LIFE_MS = 1000;
 
 /**
  * Runs in a cluster worker when the primary dispatches connections (CLUSTER_SCHEDULING=least_busy).
@@ -24,6 +38,7 @@ class WorkerLoadReporter {
      * @param {typeof setInterval} [params.setIntervalFn]
      * @param {typeof setTimeout} [params.setTimeoutFn]
      * @param {typeof clearTimeout} [params.clearTimeoutFn]
+     * @param {() => number} [params.now]
      */
     constructor({
         channel,
@@ -31,7 +46,8 @@ class WorkerLoadReporter {
         intervalMs,
         setIntervalFn = setInterval,
         setTimeoutFn = setTimeout,
-        clearTimeoutFn = clearTimeout
+        clearTimeoutFn = clearTimeout,
+        now = Date.now
     }) {
         this.channel = channel;
         this.send = send;
@@ -49,6 +65,11 @@ class WorkerLoadReporter {
          */
         this.awaitingFirstRequest = new Set();
         this.connectionsReceived = 0;
+        /**
+         * Server-error responses, decayed. Reported so the primary does not keep choosing a
+         * worker that answers quickly only because it is failing (see WorkerLoadTable).
+         */
+        this.recentFailures = new DecayingCount({ halfLifeMs: FAILURE_HALF_LIFE_MS, now });
         /**
          * Connections taken from the primary that are still open. net.Server does not count
          * sockets given to it with emit('connection'), so server.close() does not wait for them;
@@ -85,8 +106,13 @@ class WorkerLoadReporter {
         });
         // Runs in the same 'request' emit as the count, before the request handler, so no load
         // report sees the connection both awaiting its first request and in flight.
-        server.prependListener('request', (req) => {
+        server.prependListener('request', (req, res) => {
             this.awaitingFirstRequest.delete(req.socket);
+            res.once('close', () => {
+                if (res.statusCode >= SERVER_ERROR_STATUS) {
+                    this.recentFailures.increment();
+                }
+            });
         });
 
         /**
@@ -216,7 +242,8 @@ class WorkerLoadReporter {
         this.send({
             type: CLUSTER_MESSAGE_TYPES.LOAD_REPORT,
             inFlight: this.inFlight + this.awaitingFirstRequest.size,
-            connectionsReceived: this.connectionsReceived
+            connectionsReceived: this.connectionsReceived,
+            recentFailures: this.recentFailures.value()
         });
     }
 }
@@ -250,6 +277,7 @@ function createIpcSender({ channel, logError }) {
 }
 
 module.exports = {
+    FAILURE_HALF_LIFE_MS,
     WorkerLoadReporter,
     createIpcSender
 };

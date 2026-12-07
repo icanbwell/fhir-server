@@ -178,7 +178,11 @@ describe('WorkerLoadTable', () => {
         ['negative in-flight', { inFlight: -1, connectionsReceived: 0 }],
         ['NaN count', { inFlight: 0, connectionsReceived: NaN }],
         ['missing field', { inFlight: 0 }],
-        ['string field', { inFlight: '1', connectionsReceived: 0 }]
+        ['string field', { inFlight: '1', connectionsReceived: 0 }],
+        ['negative recent failures', { inFlight: 0, connectionsReceived: 0, recentFailures: -1 }],
+        ['non-numeric recent failures', { inFlight: 0, connectionsReceived: 0, recentFailures: 'x' }],
+        ['infinite recent failures', { inFlight: 0, connectionsReceived: 0, recentFailures: Infinity }],
+        ['NaN recent failures', { inFlight: 0, connectionsReceived: 0, recentFailures: NaN }]
     ])('ignores an invalid report (%s) and keeps the worker not ready', (_name, badReport) => {
         const table = tableWith([]);
         table.addWorker(1);
@@ -230,5 +234,24 @@ describe('WorkerLoadTable', () => {
         table.markDraining(2);
 
         expect(table.isDraining(workerId)).toBe(expected);
+    });
+
+    test.each([
+        ['adds recent failures to the score', { inFlight: 1, connectionsReceived: 0, recentFailures: 2.5 }, 3.5],
+        ['treats missing recent failures as 0', { inFlight: 1, connectionsReceived: 0 }, 1]
+    ])('%s', (_name, workerReport, expectedScore) => {
+        const table = tableWith([[1, workerReport]]);
+
+        expect(table.score(1)).toBe(expectedScore);
+    });
+
+    test('stops choosing a worker that answers fast only because it is failing', () => {
+        const table = tableWith([
+            [1, { inFlight: 0, connectionsReceived: 0, recentFailures: 4 }],
+            [2, report(2)],
+            [3, report(3)]
+        ]);
+
+        expect(table.pickWorkerId(() => 0)).toBe(2);
     });
 });
