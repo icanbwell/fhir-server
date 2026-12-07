@@ -4,6 +4,7 @@ const { RethrownError } = require('./rethrownError');
 const { ConfigManager } = require('./configManager');
 const { CloudEvent, Kafka } = require('cloudevents');
 const { CLOUD_EVENT } = require('../constants');
+const { withProduceTimeoutAsync } = require('./kafkaProduceTimeout');
 const { logWarn } = require('../operations/common/logging');
 
 /**
@@ -124,10 +125,14 @@ class CompositionGenerationEventProducer {
             }, {});
 
             // produce the event to the Kafka topic
-            await this.kafkaClientV2.sendCloudEventMessageAsync({
-                topic: this.compositionGenerateTopic,
-                messages: [{ key: personId, value: message.body, headers: eventHeaders }]
-            });
+            // bound the send: this runs inside the admin HTTP request after the link change is written
+            await withProduceTimeoutAsync(
+                this.kafkaClientV2.sendCloudEventMessageAsync({
+                    topic: this.compositionGenerateTopic,
+                    messages: [{ key: personId, value: message.body, headers: eventHeaders }]
+                }),
+                this.configManager.kafkaProducerTimeoutMs
+            );
         } catch (e) {
             throw new RethrownError({
                 message: 'Error in CompositionGenerationEventProducer.produceEventAsync(): ',

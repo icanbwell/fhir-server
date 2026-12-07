@@ -58,7 +58,8 @@ describe('CompositionGenerationEventProducer', () => {
         mockKafkaClientV2 = { sendCloudEventMessageAsync: jestObj.fn().mockResolvedValue(undefined) };
         mockConfigManager = {
             kafkaEnablePersonPatientManualLinkingEvents: true,
-            kafkaV2EnableEvents: true
+            kafkaV2EnableEvents: true,
+            kafkaProducerTimeoutMs: 20
         };
         producer = new CompositionGenerationEventProducer({
             kafkaClientV2: mockKafkaClientV2,
@@ -126,6 +127,13 @@ describe('CompositionGenerationEventProducer', () => {
             expect.stringContaining('ENABLE_EVENTS_KAFKA_V2 is off'),
             { topic: 'composition.generate', isLinking: true }
         );
+    });
+
+    test('fails with a produce timeout when the send does not finish in time', async () => {
+        mockKafkaClientV2.sendCloudEventMessageAsync.mockReturnValue(new Promise(() => {}));
+
+        await expect(producer.produceEventAsync({ personId: 'person-123', isLinking: true }))
+            .rejects.toThrow('Error in CompositionGenerationEventProducer.produceEventAsync():');
     });
 
     test('throws RethrownError when kafka fails', async () => {
