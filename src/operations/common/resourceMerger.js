@@ -416,6 +416,11 @@ class ResourceMerger {
                 currentResourceWithAttachmentData, RETRIEVE
             );
         }
+        // An attachment stored in the live bucket has only `_blobMeta` here; give the copy the
+        // incoming `data` with the same hash, so the array merge sees the two as equal.
+        if (base64DataManager) {
+            await base64DataManager.fillDataFromIncomingByHashAsync(currentResourceWithAttachmentData, resourceToMerge);
+        }
 
         /**
          * @type {Object}
@@ -457,7 +462,10 @@ class ResourceMerger {
         FhirResourceWriteNormalizeSerializer.serialize({obj: currentResourceWithAttachmentData});
         FhirResourceWriteNormalizeSerializer.serialize({obj: mergedObject});
 
+        let mergedForLeaves = resourceToMerge;
         if (base64DataManager) {
+            // reconcileLeavesAsync reads each externalized leaf's value from here, by position
+            mergedForLeaves = deepcopy(mergedObject);
             base64DataManager.excludeExternalizedLeaves(currentResourceWithAttachmentData, currentResource);
             base64DataManager.excludeExternalizedLeaves(mergedObject, currentResource);
         }
@@ -485,7 +493,7 @@ class ResourceMerger {
         let base64Patches = [];
         if (base64DataManager) {
             base64Patches = await base64DataManager.reconcileLeavesAsync(
-                patched_resource_incoming, currentResource, resourceToMerge, smartMerge, requestInfo
+                patched_resource_incoming, currentResource, mergedForLeaves, smartMerge, requestInfo
             );
         }
 

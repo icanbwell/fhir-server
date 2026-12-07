@@ -476,9 +476,97 @@ describe('Base64DataManager — excludeExternalizedLeaves', () => {
     });
 });
 
+describe('Base64DataManager — fillDataFromIncomingByHashAsync', () => {
+    let ctx;
+    let hashA;
+    beforeEach(async () => {
+        ctx = makeManager();
+        hashA = await computeContentHashAsync('QQ==');
+    });
+    const lastUpdated = new Date('2026-07-10T00:00:00.000Z');
+    const docRef = (attachments) => ({
+        resourceType: 'DocumentReference', id: 'f1', _uuid: 'uuid-f1', meta: {},
+        content: attachments.map((attachment) => ({ attachment }))
+    });
+    const stored = (hash) => ({ contentType: 'application/pdf', _blobMeta: { hash, rawSize: 4, lastUpdated } });
+
+    test.each([
+        {
+            name: 'same hash: the copy gets the incoming data instead of _blobMeta',
+            storedItems: (h) => [stored(h)],
+            incomingItems: [{ contentType: 'application/pdf', data: 'QQ==' }],
+            expected: () => [{ contentType: 'application/pdf', data: 'QQ==' }]
+        },
+        {
+            name: 'same hash at another index: matched by hash, not by position',
+            storedItems: (h) => [stored(h)],
+            incomingItems: [{ data: 'Qg==' }, { data: 'QQ==' }],
+            expected: () => [{ contentType: 'application/pdf', data: 'QQ==' }]
+        },
+        {
+            name: 'different data: the copy stays as stored',
+            storedItems: (h) => [stored(h)],
+            incomingItems: [{ data: 'Qg==' }],
+            expected: (h) => [stored(h)]
+        },
+        {
+            name: 'incoming without data: the copy stays as stored',
+            storedItems: (h) => [stored(h)],
+            incomingItems: [{ contentType: 'application/pdf' }],
+            expected: (h) => [stored(h)]
+        },
+        {
+            name: 'stored inline data: untouched',
+            storedItems: () => [{ data: 'QQ==' }],
+            incomingItems: [{ data: 'QQ==' }],
+            expected: () => [{ data: 'QQ==' }]
+        },
+        {
+            name: 'stored in GridFS: untouched',
+            storedItems: () => [{ _file_id: 'file-1' }],
+            incomingItems: [{ data: 'QQ==' }],
+            expected: () => [{ _file_id: 'file-1' }]
+        }
+    ])('DocumentReference, $name', async ({ storedItems, incomingItems, expected }) => {
+        const currentCopy = docRef(storedItems(hashA));
+        await ctx.mgr.fillDataFromIncomingByHashAsync(currentCopy, docRef(incomingItems));
+        expect(currentCopy.content.map((c) => c.attachment)).toEqual(expected(hashA));
+    });
+
+    test('Binary (path without an array): the copy stays as stored even with the same hash', async () => {
+        const currentCopy = {
+            resourceType: 'Binary', id: 'f2', _uuid: 'uuid-f2', meta: {},
+            _blobMeta: { hash: hashA, rawSize: 4, lastUpdated }
+        };
+        await ctx.mgr.fillDataFromIncomingByHashAsync(currentCopy, { resourceType: 'Binary', data: 'QQ==' });
+        expect(currentCopy.data).toBeUndefined();
+        expect(currentCopy._blobMeta).toEqual({ hash: hashA, rawSize: 4, lastUpdated });
+    });
+});
+
 describe('Base64DataManager — clearExternalizedLeaf', () => {
     let ctx;
     beforeEach(() => { ctx = makeManager(); });
+
+    test('array path: clears only the leaf at the given indices', () => {
+        const lu0 = new Date('2026-07-10T00:00:00.000Z');
+        const lu1 = new Date('2026-07-10T00:00:01.000Z');
+        const finalResource = {
+            resourceType: 'DocumentReference', id: 'c3', _uuid: 'uuid-c3', meta: {},
+            content: [
+                { attachment: { _blobMeta: { hash: 'h0', rawSize: 1, lastUpdated: lu0 } } },
+                { attachment: { _blobMeta: { hash: 'h1', rawSize: 1, lastUpdated: lu1 } } }
+            ]
+        };
+        const requestInfo = { requestId: 'clear-req-3' };
+        const entry = ctx.mgr.resourcePaths.DocumentReference.find((e) => e.dataPath.startsWith('/content/'));
+        const dataSegments = ['content', '[]', 'attachment', 'data'];
+        ctx.mgr.clearExternalizedLeaf(finalResource, entry, requestInfo, [1]);
+        expect(finalResource.content[0].attachment._blobMeta).toEqual({ hash: 'h0', rawSize: 1, lastUpdated: lu0 });
+        expect(finalResource.content[1].attachment._blobMeta).toBeUndefined();
+        expect(ctx.mgr._readStashedOriginalData(requestInfo, 'uuid-c3', dataSegments, [0])).toBeNull();
+        expect(ctx.mgr._readStashedOriginalData(requestInfo, 'uuid-c3', dataSegments, [1]).previousLastUpdated).toEqual(lu1);
+    });
 
     test('clears _blobMeta and stashes previousLastUpdated for cleanup', () => {
         const lastUpdated = new Date('2026-07-10T00:00:00.000Z');
@@ -596,6 +684,40 @@ describe('Base64DataManager — reconcileLeavesAsync', () => {
         const patches = await ctx.mgr.reconcileLeavesAsync(finalResource, currentResource, resourceToMerge, true, requestInfo);
         expect(patches).toEqual([]);
         expect(finalResource.data).toBe('inline-2');
+    });
+
+    test('array path, smartMerge true: reads the merged value at the stored position, so an appended attachment does not replace the stored one', async () => {
+        const hashA = await computeContentHashAsync('QQ==');
+        const blobMetaA = { hash: hashA, rawSize: 4, lastUpdated: new Date('2026-07-10T00:00:00.000Z') };
+        const docRef = (attachments) => ({
+            resourceType: 'DocumentReference', id: 'r6', _uuid: 'uuid-r6', meta: {},
+            content: attachments.map((attachment) => ({ attachment }))
+        });
+        const currentResource = docRef([{ _blobMeta: blobMetaA }]);
+        const mergedResource = docRef([{}, { data: 'Qg==' }]);
+        const finalResource = docRef([{ _blobMeta: { ...blobMetaA } }, { data: 'Qg==' }]);
+        const requestInfo = { requestId: 'reconcile-req-6' };
+        const patches = await ctx.mgr.reconcileLeavesAsync(finalResource, currentResource, mergedResource, true, requestInfo);
+        expect(patches).toEqual([]);
+        expect(finalResource.content[0].attachment).toEqual({ _blobMeta: blobMetaA });
+        expect(finalResource.content[1].attachment).toEqual({ data: 'Qg==' });
+    });
+
+    test('array path, smartMerge false: an omitted leaf clears only its own sidecar', async () => {
+        const hashA = await computeContentHashAsync('QQ==');
+        const blobMetaA = { hash: hashA, rawSize: 4, lastUpdated: new Date('2026-07-10T00:00:00.000Z') };
+        const blobMetaB = { hash: 'hash-b', rawSize: 4, lastUpdated: new Date('2026-07-10T00:00:01.000Z') };
+        const docRef = (attachments) => ({
+            resourceType: 'DocumentReference', id: 'r7', _uuid: 'uuid-r7', meta: {},
+            content: attachments.map((attachment) => ({ attachment }))
+        });
+        const currentResource = docRef([{ _blobMeta: blobMetaA }, { _blobMeta: blobMetaB }]);
+        const mergedResource = docRef([{ data: 'QQ==' }]);
+        const finalResource = docRef([{ _blobMeta: { ...blobMetaA } }]);
+        const requestInfo = { requestId: 'reconcile-req-7' };
+        const patches = await ctx.mgr.reconcileLeavesAsync(finalResource, currentResource, mergedResource, false, requestInfo);
+        expect(patches).toEqual([{ op: 'remove', path: '/content/1/attachment/data' }]);
+        expect(finalResource.content[0].attachment).toEqual({ _blobMeta: blobMetaA, data: 'QQ==' });
     });
 });
 

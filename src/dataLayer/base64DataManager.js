@@ -265,32 +265,88 @@ class Base64DataManager {
     }
 
     /**
+     * Prepares `currentCopy` — a deep copy of the stored document used only as the merge base,
+     * NEVER `currentResource` itself — for the array merge: a stored leaf with `_blobMeta` whose
+     * hash equals the hash of an incoming `data` on the same configured path gets that `data`
+     * instead of its `_blobMeta`, so `mergeArrays` sees the two elements as equal and does not
+     * append the incoming one again. Nothing is downloaded. Only paths inside an array: for a
+     * plain field (Binary `/data`) deepmerge takes the incoming value anyway.
+     * @param {Object} currentCopy - mutated in place.
+     * @param {Object} resourceToMerge
+     * @returns {Promise<void>}
+     */
+    async fillDataFromIncomingByHashAsync (currentCopy, resourceToMerge) {
+        if (!currentCopy || !resourceToMerge || !this.enableBase64FieldCloudStorage) {
+            return;
+        }
+        const entries = this.resourcePaths[currentCopy.resourceType];
+        if (!entries) {
+            return;
+        }
+        for (const entry of entries) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            if (!dataSegments.includes('[]')) {
+                continue;
+            }
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const leafKey = dataSegments[dataSegments.length - 1];
+            const storedParents = [];
+            this._processPathsSync(currentCopy, dataSegments, [], ({ parent }) => {
+                if (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash) {
+                    storedParents.push(parent);
+                }
+            });
+            if (storedParents.length === 0) {
+                continue;
+            }
+            const incomingValues = [];
+            this._processPathsSync(resourceToMerge, dataSegments, [], ({ value }) => {
+                if (typeof value === 'string') {
+                    incomingValues.push(value);
+                }
+            });
+            const incomingByHash = new Map();
+            for (const value of incomingValues) {
+                incomingByHash.set(await computeContentHashAsync(value), value);
+            }
+            for (const parent of storedParents) {
+                const value = incomingByHash.get(parent[blobMetaLeaf].hash);
+                if (value !== undefined) {
+                    parent[leafKey] = value;
+                    this._clearField(parent, blobMetaLeaf);
+                }
+            }
+        }
+    }
+
+    /**
      * Explicitly clears one configured leaf's sidecar on `finalResource` — the same stash-and-clear
      * `_processEntry`'s "below threshold, clear the stale sidecar" branch already performs, invoked
      * directly for a write that's known for certain to remove this leaf (never inferred from mere
      * absence). Stashes `previousLastUpdated` so the live object gets cleaned up post-commit, same
-     * as today.
+     * as today. Only the leaf at `indices` is cleared, never the other leaves of the same path.
      * @param {Object} finalResource - mutated in place.
      * @param {{dataPath: string, blobMetaPath: string}} entry
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {number[]} [indices] - array indices of the leaf; none for a path without an array.
      * @returns {void}
      */
-    clearExternalizedLeaf (finalResource, entry, requestInfo) {
+    clearExternalizedLeaf (finalResource, entry, requestInfo, indices = []) {
         const dataSegments = this._parseJsonPointer(entry.dataPath);
         const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
         const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
-        this._processPathsSync(finalResource, dataSegments, [], ({ parent, indices }) => {
-            const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
-            if (!blobMeta) {
-                return;
-            }
-            if (blobMeta.lastUpdated) {
-                this._stashOriginalData(requestInfo, finalResource._uuid, dataSegments, indices, {
-                    changed: false, previousLastUpdated: blobMeta.lastUpdated
-                });
-            }
-            this._clearField(parent, blobMetaLeaf);
-        });
+        const parent = this._parentAt(finalResource, dataSegments, indices);
+        const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
+        if (!blobMeta) {
+            return;
+        }
+        if (blobMeta.lastUpdated) {
+            this._stashOriginalData(requestInfo, finalResource._uuid, dataSegments, indices, {
+                changed: false, previousLastUpdated: blobMeta.lastUpdated
+            });
+        }
+        this._clearField(parent, blobMetaLeaf);
     }
 
     /**
@@ -302,13 +358,15 @@ class Base64DataManager {
      * append to its returned `patches` (history diagnostics) — empty when nothing did.
      * @param {Object} finalResource - mutated in place.
      * @param {Object} currentResource
-     * @param {Object} resourceToMerge
+     * @param {Object} mergedResource - the merged document before its externalized leaves are
+     *        excluded (with `smartMerge: false`, the incoming one); each leaf's value is read at
+     *        the stored leaf's position.
      * @param {boolean} smartMerge - true: deepmerge semantics (omission keeps the old value); false:
      *        literal-replace semantics (omission means removal).
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @returns {Promise<Array<{op: string, path: string, value?: *}>>}
      */
-    async reconcileLeavesAsync (finalResource, currentResource, resourceToMerge, smartMerge, requestInfo) {
+    async reconcileLeavesAsync (finalResource, currentResource, mergedResource, smartMerge, requestInfo) {
         if (!finalResource || !this.enableBase64FieldCloudStorage) {
             return [];
         }
@@ -327,7 +385,7 @@ class Base64DataManager {
                 if (!blobMeta || !blobMeta.hash) {
                     return; // not externalized — nothing to reconcile
                 }
-                const incomingParent = this._parentAt(resourceToMerge, dataSegments, indices);
+                const incomingParent = this._parentAt(mergedResource, dataSegments, indices);
                 const incomingValue = incomingParent ? incomingParent[leafKey] : undefined;
                 const resolvedPath = `/${this._substituteIndices(dataSegments, indices)}`;
                 if (typeof incomingValue === 'string') {
@@ -343,7 +401,7 @@ class Base64DataManager {
                 }
                 // Omitted: no literal value anywhere to hand _processEntry.
                 if (!smartMerge) {
-                    this.clearExternalizedLeaf(finalResource, entry, requestInfo);
+                    this.clearExternalizedLeaf(finalResource, entry, requestInfo, indices);
                     patches.push({ op: 'remove', path: resolvedPath });
                     return;
                 }
