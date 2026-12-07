@@ -408,6 +408,70 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         });
 
     });
+
+    describe('cleanup after a write never deletes a key that a leaf references', () => {
+        const uuid = 'uuid-cleanup-refs';
+        const olderMs = Date.parse('2026-07-10T00:00:00.000Z');
+        const readMs = olderMs + 10000;
+        const writeMs = olderMs + 20000;
+        const keyOf = (hash, ms) => `DocRefFake_4_0_0/${uuid}/${hash}/${ms}`;
+
+        test.each([
+            ['another leaf of the resulting document references', 1],
+            ['two leaves of the resulting document share (a copied pointer)', 2]
+        ])('an older object that %s is kept, an unreferenced older one is deleted', async (_name, copies) => {
+            const [hashA, hashB, hashC, hashStray] = await Promise.all(
+                ['QQ==', 'Qg==', 'Qw==', 'RA=='].map(computeContentHashAsync)
+            );
+            ctx.client.uploadedData[keyOf(hashA, readMs)] = 'QQ==';
+            ctx.client.uploadedData[keyOf(hashB, olderMs)] = 'Qg==';
+            ctx.client.uploadedData[keyOf(hashStray, olderMs - 5)] = 'RA==';
+            const olderLeaf = () => ({ attachment: { _blobMeta: { hash: hashB, rawSize: 1, lastUpdated: new Date(olderMs) } } });
+            const resource = {
+                resourceType: 'DocRefFake', id: 'd1', _uuid: uuid, meta: { lastUpdated: new Date(readMs) },
+                content: [
+                    { attachment: { _blobMeta: { hash: hashA, rawSize: 1, lastUpdated: new Date(readMs) } } },
+                    ...Array.from({ length: copies }, olderLeaf)
+                ]
+            };
+            const requestInfo = { requestId: `r-cleanup-refs-${copies}` };
+
+            // This request reads the stored document, changes the first attachment and writes it.
+            await ctx.mgr.transformAsync(resource, BLOB_OP.RETRIEVE, requestInfo);
+            resource.content[0].attachment.data = 'Qw==';
+            resource.meta.lastUpdated = new Date(writeMs);
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, requestInfo);
+            await ctx.mgr.cleanupPreviousLiveObjectAsync(resource, requestInfo);
+
+            expect(Object.keys(ctx.client.uploadedData).sort()).toEqual(
+                [keyOf(hashA, readMs), keyOf(hashB, olderMs), keyOf(hashC, writeMs)].sort()
+            );
+        });
+    });
+});
+
+describe('Base64DataManager — live key timestamp parser', () => {
+    const prefix = 'DocRefFake_4_0_0/uuid-parse/';
+    let ctx;
+    let hash;
+    beforeEach(async () => {
+        ctx = makeManager();
+        hash = await computeContentHashAsync('QQ==');
+    });
+
+    test.each([
+        ['the {ms} form', () => `${prefix}1234`, 1234],
+        ['the {hash}/{ms} form', (h) => `${prefix}${h}/1234`, 1234],
+        ['a non-numeric ms', () => `${prefix}12x`, null],
+        ['a segment after the ms', () => `${prefix}1/nested`, null],
+        ['a {hash}/{ms} key with a non-numeric ms', (h) => `${prefix}${h}/12x`, null],
+        ['a segment after {hash}/{ms}', (h) => `${prefix}${h}/1234/5`, null],
+        ['a segment before the ms with a character outside base64url', () => `${prefix}not.a.hash/1234`, null],
+        ['a key under another prefix', (h) => `DocRefFake_4_0_0/uuid-other/${h}/1234`, null],
+        ['the prefix itself', () => prefix, null]
+    ])('%s', (_name, keyOf, expected) => {
+        expect(ctx.mgr._parseLiveKeyTimestamp(keyOf(hash), prefix)).toBe(expected);
+    });
 });
 
 describe('Base64DataManager — hasExternalizedLeaf', () => {
@@ -917,6 +981,17 @@ describe('Base64DataManager — deleteLiveObjectAsync (live-folder sweep)', () =
         expect(ctx.client.uploadedData[staleKey]).toBeUndefined();
         expect(ctx.client.uploadedData[targetKey]).toBeUndefined();
         expect(ctx.client.uploadedData[foreignKey]).toBe('unrelated-object');
+    });
+
+    test('also deletes {hash}/{ms} keys at or below the target timestamp and keeps a strictly newer one', async () => {
+        const uuid = 'uuid-sweep-hash';
+        const hash = await computeContentHashAsync('QQ==');
+        const keyAt = (ms) => `DocumentReference_4_0_0/${uuid}/${hash}/${ms}`;
+        [1000, 2000, 3000].forEach((ms) => { ctx.client.uploadedData[keyAt(ms)] = `v${ms}`; });
+
+        await ctx.mgr.deleteLiveObjectAsync('DocumentReference', uuid, new Date(2000));
+
+        expect(Object.keys(ctx.client.uploadedData)).toEqual([keyAt(3000)]);
     });
 
     test("one key's delete failure doesn't prevent other keys in the same sweep from being deleted", async () => {

@@ -25,6 +25,11 @@ const CURRENT_DATA_CACHE_NAME = 'base64DataManager.currentData';
 // from mere absence.
 const UNCHANGED_LEAF_CACHE_NAME = 'base64DataManager.unchangedLeaf';
 
+// Request-scoped record of each resource as this request first read it (its live keys and
+// `meta.lastUpdated`), so the post-commit cleanup keeps the objects a concurrent reader of that
+// version still needs.
+const FIRST_READ_CACHE_NAME = 'base64DataManager.firstRead';
+
 /**
  * @classdesc Offloads large base64 payloads (e.g. `Binary.data`) out of MongoDB into cloud storage
  *            so documents stay small. The fields to externalize are driven by
@@ -150,6 +155,9 @@ class Base64DataManager {
                 await this._processEntry(resource, entry, requestInfo, options.alwaysCreateNew);
             }
         } else if (operation === BLOB_OP.RETRIEVE && typeEnabled) {
+            if (options.historyRead !== true) {
+                this._stashFirstRead(requestInfo, resource);
+            }
             for (const entry of entries) {
                 await this._processRetrieveEntry(resource, entry, requestInfo, options.historyRead === true);
             }
@@ -374,6 +382,7 @@ class Base64DataManager {
         if (!entries) {
             return [];
         }
+        this._stashFirstRead(requestInfo, currentResource);
         const patches = [];
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
@@ -473,13 +482,14 @@ class Base64DataManager {
         await this._deleteLiveKeysAsync(resourceType, uuid, (keyMs) => keyMs <= ms);
     }
 
-    async _sweepSupersededLiveObjectsAsync (resourceType, uuid, initialLastUpdated, committedLastUpdated) {
+    async _sweepSupersededLiveObjectsAsync (resourceType, uuid, initialLastUpdated, committedLastUpdated, referencedKeys = new Set()) {
         if (!this.enableBase64FieldCloudStorage || !initialLastUpdated) { return; }
         const initialMs = this._toEpochMs(initialLastUpdated);
         if (!initialMs) { return; }
         const committedMs = committedLastUpdated ? this._toEpochMs(committedLastUpdated) : null;
         await this._deleteLiveKeysAsync(
-            resourceType, uuid, (keyMs) => keyMs < initialMs && keyMs !== committedMs
+            resourceType, uuid,
+            (keyMs, key) => keyMs < initialMs && keyMs !== committedMs && !referencedKeys.has(key)
         );
     }
 
@@ -497,7 +507,7 @@ class Base64DataManager {
         }
         const keysToDelete = keys.filter((key) => {
             const keyMs = this._parseLiveKeyTimestamp(key, prefix);
-            return keyMs !== null && isDeletable(keyMs);
+            return keyMs !== null && isDeletable(keyMs, key);
         });
         if (keysToDelete.length === 0) {
             return;
@@ -707,6 +717,10 @@ class Base64DataManager {
      * previous version and the new one are retained. Applies to any data change on an
      * already-externalized payload, including removal and the below-threshold transition. No-op when
      * nothing was stashed (unchanged data or a fresh create).
+     * A key that the resulting document or the document as this request first read it references
+     * is never deleted, so several attachments of one resource keep each other's objects. For a
+     * path inside an array the boundary is that first read's `meta.lastUpdated`: a removed
+     * attachment leaves no leaf to stash its own timestamp.
      * @param {Object} resource - the just-written
      *        doc, carrying this request's new `_blobMeta`.
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo - keys the stash.
@@ -720,6 +734,9 @@ class Base64DataManager {
         if (!entries) {
             return;
         }
+        const firstRead = this._readFirstRead(requestInfo, resource._uuid);
+        const referencedKeys = new Set([...this._referencedLiveKeys(resource), ...(firstRead ? firstRead.keys : [])]);
+        const sweptBoundaries = new Set();
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
@@ -733,13 +750,46 @@ class Base64DataManager {
                 const previousMs = this._toEpochMs(stashed.previousLastUpdated);
                 const currentMs = currentBlobMeta ? this._toEpochMs(currentBlobMeta.lastUpdated) : null;
                 if (previousMs !== currentMs) {
+                    const initialLastUpdated = dataSegments.includes('[]') && firstRead && firstRead.lastUpdated
+                        ? firstRead.lastUpdated
+                        : stashed.previousLastUpdated;
+                    const initialMs = this._toEpochMs(initialLastUpdated);
+                    if (sweptBoundaries.has(initialMs)) {
+                        return;
+                    }
+                    sweptBoundaries.add(initialMs);
                     await this._sweepSupersededLiveObjectsAsync(
-                        resource.resourceType, resource._uuid, stashed.previousLastUpdated,
-                        currentBlobMeta ? currentBlobMeta.lastUpdated : undefined
+                        resource.resourceType, resource._uuid, initialLastUpdated,
+                        currentBlobMeta ? currentBlobMeta.lastUpdated : undefined, referencedKeys
                     );
                 }
             });
         }
+    }
+
+    /**
+     * Live keys that `resource`'s configured leaves reference through `_blobMeta`.
+     * @param {Object} resource
+     * @returns {Set<string>}
+     * @private
+     */
+    _referencedLiveKeys (resource) {
+        const keys = new Set();
+        for (const entry of this.resourcePaths[resource.resourceType] || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            this._processPathsSync(resource, dataSegments, [], ({ parent }) => {
+                const blobMeta = parent[blobMetaLeaf];
+                if (blobMeta && blobMeta.lastUpdated) {
+                    keys.add(this._buildLiveKey(
+                        resource.resourceType, resource._uuid, this._toEpochMs(blobMeta.lastUpdated),
+                        this._liveKeyHash(dataSegments, blobMeta.hash)
+                    ));
+                }
+            });
+        }
+        return keys;
     }
 
     getLiveObjectRefsOrResourceLastUpdated (resource) {
@@ -1335,9 +1385,10 @@ class Base64DataManager {
     }
 
     /**
-     * Parse the trailing timestamp segment off a live-bucket key listed under a folder prefix.
-     * Returns null for anything that isn't a pure non-negative integer after the prefix — defends
-     * against a foreign key ever landing under the same prefix; such a key is never deleted.
+     * Parse the trailing timestamp segment off a live-bucket key listed under a folder prefix:
+     * `{ms}`, or `{hash}/{ms}` with a base64url content hash (see `_buildLiveKey`).
+     * Returns null for anything else after the prefix — defends against a foreign key ever
+     * landing under the same prefix; such a key is never deleted.
      * @param {string} key - a full object key returned by `listObjectsAsync`.
      * @param {string} prefix - the folder prefix (from `_buildLiveFolderKey`) this key was listed under.
      * @returns {number|null}
@@ -1347,11 +1398,11 @@ class Base64DataManager {
         if (!key.startsWith(prefix)) {
             return null;
         }
-        const remainder = key.slice(prefix.length);
-        if (!/^\d+$/.test(remainder)) {
+        const match = /^(?:[A-Za-z0-9_-]+\/)?(\d+)$/.exec(key.slice(prefix.length));
+        if (!match) {
             return null;
         }
-        const ms = parseInt(remainder, 10);
+        const ms = parseInt(match[1], 10);
         return Number.isSafeInteger(ms) ? ms : null;
     }
 
@@ -1659,6 +1710,50 @@ class Base64DataManager {
             name: ORIGINAL_DATA_CACHE_NAME
         });
         return map.get(this._stashKey(uuid, dataSegments, indices)) || null;
+    }
+
+    /**
+     * Record `resource` (the stored document a write reads) the first time this request reads it:
+     * its live keys and `meta.lastUpdated`. Later reads of the same resource in this request (a
+     * retry re-reading a newer version, the response) keep the first record. No-op without a
+     * requestId.
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {Object} resource
+     * @returns {void}
+     * @private
+     */
+    _stashFirstRead (requestInfo, resource) {
+        if (!requestInfo || !requestInfo.requestId || !resource._uuid) {
+            return;
+        }
+        const map = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: FIRST_READ_CACHE_NAME
+        });
+        if (!map.has(resource._uuid)) {
+            map.set(resource._uuid, {
+                lastUpdated: resource.meta && resource.meta.lastUpdated,
+                keys: this._referencedLiveKeys(resource)
+            });
+        }
+    }
+
+    /**
+     * Read the first-read record of a resource. Null on miss or without a requestId.
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {string} uuid
+     * @returns {{lastUpdated: Date|string|undefined, keys: Set<string>}|null}
+     * @private
+     */
+    _readFirstRead (requestInfo, uuid) {
+        if (!requestInfo || !requestInfo.requestId) {
+            return null;
+        }
+        const map = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: FIRST_READ_CACHE_NAME
+        });
+        return map.get(uuid) || null;
     }
 
     /**
