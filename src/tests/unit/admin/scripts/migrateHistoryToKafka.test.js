@@ -207,7 +207,6 @@ describe('migrateHistoryToKafka script', () => {
             dryRun: false,
             historyKafkaProducer: { isEnabledFor: () => true },
             historyReadRouter: { readsFromClickHouse: () => true },
-            configManager: { cloudStorageHistoryResources: ['Binary'] },
             historyTableHasTtl: false
         };
 
@@ -215,7 +214,7 @@ describe('migrateHistoryToKafka script', () => {
             ['every condition holds', {}, null],
             ['Kafka produce is off for the type', { historyKafkaProducer: { isEnabledFor: () => false } }, 'RESOURCE_HISTORY_KAFKA_RESOURCES'],
             ['history is still read from MongoDB', { historyReadRouter: { readsFromClickHouse: () => false } }, 'RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES'],
-            ['history is kept in cloud storage', { resourceType: 'Binary' }, 'cloud storage'],
+            ['history is kept in cloud storage', { resourceType: 'Binary' }, null],
             ['the ClickHouse history table still has a TTL', { historyTableHasTtl: true }, 'REMOVE TTL'],
             ['a dry run, even when nothing else holds', {
                 dryRun: true,
@@ -238,7 +237,6 @@ describe('migrateHistoryToKafka script', () => {
         const dependenciesWith = (queryAsync) => ({
             historyKafkaProducer: { isEnabledFor: () => true },
             historyReadRouter: { readsFromClickHouse: () => true },
-            configManager: { cloudStorageHistoryResources: [] },
             clickHouseClientManager: queryAsync && { queryAsync, closeAsync: jest.fn().mockResolvedValue(undefined) }
         });
 
@@ -268,7 +266,7 @@ describe('migrateHistoryToKafka script', () => {
         beforeEach(() => {
             savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
             ENV_KEYS.forEach((k) => delete process.env[k]);
-            Object.assign(process.env, { ENABLE_EVENTS_KAFKA_V2: '1', RESOURCE_HISTORY_KAFKA_RESOURCES: 'Composition' });
+            Object.assign(process.env, { ENABLE_EVENTS_KAFKA_V2: '1', RESOURCE_HISTORY_KAFKA_RESOURCES: 'Composition,Binary' });
             jest.spyOn(metrics, 'recordHistoryKafkaProduce').mockImplementation(() => {});
             kafkaClientV2 = Object.assign(Object.create(KafkaClientV2.prototype), {
                 sendCloudEventMessageAsync: jest.fn().mockResolvedValue(undefined)
@@ -383,6 +381,53 @@ describe('migrateHistoryToKafka script', () => {
             expect(collection.deleteMany).toHaveBeenCalledWith({ 'resource._uuid': { $in: ['u2'] }, _id: { $in: ['m2'] } });
             expect(kafkaClientV2.sendCloudEventMessageAsync.mock.calls[0][0].messages.map((m) => m.key)).toEqual(['Composition:u2']);
             expect(logError.mock.calls.some(([, args]) => args?.mongoId === 'bad' && args.error.includes('cloud storage'))).toBe(true);
+        });
+
+        test('produces a cloud-storage stub as it is when the type accepts stubs', async () => {
+            const collection = fakeCollection();
+            const stub = {
+                _id: 'm1',
+                id: 'u1',
+                resource: {
+                    _uuid: 'u1',
+                    _sourceId: 'synthetic-u1',
+                    meta: {
+                        versionId: '3',
+                        lastUpdated: new Date('2026-11-01T10:00:30.000Z'),
+                        security: [{ system: 'https://www.icanbwell.com/access', code: 'synthetic-client' }]
+                    }
+                },
+                _recorded: new Date('2026-11-01T10:00:31.000Z'),
+                _ref: 'synthetic-file-id'
+            };
+
+            const result = await processDocsAsync({
+                docs: [stub],
+                resourceType: 'Binary',
+                collection,
+                historyKafkaProducer: producer,
+                requestId: 'r1',
+                acceptsCloudStorageStubs: true
+            });
+
+            expect(result).toEqual({ produced: 1, deleted: 1, failed: 0 });
+            const body = JSON.parse(kafkaClientV2.sendCloudEventMessageAsync.mock.calls[0][0].messages[0].value);
+            expect(body).toMatchObject({
+                resource_type: 'Binary',
+                _uuid: 'u1',
+                version_id: '3',
+                _recorded: '2026-11-01T10:00:31.000Z',
+                access_tags: ['synthetic-client']
+            });
+            expect(body.raw).toEqual({
+                id: 'u1',
+                resource: {
+                    ...stub.resource,
+                    meta: { ...stub.resource.meta, lastUpdated: '2026-11-01T10:00:30.000Z' }
+                },
+                _recorded: '2026-11-01T10:00:31.000Z',
+                _ref: 'synthetic-file-id'
+            });
         });
 
         test('moves a record of any age, since ClickHouse history has no TTL', async () => {
