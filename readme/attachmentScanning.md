@@ -77,6 +77,13 @@ counted in `fhir_attachment_scan_mode_info`, so a deployment left at `off` can b
 
 - document-scanner accepts the caller's token: its audience, a `client_id` claim and a tenant claim
   on member tokens (and its change that drops the `scan:create` scope check is merged).
+- document-scanner trusts the issuer of every token that writes attachments. Today each environment lists one
+  Descope project (and its custom domains) with one audience. The member-facing fhir-server trusts more: in dev and
+  staging a second Descope project, in prod a different one from the scanner's, plus Okta and Cognito. A member token
+  from an issuer the scanner does not trust gets a 401 and, under `enforce`, a 503 `SCANNER_UNAVAILABLE`. In `shadow`,
+  read `fhir_attachment_scanner_response_total` by status (401 and 403) and confirm none appear for any issuer in use.
+  document-scanner can trust an issuer of another project with its own audience (`AUTH_ADDITIONAL_ISSUERS`); which
+  issuers to add is decided per environment, and their tokens must carry the `client_id` and tenant claims.
 - health-data-service needs no change to stay safe: it classifies a failed `$merge` entry by
   `issue.code` (`invalid`/`too-long` become 400, `transient`/`timeout` its retryable 502). It does not
   read `details.coding`, so a malware rejection reads as any other 400 to the member.
