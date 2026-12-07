@@ -116,6 +116,26 @@ describe('collectLeavesAsync', () => {
             ['/contained/0/item/0/item/0/answer/0/valueAttachment/data']
         ],
         [
+            'a Binary in the entry of a contained Bundle',
+            { resourceType: 'DocumentReference', contained: [{ resourceType: 'Bundle', entry: [{ resource: { resourceType: 'Binary', data: B64 } }] }] },
+            ['/contained/0/entry/0/resource/data']
+        ],
+        [
+            'a Binary in the resource of a parameter of a contained Parameters',
+            { resourceType: 'DocumentReference', contained: [{ resourceType: 'Parameters', parameter: [{ name: 'a', resource: { resourceType: 'Binary', data: B64 } }] }] },
+            ['/contained/0/parameter/0/resource/data']
+        ],
+        [
+            'a DocumentReference attachment in the resource of a contained Parameters',
+            { resourceType: 'DocumentReference', contained: [{ resourceType: 'Parameters', parameter: [{ name: 'a', resource: { resourceType: 'DocumentReference', content: [{ attachment: { data: B64 } }] } }] }] },
+            ['/contained/0/parameter/0/resource/content/0/attachment/data']
+        ],
+        [
+            'a Bundle nested in a Bundle',
+            { resourceType: 'DocumentReference', contained: [{ resourceType: 'Bundle', entry: [{ resource: { resourceType: 'Bundle', entry: [{ resource: { resourceType: 'Binary', data: B64 } }] } }] }] },
+            ['/contained/0/entry/0/resource/entry/0/resource/data']
+        ],
+        [
             'Signature.data of a contained Provenance',
             { resourceType: 'DocumentReference', contained: [{ resourceType: 'Provenance', signature: [{ data: B64 }] }] },
             ['/contained/0/signature/0/data']

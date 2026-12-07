@@ -289,6 +289,23 @@ describe('AttachmentScanManager', () => {
         expect(logging.logError).toHaveBeenCalledWith('Attachment shadow scan failed', expect.any(Object));
     });
 
+    test('a shadow scan whose synchronous leaf walk throws does not fail the write and is counted as an error', async () => {
+        const { manager, scanner } = build({ env: { ATTACHMENT_SCAN_MODE: 'shadow' } });
+        const resource = binary();
+        Object.defineProperty(resource, 'contained', {
+            enumerable: true,
+            get () {
+                throw new Error('walk failed');
+            }
+        });
+
+        await expect(manager.scanAsync({ resource, requestInfo: requestInfo() })).resolves.toBeUndefined();
+
+        expect(logging.logError).toHaveBeenCalledWith('Attachment shadow scan failed', expect.any(Object));
+        expect(scanner.requests).toHaveLength(0);
+        expect(manager.pendingShadowScans).toBe(0);
+    });
+
     test('a failure reading the stored version in enforce mode fails closed with 503 and keeps the body out of the access log', async () => {
         const set = jest.spyOn(httpContext, 'set');
         const rejected = jest.spyOn(metrics.attachmentScanRejectedCounter, 'add');

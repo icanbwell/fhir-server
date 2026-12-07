@@ -28,7 +28,8 @@ Do not set `enforce` until the follow-ups in the design are done (see "Before `e
   `base64Binary`, a choice element named for those types (`valueAttachment`, `valueSignature`, `valueBase64Binary`,
   `contentAttachment` and so on, found by name because the generated types do not reach recursive elements such as
   `Parameters.parameter.part` or `QuestionnaireResponse.item.item`) in extensions and `modifierExtension`s at any
-  depth and in any other element, and the same inside `contained` resources. A `data` element of another type
+  depth and in any other element, and the same inside `contained` resources, including a resource nested in one (`Bundle.entry.resource`,
+  `Parameters.parameter.resource`), which is typed by its own resource type. A `data` element of another type
   (`SampledData.data`) is not attachment bytes.
 - Known gaps, not scanned: other resource types (for example `Communication`, `Media`,
   `QuestionnaireResponse`, unless contained in a `DocumentReference` or `Binary`), `data:` URIs, `Attachment.url`, bytes already stored and sent again unchanged,

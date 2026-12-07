@@ -57,6 +57,11 @@ function * walk (node, fhirPath, path = '') {
     if (node === null || typeof node !== 'object') {
         return;
     }
+    // A resource nested in another element (`Bundle.entry.resource`, `Parameters.parameter.resource`) is
+    // typed by its own resource type, not by the path to it
+    if (typeof node.resourceType === 'string' && node.resourceType !== fhirPath) {
+        fhirPath = node.resourceType;
+    }
     for (const key of Object.keys(node)) {
         const value = node[key];
         if (key === 'contained' && Array.isArray(value)) {

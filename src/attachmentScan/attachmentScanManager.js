@@ -230,10 +230,20 @@ class AttachmentScanManager {
             this._recordDroppedShadowScan(resource.resourceType);
             return;
         }
-        this.pendingShadowScans += 1;
         // The write goes on to change the resource (GridFS replaces `data` with a file id), so take the
         // leaf strings now: a cheap walk with no I/O. The task compares them with the stored version later.
-        const candidates = listLeaves(resource);
+        let candidates;
+        try {
+            candidates = listLeaves(resource);
+        } catch (e) {
+            // a shadow scan must never fail the write
+            logError('Attachment shadow scan failed', { requestId: requestInfo?.requestId, error: e.message });
+            metrics.recordAttachmentScan({
+                outcome: 'error', mode: this.mode, resourceType: resource.resourceType, durationMs: 0, bytes: 0
+            });
+            return;
+        }
+        this.pendingShadowScans += 1;
         setImmediate(() => {
             this._runShadowScanAsync({ resource, storedResource, requestInfo, candidates })
                 .catch((e) => {
