@@ -24,6 +24,9 @@ const {ControllerUtils} = require('./middleware/fhir/controller.utils');
 const {CustomOperationsController} = require('./middleware/fhir/4_0_0/controllers/operations.controller');
 const {GenericController} = require('./middleware/fhir/4_0_0/controllers/generic.controller');
 const {FhirOperationsManager} = require('./operations/fhirOperationsManager');
+const { WorkerLoadReporter, createIpcSender } = require('./utils/cluster/workerLoadReporter');
+const { readClusterSchedulingConfig } = require('./utils/cluster/clusterSchedulingConfig');
+const { logError } = require('./operations/common/logging');
 const {SearchBundleOperation} = require('./operations/search/searchBundle');
 const {SearchStreamingOperation} = require('./operations/search/searchStreaming');
 const {CreateOperation} = require('./operations/create/create');
@@ -1914,6 +1917,14 @@ const createContainer = function () {
     }));
     container.register('redisManager', (c) => new RedisManager({
         redisClient: c.redisClient
+    }));
+
+    // Read only by a cluster worker whose primary dispatches connections (src/index.js decides).
+    // Building it attaches nothing; WorkerLoadReporter.attach does.
+    container.register('workerLoadReporter', () => new WorkerLoadReporter({
+        channel: process,
+        send: createIpcSender({ channel: process, logError }),
+        intervalMs: readClusterSchedulingConfig(process.env).reportIntervalMs
     }));
 
     return container;

@@ -186,8 +186,9 @@ How it works:
 - Settings: `CLUSTER_SCHEDULING` (`round_robin` | `least_busy`), `CLUSTER_LOAD_REPORT_INTERVAL_MS`
   (default 25), `CLUSTER_BLOCKED_MS_PER_REQUEST` (default 10). An invalid value stops start-up.
 - Wiring: the primary has no IoC container (`createContainer()` runs per worker, after the
-  cluster decision), so `src/index.js` is the composition root for the dispatcher, the load
-  table and the worker's load reporter, and passes them in through constructors. The primary
+  cluster decision), so `src/index.js` is the composition root for the dispatcher and the load
+  table, and passes them in through constructors. The worker's load reporter is registered in
+  `createContainer()`; `src/index.js` decides whether a worker uses it. The primary
   logs with `console.log` JSON like the rest of the primary code in `src/index.js`, because
   Winston is initialised only in workers.
 - Related: the shutdown timing in `src/server.js` (`SHUTDOWN_DELAY_MS`, `GRACEFUL_TIMEOUT_MS`)

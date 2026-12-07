@@ -127,7 +127,8 @@ describe('index.js (process entry point)', () => {
         const kafkaClientV2 = {
             warmUpAsync: jestGlobal.fn(() => { order.push('warmUp'); return Promise.resolve(); })
         };
-        const container = { cronTasksProcessor, kafkaClientV2 };
+        const workerLoadReporter = { attach: jestGlobal.fn(), markDraining: jestGlobal.fn() };
+        const container = { cronTasksProcessor, kafkaClientV2, workerLoadReporter };
         const createContainerMock = jestGlobal.fn(() => { order.push('createContainer'); return container; });
         const preWarmMock = jestGlobal.fn(() => order.push('preWarm'));
         const createServerMock = jestGlobal.fn(
@@ -348,13 +349,11 @@ describe('index.js (process entry point)', () => {
             expect(exitSpy).toHaveBeenCalledWith(1);
         });
 
-        test('worker passes a load reporter to createServer', async () => {
-            const { createServerMock } = loadIndex({ workerCount: 2, clusterScheduling: 'least_busy' });
+        test('worker passes the container\'s load reporter to createServer', async () => {
+            const { createServerMock, container } = loadIndex({ workerCount: 2, clusterScheduling: 'least_busy' });
             await flush();
 
-            const { workerLoadReporter } = createServerMock.mock.calls[0][1];
-            expect(typeof workerLoadReporter.attach).toBe('function');
-            expect(typeof workerLoadReporter.markDraining).toBe('function');
+            expect(createServerMock.mock.calls[0][1].workerLoadReporter).toBe(container.workerLoadReporter);
         });
 
         test.each([

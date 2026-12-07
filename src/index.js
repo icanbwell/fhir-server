@@ -17,8 +17,6 @@ const {
 } = require('./utils/cluster/clusterSchedulingConfig');
 const { WorkerLoadTable } = require('./utils/cluster/workerLoadTable');
 const { ConnectionDispatcher } = require('./utils/cluster/connectionDispatcher');
-const { WorkerLoadReporter, createIpcSender } = require('./utils/cluster/workerLoadReporter');
-const { logError } = require('./operations/common/logging');
 const {
     recordClusterConnectionDispatched,
     recordClusterConnectionDropped
@@ -35,16 +33,6 @@ const clusterScheduling = readClusterSchedulingConfig(process.env);
 const primaryDispatchesConnections =
     isClustered && clusterScheduling.policy === CLUSTER_SCHEDULING_POLICIES.LEAST_BUSY;
 
-/**
- * @returns {WorkerLoadReporter}
- */
-const createWorkerLoadReporter = () =>
-    new WorkerLoadReporter({
-        channel: process,
-        send: createIpcSender({ channel: process, logError }),
-        intervalMs: clusterScheduling.reportIntervalMs
-    });
-
 const main = async function () {
     try {
         initialize();
@@ -54,7 +42,7 @@ const main = async function () {
 
         await createServer(() => container, {
             workerLoadReporter: primaryDispatchesConnections
-                ? createWorkerLoadReporter()
+                ? container.workerLoadReporter
                 : undefined
         });
 
