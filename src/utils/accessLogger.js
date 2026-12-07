@@ -229,7 +229,7 @@ class AccessLogger {
 
         const authTokenMetadata = getAuthTokenLogMetadata(authorizationHeader);
         if (authTokenMetadata) {
-            // never log the credential itself: only the scheme and unverified iss/aud/client id/exp/kid
+            // never log the credential: only the scheme and unverified iss/aud/client id/exp/kid
             details['authTokenMetadata'] = JSON.stringify(authTokenMetadata);
         }
 

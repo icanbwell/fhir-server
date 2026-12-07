@@ -17,7 +17,9 @@ describe('getAuthTokenLogMetadata', () => {
         ['client_id', { client_id: 'c1' }],
         ['azp', { azp: 'c1' }]
     ])('reads the client id from %s', (_name, claim) => {
-        const result = getAuthTokenLogMetadata(`Bearer ${makeToken({ kid: 'k' }, { iss: 'i', ...claim })}`);
+        const result = getAuthTokenLogMetadata(
+            `Bearer ${makeToken({ kid: 'k' }, { iss: 'i', ...claim })}`
+        );
         expect(result.clientId).toBe('c1');
     });
 
@@ -54,12 +56,16 @@ describe('getAuthTokenLogMetadata', () => {
     });
 
     test('drops non-string claim types', () => {
-        const result = getAuthTokenLogMetadata(`Bearer ${makeToken({ kid: { a: 1 } }, { iss: { a: 1 }, aud: { a: 1 }, exp: 'x' })}`);
+        const result = getAuthTokenLogMetadata(
+            `Bearer ${makeToken({ kid: { a: 1 } }, { iss: { a: 1 }, aud: { a: 1 }, exp: 'x' })}`
+        );
         expect(result).toEqual({ scheme: 'Bearer', exp: 'x' });
     });
 
     test('truncates oversized claim values', () => {
-        const result = getAuthTokenLogMetadata(`Bearer ${makeToken({ kid: 'k' }, { iss: 'x'.repeat(5000) })}`);
+        const result = getAuthTokenLogMetadata(
+            `Bearer ${makeToken({ kid: 'k' }, { iss: 'x'.repeat(5000) })}`
+        );
         expect(result.iss).toHaveLength(256);
     });
 });

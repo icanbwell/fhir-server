@@ -12,7 +12,9 @@ function decodeSegment(segment) {
     }
     try {
         const decoded = JSON.parse(Buffer.from(segment, 'base64url').toString('utf8'));
-        return decoded && typeof decoded === 'object' && !Array.isArray(decoded) ? decoded : undefined;
+        return decoded && typeof decoded === 'object' && !Array.isArray(decoded)
+            ? decoded
+            : undefined;
     } catch {
         return undefined;
     }
@@ -55,7 +57,9 @@ function getAuthTokenLogMetadata(authorizationHeader) {
         metadata.malformed = true;
         return metadata;
     }
-    const aud = Array.isArray(payload.aud) ? payload.aud.map(clamp).filter((a) => a !== undefined) : clamp(payload.aud);
+    const aud = Array.isArray(payload.aud)
+        ? payload.aud.map(clamp).filter((a) => a !== undefined)
+        : clamp(payload.aud);
     return Object.fromEntries(
         Object.entries({
             ...metadata,
