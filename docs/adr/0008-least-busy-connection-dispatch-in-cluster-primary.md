@@ -79,7 +79,9 @@ How it works:
       adds 1 and the sum halves every second, so a worker failing at r per second carries about
       1.4 × r, and gets new connections only while every other worker has that many requests in
       flight. Once it stops failing it is back in rotation within a few seconds. Round-robin, by
-      comparison, keeps sending such a worker 1/N of the connections.
+      comparison, keeps sending such a worker 1/N of the connections. A sum below `FADED_THRESHOLD`
+      (`src/utils/cluster/decayingCount.js`) reads as 0, about 7 seconds after a single error, so
+      an old error does not stop idle workers from tying and sharing connections at random.
 
 - A worker gets connections only after its first report, which it sends once its server is up,
   and none after it reports draining.

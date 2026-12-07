@@ -1,7 +1,7 @@
 'use strict';
 
 const { describe, test, expect } = require('@jest/globals');
-const { DecayingCount } = require('../../../../utils/cluster/decayingCount');
+const { DecayingCount, FADED_THRESHOLD } = require('../../../../utils/cluster/decayingCount');
 
 const HALF_LIFE_MS = 1000;
 
@@ -34,6 +34,19 @@ describe('DecayingCount', () => {
         count.increment();
 
         expect(count.value()).toBeCloseTo(2);
+    });
+
+    test('reads as exactly 0 once the count has faded below the cutoff', () => {
+        const { clock, count } = counted(1);
+        // one event crosses the cutoff at log2(1 / FADED_THRESHOLD) half-lives; sample the whole
+        // half-lives either side of it
+        const fadedAfterMs = Math.ceil(Math.log2(1 / FADED_THRESHOLD)) * HALF_LIFE_MS;
+
+        clock.now = fadedAfterMs - HALF_LIFE_MS;
+        expect(count.value()).toBeGreaterThan(0);
+        clock.now = fadedAfterMs;
+
+        expect(count.value()).toBe(0);
     });
 
     test('rejects a half-life that is not positive', () => {

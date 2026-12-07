@@ -180,6 +180,16 @@ describe('WorkerLoadReporter', () => {
 
             expect(lastFailures()).toBeCloseTo(1);
         });
+
+        test('reports exactly 0 once old failures have faded, so the worker ties with idle ones', () => {
+            const { clock, respond, lastFailures } = clockedReporter();
+            respond(500);
+            respond(500);
+
+            clock.now = 8 * FAILURE_HALF_LIFE_MS;
+
+            expect(lastFailures()).toBe(0);
+        });
     });
 
     describe('waitForConnectionsToCloseAsync', () => {
