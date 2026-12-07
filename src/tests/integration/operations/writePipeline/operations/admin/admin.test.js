@@ -296,7 +296,7 @@ const adminPost = (request, operation, body, scope = TENANT_A_SCOPE) =>
 const createRequestWithEventSpyAsync = async () => {
     const request = await createTestRequest(registerRealAuditLogger);
     const produceEventAsync = jest.spyOn(
-        getTestContainer().patientPersonManualLinkingEventProducer,
+        getTestContainer().compositionGenerationEventProducer,
         'produceEventAsync'
     );
     return { request, produceEventAsync };

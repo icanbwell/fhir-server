@@ -6,18 +6,26 @@ const { CloudEvent, Kafka } = require('cloudevents');
 const { CLOUD_EVENT } = require('../constants');
 
 /**
- * PatientPersonManualLinkingEventProducer
- * Produces CloudEvent-compliant Kafka events for admin operation of Patient-Person linking/unlinking in the FHIR server.
+ * CloudEvent type of a composition generation request. The consumer routes on `composition_type`
+ * in the payload, but other consumers filter on this type.
+ * @type {string}
  */
-class PatientPersonManualLinkingEventProducer {
+const COMPOSITION_GENERATE_REQUESTED_EVENT_TYPE = 'composition.generate.requested';
+
+/**
+ * Asks the composition generator to regenerate every composition for a Person.
+ * Sent when an admin links or unlinks a Patient and a Person, because the Person's
+ * Patient set (and so its Composition content) just changed.
+ */
+class CompositionGenerationEventProducer {
     /**
      * Constructor
      * @param {Object} params
      * @param {KafkaClient} params.kafkaClient
-     * @param {string} params.patientPersonLinkEventTopic
+     * @param {string} params.compositionGenerateTopic main (not priority) composition generation trigger topic
      * @param {ConfigManager} params.configManager
      */
-    constructor({ kafkaClient, patientPersonLinkEventTopic, configManager }) {
+    constructor({ kafkaClient, compositionGenerateTopic, configManager }) {
         /**
          * @type {KafkaClient}
          */
@@ -26,8 +34,8 @@ class PatientPersonManualLinkingEventProducer {
         /**
          * @type {string}
          */
-        this.patientPersonLinkEventTopic = patientPersonLinkEventTopic;
-        assertIsValid(patientPersonLinkEventTopic);
+        this.compositionGenerateTopic = compositionGenerateTopic;
+        assertIsValid(compositionGenerateTopic);
         /**
          * @type {ConfigManager}
          */
@@ -36,54 +44,49 @@ class PatientPersonManualLinkingEventProducer {
     }
 
     /**
-     * Creates patient-person link event message using CloudEvent
-     * @param {string} operationType
+     * Creates the generation request as a CloudEvent
      * @param {string} personId
-     * @param {string} patientId
+     * @param {string} reason
      * @return {CloudEvent<string>}
      * @private
      */
-    _createCloudEvent({
-        operationType,
-        personId,
-        patientId
-    }) {
+    _createCloudEvent({ personId, reason }) {
         /**
          * @type {import('cloudevents').CloudEventV1Attributes<string>}
          */
         const eventPayload = {
             source: CLOUD_EVENT.SOURCE,
-            type: operationType,
+            type: COMPOSITION_GENERATE_REQUESTED_EVENT_TYPE,
+            subject: personId,
             datacontenttype: 'application/json;charset=utf-8',
             data: JSON.stringify({
-                personId,
-                patientId
+                person_id: personId,
+                composition_type: 'all',
+                reason
             })
         };
         return new CloudEvent(eventPayload);
     }
 
     /**
-     * Produces kafka events for patient-person manual linking/unlinking
-     *  @typedef {Object} ProducePatientPersonLinkEventParams
+     * Requests regeneration of all compositions for a Person after a Patient link or unlink.
+     * The message is keyed by person id: the consumer serializes runs per person by
+     * partition, so the key must stay the person id alone.
+     * @typedef {Object} ProduceCompositionGenerationEventParams
      * @property {string} personId
-     * @property {string} patientId
      * @property {boolean} isLinking
-     * @param {ProducePatientPersonLinkEventParams} options
+     * @param {ProduceCompositionGenerationEventParams} options
      * @return {Promise<void>}
      */
-    async produceEventAsync({ personId, patientId, isLinking }) {
+    async produceEventAsync({ personId, isLinking }) {
         try {
             if (!this.configManager.kafkaEnablePersonPatientManualLinkingEvents) {
                 return;
             }
 
-            const operationType = isLinking ? 'PatientPersonManuallyLinked' : 'PatientPersonManuallyUnlinked';
-
             const cloudEvent = this._createCloudEvent({
-                operationType,
                 personId,
-                patientId
+                reason: isLinking ? 'patient_person_manually_linked' : 'patient_person_manually_unlinked'
             });
 
             const message = Kafka.binary(cloudEvent);
@@ -97,16 +100,15 @@ class PatientPersonManualLinkingEventProducer {
 
             // produce the event to the Kafka topic
             await this.kafkaClient.sendCloudEventMessageAsync({
-                topic: this.patientPersonLinkEventTopic,
+                topic: this.compositionGenerateTopic,
                 messages: [{ key: personId, value: message.body, headers: eventHeaders }]
             });
         } catch (e) {
             throw new RethrownError({
-                message: 'Error in PatientPersonManualLinkingEventProducer.produceEventAsync(): ',
+                message: 'Error in CompositionGenerationEventProducer.produceEventAsync(): ',
                 error: e,
                 args: {
-                    personId,
-                    patientId
+                    personId
                 }
             });
         }
@@ -114,5 +116,6 @@ class PatientPersonManualLinkingEventProducer {
 }
 
 module.exports = {
-    PatientPersonManualLinkingEventProducer
+    CompositionGenerationEventProducer,
+    COMPOSITION_GENERATE_REQUESTED_EVENT_TYPE
 };
