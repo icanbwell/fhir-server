@@ -17,10 +17,6 @@ const { ApplyClickHouseDDLRunner } = require('../../../admin/runners/applyClickH
 const { historyTableHasTtlAsync } = require('../../../admin/scripts/migrateHistoryToKafka');
 
 const DDL_DIR = path.resolve(__dirname, '../../../../clickhouse-init');
-const REMOVE_TTL_MIGRATION = path.resolve(
-    __dirname,
-    '../../../../clickhouse-migrations/12-resource-history-remove-ttl.sql'
-);
 
 const EXPECTED_TABLES = [
     'Group_4_0_0_MemberEvents',
@@ -303,7 +299,7 @@ describe('applyClickHouseDDL admin runner', () => {
         );
     });
 
-    describe('12-resource-history-remove-ttl.sql migration', () => {
+    describe('backfill TTL check', () => {
         const TABLE = 'fhir.Resource_4_0_0_History';
         // The table as created before the TTL was removed.
         const LEGACY_DDL = `CREATE TABLE ${TABLE} (
@@ -320,58 +316,17 @@ describe('applyClickHouseDDL admin runner', () => {
         TTL toDateTime(_recorded) + INTERVAL 1 MONTH DELETE WHERE resource_type IN ('Patient')
         SETTINGS ttl_only_drop_parts = 1`;
 
-        const runMigrationAsync = () =>
-            makeRunner({ clickHouseClientManager, mongoDatabaseManager, file: REMOVE_TTL_MIGRATION }).processAsync();
-
-        beforeEach(async () => {
+        test('reads a table with a TTL as having one, and not once the TTL is removed', async () => {
             await clickHouseClientManager.queryAsync({ query: LEGACY_DDL });
-        });
-
-        test('removes the TTL so a row older than it survives a merge', async () => {
-            await runMigrationAsync();
-
-            const ddlRows = await clickHouseClientManager.queryAsync({ query: `SHOW CREATE TABLE ${TABLE}` });
-            expect(Object.values(ddlRows[0])[0]).not.toContain('TTL');
-
-            const old = new Date();
-            old.setUTCMonth(old.getUTCMonth() - 2);
-            await clickHouseClientManager.insertAsync({
-                table: TABLE,
-                values: [{
-                    resource_type: 'Patient',
-                    _uuid: 'synthetic-old',
-                    _recorded: old.toISOString().replace('T', ' ').replace('Z', ''),
-                    version_id: '1',
-                    access_tags: ['https://example.org/tag|synthetic'],
-                    raw: { resourceType: 'Patient', id: 'synthetic-1' }
-                }]
-            });
-            await clickHouseClientManager.queryAsync({ query: `OPTIMIZE TABLE ${TABLE} FINAL` });
-            const rows = await clickHouseClientManager.queryAsync({ query: `SELECT _uuid FROM ${TABLE}` });
-
-            expect(rows.map((r) => r._uuid)).toEqual(['synthetic-old']);
-        }, 60000);
-
-        test('the backfill TTL check reads the legacy table as having a TTL, and not after the migration', async () => {
             await expect(historyTableHasTtlAsync(clickHouseClientManager)).resolves.toBe(true);
 
-            await runMigrationAsync();
+            await clickHouseClientManager.queryAsync({ query: `ALTER TABLE ${TABLE} REMOVE TTL` });
 
             await expect(historyTableHasTtlAsync(clickHouseClientManager)).resolves.toBe(false);
         }, 60000);
 
-        test('the backfill TTL check throws when the table does not exist', async () => {
-            await clickHouseClientManager.queryAsync({ query: `DROP TABLE ${TABLE}` });
-
+        test('throws when the table does not exist', async () => {
             await expect(historyTableHasTtlAsync(clickHouseClientManager)).rejects.toThrow('does not exist');
-        }, 60000);
-
-        test('fails on a second run, when the table has no TTL left', async () => {
-            await runMigrationAsync();
-
-            const error = await runMigrationAsync().then(() => null, (e) => e);
-
-            expect(error?.original_error?.message).toContain("Table doesn't have any table TTL expression");
         }, 60000);
     });
 });

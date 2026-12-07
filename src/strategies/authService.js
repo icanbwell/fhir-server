@@ -130,6 +130,11 @@ class AuthService {
         /**
          * @type {string[]}
          */
+        this.issuerWhitelist = this.configManager.authIssuerWhitelist || [];
+
+        /**
+         * @type {string[]}
+         */
         this.audienceBlacklist = this.configManager.authAudienceBlacklist;
 
         if (AuthService.jwksCache === undefined) {
@@ -692,6 +697,16 @@ class AuthService {
     verify({request, jwt_payload, token, done}) {
         if (jwt_payload) {
             request.jwtPayload = jwt_payload;
+            // Signature verification only proves the token was signed by a trusted key. When an
+            // issuer allowlist is configured, also require the token's iss to be on it.
+            if (this.issuerWhitelist.length > 0 && !this.issuerWhitelist.includes(jwt_payload.iss)) {
+                logInfo('Issuer is not allowed', {
+                    reason: 'issuer_not_allowed',
+                    issuer: jwt_payload.iss,
+                    userClaim: jwt_payload.sub
+                });
+                return done(null, false, { reason: 'issuer_not_allowed' });
+            }
             if (this.audienceBlacklist.length > 0) {
                 const tokenAudiences = Array.isArray(jwt_payload.aud) ? jwt_payload.aud : [jwt_payload.aud];
                 if (tokenAudiences.some((aud) => this.audienceBlacklist.includes(aud))) {

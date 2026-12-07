@@ -144,9 +144,10 @@ describe('AuthService', () => {
             expect(svc.audienceWhitelist).toEqual(['aud-1', 'aud-2']);
         });
 
-        test('sets all-tenant access allowlists from config', () => {
+        test('sets issuer and all-tenant access allowlists from config', () => {
             Object.defineProperty(mockConfigManager, 'authAllTenantAccessAllowedIssuers', { get: () => ['iss-1'], configurable: true });
             Object.defineProperty(mockConfigManager, 'authAllTenantAccessAllowedClients', { get: () => ['iss-1|cid-1'], configurable: true });
+            Object.defineProperty(mockConfigManager, 'authIssuerWhitelist', { get: () => ['iss-1', 'iss-2'], configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
             const svc = new AuthService({
@@ -156,6 +157,7 @@ describe('AuthService', () => {
             });
             expect(svc.allTenantAccessAllowedIssuers).toEqual(['iss-1']);
             expect(svc.allTenantAccessAllowedClients).toEqual(['iss-1|cid-1']);
+            expect(svc.issuerWhitelist).toEqual(['iss-1', 'iss-2']);
         });
 
         test('sets audienceBlacklist from config', () => {
@@ -1523,6 +1525,71 @@ describe('AuthService', () => {
                 done
             });
             expect(request.jwtPayload).toEqual({ scope: 'user/*.read', client_id: 'c1' });
+        });
+
+        test.each([
+            ['iss is not on the allowlist', { iss: 'https://other.example.com' }],
+            ['iss is missing', {}],
+            ['iss is an empty string', { iss: '' }],
+            ['iss is an array containing an allowed value', { iss: ['https://allowed.example.com'] }],
+            ['iss is a number', { iss: 123 }],
+            ['iss differs only by a trailing slash', { iss: 'https://allowed.example.com/' }]
+        ])('rejects when %s', (_name, claims) => {
+            authService.issuerWhitelist = ['https://allowed.example.com'];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { ...claims, scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(null, false, { reason: 'issuer_not_allowed' });
+        });
+
+        test('does not call the userinfo endpoint for a rejected issuer', () => {
+            authService.issuerWhitelist = ['https://allowed.example.com'];
+            const userInfoSpy = jest.spyOn(authService, 'getUserInfoFromUserInfoEndpoint');
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://other.example.com' },
+                token: 'tok',
+                done
+            });
+            expect(userInfoSpy).not.toHaveBeenCalled();
+            expect(done).toHaveBeenCalledWith(null, false, { reason: 'issuer_not_allowed' });
+        });
+
+        test('accepts when iss is on the allowlist', () => {
+            authService.issuerWhitelist = ['https://other.example.com', 'https://allowed.example.com'];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://allowed.example.com', scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(
+                null,
+                expect.objectContaining({ id: 'c1' }),
+                expect.any(Object)
+            );
+        });
+
+        test('skips issuer check when issuerWhitelist is empty', () => {
+            authService.issuerWhitelist = [];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://anything.example.com', scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(
+                null,
+                expect.objectContaining({ id: 'c1' }),
+                expect.any(Object)
+            );
         });
 
         test('rejects when audience is not in whitelist', () => {
