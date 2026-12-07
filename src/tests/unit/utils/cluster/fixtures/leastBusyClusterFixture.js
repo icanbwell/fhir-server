@@ -13,9 +13,10 @@
  *   {event: 'workerExit', code}      a worker exited
  *   {event: 'dropped', reason}       the primary closed a connection without serving it
  *
- * GET /slow announces slowStarted, then holds the worker's event loop for 1 s. GET /wait announces
- * waitStarted and answers after 1 s without blocking, like a request waiting on a database. Any
- * other path answers at once. Every response carries the serving worker's pid in x-worker-pid.
+ * GET /slow announces slowStarted, then holds the worker's event loop for 1 s; GET /slow-long does
+ * the same for 3 s. GET /wait announces waitStarted and answers after 1 s without blocking, like a
+ * request waiting on a database. Any other path answers at once. Every response carries the serving
+ * worker's pid in x-worker-pid.
  */
 const cluster = require('cluster');
 const http = require('http');
@@ -33,6 +34,7 @@ const WORKERS = 3;
 const REPORT_INTERVAL_MS = 25;
 const SHUTDOWN_DELAY_MS = 300;
 const SLOW_REQUEST_MS = 1000;
+const LONG_SLOW_REQUEST_MS = 3000;
 const WAIT_REQUEST_MS = 1000;
 
 const emit = (event) => console.log(JSON.stringify(event));
@@ -94,14 +96,15 @@ if (cluster.isPrimary) {
             setTimeout(() => respond(res), WAIT_REQUEST_MS);
             return;
         }
-        if (req.url !== '/slow') {
+        const blockMs = { '/slow': SLOW_REQUEST_MS, '/slow-long': LONG_SLOW_REQUEST_MS }[req.url];
+        if (blockMs === undefined) {
             respond(res);
             return;
         }
         emit({ event: 'slowStarted', pid: process.pid });
         // block on the next turn, so the event above has been written out first
         setImmediate(() => {
-            const end = Date.now() + SLOW_REQUEST_MS;
+            const end = Date.now() + blockMs;
             while (Date.now() < end) {
                 // hold the event loop, like a CPU-heavy request
             }

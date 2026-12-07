@@ -21,6 +21,18 @@ const FIXTURE = path.join(__dirname, 'fixtures', 'leastBusyClusterFixture.js');
  */
 const BLOCK_DETECTION_WAIT_MS = 200;
 
+/** The fixture's worker count */
+const WORKERS = 3;
+
+/**
+ * Most /slow-long requests the saturation test sends while trying to block every worker at once.
+ * The dispatcher spreads them, so this is reached only if it keeps choosing a blocked worker.
+ */
+const MAX_SATURATION_REQUESTS = 2 * WORKERS;
+
+/** How long the saturation test waits for one slow request to start before failing */
+const SLOW_START_TIMEOUT_MS = 5000;
+
 /**
  * @param {number} port
  * @param {string} urlPath
@@ -43,8 +55,35 @@ describe('least-busy cluster (real processes)', () => {
     const waiters = new Map();
     const nextEvent = (name) =>
         new Promise((resolve) => waiters.set(name, [...(waiters.get(name) || []), resolve]));
+    /**
+     * @param {string} name
+     * @param {number} timeoutMs
+     * @returns {Promise<Object>} the next event of that kind; rejects with a named error on
+     *  timeout
+     */
+    const nextEventWithin = (name, timeoutMs) => {
+        let timer;
+        const timeout = new Promise((_resolve, reject) => {
+            timer = setTimeout(
+                () => reject(new Error(`no ${name} event within ${timeoutMs} ms`)),
+                timeoutMs
+            );
+        });
+        return Promise.race([nextEvent(name), timeout]).finally(() => clearTimeout(timer));
+    };
 
     beforeAll(async () => {
+        // The repo's jest setup retries a failed describe from beforeAll: start from a clean slate.
+        // afterAll also kills the child, but a retry is not guaranteed to run it first.
+        if (child) {
+            // a killed child can still flush output; keep it out of the new run's events
+            child.stdout.removeAllListeners('data');
+            if (child.exitCode === null && child.signalCode === null) {
+                child.kill('SIGKILL');
+            }
+        }
+        events.length = 0;
+        waiters.clear();
         child = fork(FIXTURE, [], { stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
         exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)));
         let buffered = '';
@@ -106,22 +145,37 @@ describe('least-busy cluster (real processes)', () => {
 
     test('when every worker is blocked, queues new connections on the workers and serves them all', async () => {
         const countOf = (name) => events.filter((e) => e.event === name).length;
-        const slowStartedBefore = countOf('slowStarted');
-        const slowRequests = [1, 2, 3].map(() => get(port, '/slow'));
-        while (countOf('slowStarted') < slowStartedBefore + 3) {
-            await nextEvent('slowStarted');
+        // Block the workers one at a time, each request sent once the previous one has started,
+        // until every worker is blocked at the same moment. A request that lands on an already
+        // blocked worker starts only after that block, by when an earlier block may have ended, so
+        // only requests still unanswered count.
+        /** @type {Array<{pid: number|null, answered: boolean, response: Promise<unknown>}>} */
+        const slowRequests = [];
+        const blockedPids = () =>
+            new Set(slowRequests.filter((r) => !r.answered).map((r) => r.pid));
+        while (blockedPids().size < WORKERS && slowRequests.length < MAX_SATURATION_REQUESTS) {
+            const slowStarted = nextEventWithin('slowStarted', SLOW_START_TIMEOUT_MS);
+            const request = { pid: null, answered: false, response: get(port, '/slow-long') };
+            // set either way; a failed request surfaces where the responses are awaited below
+            const markAnswered = () => {
+                request.answered = true;
+            };
+            request.response.then(markAnswered, markAnswered);
+            slowRequests.push(request);
+            request.pid = (await slowStarted).pid;
         }
-        const blockedPids = events
-            .filter((e) => e.event === 'slowStarted')
-            .slice(slowStartedBefore)
-            .map((e) => e.pid);
         await new Promise((resolve) => setTimeout(resolve, BLOCK_DETECTION_WAIT_MS));
+        const blockedWhenFastSent = blockedPids().size;
 
-        const fastResponses = await Promise.all([1, 2, 3].map(() => get(port, '/fast')));
-        await Promise.all(slowRequests);
+        const fastResponses = await Promise.all(
+            Array.from({ length: WORKERS }, () => get(port, '/fast'))
+        );
+        await Promise.all(slowRequests.map((r) => r.response));
 
-        expect(new Set(blockedPids).size).toBe(3);
-        expect(fastResponses).toEqual([1, 2, 3].map(() => ({ pid: expect.any(String) })));
+        expect(blockedWhenFastSent).toBe(WORKERS);
+        expect(fastResponses).toEqual(
+            Array.from({ length: WORKERS }, () => ({ pid: expect.any(String) }))
+        );
         expect(countOf('dropped')).toBe(0);
     }, 30000);
 
@@ -137,9 +191,9 @@ describe('least-busy cluster (real processes)', () => {
         const code = await exited;
 
         expect(code).toBe(0);
-        expect(events.filter((e) => e.event === 'flushed')).toHaveLength(3);
-        expect(events.filter((e) => e.event === 'workerExit').map((e) => e.code)).toEqual([
-            0, 0, 0
-        ]);
+        expect(events.filter((e) => e.event === 'flushed')).toHaveLength(WORKERS);
+        expect(events.filter((e) => e.event === 'workerExit').map((e) => e.code)).toEqual(
+            Array(WORKERS).fill(0)
+        );
     }, 30000);
 });
