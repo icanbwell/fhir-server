@@ -11,7 +11,7 @@ const { COLLECTION } = require('../constants');
 const { SecurityTagSystem } = require('../utils/securityTagSystem');
 const { VERSIONS } = require('../middleware/fhir/utils/constants');
 const { RemoveHelper } = require('../operations/remove/removeHelper');
-const { PatientPersonManualLinkingEventProducer } = require('../utils/patientPersonManualLinkingEventProducer');
+const { CompositionGenerationEventProducer } = require('../utils/compositionGenerationEventProducer');
 const { WritePipelineSwitch } = require('../operations/writePipeline/writePipelineSwitch');
 const { AdminWriteRunner } = require('./adminWriteRunner');
 
@@ -30,7 +30,7 @@ class AdminPersonPatientLinkManager {
      * @param {PostSaveProcessor} postSaveProcessor
      * @param {PatientFilterManager} patientFilterManager
      * @param {RemoveHelper} removeHelper
-     * @param {PatientPersonManualLinkingEventProducer} patientPersonManualLinkingEventProducer
+     * @param {CompositionGenerationEventProducer} compositionGenerationEventProducer
      * @param {WritePipelineSwitch} writePipelineSwitch
      * @param {AdminWriteRunner} adminWriteRunner
      */
@@ -42,7 +42,7 @@ class AdminPersonPatientLinkManager {
             postSaveProcessor,
             patientFilterManager,
             removeHelper,
-            patientPersonManualLinkingEventProducer,
+            compositionGenerationEventProducer,
             writePipelineSwitch,
             adminWriteRunner
         }
@@ -84,10 +84,10 @@ class AdminPersonPatientLinkManager {
         assertTypeEquals(removeHelper, RemoveHelper);
 
         /**
-         * @type {PatientPersonManualLinkingEventProducer}
+         * @type {CompositionGenerationEventProducer}
          */
-        this.patientPersonManualLinkingEventProducer = patientPersonManualLinkingEventProducer;
-        assertTypeEquals(patientPersonManualLinkingEventProducer, PatientPersonManualLinkingEventProducer);
+        this.compositionGenerationEventProducer = compositionGenerationEventProducer;
+        assertTypeEquals(compositionGenerationEventProducer, CompositionGenerationEventProducer);
 
         /**
          * @type {WritePipelineSwitch}
@@ -113,9 +113,8 @@ class AdminPersonPatientLinkManager {
     async runOnWritePipelineAsync ({ operation, req, input }) {
         const { json, linkEvent } = await this.adminWriteRunner.runAsync({ operation, req, input });
         if (linkEvent !== null) {
-            await this.patientPersonManualLinkingEventProducer.produceEventAsync({
+            await this.compositionGenerationEventProducer.produceEventAsync({
                 personId: linkEvent.personId,
-                patientId: linkEvent.patientId,
                 isLinking: linkEvent.isLinking
             });
         }
@@ -373,9 +372,8 @@ class AdminPersonPatientLinkManager {
                 resource: sourcePerson
             });
 
-            await this.patientPersonManualLinkingEventProducer.produceEventAsync({
+            await this.compositionGenerationEventProducer.produceEventAsync({
                 personId: sourcePerson._uuid,
-                patientId: patient._uuid,
                 isLinking: true
             });
 
@@ -413,9 +411,8 @@ class AdminPersonPatientLinkManager {
                 resource: sourcePerson
             });
 
-            await this.patientPersonManualLinkingEventProducer.produceEventAsync({
+            await this.compositionGenerationEventProducer.produceEventAsync({
                 personId: sourcePerson._uuid,
-                patientId,
                 isLinking: true
             });
 
@@ -496,9 +493,8 @@ class AdminPersonPatientLinkManager {
                 smartMerge: false
             });
 
-            await this.patientPersonManualLinkingEventProducer.produceEventAsync({
+            await this.compositionGenerationEventProducer.produceEventAsync({
                 personId: person._uuid,
-                patientId,
                 isLinking: false
             });
 

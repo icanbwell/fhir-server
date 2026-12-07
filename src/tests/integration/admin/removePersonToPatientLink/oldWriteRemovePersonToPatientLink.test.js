@@ -94,16 +94,18 @@ describe('Person Tests', () => {
 
             let mockHeaders = {
                 'content-type': 'application/json;charset=utf-8',
-                ce_type: 'PatientPersonManuallyUnlinked',
+                ce_type: 'composition.generate.requested',
                 ce_source: 'https://www.icanbwell.com/fhir-server',
+                ce_subject: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
                 ce_specversion: '1.0',
                 ce_datacontenttype: 'application/json;charset=utf-8'
             };
             expect(mockKafkaClient.cloudEventMessages.length).toBe(1);
             expect(mockKafkaClient.cloudEventMessages[0].value).toBe(
                 JSON.stringify({
-                    personId: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
-                    patientId: '1'
+                    person_id: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
+                    composition_type: 'all',
+                    reason: 'patient_person_manually_unlinked'
                 })
             );
             delete mockKafkaClient.cloudEventMessages[0].headers['ce_time'];
@@ -124,16 +126,18 @@ describe('Person Tests', () => {
 
             mockHeaders = {
                 'content-type': 'application/json;charset=utf-8',
-                ce_type: 'PatientPersonManuallyLinked',
+                ce_type: 'composition.generate.requested',
                 ce_source: 'https://www.icanbwell.com/fhir-server',
+                ce_subject: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
                 ce_specversion: '1.0',
                 ce_datacontenttype: 'application/json;charset=utf-8'
             };
             expect(mockKafkaClient.cloudEventMessages.length).toBe(1);
             expect(mockKafkaClient.cloudEventMessages[0].value).toBe(
                 JSON.stringify({
-                    personId: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
-                    patientId: '1'
+                    person_id: 'cb7e34dd-2684-55ac-a1ad-bb926123ffa1',
+                    composition_type: 'all',
+                    reason: 'patient_person_manually_linked'
                 })
             );
             delete mockKafkaClient.cloudEventMessages[0].headers['ce_time'];
