@@ -1,4 +1,4 @@
-const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
+const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
 
 jest.mock('express-http-context', () => {
     const { jest: j } = require('@jest/globals');
@@ -359,7 +359,7 @@ describe('SearchByVersionIdOperation', () => {
             cloudStorageClient.downloadAsync = jest.fn().mockResolvedValue(
                 JSON.stringify({
                     id: 'test-id',
-                    _uuid: 'uuid-1',
+                    _uuid: '22222222-2222-4222-8222-222222222222',
                     resourceType: 'Patient',
                     meta: { versionId: '2' }
                 })
@@ -375,7 +375,7 @@ describe('SearchByVersionIdOperation', () => {
             const historyResult = {
                 resource: {
                     id: 'test-id',
-                    resource: { _uuid: 'uuid-1', meta: { versionId: '2' } },
+                    resource: { _uuid: '22222222-2222-4222-8222-222222222222', meta: { versionId: '2' } },
                     _ref: 'v2'
                 },
                 collectionName: 'Patient_4_0_0_History'
@@ -406,7 +406,7 @@ describe('SearchByVersionIdOperation', () => {
 
             expect(result).toBeDefined();
             expect(cloudStorageClient.downloadAsync).toHaveBeenCalledWith(
-                'Patient_4_0_0_History/uuid-1/v2.json'
+                'Patient_4_0_0_History/22222222-2222-4222-8222-222222222222/v2.json'
             );
         });
 
@@ -727,6 +727,75 @@ describe('SearchByVersionIdOperation', () => {
             // the stored body replaced the stub: its own field is there, the pointer is not
             expect(result.gender).toBe('unknown');
             expect(result._ref).toBeUndefined();
+        });
+
+        describe('a cloud storage stub', () => {
+            const STUB = { id: 'e1', resource: { _uuid: UUID, meta: { versionId: '2' } }, _ref: 'f1' };
+            let stubDownloadSpy;
+            let stubDownloadErrorSpy;
+
+            const withStub = ({ stub = STUB, enabled = true, cloudStorageClient = null }) => {
+                historyClickHouseRepository.findVersionAsync.mockResolvedValue(stub);
+                Object.defineProperty(mocks.configManager, 'cloudStorageHistoryResources', {
+                    get: () => (enabled ? ['Patient'] : []), configurable: true
+                });
+                searchByVersionIdOp = new SearchByVersionIdOperation({
+                    ...mocks, historyClickHouseRepository, historyResourceCloudStorageClient: cloudStorageClient
+                });
+            };
+
+            beforeEach(() => {
+                stubDownloadSpy = jest.spyOn(metrics, 'recordHistoryStubDownload').mockImplementation(() => {});
+                stubDownloadErrorSpy = jest.spyOn(metrics, 'recordHistoryStubDownloadError')
+                    .mockImplementation(() => {});
+            });
+
+            afterEach(() => {
+                stubDownloadSpy.mockRestore();
+                stubDownloadErrorSpy.mockRestore();
+            });
+
+            test.each([
+                ['there is no cloud storage client', STUB, false, 'History cloud storage client is not configured'],
+                ['the stub is malformed', { ...STUB, _ref: '../f1' }, true, 'History cloud storage entry is malformed']
+            ])('fails the read when the type is held in cloud storage and %s', async (_name, stub, withClient, message) => {
+                const cloudStorageClient = withClient ? createMockInstance(CloudStorageClient) : null;
+                if (cloudStorageClient) {
+                    cloudStorageClient.downloadAsync = jest.fn();
+                }
+                withStub({ stub, cloudStorageClient });
+
+                await expect(run()).rejects.toThrow(message);
+
+                if (cloudStorageClient) {
+                    expect(cloudStorageClient.downloadAsync).not.toHaveBeenCalled();
+                }
+                expect(stubDownloadSpy).not.toHaveBeenCalled();
+            });
+
+            test('is served as it is when the type is not held in cloud storage', async () => {
+                const cloudStorageClient = createMockInstance(CloudStorageClient);
+                cloudStorageClient.downloadAsync = jest.fn();
+                withStub({ enabled: false, cloudStorageClient });
+
+                const result = await run();
+
+                expect(cloudStorageClient.downloadAsync).not.toHaveBeenCalled();
+                // the stub's own resource is served, without a download
+                expect(result).toStrictEqual(STUB.resource);
+            });
+
+            test('records an error outcome and rethrows when the download fails', async () => {
+                const error = new Error('bucket unavailable');
+                const cloudStorageClient = createMockInstance(CloudStorageClient);
+                cloudStorageClient.downloadAsync = jest.fn().mockRejectedValue(error);
+                withStub({ cloudStorageClient });
+
+                await expect(run()).rejects.toBe(error);
+
+                expect(stubDownloadErrorSpy).toHaveBeenCalledWith('Patient', 1, expect.any(Number));
+                expect(stubDownloadSpy).not.toHaveBeenCalled();
+            });
         });
 
         test('a ClickHouse failure is rethrown with no MongoDB fallback', async () => {

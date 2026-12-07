@@ -76,9 +76,22 @@ S3 during migration:
 - Everything after the stub is replaced is unchanged: `_blobMeta` is resolved from the history
   bucket, attachments are transformed, `_ref`, `_blobMeta` and `_recorded` do not reach the response.
 - A missing S3 object behaves as on MongoDB today: the stub is served as is (with `resourceType` set).
+- On a ClickHouse read of a type in `CLOUD_STORAGE_HISTORY_RESOURCES`, a stub with no history cloud
+  storage client configured, or whose `resource._uuid` is not a uuid or whose `_ref` is not a plain file
+  name (letters, digits, `-`, `_`, `.`, no `..`), fails the read with a 500 (no identifiers in the
+  message); a type not in that list serves its stubs as is, and the MongoDB read keeps its silent guard.
 - A missing S3 object on a ClickHouse read is counted as `missing` in the stub-download metric
   (`fhir_history_stub_downloads_total`, by resource type and outcome; `_history` and vread) and, on a
   `_history` page, warned with counts only, so operators can alert on it.
+  A download that throws is counted as `error` (with its duration) and the error is rethrown.
+
+### Consumers of the history topic
+
+- Nothing in this repository consumes `fhir_server.resource-history.events` (`FhirResourceHistory`):
+  the repo only produces to it (`HistoryKafkaProducer` and the migration script). The ClickHouse
+  ClickPipe that loads the topic into `fhir.Resource_4_0_0_History` is configured outside this
+  repository (`readme/clickhouse.md`).
+- A migrated `_ref` stub reaches the table as `raw` with `_ref` and no `request`.
 
 ### Tests
 

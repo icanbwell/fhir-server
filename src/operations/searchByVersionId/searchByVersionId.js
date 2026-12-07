@@ -1,6 +1,8 @@
 const { NotFoundError, ForbiddenError, BadRequestError } = require('../../utils/httpErrors');
 const { HistoryReadRouter } = require('../history/historyReadRouter');
-const { historyCloudStoragePrefix, cloudStorageStubPath } = require('../history/historyCloudStorageStubs');
+const {
+    historyCloudStoragePrefix, cloudStorageStubPath, isCloudStorageHistoryEnabled
+} = require('../history/historyCloudStorageStubs');
 const metrics = require('../../utils/metrics');
 const {
     assertSupportedHistoryArgs, resolveHistoryUuid, assertNotDelegatedUser
@@ -175,6 +177,46 @@ class SearchByVersionIdOperation {
     }
 
     /**
+     * Replaces a ClickHouse cloud storage stub with the entry held in the history bucket. Unlike the
+     * MongoDB read, a missing client or a malformed stub fails the read instead of serving the stub.
+     * Uses the single download (with its retries), not the batch helper.
+     * @param {Object} params
+     * @param {string} params.resourceType
+     * @param {string} params.cloudStoragePrefix history-bucket prefix of the type
+     * @param {Object} params.historyResource the stub
+     * @return {Promise<Object>} the downloaded entry, or the stub (with `resourceType` set) when the
+     *     bucket does not hold it
+     */
+    async resolveClickHouseStubAsync ({ resourceType, cloudStoragePrefix, historyResource }) {
+        if (!this.historyResourceCloudStorageClient) {
+            throw new Error('History cloud storage client is not configured');
+        }
+        const stubPath = cloudStorageStubPath({ cloudStoragePrefix, entry: historyResource });
+        if (!stubPath) {
+            throw new Error('History cloud storage entry is malformed');
+        }
+        const startedAt = Date.now();
+        let downloaded;
+        try {
+            downloaded = await this.historyResourceCloudStorageClient.downloadAsync(stubPath);
+        } catch (error) {
+            metrics.recordHistoryStubDownloadError(resourceType, 1, (Date.now() - startedAt) / 1000);
+            throw error;
+        }
+        metrics.recordHistoryStubDownload(
+            resourceType, 1, downloaded ? 1 : 0, (Date.now() - startedAt) / 1000
+        );
+        if (downloaded) {
+            return JSON.parse(downloaded);
+        }
+        // for handling missing history data on cloud storage
+        if (historyResource.resource && !historyResource.resource.resourceType) {
+            historyResource.resource.resourceType = resourceType;
+        }
+        return historyResource;
+    }
+
+    /**
      * does a FHIR Search By Version
      * @param {Object} params
      * @param {import('../../utils/fhirRequestInfo').FhirRequestInfo} params.requestInfo
@@ -341,28 +383,24 @@ class SearchByVersionIdOperation {
                 let { resource: historyResource, collectionName } = result;
 
                 // replace with cloud storage data if present
-                if (
-                    this.historyResourceCloudStorageClient &&
-                    this.configManager.cloudStorageHistoryResources.includes(resourceType) &&
-                    historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]
-                ) {
+                const isStub =
+                    isCloudStorageHistoryEnabled({ configManager: this.configManager, resourceType }) &&
+                    historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY];
+                if (isStub && readsFromClickHouse) {
+                    historyResource = await this.resolveClickHouseStubAsync({
+                        resourceType,
+                        cloudStoragePrefix: collectionName,
+                        historyResource
+                    });
+                } else if (isStub && this.historyResourceCloudStorageClient) {
                     const stubPath = cloudStorageStubPath({
                         cloudStoragePrefix: collectionName,
                         entry: historyResource
                     });
                     let downloadedResourceData = null;
                     if (stubPath) {
-                        const downloadStartedAt = Date.now();
                         downloadedResourceData =
                             await this.historyResourceCloudStorageClient.downloadAsync(stubPath);
-                        if (readsFromClickHouse) {
-                            metrics.recordHistoryStubDownload(
-                                resourceType,
-                                1,
-                                downloadedResourceData ? 1 : 0,
-                                (Date.now() - downloadStartedAt) / 1000
-                            );
-                        }
                     }
 
                     if (downloadedResourceData) {

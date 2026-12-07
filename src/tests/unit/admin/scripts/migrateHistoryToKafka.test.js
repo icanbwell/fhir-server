@@ -490,6 +490,49 @@ describe('migrateHistoryToKafka script', () => {
             expect(cursor.close).toHaveBeenCalled();
         });
 
+        test.each([
+            ['Binary', 'listed', { read: 1, produced: 1, deleted: 1, failed: 0 }, 1],
+            ['Composition', 'not listed', { read: 1, produced: 0, deleted: 0, failed: 1 }, 0]
+        ])(
+            'moves a %s stub only when the type is %s in CLOUD_STORAGE_HISTORY_RESOURCES',
+            async (resourceType, _listed, expected, sends) => {
+                const configManager = { cloudStorageHistoryResources: ['Binary'] };
+                const stub = Object.assign(
+                    historyDoc({ mongoId: 'm1', uuid: 'u1', recorded: '2026-11-01T10:00:31.000Z' }),
+                    { _ref: 'synthetic-file-id' }
+                );
+                stub.resource.resourceType = resourceType;
+                const cursor = {
+                    async *[Symbol.asyncIterator] () {
+                        yield stub;
+                    },
+                    close: jest.fn(async () => {})
+                };
+                const collection = { ...fakeCollection(), find: jest.fn(() => ({ batchSize: () => cursor })) };
+                const window = { start: new Date('2026-11-01T10:00:00Z'), end: new Date('2026-11-01T10:01:00Z') };
+
+                const result = await migrateWindowAsync({
+                    window,
+                    resourceType,
+                    collection,
+                    historyKafkaProducer: producer,
+                    readBatchSize: 10,
+                    dryRun: false,
+                    acceptsCloudStorageStubs: acceptsCloudStorageStubsFor({ configManager, resourceType })
+                });
+
+                expect(result).toEqual(expected);
+                expect(kafkaClientV2.sendCloudEventMessageAsync).toHaveBeenCalledTimes(sends);
+                if (sends > 0) {
+                    const { messages } = kafkaClientV2.sendCloudEventMessageAsync.mock.calls[0][0];
+                    expect(messages.map((m) => m.key)).toEqual([`${resourceType}:u1`]);
+                    expect(JSON.parse(messages[0].value).raw._ref).toBe('synthetic-file-id');
+                } else {
+                    expect(collection.deleteMany).not.toHaveBeenCalled();
+                }
+            }
+        );
+
         test('a dry run counts the window and neither produces nor deletes', async () => {
             const collection = fakeCollection();
             const window = { start: new Date('2026-11-01T10:00:00Z'), end: new Date('2026-11-01T10:01:00Z') };

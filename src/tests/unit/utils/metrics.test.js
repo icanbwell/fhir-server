@@ -32,6 +32,7 @@ const {
     recordHistoryMongoFallbackFailed,
     historyMongoFallbackFailedCounter,
     recordHistoryStubDownload,
+    recordHistoryStubDownloadError,
     historyStubDownloadsCounter,
     historyStubDownloadDurationHistogram,
     recordImportOperationTriggered,
@@ -715,6 +716,23 @@ describe('metrics.js', () => {
                 [LABEL.OUTCOME]: 'missing'
             });
             expect(historyStubDownloadDurationHistogram.record).toHaveBeenCalledWith(0.25, {
+                [LABEL.RESOURCE_TYPE]: expType
+            });
+        });
+    });
+
+    describe('recordHistoryStubDownloadError', () => {
+        test.each([
+            ['Binary', 3, 'Binary'],
+            [undefined, 1, 'unknown']
+        ])('counts the stubs of a failed download of %s as error and records the duration', (type, requested, expType) => {
+            recordHistoryStubDownloadError(type, requested, 0.5);
+
+            expect(historyStubDownloadsCounter.add).toHaveBeenCalledWith(requested, {
+                [LABEL.RESOURCE_TYPE]: expType,
+                [LABEL.OUTCOME]: 'error'
+            });
+            expect(historyStubDownloadDurationHistogram.record).toHaveBeenCalledWith(0.5, {
                 [LABEL.RESOURCE_TYPE]: expType
             });
         });

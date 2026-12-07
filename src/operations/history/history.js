@@ -5,7 +5,8 @@ const {
     assertSupportedHistoryArgs, resolveHistoryUuid, resolveHistoryUuids, assertNotDelegatedUser, parseSinceArg
 } = require('./historyClickHouseGuards');
 const {
-    historyCloudStoragePrefix, cloudStorageStubPath, downloadCloudStorageStubsAsync
+    historyCloudStoragePrefix, cloudStorageStubPath, downloadCloudStorageStubsAsync,
+    isCloudStorageHistoryEnabled
 } = require('./historyCloudStorageStubs');
 const { assertTypeEquals, assertIsValid } = require('../../utils/assertType');
 const { DatabaseHistoryFactory } = require('../../dataLayer/databaseHistoryFactory');
@@ -431,7 +432,7 @@ class BaseHistoryOperationProcessor {
 
         if (
             this.historyResourceCloudStorageClient &&
-            this.configManager.cloudStorageHistoryResources.includes(resourceType) &&
+            isCloudStorageHistoryEnabled({ configManager: this.configManager, resourceType }) &&
             resourcesCloudStoragePaths.length > 0
         ) {
             downloadedData = await this.historyResourceCloudStorageClient.downloadInBatchAsync({
@@ -508,7 +509,9 @@ class BaseHistoryOperationProcessor {
             const cloudStoragePrefix = historyCloudStoragePrefix(resourceType);
             const downloadedData = await downloadCloudStorageStubsAsync({
                 cloudStorageClient: this.historyResourceCloudStorageClient,
-                enabledForType: this.configManager.cloudStorageHistoryResources.includes(resourceType),
+                enabledForType: isCloudStorageHistoryEnabled({
+                    configManager: this.configManager, resourceType
+                }),
                 batchSize: this.configManager.cloudStorageBatchDownloadSize,
                 resourceType,
                 cloudStoragePrefix,

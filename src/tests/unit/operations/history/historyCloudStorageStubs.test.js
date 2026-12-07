@@ -1,19 +1,28 @@
 const { beforeEach, describe, expect, jest, test } = require('@jest/globals');
 // kept before the require so the mock applies whether or not it is hoisted
 jest.mock('../../../../operations/common/logging', () => ({ logWarn: jest.fn() }));
-jest.mock('../../../../utils/metrics', () => ({ recordHistoryStubDownload: jest.fn() }));
+jest.mock('../../../../utils/metrics', () => ({
+    recordHistoryStubDownload: jest.fn(),
+    recordHistoryStubDownloadError: jest.fn()
+}));
 const { logWarn } = require('../../../../operations/common/logging');
 const metrics = require('../../../../utils/metrics');
 const {
     historyCloudStoragePrefix,
     cloudStorageStubPath,
-    downloadCloudStorageStubsAsync
+    downloadCloudStorageStubsAsync,
+    isCloudStorageHistoryEnabled
 } = require('../../../../operations/history/historyCloudStorageStubs');
 
 const PREFIX = 'Binary_4_0_0_History';
-const STUB = { id: 'b1', resource: { _uuid: 'u1', meta: { versionId: '1' } }, _ref: 'f1' };
-const INLINE = { id: 'b2', resource: { _uuid: 'u2', resourceType: 'Binary', meta: { versionId: '1' } } };
-const STUB_PATH = 'Binary_4_0_0_History/u1/f1.json';
+// synthetic ids in the shape real stubs carry: `_uuid` and `_ref` are both UUIDs
+const UUID_1 = '0b6f1d2e-3c4a-4b5d-8e6f-7a8b9c0d1e2f';
+const UUID_2 = '1c7a2e3f-4d5b-4c6e-9f7a-8b9c0d1e2f3a';
+const FILE_1 = '2d8b3f4a-5e6c-4d7f-8a8b-9c0d1e2f3a4b';
+const FILE_2 = '3e9c4a5b-6f7d-4e8a-9b9c-0d1e2f3a4b5c';
+const STUB = { id: 'b1', resource: { _uuid: UUID_1, meta: { versionId: '1' } }, _ref: FILE_1 };
+const INLINE = { id: 'b2', resource: { _uuid: UUID_2, resourceType: 'Binary', meta: { versionId: '1' } } };
+const STUB_PATH = `Binary_4_0_0_History/${UUID_1}/${FILE_1}.json`;
 
 const fakeClient = () => ({
     downloadInBatchAsync: jest.fn().mockResolvedValue({ [STUB_PATH]: '{}' })
@@ -42,11 +51,19 @@ describe('historyCloudStoragePrefix', () => {
 describe('cloudStorageStubPath', () => {
     test.each([
         ['a stub', STUB, STUB_PATH],
+        ['a stub whose _ref is not a uuid but is a safe name', { ...STUB, _ref: 'file_1.v2' },
+            `${PREFIX}/${UUID_1}/file_1.v2.json`],
         ['an entry without _ref', INLINE, null],
-        ['a stub without resource._uuid', { id: 'b3', resource: { meta: {} }, _ref: 'f3' }, null],
-        ['a stub without resource', { id: 'b4', _ref: 'f4' }, null],
+        ['a stub without resource._uuid', { id: 'b3', resource: { meta: {} }, _ref: FILE_1 }, null],
+        ['a stub without resource', { id: 'b4', _ref: FILE_1 }, null],
         ['a stub with an empty _ref', { ...STUB, _ref: '' }, null],
-        ['a stub with an empty _uuid', { ...STUB, resource: { _uuid: '' } }, null]
+        ['a stub with an empty _uuid', { ...STUB, resource: { _uuid: '' } }, null],
+        ['a stub whose _uuid is not a uuid', { ...STUB, resource: { _uuid: 'u1' } }, null],
+        ['a stub whose _uuid holds a uuid and a path', { ...STUB, resource: { _uuid: `../${UUID_1}` } }, null],
+        ['a stub whose _ref has a slash', { ...STUB, _ref: 'a/b' }, null],
+        ['a stub whose _ref has ..', { ...STUB, _ref: '..' }, null],
+        ['a stub whose _ref has .. inside a name', { ...STUB, _ref: 'a..b' }, null],
+        ['a stub whose _ref is not a string', { ...STUB, _ref: 42 }, null]
     ])('returns the cloud storage path of %s', (_name, entry, expected) => {
         expect(cloudStorageStubPath({ cloudStoragePrefix: PREFIX, entry })).toBe(expected);
     });
@@ -54,8 +71,9 @@ describe('cloudStorageStubPath', () => {
 
 describe('downloadCloudStorageStubsAsync', () => {
     test.each([
-        ['no client', null, true, [STUB], {}, null],
         ['type not enabled', fakeClient(), false, [STUB], {}, null],
+        ['type not enabled and no client', null, false, [STUB], {}, null],
+        ['no client and no stubs', null, true, [INLINE], {}, null],
         ['no stubs', fakeClient(), true, [INLINE], {}, null],
         [
             'stubs',
@@ -95,8 +113,8 @@ describe('downloadCloudStorageStubsAsync', () => {
 });
 
 describe('downloadCloudStorageStubsAsync missing entries', () => {
-    const OTHER_STUB = { id: 'e3', resource: { _uuid: 'uuid-2' }, _ref: 'file-2' };
-    const OTHER_PATH = `${PREFIX}/uuid-2/file-2.json`;
+    const OTHER_STUB = { id: 'e3', resource: { _uuid: UUID_2 }, _ref: FILE_2 };
+    const OTHER_PATH = `${PREFIX}/${UUID_2}/${FILE_2}.json`;
 
     test.each([
         ['an absent path', { [STUB_PATH]: '{}' }],
@@ -123,5 +141,46 @@ describe('downloadCloudStorageStubsAsync missing entries', () => {
 
         expect(logWarn).not.toHaveBeenCalled();
         expect(metrics.recordHistoryStubDownload).toHaveBeenCalledWith('Binary', 2, 2, expect.any(Number));
+    });
+});
+
+describe('downloadCloudStorageStubsAsync for a type held in cloud storage', () => {
+    test.each([
+        ['there is no cloud storage client', null, [STUB, INLINE], 'History cloud storage client is not configured'],
+        [
+            'a stub is malformed',
+            fakeClient(),
+            [STUB, { ...STUB, _ref: '../other' }],
+            'History cloud storage entry is malformed'
+        ]
+    ])('fails the read when %s', async (_name, client, entries, message) => {
+        await expect(download(client, entries)).rejects.toThrow(message);
+
+        if (client) {
+            expect(client.downloadInBatchAsync).not.toHaveBeenCalled();
+        }
+        expect(metrics.recordHistoryStubDownload).not.toHaveBeenCalled();
+    });
+
+    test('records an error outcome and rethrows the download error unchanged', async () => {
+        const error = new Error('bucket unavailable');
+        const client = { downloadInBatchAsync: jest.fn().mockRejectedValue(error) };
+
+        await expect(download(client, [STUB])).rejects.toBe(error);
+
+        expect(metrics.recordHistoryStubDownloadError).toHaveBeenCalledWith('Binary', 1, expect.any(Number));
+        expect(metrics.recordHistoryStubDownload).not.toHaveBeenCalled();
+    });
+});
+
+describe('isCloudStorageHistoryEnabled', () => {
+    test.each([
+        ['Binary', ['Binary'], true],
+        ['Composition', ['Binary'], false],
+        ['Binary', [], false]
+    ])('is the type %s listed in %j: %s', (resourceType, cloudStorageHistoryResources, expected) => {
+        const configManager = { cloudStorageHistoryResources };
+
+        expect(isCloudStorageHistoryEnabled({ configManager, resourceType })).toBe(expected);
     });
 });

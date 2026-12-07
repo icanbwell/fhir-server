@@ -37,7 +37,9 @@ const { BulkInsertUpdateEntry } = require('../../dataLayer/bulkInsertUpdateEntry
 const { RESOURCE_CLOUD_STORAGE_PATH_KEY } = require('../../constants');
 const { TABLES } = require('../../constants/clickHouseConstants');
 const { logInfo, logError, logWarn } = require('../../operations/common/logging');
-const { historyCloudStoragePrefix } = require('../../operations/history/historyCloudStorageStubs');
+const {
+    historyCloudStoragePrefix, isCloudStorageHistoryEnabled
+} = require('../../operations/history/historyCloudStorageStubs');
 
 const WINDOW_MS = 60 * 1000;
 const DELETE_RECORDED_OFFSET_MS = 5;
@@ -522,7 +524,7 @@ async function migrateWindowAsync ({
  * @returns {boolean}
  */
 function acceptsCloudStorageStubsFor ({ configManager, resourceType }) {
-    return configManager.cloudStorageHistoryResources.includes(resourceType);
+    return isCloudStorageHistoryEnabled({ configManager, resourceType });
 }
 
 /**

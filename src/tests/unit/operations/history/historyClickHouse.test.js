@@ -347,6 +347,16 @@ describe('HistoryOperation reading from ClickHouse', () => {
         expect(call.entries[0].resource).toStrictEqual(expect.objectContaining({ _uuid: UUID, resourceType: 'Patient' }));
     });
 
+    test('fails the read when the type is held in cloud storage but no cloud storage client is configured', async () => {
+        const stub = { id: 'e1', resource: { _uuid: UUID, meta: { versionId: '1' } }, _ref: 'f1' };
+        repository.findPageAsync.mockResolvedValue({ entries: [stub], nextCursor: null });
+        configManager.cloudStorageHistoryResources = ['Patient'];
+        op.historyResourceCloudStorageClient = null;
+
+        await expect(run(makeArgs({ id: UUID }))).rejects.toThrow('History cloud storage client is not configured');
+        expect(bundleManager.createRawBundleFromEntries).not.toHaveBeenCalled();
+    });
+
     test('propagates a cloud storage download failure', async () => {
         repository.findPageAsync.mockResolvedValue({
             entries: [{ ...entry('1'), _ref: 'f1' }], nextCursor: null

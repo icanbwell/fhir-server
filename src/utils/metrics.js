@@ -331,7 +331,7 @@ const historyClickHouseReadRowsHistogram = meter.createHistogram('fhir_history_c
 });
 
 const historyStubDownloadsCounter = meter.createCounter('fhir_history_stub_downloads_total', {
-    description: 'History cloud-storage stubs requested from the history bucket on a ClickHouse _history read, by resource_type and outcome (found/missing).'
+    description: 'History cloud-storage stubs requested from the history bucket on a ClickHouse _history read, by resource_type and outcome (found/missing/error).'
 });
 
 const historyStubDownloadDurationHistogram = meter.createHistogram('fhir_history_stub_download_duration_seconds', {
@@ -678,6 +678,19 @@ function recordHistoryStubDownload (resourceType, requested, found, durationSeco
 }
 
 /**
+ * Record a download of history cloud-storage stubs for a ClickHouse _history read that threw: every
+ * stub requested counts as `error`.
+ * @param {string} resourceType
+ * @param {number} requested stubs requested
+ * @param {number} durationSeconds
+ */
+function recordHistoryStubDownloadError (resourceType, requested, durationSeconds) {
+    const labels = { [LABEL.RESOURCE_TYPE]: resourceType || UNKNOWN };
+    historyStubDownloadsCounter.add(requested, { ...labels, [LABEL.OUTCOME]: 'error' });
+    historyStubDownloadDurationHistogram.record(durationSeconds, labels);
+}
+
+/**
  * Emit fhir_import_operations_triggered_total once per TaskCreated event the
  * orchestrator begins processing.
  */
@@ -993,6 +1006,7 @@ module.exports = {
     recordHistoryKafkaProduce,
     recordHistoryClickHouseRead,
     recordHistoryStubDownload,
+    recordHistoryStubDownloadError,
     historyStubDownloadsCounter,
     historyStubDownloadDurationHistogram,
     recordHistoryMongoFallback,
