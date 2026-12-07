@@ -34,6 +34,9 @@ Do not set `enforce` until the follow-ups in the design are done (see "Before `e
 - Known gaps, not scanned: other resource types (for example `Communication`, `Media`,
   `QuestionnaireResponse`, unless contained in a `DocumentReference` or `Binary`), `data:` URIs, `Attachment.url`, bytes already stored and sent again unchanged,
   `$import`, and the bulk write paths that bypass create, update, patch and `$merge`.
+- Bytes that are unchanged from the stored version are not rescanned, and the skip is not counted. Bytes stored
+  before this feature ships, while the mode was `shadow`, or by a bulk import are therefore never scanned by an
+  update that leaves them as they are.
 - Not checked: the content type or the file's magic bytes, and downloads are not served with `nosniff` or as an
   attachment. A clean verdict does not make HTML or SVG with script safe; these checks are a follow-up.
 - Scanned writes are those with a patient token (`requestInfo.isUser`, any scope starting with
@@ -53,8 +56,8 @@ Do not set `enforce` until the follow-ups in the design are done (see "Before `e
 | `ATTACHMENT_SCAN_MAX_RESOURCE_BYTES` | integer | `52428800` | Most decoded bytes scanned in one resource |
 | `ATTACHMENT_SCAN_MAX_CONCURRENT` | integer | `4` | Scans in flight per process. A scan beyond it waits for a slot within the resource's time budget (so a `$merge` with many attachment entries still scans them all) and is rejected with 503 only if none frees in time or the line is full |
 | `ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER` | integer | `2` | Scans in flight for one user per process, so one user cannot take every slot (that user's other scans wait) |
-| `ATTACHMENT_SCAN_MAX_QUEUED` | integer | `100` | Scans that may wait for a slot at once per process; one user may have at most `ATTACHMENT_SCAN_MAX_QUEUED_PER_USER` of them waiting. More is rejected with 503 |
-| `ATTACHMENT_SCAN_MAX_QUEUED_PER_USER` | integer | `20` | Scans one user may have waiting for a slot at once per process (capped at `ATTACHMENT_SCAN_MAX_QUEUED`), so a `$merge` with up to this many attachment entries is scanned in full while one user still cannot fill the line |
+| `ATTACHMENT_SCAN_MAX_QUEUED` | integer | `100` | Scans that may wait for a slot at once per process; one user may have at most `ATTACHMENT_SCAN_MAX_QUEUED_PER_USER` of them waiting. More is rejected with 503. |
+| `ATTACHMENT_SCAN_MAX_QUEUED_PER_USER` | integer | `20` | Scans one user may have waiting for a slot at once per process (capped at `ATTACHMENT_SCAN_MAX_QUEUED`), so a `$merge` with up to this many attachment entries is scanned in full while one user still cannot fill the line. More than about 22 attachment entries from one user at once (2 running plus this queue) get a retryable 503 for the extra entries even when the scanner is healthy |
 | `ATTACHMENT_SCAN_BREAKER_FAILURES` | integer | `5` | Consecutive scanner failures before the circuit opens. The failures must come from at least two different users, so one user whose files make the scanner fail cannot shut it for everyone on the process |
 | `ATTACHMENT_SCAN_BREAKER_OPEN_MS` | integer | `30000` | How long the circuit stays open before one probe call |
 
