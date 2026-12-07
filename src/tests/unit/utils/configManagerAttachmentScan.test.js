@@ -13,7 +13,8 @@ const ENV_KEYS = [
     'ATTACHMENT_SCAN_MAX_CONCURRENT',
     'ATTACHMENT_SCAN_BREAKER_FAILURES',
     'ATTACHMENT_SCAN_BREAKER_OPEN_MS',
-    'ATTACHMENT_SCAN_MAX_QUEUED'
+    'ATTACHMENT_SCAN_MAX_QUEUED',
+    'ATTACHMENT_SCAN_MAX_QUEUED_PER_USER'
 ];
 
 describe('ConfigManager attachment scan settings', () => {
@@ -125,6 +126,7 @@ describe('ConfigManager attachment scan settings', () => {
         ['ATTACHMENT_SCAN_TIMEOUT_MS', '120001'],
         ['ATTACHMENT_SCAN_MAX_CONCURRENT', '65'],
         ['ATTACHMENT_SCAN_MAX_QUEUED', '1001'],
+        ['ATTACHMENT_SCAN_MAX_QUEUED_PER_USER', '1001'],
         ['ATTACHMENT_SCAN_BREAKER_OPEN_MS', '3600001']
     ])('%s above its upper bound is rejected by name', (name, value) => {
         process.env.ATTACHMENT_SCAN_MODE = 'enforce';

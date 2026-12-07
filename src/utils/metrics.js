@@ -426,12 +426,16 @@ const attachmentScanCounter = meter.createCounter('fhir_attachment_scan_total', 
 
 const attachmentScanDurationHistogram = meter.createHistogram('fhir_attachment_scan_duration_seconds', {
     description: 'Time to scan the attachments of one resource, by outcome.',
-    unit: 's'
+    unit: 's',
+    // a scan takes 1 to 3 s and the budget is 25 s, so the boundaries are dense across that range
+    advice: { explicitBucketBoundaries: [0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 10, 15, 25, 30, 60, 120] }
 });
 
 const attachmentScanBytesHistogram = meter.createHistogram('fhir_attachment_scan_bytes', {
     description: 'Decoded bytes sent to the attachment scanner per resource.',
-    unit: 'By'
+    unit: 'By',
+    // 1 KiB to 200 MiB, with the 11.25 MB upload cap and the 25 MiB attachment cap in the range
+    advice: { explicitBucketBoundaries: [1024, 10240, 102400, 1048576, 5242880, 11796480, 26214400, 52428800, 104857600, 209715200] }
 });
 
 const attachmentScanRejectedCounter = meter.createCounter('fhir_attachment_scan_rejected_total', {
@@ -452,7 +456,8 @@ const attachmentScanBearingWriteCounter = meter.createCounter('fhir_attachment_s
 
 const attachmentScanStageDurationHistogram = meter.createHistogram('fhir_attachment_scan_stage_duration_seconds', {
     description: 'Time spent in one stage of an attachment scan (collect|decode|scan).',
-    unit: 's'
+    unit: 's',
+    advice: { explicitBucketBoundaries: [0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 10, 25, 60] }
 });
 
 const attachmentScannerResponseCounter = meter.createCounter('fhir_attachment_scanner_response_total', {

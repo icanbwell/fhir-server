@@ -1882,7 +1882,8 @@ const createContainer = function () {
             limiter: new ConcurrencyLimiter({
                 max: config.maxConcurrent,
                 maxPerKey: Math.min(config.maxConcurrentPerUser, config.maxConcurrent),
-                maxQueued: config.maxQueued
+                maxQueued: config.maxQueued,
+                maxQueuedPerKey: Math.min(config.maxQueuedPerUser, config.maxQueued)
             }),
             breaker: new ScannerCircuitBreaker({
                 failures: config.breakerFailures,

@@ -18,6 +18,7 @@ const ATTACHMENT_SCAN_UPPER_BOUNDS = Object.freeze({
     maxConcurrent: 64,
     maxConcurrentPerUser: 64,
     maxQueued: 1000,
+    maxQueuedPerUser: 1000,
     breakerFailures: 1000,
     breakerOpenMs: 3600000
 });
@@ -1596,6 +1597,11 @@ class ConfigManager {
         return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_QUEUED', 100);
     }
 
+    /** @returns {number} ATTACHMENT_SCAN_MAX_QUEUED_PER_USER (scans one user may have waiting per process), default 20 */
+    get attachmentScanMaxQueuedPerUser() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_QUEUED_PER_USER', 20);
+    }
+
     /** @returns {number} ATTACHMENT_SCAN_BREAKER_FAILURES, default 5 */
     get attachmentScanBreakerFailures() {
         return this._attachmentScanNumber('ATTACHMENT_SCAN_BREAKER_FAILURES', 5);
@@ -1628,7 +1634,7 @@ class ConfigManager {
      * loopback addresses).
      * @returns {Readonly<{mode: string, scope: string, url: string|undefined, timeoutMs: number,
      *     maxBytes: number, maxLeaves: number, maxResourceBytes: number, maxConcurrent: number,
-     *     maxConcurrentPerUser: number, maxQueued: number,
+     *     maxConcurrentPerUser: number, maxQueued: number, maxQueuedPerUser: number,
      *     breakerFailures: number, breakerOpenMs: number}>}
      */
     get attachmentScanConfig() {
@@ -1650,6 +1656,7 @@ class ConfigManager {
                 'ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER', this.attachmentScanMaxConcurrentPerUser
             ],
             maxQueued: ['ATTACHMENT_SCAN_MAX_QUEUED', this.attachmentScanMaxQueued],
+            maxQueuedPerUser: ['ATTACHMENT_SCAN_MAX_QUEUED_PER_USER', this.attachmentScanMaxQueuedPerUser],
             breakerFailures: ['ATTACHMENT_SCAN_BREAKER_FAILURES', this.attachmentScanBreakerFailures],
             breakerOpenMs: ['ATTACHMENT_SCAN_BREAKER_OPEN_MS', this.attachmentScanBreakerOpenMs]
         };

@@ -21,6 +21,45 @@ describe('GuardedAttachmentScanner', () => {
         await expect(scanner.scanAsync({})).resolves.toEqual({ outcome: 'clean', signal: 'success' });
     });
 
+    test('one user\'s parallel scans (a $merge of many entries) all run when they wait within the budget', async () => {
+        const scanner = new GuardedAttachmentScanner({
+            scanner: { scanAsync: async () => {
+                await new Promise((resolve) => setTimeout(resolve, 5));
+                return { outcome: 'clean', signal: 'success' };
+            } },
+            // the settings the container builds: 4 in flight, 2 per user, 20 waiting per user
+            limiter: new ConcurrencyLimiter({ max: 4, maxPerKey: 2, maxQueued: 100, maxQueuedPerKey: 20 }),
+            breaker: new ScannerCircuitBreaker({ failures: 5, openMs: 30000, minDistinctKeys: 1 })
+        });
+
+        const results = await Promise.all(
+            Array.from({ length: 10 }, () => scanner.scanAsync({ fairnessKey: 'user-1', timeoutMs: 5000 }))
+        );
+
+        expect(results.map((r) => r.outcome)).toEqual(Array(10).fill('clean'));
+    });
+
+    test('one user cannot hold more than its share of the line', async () => {
+        let release;
+        const gate = new Promise((resolve) => { release = resolve; });
+        const scanner = new GuardedAttachmentScanner({
+            scanner: { scanAsync: async () => {
+                await gate;
+                return { outcome: 'clean', signal: 'success' };
+            } },
+            limiter: new ConcurrencyLimiter({ max: 1, maxPerKey: 1, maxQueued: 100, maxQueuedPerKey: 2 }),
+            breaker: new ScannerCircuitBreaker({ failures: 5, openMs: 30000, minDistinctKeys: 1 })
+        });
+        const calls = Array.from({ length: 5 }, () => scanner.scanAsync({ fairnessKey: 'user-1', timeoutMs: 5000 }));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        release();
+
+        const results = await Promise.all(calls);
+
+        expect(results.filter((r) => r.outcome === 'clean')).toHaveLength(3);
+        expect(results.filter((r) => r.reason === 'saturated')).toHaveLength(2);
+    });
+
     test('a call beyond the concurrency limit is unavailable and never reaches the scanner', async () => {
         let calls = 0;
         let release;

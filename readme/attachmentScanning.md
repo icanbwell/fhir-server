@@ -23,13 +23,15 @@ Do not set `enforce` until the follow-ups in the design are done (see "Before `e
 
 ## What is scanned
 
-- `Binary.data`, and on `DocumentReference` every inline byte string, chosen by FHIR type (the generated
-  field types), not by name: an element typed `Attachment` (its `data`), an element typed
-  `base64Binary`, `valueAttachment` and `valueBase64Binary` of extensions and `modifierExtension`s at
-  any depth, and the same inside `contained` resources. A `data` element of another type
+- `Binary.data`, and on `DocumentReference` every inline byte string, chosen by FHIR type where the generated
+  field types give it (and by choice-element name where they do not): an element typed `Attachment` (its `data`), an element typed
+  `base64Binary`, a choice element named for those types (`valueAttachment`, `valueSignature`, `valueBase64Binary`,
+  `contentAttachment` and so on, found by name because the generated types do not reach recursive elements such as
+  `Parameters.parameter.part` or `QuestionnaireResponse.item.item`) in extensions and `modifierExtension`s at any
+  depth and in any other element, and the same inside `contained` resources. A `data` element of another type
   (`SampledData.data`) is not attachment bytes.
 - Known gaps, not scanned: other resource types (for example `Communication`, `Media`,
-  `QuestionnaireResponse`), `data:` URIs, `Attachment.url`, bytes already stored and sent again unchanged,
+  `QuestionnaireResponse`, unless contained in a `DocumentReference` or `Binary`), `data:` URIs, `Attachment.url`, bytes already stored and sent again unchanged,
   `$import`, and the bulk write paths that bypass create, update, patch and `$merge`.
 - Scanned writes are those with a patient token (`requestInfo.isUser`, any scope starting with
   `patient/`). A user-scoped app (`user/...` scopes only) is not scanned under scope `patient`;
@@ -42,13 +44,14 @@ Do not set `enforce` until the follow-ups in the design are done (see "Before `e
 | `ATTACHMENT_SCAN_MODE` | `off`, `shadow`, `enforce` | `off` | `off`: no scan, no other setting needed. `shadow`: scan in the background after the write, never reject, count what would have been rejected. `enforce`: reject any write whose attachment is not clean |
 | `ATTACHMENT_SCAN_SCOPE` | `patient`, `all` | `patient` | Whose writes are scanned |
 | `ATTACHMENT_SCAN_URL` | URL | none | Base URL of document-scanner. Required when the mode is not `off`. https only, except `localhost` and loopback addresses. An invalid value stops startup, naming the variable |
-| `ATTACHMENT_SCAN_TIMEOUT_MS` | integer | `25000` | Time budget for all scans of one resource. health-data-service waits 30 s for fhir-server, so this stays under that |
+| `ATTACHMENT_SCAN_TIMEOUT_MS` | integer | `25000` | Time budget for one resource: reading its stored attachments back (to skip unchanged bytes) and all its scans. health-data-service waits 30 s for fhir-server, so this stays under that |
 | `ATTACHMENT_SCAN_MAX_BYTES` | integer | `26214400` | Largest decoded attachment (25 MiB, the scanner's own limit); larger is rejected with 413 |
 | `ATTACHMENT_SCAN_MAX_LEAVES` | integer | `20` | Most scanned attachments in one resource |
 | `ATTACHMENT_SCAN_MAX_RESOURCE_BYTES` | integer | `52428800` | Most decoded bytes scanned in one resource |
 | `ATTACHMENT_SCAN_MAX_CONCURRENT` | integer | `4` | Scans in flight per process. A scan beyond it waits for a slot within the resource's time budget (so a `$merge` with many attachment entries still scans them all) and is rejected with 503 only if none frees in time or the line is full |
 | `ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER` | integer | `2` | Scans in flight for one user per process, so one user cannot take every slot (that user's other scans wait) |
-| `ATTACHMENT_SCAN_MAX_QUEUED` | integer | `100` | Scans that may wait for a slot at once per process; one user may have at most its per-user share of them waiting. More is rejected with 503 |
+| `ATTACHMENT_SCAN_MAX_QUEUED` | integer | `100` | Scans that may wait for a slot at once per process; one user may have at most `ATTACHMENT_SCAN_MAX_QUEUED_PER_USER` of them waiting. More is rejected with 503 |
+| `ATTACHMENT_SCAN_MAX_QUEUED_PER_USER` | integer | `20` | Scans one user may have waiting for a slot at once per process (capped at `ATTACHMENT_SCAN_MAX_QUEUED`), so a `$merge` with up to this many attachment entries is scanned in full while one user still cannot fill the line |
 | `ATTACHMENT_SCAN_BREAKER_FAILURES` | integer | `5` | Consecutive scanner failures before the circuit opens. The failures must come from at least two different users, so one user whose files make the scanner fail cannot shut it for everyone on the process |
 | `ATTACHMENT_SCAN_BREAKER_OPEN_MS` | integer | `30000` | How long the circuit stays open before one probe call |
 
@@ -77,7 +80,7 @@ counted in `fhir_attachment_scan_mode_info`, so a deployment left at `off` can b
 - health-data-service needs no change to stay safe: it classifies a failed `$merge` entry by
   `issue.code` (`invalid`/`too-long` become 400, `transient`/`timeout` its retryable 502). It does not
   read `details.coding`, so a malware rejection reads as any other 400 to the member.
-- The EA exception for the behavior change (writes that succeed today fail) is the approved TDD, https://icanbwell.atlassian.net/wiki/x/boDRmwE (BAI-1873).
+- The EA exception for the behavior change (writes that succeed today fail) is the approved TDD, https://icanbwell.atlassian.net/wiki/x/boDRmwE (the design's section on the behavior change).
 
 ## Authentication
 

@@ -14,57 +14,34 @@ const HASH_CHUNK_BYTES = 1024 * 1024;
 /** Characters handled per step before yielding; a multiple of four so a slice decodes on its own. */
 const SLICE_CHARS = 4 * 1024 * 1024;
 
-const EXTENSION_KEYS = Object.freeze(['extension', 'modifierExtension']);
-
 /**
  * Whether the element at a FHIR path (for example `DocumentReference.content.attachment`) is an
  * Attachment (or Signature) or a base64Binary, according to the generated field types. Selecting by type means a
  * `data` element of another type (`SampledData.data`) is not mistaken for attachment bytes.
+ *
+ * The generated types do not reach a recursive element (`Parameters.parameter.part`,
+ * `QuestionnaireResponse.item.item`) or an `Extension` at any depth, so a choice element is also
+ * recognised by its name: `value[x]`, `content[x]` and the like end in the name of their type
+ * (`valueAttachment`, `valueSignature`, `valueBase64Binary`), which is the type.
  * @param {string} fhirPath
+ * @param {string} key the element name
  * @returns {{isAttachment: boolean, isBase64: boolean}}
  */
-function typeOfPath (fhirPath) {
+function typeOfElement (fhirPath, key) {
     const code = fieldTypes[fhirPath]?.code;
     // a Signature has its bytes in `data`, like an Attachment
-    return { isAttachment: code === 'Attachment' || code === 'Signature', isBase64: code === 'base64Binary' };
-}
-
-/**
- * Yields the bytes in an Extension (or modifierExtension) and in its nested extensions: a
- * `valueAttachment.data` or a `valueBase64Binary`. These can hang off any element at any depth.
- * @param {Array<Object>} extensions
- * @param {string} path JSON pointer of the extension array
- * @returns {Generator<{path: string, parent: Object, key: string}>}
- */
-function * walkExtensions (extensions, path) {
-    if (!Array.isArray(extensions)) {
-        return;
-    }
-    for (let i = 0; i < extensions.length; i++) {
-        const extension = extensions[i];
-        if (extension === null || typeof extension !== 'object') {
-            continue;
-        }
-        const here = `${path}/${i}`;
-        if (typeof extension.valueBase64Binary === 'string') {
-            yield { path: `${here}/valueBase64Binary`, parent: extension, key: 'valueBase64Binary' };
-        }
-        for (const valueKey of ['valueAttachment', 'valueSignature']) {
-            const value = extension[valueKey];
-            if (typeof value?.data === 'string') {
-                yield { path: `${here}/${valueKey}/data`, parent: value, key: 'data' };
-            }
-            yield * walkExtensions(value?.extension, `${here}/${valueKey}/extension`);
-        }
-        yield * walkExtensions(extension.extension, `${here}/extension`);
-    }
+    return {
+        isAttachment: code === 'Attachment' || code === 'Signature' || /[a-z](Attachment|Signature)$/.test(key),
+        isBase64: code === 'base64Binary' || /[a-z]Base64Binary$/.test(key)
+    };
 }
 
 /**
  * Yields every inline attachment byte string of a resource, with its concrete JSON pointer, by
  * FHIR type: an element typed Attachment contributes its `data`, an element typed base64Binary
- * (`Binary.data`) contributes itself, extensions are searched at every depth, and a contained
- * resource is walked as its own resource type.
+ * (`Binary.data`) contributes itself, a choice element named for those types (in an extension at any
+ * depth or any other element) is found by its name, and a contained resource is walked as its own
+ * resource type.
  * @param {*} node
  * @param {string} fhirPath dotted FHIR path without indexes, for example `DocumentReference.content`
  * @param {string} path JSON pointer
@@ -82,10 +59,6 @@ function * walk (node, fhirPath, path = '') {
     }
     for (const key of Object.keys(node)) {
         const value = node[key];
-        if (EXTENSION_KEYS.includes(key)) {
-            yield * walkExtensions(value, `${path}/${key}`);
-            continue;
-        }
         if (key === 'contained' && Array.isArray(value)) {
             for (let i = 0; i < value.length; i++) {
                 const contained = value[i];
@@ -96,7 +69,7 @@ function * walk (node, fhirPath, path = '') {
             continue;
         }
         const childPath = `${fhirPath}.${key}`;
-        const { isAttachment, isBase64 } = typeOfPath(childPath);
+        const { isAttachment, isBase64 } = typeOfElement(childPath, key);
         if (isBase64 && typeof value === 'string') {
             yield { path: `${path}/${key}`, parent: node, key };
         } else if (isAttachment) {
@@ -107,7 +80,10 @@ function * walk (node, fhirPath, path = '') {
                 if (typeof attachment?.data === 'string') {
                     yield { path: `${pointer}/data`, parent: attachment, key: 'data' };
                 }
-                yield * walkExtensions(attachment?.extension, `${pointer}/extension`);
+                // an attachment's own extensions can carry bytes too
+                for (const extensionKey of ['extension', 'modifierExtension']) {
+                    yield * walk(attachment?.[extensionKey], `${childPath}.${extensionKey}`, `${pointer}/${extensionKey}`);
+                }
             }
         } else {
             yield * walk(value, childPath, `${path}/${key}`);

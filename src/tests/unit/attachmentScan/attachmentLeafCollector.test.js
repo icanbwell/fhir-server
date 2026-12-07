@@ -91,6 +91,31 @@ describe('collectLeavesAsync', () => {
             ['/extension/0/valueSignature/data']
         ],
         [
+            'a valueBase64Binary under a valueCodeableConcept extension',
+            { resourceType: 'DocumentReference', extension: [{ url: 'x', valueCodeableConcept: { extension: [{ url: 'y', valueBase64Binary: B64 }] } }] },
+            ['/extension/0/valueCodeableConcept/extension/0/valueBase64Binary']
+        ],
+        [
+            'a valueBase64Binary under a valueReference extension',
+            { resourceType: 'DocumentReference', extension: [{ url: 'x', valueReference: { extension: [{ url: 'y', valueBase64Binary: B64 }] } }] },
+            ['/extension/0/valueReference/extension/0/valueBase64Binary']
+        ],
+        [
+            'a valueBase64Binary under a valueCoding extension',
+            { resourceType: 'DocumentReference', extension: [{ url: 'x', valueCoding: { extension: [{ url: 'y', valueBase64Binary: B64 }] } }] },
+            ['/extension/0/valueCoding/extension/0/valueBase64Binary']
+        ],
+        [
+            'a valueBase64Binary in a part of a contained Parameters',
+            { resourceType: 'DocumentReference', contained: [{ resourceType: 'Parameters', parameter: [{ name: 'a', part: [{ name: 'b', valueBase64Binary: B64 }] }] }] },
+            ['/contained/0/parameter/0/part/0/valueBase64Binary']
+        ],
+        [
+            'a valueAttachment in a nested item of a contained QuestionnaireResponse',
+            { resourceType: 'DocumentReference', contained: [{ resourceType: 'QuestionnaireResponse', item: [{ linkId: '1', item: [{ linkId: '2', answer: [{ valueAttachment: { data: B64 } }] }] }] }] },
+            ['/contained/0/item/0/item/0/answer/0/valueAttachment/data']
+        ],
+        [
             'Signature.data of a contained Provenance',
             { resourceType: 'DocumentReference', contained: [{ resourceType: 'Provenance', signature: [{ data: B64 }] }] },
             ['/contained/0/signature/0/data']
@@ -128,6 +153,7 @@ describe('collectLeavesAsync', () => {
         ['another resource type', { resourceType: 'Communication', payload: [{ contentAttachment: { data: B64 } }] }],
         ['a url-only attachment', { resourceType: 'DocumentReference', content: [{ attachment: { url: 'Binary/1' } }] }],
         ['a missing data field', { resourceType: 'DocumentReference', content: [{ attachment: { title: 'a' } }] }],
+        ['a SampledData in a contained Observation', { resourceType: 'DocumentReference', contained: [{ resourceType: 'Observation', valueSampledData: { data: '1 2 3 E U', period: 1, dimensions: 1 } }] }],
         ['an empty data string', { resourceType: 'DocumentReference', content: [{ attachment: { data: '' } }] }],
         ['no content at all', { resourceType: 'DocumentReference' }]
     ])('%s gives no leaf', async (_name, resource) => {

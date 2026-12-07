@@ -118,11 +118,15 @@ class AttachmentScanManager {
             this._startShadowScan({ resource, storedResource, requestInfo });
             return;
         }
+        // one time budget covers reading the stored attachments back and the scans
+        const started = Date.now();
         const leaves = await this._collectOrFailClosedAsync({ resource, storedResource, requestInfo });
         if (leaves.length === 0) {
             return;
         }
-        const result = await this._scanLeavesAsync({ leaves, context: this._contextFor({ resource, requestInfo }) });
+        const result = await this._scanLeavesAsync({
+            leaves, context: this._contextFor({ resource, requestInfo }), started
+        });
         if (!ACCEPTED_OUTCOMES.includes(result.outcome)) {
             const error = AttachmentScanError.fromOutcome(result.outcome, { retryAfterSeconds: result.retryAfterSeconds });
             metrics.recordAttachmentScanRejected(error.issue[0].details.coding[0].code);
@@ -327,8 +331,7 @@ class AttachmentScanManager {
      * with the outcome of the first leaf that is not clean, or clean.
      * @returns {Promise<{outcome: string, retryAfterSeconds?: number}>}
      */
-    async _scanLeavesAsync ({ leaves, context }) {
-        const started = Date.now();
+    async _scanLeavesAsync ({ leaves, context, started = Date.now() }) {
         let bytesScanned = 0;
         let result;
         try {
