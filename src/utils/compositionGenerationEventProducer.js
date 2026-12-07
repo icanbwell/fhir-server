@@ -1,9 +1,11 @@
 const { assertTypeEquals, assertIsValid } = require('./assertType');
-const { KafkaClient } = require('./kafkaClient');
+const { KafkaClientV2 } = require('./kafkaClientV2');
 const { RethrownError } = require('./rethrownError');
 const { ConfigManager } = require('./configManager');
 const { CloudEvent, Kafka } = require('cloudevents');
 const { CLOUD_EVENT } = require('../constants');
+const { withProduceTimeoutAsync } = require('./kafkaProduceTimeout');
+const { logWarn } = require('../operations/common/logging');
 
 /**
  * CloudEvent type of a composition generation request. The consumer routes on `composition_type`
@@ -36,16 +38,16 @@ class CompositionGenerationEventProducer {
     /**
      * Constructor
      * @param {Object} params
-     * @param {KafkaClient} params.kafkaClient
+     * @param {KafkaClientV2} params.kafkaClientV2 client for the V2 MSK cluster the composition generator consumes from
      * @param {string} params.compositionGenerateTopic main (not priority) composition generation trigger topic
      * @param {ConfigManager} params.configManager
      */
-    constructor({ kafkaClient, compositionGenerateTopic, configManager }) {
+    constructor({ kafkaClientV2, compositionGenerateTopic, configManager }) {
         /**
-         * @type {KafkaClient}
+         * @type {KafkaClientV2}
          */
-        this.kafkaClient = kafkaClient;
-        assertTypeEquals(kafkaClient, KafkaClient);
+        this.kafkaClientV2 = kafkaClientV2;
+        assertTypeEquals(kafkaClientV2, KafkaClientV2);
         /**
          * @type {string}
          */
@@ -99,6 +101,15 @@ class CompositionGenerationEventProducer {
                 return;
             }
 
+            if (!this.configManager.kafkaV2EnableEvents) {
+                // The V2 client is a no-op in this state, so say so instead of dropping silently.
+                logWarn(
+                    'CompositionGenerationEventProducer: ENABLE_EVENTS_KAFKA_V2 is off, composition generation request not sent',
+                    { topic: this.compositionGenerateTopic, isLinking }
+                );
+                return;
+            }
+
             const cloudEvent = this._createCloudEvent({
                 personId,
                 reason: isLinking ? GENERATION_REASON.LINKED : GENERATION_REASON.UNLINKED
@@ -114,10 +125,14 @@ class CompositionGenerationEventProducer {
             }, {});
 
             // produce the event to the Kafka topic
-            await this.kafkaClient.sendCloudEventMessageAsync({
-                topic: this.compositionGenerateTopic,
-                messages: [{ key: personId, value: message.body, headers: eventHeaders }]
-            });
+            // bound the send: this runs inside the admin HTTP request after the link change is written
+            await withProduceTimeoutAsync(
+                this.kafkaClientV2.sendCloudEventMessageAsync({
+                    topic: this.compositionGenerateTopic,
+                    messages: [{ key: personId, value: message.body, headers: eventHeaders }]
+                }),
+                this.configManager.kafkaProducerTimeoutMs
+            );
         } catch (e) {
             throw new RethrownError({
                 message: 'Error in CompositionGenerationEventProducer.produceEventAsync(): ',

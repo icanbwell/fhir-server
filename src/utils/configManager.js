@@ -1943,6 +1943,19 @@ class ConfigManager {
     }
 
     /**
+     * Whether the V2 producer asks the broker to auto-create a missing topic when it fetches topic
+     * metadata (kafkajs `allowAutoTopicCreation`). MSK IAM authorizes that request as
+     * `kafka-cluster:CreateTopic`, so a role that may only write to a topic must run with this off.
+     * Defaults to on (the kafkajs default) when unset or empty. Any other value is read like the other
+     * boolean flags: only '1' or 'true' keep it on, so set KAFKA_V2_ALLOW_AUTO_TOPIC_CREATION=0 to turn it off.
+     * @return {boolean}
+     */
+    get kafkaV2AllowAutoTopicCreation() {
+        const value = env.KAFKA_V2_ALLOW_AUTO_TOPIC_CREATION;
+        return isTrueWithFallback(value === '' ? undefined : value, true);
+    }
+
+    /**
      * kafkajs per-broker connection timeout for the V2 producer/consumer, in ms. Separate from
      * `kafkaProducerTimeoutMs` (the per-send timeout) because a connect (TLS, SASL/IAM, metadata) is
      * slower than a produce.
