@@ -265,6 +265,10 @@ describe('ConfigManager', () => {
         ])('%s parses a trimmed comma list and defaults to empty', (getter, envName) => {
             process.env[envName] = 'a, b ,c';
             expect(new ConfigManager()[getter]).toEqual(['a', 'b', 'c']);
+            process.env[envName] = '   ';
+            expect(new ConfigManager()[getter]).toEqual([]);
+            process.env[envName] = 'a,';
+            expect(new ConfigManager()[getter]).toEqual(['a']);
             delete process.env[envName];
             expect(new ConfigManager()[getter]).toEqual([]);
         });

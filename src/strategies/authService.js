@@ -16,6 +16,9 @@ const {DelegatedAccessRulesManager} = require('../utils/delegatedAccessRulesMana
 const {ReferenceParser} = require('../utils/referenceParser');
 const {filterToV2LetterScopes} = require('../operations/security/smartScopeParser');
 
+/** Scope prefix of an all-tenant access scope, as in `access/*.*` or `access/*.read`. */
+const ALL_TENANT_ACCESS_SCOPE_PREFIX = 'access/*.';
+
 /**
  * @typedef {Object} UserInfo
  * @property {string} username - The username of the user.
@@ -606,12 +609,14 @@ class AuthService {
 
     /**
      * Whether a space-separated scope string holds an all-tenant access scope (`access/*.<cruds>`).
-     * Tenant-scoped access codes such as `access/client.*` are not all-tenant.
+     * Tenant-scoped access codes such as `access/client.*` are not all-tenant. This must flag at least
+     * every scope that ScopesManager.getAccessCodesFromScopes turns into the '*' code (it may flag a
+     * malformed `access/*.<junk>` too, which fails closed); a unit test pins the two together.
      * @param {string} scope
      * @returns {boolean}
      */
     hasAllTenantAccessScope(scope) {
-        return scope.split(' ').some((token) => token.startsWith('access/*.'));
+        return scope.split(' ').some((token) => token.startsWith(ALL_TENANT_ACCESS_SCOPE_PREFIX));
     }
 
     /**

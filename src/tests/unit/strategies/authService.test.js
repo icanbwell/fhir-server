@@ -25,6 +25,8 @@ jest.mock('../../../operations/common/logging', () => {
 
 const { AuthService } = require('../../../strategies/authService');
 const { ConfigManager } = require('../../../utils/configManager');
+const { ScopesManager } = require('../../../operations/security/scopesManager');
+const { PatientFilterManager } = require('../../../fhir/patientFilterManager');
 const { WellKnownConfigurationManager } = require('../../../utils/wellKnownConfiguration/wellKnownConfigurationManager');
 const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
 const { logError, logWarn, logInfo } = require('../../../operations/common/logging');
@@ -672,6 +674,29 @@ describe('AuthService', () => {
 
     describe('processUserInfo', () => {
         describe('all-tenant access restriction', () => {
+            // hasAllTenantAccessScope must never miss a scope that ScopesManager treats as all-tenant
+            test.each([
+                ['access/*.*'],
+                ['user/*.* access/*.*'],
+                ['access/*.read'],
+                ['access/*.write'],
+                ['patient/*.* access/client.* access/*.read'],
+                ['access/client.*'],
+                ['user/Patient.read'],
+                ['']
+            ])('agrees with ScopesManager for scope "%s"', (scope) => {
+                const scopesManager = new ScopesManager({
+                    configManager: createMockInstance(ConfigManager),
+                    patientFilterManager: new PatientFilterManager()
+                });
+                const isAllTenantForScopesManager = ['read', 'write'].some((action) =>
+                    scopesManager.getAccessCodesFromScopes(action, '', scope).includes('*')
+                );
+                // never under-flag: whatever ScopesManager grants as '*' must be caught by the restriction
+                expect(!isAllTenantForScopesManager || authService.hasAllTenantAccessScope(scope)).toBe(true);
+            });
+
+
             const allowedIssuer = 'https://internal.example.com';
             const allowedClient = 'staff-client';
 
@@ -682,6 +707,7 @@ describe('AuthService', () => {
                 ['neither issuer nor client is allowed', [allowedIssuer], [allowedClient], 'user/*.* access/*.*', 'https://self.example.com', 'self-registered', false],
                 ['only a client allowlist is set and client is not on it', [], [allowedClient], 'user/*.* access/*.read', allowedIssuer, 'self-registered', false],
                 ['iss is missing', [allowedIssuer], [], 'user/*.* access/*.*', undefined, 'any-client', false],
+                ['client id is missing and only the client allowlist is set', [], [allowedClient], 'user/*.* access/*.*', allowedIssuer, undefined, false],
                 ['scope has only a tenant-scoped access code', [allowedIssuer], [], 'user/*.* access/client.*', 'https://self.example.com', 'self-registered', true],
                 ['scope has no access scope', [allowedIssuer], [], 'user/Patient.read', 'https://self.example.com', 'self-registered', true]
             ])('when %s', (_name, issuers, clientIds, scope, iss, clientId, expectedAllowed) => {

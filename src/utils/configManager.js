@@ -1172,20 +1172,24 @@ class ConfigManager {
 
     /**
      * Issuers (iss claim) allowed to carry an all-tenant access scope (`access/*.*`, `access/*.read`, ...),
-     * parsed from AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS. See authAllTenantAccessRestricted.
+     * parsed from AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS. When this and the client id list are both
+     * empty the restriction is off; when either is set, a token with such a scope must match one of them.
+     * Values are compared by exact string match.
      * @returns {string[]}
      */
     get authAllTenantAccessAllowedIssuers() {
-        return this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS, []);
+        return this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS, []).filter(Boolean);
     }
 
     /**
      * Client ids allowed to carry an all-tenant access scope, parsed from
-     * AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENT_IDS. See authAllTenantAccessRestricted.
+     * AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENT_IDS. The client id is the `client_id` claim, or the first
+     * claim named in AUTH_CUSTOM_CLIENT_ID (not `cid`). A client id is not tied to an issuer, so ids
+     * must be unique across every configured issuer.
      * @returns {string[]}
      */
     get authAllTenantAccessAllowedClientIds() {
-        return this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENT_IDS, []);
+        return this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENT_IDS, []).filter(Boolean);
     }
 
     /**
