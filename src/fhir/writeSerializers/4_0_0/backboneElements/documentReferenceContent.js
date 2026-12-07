@@ -42,12 +42,12 @@ class DocumentReferenceContentSerializer extends BaseSerializer {
         },
         attachment: () => {
             if (!this.#configCache['attachment']) {
-                if (!AttachmentSerializer) {
-                    AttachmentSerializer = require('../complexTypes/attachment.js');
+                if (!DocumentReferenceAttachmentSerializer) {
+                    DocumentReferenceAttachmentSerializer = require('../customSerializers/documentReferenceAttachment.js');
                 }
                 this.#configCache['attachment'] = {
                     serializeFunction: 'serialize',
-                    serializerClass: AttachmentSerializer
+                    serializerClass: DocumentReferenceAttachmentSerializer
                 };
             }
             return this.#configCache['attachment'];

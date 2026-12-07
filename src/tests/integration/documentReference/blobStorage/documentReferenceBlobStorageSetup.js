@@ -1,5 +1,6 @@
 const { afterAll, afterEach, beforeAll, beforeEach, jest } = require('@jest/globals');
-const { commonBeforeEach, commonAfterEach, getTestContainer, mockHttpContext } = require('../../common');
+const supertest = require('supertest');
+const { commonBeforeEach, commonAfterEach, createTestApp, getTestContainer, mockHttpContext } = require('../../common');
 const { MockS3Client } = require('../../export/mocks/s3Client');
 const { CLOUD_STORAGE_CLIENTS } = require('../../../../constants');
 
@@ -36,7 +37,18 @@ const labelOf = (data) => (typeof data === 'string' ? `${data[0]}x${data.length}
  */
 const contentLabels = (resource) => (resource.content || []).map((c) => labelOf(c.attachment && c.attachment.data));
 
-const buildDocumentReference = ({ id, datas }) => ({
+const DOCUMENT_REFERENCE_FLAG = 'BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED';
+
+const attachmentExtensions = (url, datas) => datas.map((data) => ({
+    url,
+    valueAttachment: { contentType: 'application/pdf', data }
+}));
+
+/**
+ * @param {{id: string, datas: Array<string|undefined>, extension?: string[], modifierExtension?: string[]}} args
+ * `datas`: `content[].attachment.data`; `extension` / `modifierExtension`: root `valueAttachment.data`
+ */
+const buildDocumentReference = ({ id, datas, extension, modifierExtension }) => ({
     resourceType: 'DocumentReference',
     id,
     meta: {
@@ -48,8 +60,83 @@ const buildDocumentReference = ({ id, datas }) => ({
         ]
     },
     status: 'current',
-    content: datas.map((data) => ({ attachment: { contentType: 'application/pdf', data } }))
+    content: datas.map((data) => ({ attachment: { contentType: 'application/pdf', data } })),
+    ...(extension ? { extension: attachmentExtensions('https://example.com/extension', extension) } : {}),
+    ...(modifierExtension
+        ? { modifierExtension: attachmentExtensions('https://example.com/modifier-extension', modifierExtension) }
+        : {})
 });
+
+const ATTACHMENTS_AT = {
+    content: (resource) => (resource.content || []).map((content) => content.attachment),
+    extension: (resource) => (resource.extension || []).map((extension) => extension.valueAttachment),
+    modifierExtension: (resource) => (resource.modifierExtension || []).map((extension) => extension.valueAttachment)
+};
+
+const byAttachmentPath = (resource, fn) => Object.fromEntries(
+    Object.entries(ATTACHMENTS_AT).map(([path, attachmentsOf]) => [path, attachmentsOf(resource).map(fn)])
+);
+
+/**
+ * @param {Object} resource
+ * @returns {{content: string[], extension: string[], modifierExtension: string[]}} label of each attachment `data`
+ */
+const attachmentLabels = (resource) => byAttachmentPath(resource, (attachment) => labelOf(attachment && attachment.data));
+
+/**
+ * How each attachment of a stored document keeps its data: `gridfs` (`_file_id`), `live` (`_blobMeta`),
+ * `inline` (`data`), `none`; any other combination lists the fields found.
+ * @param {Object} stored Mongo document
+ * @returns {{content: string[], extension: string[], modifierExtension: string[]}}
+ */
+const storedForms = (stored) => byAttachmentPath(stored, (attachment) => {
+    const found = ['_file_id', '_blobMeta', 'data'].filter((field) => attachment[field] !== undefined);
+    const forms = { _file_id: 'gridfs', _blobMeta: 'live', data: 'inline' };
+    return found.length === 0 ? 'none' : found.length === 1 ? forms[found[0]] : found.join('+');
+});
+
+/**
+ * @returns {Promise<{id: string, filename: string, active: boolean}[]>} the GridFS files, sorted by filename
+ */
+const gridFsFiles = async () => {
+    const fhirDb = await getTestContainer().mongoDatabaseManager.getClientDbAsync();
+    const files = await fhirDb.collection('fs.files').find({}).sort({ filename: 1 }).toArray();
+    return files.map((file) => ({
+        id: String(file._id),
+        filename: file.filename,
+        active: file.metadata && file.metadata.active
+    }));
+};
+
+/**
+ * Mock buckets shared by the apps of {@link createRequestWithFlag}.
+ * @returns {{live: MockS3Client, history: MockS3Client}}
+ */
+const createSharedMockClients = () => ({
+    live: new MockS3Client({ bucketName: LIVE_BUCKET, region: 'us-east-1' }),
+    history: new MockS3Client({ bucketName: HISTORY_BUCKET, region: 'us-east-1' })
+});
+
+/**
+ * A new app with the DocumentReference flag on or off and the given buckets. `Base64DataManager`
+ * reads the flags when the container builds it and `createTestRequest` keeps its first app, so a
+ * flag change inside a test needs a new app.
+ * @param {boolean} enabled
+ * @param {{live: MockS3Client, history: MockS3Client}} clients
+ * @param {(c: SimpleContainer) => void} [fnUpdateContainer] more registrations for this app
+ * @returns {import('supertest').SuperTest}
+ */
+const createRequestWithFlag = (enabled, { live, history }, fnUpdateContainer) => {
+    process.env[DOCUMENT_REFERENCE_FLAG] = enabled ? '1' : '0';
+    return supertest(createTestApp((c) => {
+        c.register('base64FieldCloudStorageClient', () => live);
+        c.register('historyResourceCloudStorageClient', () => history);
+        if (fnUpdateContainer) {
+            fnUpdateContainer(c);
+        }
+        return c;
+    }));
+};
 
 const registerMockClients = (c) => {
     c.register('base64FieldCloudStorageClient', (cc) => new MockS3Client({
@@ -119,13 +206,18 @@ const countLiveObjectsWith = (data) => Object.values(
 ).filter((stored) => stored === data).length;
 
 module.exports = {
+    attachmentLabels,
     buildDocumentReference,
     contentLabels,
     countLiveObjectsWith,
+    createRequestWithFlag,
+    createSharedMockClients,
     drainPostRequest,
+    gridFsFiles,
     labelOf,
     largeData,
     readDocumentReferenceFromMongo,
     registerMockClients,
-    setUpDocumentReferenceBlobStorage
+    setUpDocumentReferenceBlobStorage,
+    storedForms
 };

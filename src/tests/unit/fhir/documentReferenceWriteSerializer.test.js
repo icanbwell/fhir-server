@@ -1,6 +1,6 @@
 'use strict';
 
-const { describe, test, expect } = require('@jest/globals');
+const { describe, test, expect, jest } = require('@jest/globals');
 const deepcopy = require('deepcopy');
 const BaseSerializer = require('../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
@@ -96,4 +96,30 @@ describe('DocumentReference attachment write serializers', () => {
         const attachment = attachmentOf(result);
         expect(attachment).toEqual({ contentType: 'application/pdf', title: 'synthetic.pdf' });
     });
+
+    test.each(cases.filter((c) => c.keepsBlobMeta))(
+        'writeSerialize of $name keeps _blobMeta when writeNormalize ran first in the process',
+        ({ resource, attachmentOf }) => {
+            let result;
+            jest.isolateModules(() => {
+                require('../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer').setConfigManager({
+                    preSaveCodingIdUpdateResources: []
+                });
+                const { FhirResourceWriteSerializer: WriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
+                const {
+                    FhirResourceWriteNormalizeSerializer: WriteNormalizeSerializer
+                } = require('../../../fhir/fhirResourceWriteNormalizeSerializer');
+                WriteNormalizeSerializer.serialize({ obj: resource() });
+
+                result = WriteSerializer.serialize({ obj: resource() });
+            });
+
+            expect(attachmentOf(result)).toEqual({
+                contentType: 'application/pdf',
+                title: 'synthetic.pdf',
+                _file_id: 'synthetic-file-id',
+                _blobMeta: blobMeta
+            });
+        }
+    );
 });
