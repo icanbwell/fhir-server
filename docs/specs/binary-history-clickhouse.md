@@ -76,6 +76,9 @@ S3 during migration:
 - Everything after the stub is replaced is unchanged: `_blobMeta` is resolved from the history
   bucket, attachments are transformed, `_ref`, `_blobMeta` and `_recorded` do not reach the response.
 - A missing S3 object behaves as on MongoDB today: the stub is served as is (with `resourceType` set).
+- A missing S3 object on a ClickHouse read is counted as `missing` in the stub-download metric
+  (`fhir_history_stub_downloads_total`, by resource type and outcome; `_history` and vread) and, on a
+  `_history` page, warned with counts only, so operators can alert on it.
 
 ### Tests
 

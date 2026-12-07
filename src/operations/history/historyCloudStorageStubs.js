@@ -4,6 +4,7 @@
  */
 const { RESOURCE_CLOUD_STORAGE_PATH_KEY } = require('../../constants');
 const { logWarn } = require('../common/logging');
+const metrics = require('../../utils/metrics');
 
 /**
  * History-bucket prefix of a resource type's cloud-storage stubs (equal to its MongoDB history
@@ -11,23 +12,32 @@ const { logWarn } = require('../common/logging');
  * @param {string} resourceType
  * @return {string}
  */
-function historyCloudStorageCollection(resourceType) {
+function historyCloudStoragePrefix(resourceType) {
     return `${resourceType}_4_0_0_History`;
+}
+
+/**
+ * @param {*} value
+ * @return {boolean}
+ */
+function isNonEmptyString(value) {
+    return typeof value === 'string' && value.length > 0;
 }
 
 /**
  * Cloud storage path of a stub entry
  * @param {Object} params
- * @param {string} params.collectionName
+ * @param {string} params.cloudStoragePrefix history-bucket prefix the path starts with
  * @param {Object} params.entry history entry
- * @return {string|null} null when the entry is not a stub
+ * @return {string|null} null when the entry is not a stub or has no `resource._uuid`
  */
-function cloudStorageStubPath({ collectionName, entry }) {
+function cloudStorageStubPath({ cloudStoragePrefix, entry }) {
     const fileId = entry?.[RESOURCE_CLOUD_STORAGE_PATH_KEY];
-    if (!fileId) {
+    const uuid = entry?.resource?._uuid;
+    if (!isNonEmptyString(fileId) || !isNonEmptyString(uuid)) {
         return null;
     }
-    return `${collectionName}/${entry.resource?._uuid}/${fileId}.json`;
+    return `${cloudStoragePrefix}/${uuid}/${fileId}.json`;
 }
 
 /**
@@ -36,41 +46,52 @@ function cloudStorageStubPath({ collectionName, entry }) {
  * @param {import('../../utils/cloudStorageClient').CloudStorageClient|null} params.cloudStorageClient
  * @param {boolean} params.enabledForType whether history of this type is held in cloud storage
  * @param {number} params.batchSize
- * @param {string} params.collectionName
+ * @param {string} params.resourceType
+ * @param {string} params.cloudStoragePrefix history-bucket prefix of the type
  * @param {Object[]} params.entries
- * @return {Promise<Object<string, string>>} downloaded entries (JSON) by cloud storage path
+ * @return {Promise<Object<string, string|null>>} downloaded entries (JSON) by cloud storage path; a
+ *     path the bucket does not hold is absent or null
  */
 async function downloadCloudStorageStubsAsync({
     cloudStorageClient,
     enabledForType,
     batchSize,
-    collectionName,
+    resourceType,
+    cloudStoragePrefix,
     entries
 }) {
     if (!cloudStorageClient || !enabledForType) {
         return {};
     }
     const filePaths = entries
-        .map((entry) => cloudStorageStubPath({ collectionName, entry }))
+        .map((entry) => cloudStorageStubPath({ cloudStoragePrefix, entry }))
         .filter((path) => path !== null);
     if (filePaths.length === 0) {
         return {};
     }
-    const downloaded = await cloudStorageClient.downloadInBatchAsync({ filePaths, batch: batchSize });
+    const startedAt = Date.now();
+    const downloaded =
+        (await cloudStorageClient.downloadInBatchAsync({ filePaths, batch: batchSize })) || {};
     // the real client can hold a null body for a path; only a value counts as found
-    const found = Object.values(downloaded || {}).filter(Boolean).length;
+    const found = Object.values(downloaded).filter(Boolean).length;
+    metrics.recordHistoryStubDownload(
+        resourceType,
+        filePaths.length,
+        found,
+        (Date.now() - startedAt) / 1000
+    );
     if (found < filePaths.length) {
         logWarn('History cloud storage entries missing', {
-            collectionName,
+            resourceType,
             requested: filePaths.length,
             found
         });
     }
-    return downloaded || {};
+    return downloaded;
 }
 
 module.exports = {
-    historyCloudStorageCollection,
+    historyCloudStoragePrefix,
     cloudStorageStubPath,
     downloadCloudStorageStubsAsync
 };

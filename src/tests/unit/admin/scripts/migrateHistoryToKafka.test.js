@@ -19,6 +19,7 @@ const {
     checkRefusalAsync,
     processDocsAsync,
     migrateWindowAsync,
+    acceptsCloudStorageStubsFor,
     runWorkersAsync
 } = require('../../../../admin/scripts/migrateHistoryToKafka');
 const { HistoryKafkaProducer } = require('../../../../dataLayer/historyKafkaProducer');
@@ -454,6 +455,41 @@ describe('migrateHistoryToKafka script', () => {
             expect(kafkaClientV2.sendCloudEventMessageAsync).not.toHaveBeenCalled();
         });
 
+        test.each([
+            ['moves the stub when the flag is true', true, { produced: 1, deleted: 1, failed: 0 }, 1],
+            ['leaves the stub in MongoDB when the flag is false', false, { produced: 0, deleted: 0, failed: 1 }, 0]
+        ])('forwards acceptsCloudStorageStubs to each batch: %s', async (_name, accepts, expected, sends) => {
+            const stub = Object.assign(
+                historyDoc({ mongoId: 'm1', uuid: 'u1', recorded: '2026-11-01T10:00:31.000Z' }),
+                { _ref: 'synthetic-file-id' }
+            );
+            const cursor = {
+                async *[Symbol.asyncIterator] () {
+                    yield stub;
+                },
+                close: jest.fn(async () => {})
+            };
+            const collection = {
+                ...fakeCollection(),
+                find: jest.fn(() => ({ batchSize: () => cursor }))
+            };
+            const window = { start: new Date('2026-11-01T10:00:00Z'), end: new Date('2026-11-01T10:01:00Z') };
+
+            const result = await migrateWindowAsync({
+                window,
+                resourceType: 'Binary',
+                collection,
+                historyKafkaProducer: producer,
+                readBatchSize: 10,
+                dryRun: false,
+                acceptsCloudStorageStubs: accepts
+            });
+
+            expect(result).toEqual({ read: 1, ...expected });
+            expect(kafkaClientV2.sendCloudEventMessageAsync).toHaveBeenCalledTimes(sends);
+            expect(cursor.close).toHaveBeenCalled();
+        });
+
         test('a dry run counts the window and neither produces nor deletes', async () => {
             const collection = fakeCollection();
             const window = { start: new Date('2026-11-01T10:00:00Z'), end: new Date('2026-11-01T10:01:00Z') };
@@ -468,6 +504,17 @@ describe('migrateHistoryToKafka script', () => {
             });
             expect(collection.deleteMany).not.toHaveBeenCalled();
             expect(kafkaClientV2.sendCloudEventMessageAsync).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('acceptsCloudStorageStubsFor', () => {
+        test.each([
+            ['Binary', 'listed in CLOUD_STORAGE_HISTORY_RESOURCES', true],
+            ['Composition', 'not listed', false]
+        ])('returns for %s (%s) %s', (resourceType, _listed, expected) => {
+            const configManager = { cloudStorageHistoryResources: ['Binary'] };
+
+            expect(acceptsCloudStorageStubsFor({ configManager, resourceType })).toBe(expected);
         });
     });
 

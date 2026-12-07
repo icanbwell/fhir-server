@@ -1,6 +1,7 @@
 const { NotFoundError, ForbiddenError, BadRequestError } = require('../../utils/httpErrors');
 const { HistoryReadRouter } = require('../history/historyReadRouter');
-const { historyCloudStorageCollection } = require('../history/historyCloudStorageStubs');
+const { historyCloudStoragePrefix, cloudStorageStubPath } = require('../history/historyCloudStorageStubs');
+const metrics = require('../../utils/metrics');
 const {
     assertSupportedHistoryArgs, resolveHistoryUuid, assertNotDelegatedUser
 } = require('../history/historyClickHouseGuards');
@@ -169,7 +170,8 @@ class SearchByVersionIdOperation {
         if (!raw) {
             return null;
         }
-        return { resource: raw, collectionName: historyCloudStorageCollection(resourceType) };
+        // on the ClickHouse path `collectionName` is the history-bucket prefix, not a MongoDB collection
+        return { resource: raw, collectionName: historyCloudStoragePrefix(resourceType) };
     }
 
     /**
@@ -272,7 +274,8 @@ class SearchByVersionIdOperation {
              * @type {{resource: object, collectionName: string}|null}
              */
             let result;
-            if (this.historyReadRouter.readsFromClickHouse(resourceType)) {
+            const readsFromClickHouse = this.historyReadRouter.readsFromClickHouse(resourceType);
+            if (readsFromClickHouse) {
                 result = await this.findVersionInClickHouseAsync({ resourceType, parsedArgs });
             } else {
                 /**
@@ -343,10 +346,24 @@ class SearchByVersionIdOperation {
                     this.configManager.cloudStorageHistoryResources.includes(resourceType) &&
                     historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]
                 ) {
-                    let downloadedResourceData =
-                        await this.historyResourceCloudStorageClient.downloadAsync(
-                            `${collectionName}/${historyResource?.resource?._uuid}/${historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]}.json`
-                        );
+                    const stubPath = cloudStorageStubPath({
+                        cloudStoragePrefix: collectionName,
+                        entry: historyResource
+                    });
+                    let downloadedResourceData = null;
+                    if (stubPath) {
+                        const downloadStartedAt = Date.now();
+                        downloadedResourceData =
+                            await this.historyResourceCloudStorageClient.downloadAsync(stubPath);
+                        if (readsFromClickHouse) {
+                            metrics.recordHistoryStubDownload(
+                                resourceType,
+                                1,
+                                downloadedResourceData ? 1 : 0,
+                                (Date.now() - downloadStartedAt) / 1000
+                            );
+                        }
+                    }
 
                     if (downloadedResourceData) {
                         historyResource = JSON.parse(downloadedResourceData);

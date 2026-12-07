@@ -37,6 +37,7 @@ const { AuditLogger } = require('../../../../utils/auditLogger');
 const { PostRequestProcessor } = require('../../../../utils/postRequestProcessor');
 const { generateUUIDv5 } = require('../../../../utils/uid.util');
 const { MONGO_GROUP_EXTENDED_FIELD } = require('../../../../utils/mongoGroupExtendedTag');
+const metrics = require('../../../../utils/metrics');
 
 function createMockInstance(ClassType) {
     return Object.create(ClassType.prototype);
@@ -713,11 +714,14 @@ describe('SearchByVersionIdOperation', () => {
             searchByVersionIdOp = new SearchByVersionIdOperation({
                 ...mocks, historyClickHouseRepository, historyResourceCloudStorageClient: cloudStorageClient
             });
+            const stubDownloadSpy = jest.spyOn(metrics, 'recordHistoryStubDownload').mockImplementation(() => {});
 
             const result = await run();
 
             expect(cloudStorageClient.downloadAsync)
                 .toHaveBeenCalledWith(`Patient_4_0_0_History/${UUID}/f1.json`);
+            expect(stubDownloadSpy).toHaveBeenCalledWith('Patient', 1, 1, expect.any(Number));
+            stubDownloadSpy.mockRestore();
             expect(result.id).toBe('test-id');
             // the stored body replaced the stub: its own field is there, the pointer is not
             expect(result.gender).toBe('unknown');

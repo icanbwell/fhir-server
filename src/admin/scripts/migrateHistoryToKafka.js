@@ -37,6 +37,7 @@ const { BulkInsertUpdateEntry } = require('../../dataLayer/bulkInsertUpdateEntry
 const { RESOURCE_CLOUD_STORAGE_PATH_KEY } = require('../../constants');
 const { TABLES } = require('../../constants/clickHouseConstants');
 const { logInfo, logError, logWarn } = require('../../operations/common/logging');
+const { historyCloudStoragePrefix } = require('../../operations/history/historyCloudStorageStubs');
 
 const WINDOW_MS = 60 * 1000;
 const DELETE_RECORDED_OFFSET_MS = 5;
@@ -513,6 +514,18 @@ async function migrateWindowAsync ({
 }
 
 /**
+ * Whether cloud-storage stubs of the type are moved as they are: true when the type's history is held
+ * in the history cloud storage bucket (CLOUD_STORAGE_HISTORY_RESOURCES)
+ * @param {Object} params
+ * @param {{cloudStorageHistoryResources: string[]}} params.configManager
+ * @param {string} params.resourceType
+ * @returns {boolean}
+ */
+function acceptsCloudStorageStubsFor ({ configManager, resourceType }) {
+    return configManager.cloudStorageHistoryResources.includes(resourceType);
+}
+
+/**
  * Runs `workers` loops that each take the next window from the list until it is empty or the run is
  * aborted. A window that throws stops the whole run, after the windows already in flight finish.
  * @param {Object} params
@@ -564,7 +577,9 @@ async function main () {
     const container = createContainer();
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer } = container;
     const { resourceType } = options;
-    const acceptsCloudStorageStubs = container.configManager.cloudStorageHistoryResources.includes(resourceType);
+    const acceptsCloudStorageStubs = acceptsCloudStorageStubsFor({
+        configManager: container.configManager, resourceType
+    });
 
     const refusal = await checkRefusalAsync({
         resourceType,
@@ -579,7 +594,8 @@ async function main () {
     }
 
     const windows = buildWindows(options.start, options.end);
-    const collectionName = `${resourceType}_4_0_0_History`;
+    // the history-bucket prefix of a type equals its MongoDB history collection name
+    const collectionName = historyCloudStoragePrefix(resourceType);
     logInfo('History migration: MongoDB -> Kafka', {
         collection: collectionName,
         topic: container.configManager.resourceHistoryKafkaTopic,
@@ -675,5 +691,6 @@ module.exports = {
     toHistoryEntry,
     processDocsAsync,
     migrateWindowAsync,
+    acceptsCloudStorageStubsFor,
     runWorkersAsync
 };

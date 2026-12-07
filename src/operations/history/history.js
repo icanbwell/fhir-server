@@ -5,7 +5,7 @@ const {
     assertSupportedHistoryArgs, resolveHistoryUuid, resolveHistoryUuids, assertNotDelegatedUser, parseSinceArg
 } = require('./historyClickHouseGuards');
 const {
-    historyCloudStorageCollection, cloudStorageStubPath, downloadCloudStorageStubsAsync
+    historyCloudStoragePrefix, cloudStorageStubPath, downloadCloudStorageStubsAsync
 } = require('./historyCloudStorageStubs');
 const { assertTypeEquals, assertIsValid } = require('../../utils/assertType');
 const { DatabaseHistoryFactory } = require('../../dataLayer/databaseHistoryFactory');
@@ -21,7 +21,7 @@ const { ParsedArgs } = require('../query/parsedArgs');
 const { QueryItem } = require('../graph/queryItem');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
-const { GRIDFS: { RETRIEVE }, BLOB_OP, OPERATIONS: { READ }, RESOURCE_CLOUD_STORAGE_PATH_KEY, DB_SEARCH_LIMIT } = require('../../constants');
+const { GRIDFS: { RETRIEVE }, BLOB_OP, OPERATIONS: { READ }, DB_SEARCH_LIMIT } = require('../../constants');
 const { CloudStorageClient } = require('../../utils/cloudStorageClient');
 const { ScopesManager } = require('../security/scopesManager');
 const { FhirResourceSerializer } = require('../../fhir/fhirResourceSerializer');
@@ -410,10 +410,12 @@ class BaseHistoryOperationProcessor {
                 break;
             } else {
                 // save paths for cloud storage data to fetch in batch
-                if (historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]) {
-                    resourcesCloudStoragePaths.push(
-                        `${collectionName}/${historyResource?.resource?._uuid}/${historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]}.json`
-                    );
+                const stubPath = cloudStorageStubPath({
+                    cloudStoragePrefix: collectionName,
+                    entry: historyResource
+                });
+                if (stubPath) {
+                    resourcesCloudStoragePaths.push(stubPath);
                 }
                 historyResources.push(historyResource);
 
@@ -503,12 +505,13 @@ class BaseHistoryOperationProcessor {
             if (entries.length === 0 && !cursor) {
                 throw new NotFoundError('History not found ' + this.errorMessagePostfix);
             }
-            const cloudStorageCollectionName = historyCloudStorageCollection(resourceType);
+            const cloudStoragePrefix = historyCloudStoragePrefix(resourceType);
             const downloadedData = await downloadCloudStorageStubsAsync({
                 cloudStorageClient: this.historyResourceCloudStorageClient,
                 enabledForType: this.configManager.cloudStorageHistoryResources.includes(resourceType),
                 batchSize: this.configManager.cloudStorageBatchDownloadSize,
-                collectionName: cloudStorageCollectionName,
+                resourceType,
+                cloudStoragePrefix,
                 entries
             });
             return await this.buildHistoryBundleAsync({
@@ -519,7 +522,7 @@ class BaseHistoryOperationProcessor {
                 historyResources: entries,
                 downloadedData,
                 collectionName: TABLES.RESOURCE_HISTORY,
-                cloudStorageCollectionName,
+                cloudStoragePrefix,
                 query: { resource_type: resourceType, ...(uuid ? { _uuid: uuid } : {}), ...(uuids ? { _uuid: { $in: uuids } } : {}) },
                 options: {},
                 explanations: [],
@@ -549,8 +552,8 @@ class BaseHistoryOperationProcessor {
      * @param {object[]} params.historyResources
      * @param {Object} params.downloadedData history documents fetched from cloud storage, by path
      * @param {string} params.collectionName
-     * @param {string} [params.cloudStorageCollectionName] name the stubs' cloud storage paths start with;
-     *     defaults to collectionName
+     * @param {string} [params.cloudStoragePrefix] history-bucket prefix the stubs' cloud storage paths
+     *     start with; defaults to collectionName
      * @param {import('mongodb').Document} params.query
      * @param {import('mongodb').FindOptions} params.options
      * @param {import('mongodb').Document[]} params.explanations
@@ -566,7 +569,7 @@ class BaseHistoryOperationProcessor {
         historyResources,
         downloadedData,
         collectionName,
-        cloudStorageCollectionName = collectionName,
+        cloudStoragePrefix = collectionName,
         query,
         options,
         explanations,
@@ -583,7 +586,7 @@ class BaseHistoryOperationProcessor {
         const entries = await Promise.all(
             historyResources.map(async (historyResource) => {
                 const stubPath = cloudStorageStubPath({
-                    collectionName: cloudStorageCollectionName,
+                    cloudStoragePrefix,
                     entry: historyResource
                 });
                 const downloadedResourceData = stubPath ? downloadedData[stubPath] : undefined;

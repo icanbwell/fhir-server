@@ -148,15 +148,16 @@ git commit -m "<JIRA-KEY> move Binary history cloud-storage stubs to ClickHouse 
 **Interfaces:**
 - Consumes: `processDocsAsync(..., acceptsCloudStorageStubs)` from Task 1.
 - Produces (in `historyCloudStorageStubs.js`):
-  - `historyCloudStorageCollection(resourceType: string) -> string` → `` `${resourceType}_4_0_0_History` ``
-  - `cloudStorageStubPath({ collectionName: string, entry: Object }) -> string|null`:
-    `` `${collectionName}/${entry.resource?._uuid}/${entry._ref}.json` ``, or null without `_ref`
-  - `downloadCloudStorageStubsAsync({ cloudStorageClient: CloudStorageClient|null, enabledForType: boolean, batchSize: number, collectionName: string, entries: Object[] }) -> Promise<Object<string, string>>`:
+  - `historyCloudStoragePrefix(resourceType: string) -> string` → `` `${resourceType}_4_0_0_History` ``
+  - `cloudStorageStubPath({ cloudStoragePrefix: string, entry: Object }) -> string|null`:
+    `` `${cloudStoragePrefix}/${entry.resource._uuid}/${entry._ref}.json` ``, or null unless `_ref` and
+    `resource._uuid` are non-empty strings
+  - `downloadCloudStorageStubsAsync({ cloudStorageClient: CloudStorageClient|null, enabledForType: boolean, batchSize: number, resourceType: string, cloudStoragePrefix: string, entries: Object[] }) -> Promise<Object<string, string|null>>`:
     `{}` when there is no client, the type is not enabled, or no entry is a stub; otherwise
     `cloudStorageClient.downloadInBatchAsync({ filePaths, batch: batchSize })`. When fewer objects come
-    back than were requested, `logWarn('History cloud storage entries missing', { collectionName, requested, found })`
-    (counts only).
-  - `buildHistoryBundleAsync` gains `cloudStorageCollectionName` (defaults to `collectionName`), used
+    back than were requested, `logWarn('History cloud storage entries missing', { resourceType, requested, found })`
+    (counts only), and `recordHistoryStubDownload(resourceType, requested, found, seconds)` on every download.
+  - `buildHistoryBundleAsync` gains `cloudStoragePrefix` (defaults to `collectionName`), used
     only to build the `downloadedData` lookup key via `cloudStorageStubPath`.
 
 - [ ] **Step 1: Write the failing unit tests** (`historyCloudStorageStubs.test.js`)
@@ -172,7 +173,7 @@ One `test.each` for `downloadCloudStorageStubsAsync` with a fake client
 | stubs | fake | true | stub of `u1` (`_ref: 'f1'`) + inline | called with `{ filePaths: ['Binary_4_0_0_History/u1/f1.json'], batch: 10 }`; returns the client result |
 
 Plus: `cloudStorageStubPath` returns null for an entry without `_ref`, and
-`historyCloudStorageCollection('Binary')` is `'Binary_4_0_0_History'`.
+`historyCloudStoragePrefix('Binary')` is `'Binary_4_0_0_History'`.
 
 - [ ] **Step 2: Write the failing integration tests** (`binaryHistoryClickHouse.test.js`)
 
@@ -221,10 +222,10 @@ Expected: the stub scenarios FAIL with 500 (`assertNoCloudStorageStubs`); existi
 
 - Create `historyCloudStorageStubs.js` with the three functions above.
 - `fetchHistoryFromClickHouseAsync`: replace `assertNoCloudStorageStubs(entries)` with
-  `downloadCloudStorageStubsAsync({ cloudStorageClient: this.historyResourceCloudStorageClient, enabledForType: this.configManager.cloudStorageHistoryResources.includes(resourceType), batchSize: this.configManager.cloudStorageBatchDownloadSize, collectionName: historyCloudStorageCollection(resourceType), entries })`,
-  and pass its result as `downloadedData` plus `cloudStorageCollectionName: historyCloudStorageCollection(resourceType)`.
+  `downloadCloudStorageStubsAsync({ cloudStorageClient: this.historyResourceCloudStorageClient, enabledForType: this.configManager.cloudStorageHistoryResources.includes(resourceType), batchSize: this.configManager.cloudStorageBatchDownloadSize, resourceType, cloudStoragePrefix: historyCloudStoragePrefix(resourceType), entries })`,
+  and pass its result as `downloadedData` plus `cloudStoragePrefix: historyCloudStoragePrefix(resourceType)`.
   `collectionName` stays `TABLES.RESOURCE_HISTORY`.
-- `buildHistoryBundleAsync`: add `cloudStorageCollectionName = collectionName`; build the lookup key with
+- `buildHistoryBundleAsync`: add `cloudStoragePrefix = collectionName`; build the lookup key with
   `cloudStorageStubPath`. The MongoDB caller passes nothing new.
 - Drop `assertNoCloudStorageStubs` from `history.js`'s import.
 
@@ -254,8 +255,8 @@ git commit -m "<JIRA-KEY> resolve history cloud-storage stubs on ClickHouse _his
 - Test: `src/tests/integration/history/binaryHistoryClickHouse/binaryHistoryClickHouse.test.js`
 
 **Interfaces:**
-- Consumes: `historyCloudStorageCollection(resourceType)` from Task 2.
-- Produces: `findVersionInClickHouseAsync` returns `{ resource: raw, collectionName: historyCloudStorageCollection(resourceType) }`;
+- Consumes: `historyCloudStoragePrefix(resourceType)` from Task 2.
+- Produces: `findVersionInClickHouseAsync` returns `{ resource: raw, collectionName: historyCloudStoragePrefix(resourceType) }`;
   in vread `collectionName` is used only for the stub path, so the existing stub branch (~L341-357)
   runs unchanged.
 

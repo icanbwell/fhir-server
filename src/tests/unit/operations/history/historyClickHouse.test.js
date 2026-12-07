@@ -334,6 +334,19 @@ describe('HistoryOperation reading from ClickHouse', () => {
         expect(call.entries[1]).toStrictEqual(expect.objectContaining({ resource: stored.resource, request: stored.request }));
     });
 
+    test('serves a stub as it is, without a download, when the type is not held in cloud storage', async () => {
+        const stub = { id: 'e1', resource: { _uuid: UUID, meta: { versionId: '1' } }, _ref: 'f1' };
+        repository.findPageAsync.mockResolvedValue({ entries: [stub], nextCursor: null });
+        configManager.cloudStorageHistoryResources = ['Binary'];
+        op.historyResourceCloudStorageClient = { downloadInBatchAsync: jest.fn() };
+
+        await run(makeArgs({ id: UUID }));
+
+        expect(op.historyResourceCloudStorageClient.downloadInBatchAsync).not.toHaveBeenCalled();
+        const call = bundleManager.createRawBundleFromEntries.mock.calls[0][0];
+        expect(call.entries[0].resource).toStrictEqual(expect.objectContaining({ _uuid: UUID, resourceType: 'Patient' }));
+    });
+
     test('propagates a cloud storage download failure', async () => {
         repository.findPageAsync.mockResolvedValue({
             entries: [{ ...entry('1'), _ref: 'f1' }], nextCursor: null
