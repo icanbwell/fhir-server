@@ -3,6 +3,7 @@ process.env.WRITE_PIPELINE_OPERATIONS = '';
 const { describe, expect, test } = require('@jest/globals');
 const { createTestRequest, getHeaders } = require('../../common');
 const {
+    attachmentLabels,
     buildDocumentReference,
     contentLabels,
     countLiveObjectsWith,
@@ -16,6 +17,8 @@ const {
 
 const DATA_A = largeData('A');
 const DATA_B = largeData('B');
+const DATA_C = largeData('C');
+const SMALL_DATA = 'c3ludGhldGlj';
 
 describe('DocumentReference $merge with attachments in cloud storage', () => {
     const { getRequestId } = setUpDocumentReferenceBlobStorage();
@@ -112,5 +115,35 @@ describe('DocumentReference $merge with attachments in cloud storage', () => {
         expect(after.content).toHaveLength(1);
         expect(after.content[0].attachment._blobMeta).toEqual(before.content[0].attachment._blobMeta);
         expect(contentLabels(await read(request, id))).toEqual([labelOf(DATA_A)]);
+    });
+
+    test.each([
+        { name: 'the first of three content attachments', path: 'content', stored: [['a', DATA_A], ['b', DATA_B], ['c', DATA_C]], deleted: 'a' },
+        { name: 'the first of two root extensions', path: 'extension', stored: [['a', DATA_A], ['b', DATA_B]], deleted: 'a' },
+        { name: 'an inline attachment before one in cloud storage', path: 'content', stored: [['x', SMALL_DATA], ['a', DATA_A]], deleted: 'x' },
+        { name: 'an attachment in cloud storage before an inline one', path: 'content', stored: [['a', DATA_A], ['x', SMALL_DATA]], deleted: 'a' }
+    ])('removing $name with a -delete id keeps the data of every other attachment', async ({ path, stored, deleted }) => {
+        const request = await createTestRequest(registerMockClients);
+        const id = 'merge-delete-shift';
+        const datas = stored.map(([, data]) => data);
+        const resource = path === 'content'
+            ? buildDocumentReference({ id, datas })
+            : buildDocumentReference({ id, datas: [SMALL_DATA], extension: datas });
+        resource[path].forEach((item, i) => {
+            item.id = stored[i][0];
+        });
+        await request.put(`/4_0_0/DocumentReference/${id}`).send(resource).set(getHeaders()).expect(201);
+        await drainPostRequest(getRequestId());
+
+        const removal = buildDocumentReference({ id, datas: [] });
+        delete removal.content;
+        removal[path] = [{ id: `${deleted}-delete` }];
+        await request.post('/4_0_0/DocumentReference/$merge').send(removal).set(getHeaders()).expect(200);
+        await drainPostRequest(getRequestId());
+
+        const kept = stored.filter(([itemId]) => itemId !== deleted);
+        const merged = await read(request, id);
+        expect(merged[path].map((item) => item.id)).toEqual(kept.map(([itemId]) => itemId));
+        expect(attachmentLabels(merged)[path]).toEqual(kept.map(([, data]) => labelOf(data)));
     });
 });

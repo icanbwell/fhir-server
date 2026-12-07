@@ -420,6 +420,9 @@ class ResourceMerger {
         // incoming `data` with the same hash, so the array merge sees the two as equal.
         if (base64DataManager) {
             await base64DataManager.fillDataFromIncomingByHashAsync(currentResourceWithAttachmentData, resourceToMerge);
+            resourceToMerge = base64DataManager.addStoredPointersToResentElements(
+                resourceToMerge, currentResourceWithAttachmentData
+            );
         }
 
         /**
@@ -458,14 +461,18 @@ class ResourceMerger {
         currentResourceWithAttachmentData = await dateColumnHandler.preSaveAsync({ resource: currentResourceWithAttachmentData });
         mergedObject = await dateColumnHandler.preSaveAsync({ resource: mergedObject });
 
+        let mergedForLeaves = resourceToMerge;
+        if (base64DataManager) {
+            // reconcileLeavesAsync reads each leaf's value from here, and the `_blobMeta` that a
+            // stored element keeps through the merge, so taken before the internal fields are removed
+            mergedForLeaves = deepcopy(mergedObject);
+        }
+
         // serialize to remove internal fields
         FhirResourceWriteNormalizeSerializer.serialize({obj: currentResourceWithAttachmentData});
         FhirResourceWriteNormalizeSerializer.serialize({obj: mergedObject});
 
-        let mergedForLeaves = resourceToMerge;
         if (base64DataManager) {
-            // reconcileLeavesAsync reads each externalized leaf's value from here, by position
-            mergedForLeaves = deepcopy(mergedObject);
             base64DataManager.excludeExternalizedLeaves(currentResourceWithAttachmentData, currentResource);
             base64DataManager.excludeExternalizedLeaves(mergedObject, currentResource);
         }

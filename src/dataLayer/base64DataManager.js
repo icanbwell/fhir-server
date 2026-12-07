@@ -1,3 +1,5 @@
+const deepEqual = require('fast-deep-equal');
+const deepcopy = require('deepcopy');
 const { assertTypeEquals } = require('../utils/assertType');
 const { ConfigManager } = require('../utils/configManager');
 const { RequestSpecificCache } = require('../utils/requestSpecificCache');
@@ -329,6 +331,65 @@ class Base64DataManager {
     }
 
     /**
+     * For a resource type that is not enabled (the flag turned off after writing with it on): a
+     * read returns an attachment from the live bucket with neither `data` nor `_blobMeta`, so a
+     * client that sends the document it read back through `$merge` sends elements that
+     * `mergeArrays` never finds equal to the stored ones (those keep `_blobMeta`) and appends them
+     * again, and through PUT sends elements `reconcileLeavesAsync` cannot tell apart. An incoming
+     * array element without `data` that equals a stored element apart from that element's
+     * `_blobMeta` gets the same `_blobMeta`, so the merge keeps the stored element and the pointer
+     * follows its element. Each stored element is matched once. Only paths inside an array.
+     * @param {Object} resourceToMerge - not mutated.
+     * @param {Object} currentCopy - the merge base, after `fillDataFromIncomingByHashAsync`.
+     * @returns {Object} `resourceToMerge`, or a copy of it with those pointers added.
+     */
+    addStoredPointersToResentElements (resourceToMerge, currentCopy) {
+        if (!resourceToMerge || !currentCopy || !this.enableBase64FieldCloudStorage ||
+            this.isResourceTypeEnabled(currentCopy.resourceType)) {
+            return resourceToMerge;
+        }
+        let result = resourceToMerge;
+        for (const entry of this.resourcePaths[currentCopy.resourceType] || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const lastArray = dataSegments.lastIndexOf('[]');
+            if (lastArray < 0) {
+                continue;
+            }
+            // `_parentAt` stops one segment short, so these reach the array element itself
+            const elementSegments = dataSegments.slice(0, lastArray + 2);
+            const leafInElement = dataSegments.slice(lastArray + 1);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const stored = [];
+            this._processPathsSync(currentCopy, dataSegments, [], ({ parent, indices }) => {
+                if (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash) {
+                    const element = deepcopy(this._parentAt(currentCopy, elementSegments, indices));
+                    this._clearField(this._parentAt(element, leafInElement, []), blobMetaLeaf);
+                    stored.push({ element, blobMeta: parent[blobMetaLeaf] });
+                }
+            });
+            if (stored.length === 0) {
+                continue;
+            }
+            if (result === resourceToMerge) {
+                result = deepcopy(resourceToMerge);
+            }
+            this._processPathsSync(result, dataSegments, [], ({ parent, value, indices }) => {
+                if (typeof value === 'string') {
+                    return;
+                }
+                const element = this._parentAt(result, elementSegments, indices);
+                const match = stored.findIndex((candidate) => deepEqual(candidate.element, element));
+                if (match >= 0) {
+                    parent[blobMetaLeaf] = { ...stored[match].blobMeta };
+                    stored.splice(match, 1);
+                }
+            });
+        }
+        return result;
+    }
+
+    /**
      * Explicitly clears one configured leaf's sidecar on `finalResource` — the same stash-and-clear
      * `_processEntry`'s "below threshold, clear the stale sidecar" branch already performs, invoked
      * directly for a write that's known for certain to remove this leaf (never inferred from mere
@@ -366,9 +427,11 @@ class Base64DataManager {
      * append to its returned `patches` (history diagnostics) — empty when nothing did.
      * @param {Object} finalResource - mutated in place.
      * @param {Object} currentResource
-     * @param {Object} mergedResource - the merged document before its externalized leaves are
-     *        excluded (with `smartMerge: false`, the incoming one); each leaf's value is read at
-     *        the stored leaf's position.
+     * @param {Object} mergedResource - the merged document before its internal fields are removed
+     *        (with `smartMerge: false`, the incoming one); each leaf's value is read at the stored
+     *        leaf's position. With `smartMerge`, or for a type that is not enabled, inside an array,
+     *        at each position of `finalResource` instead: a stored element keeps its `_blobMeta`
+     *        here, so its pointer follows it when a `-delete` or a PUT shifts the array.
      * @param {boolean} smartMerge - true: deepmerge semantics (omission keeps the old value); false:
      *        literal-replace semantics (omission means removal).
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
@@ -389,12 +452,36 @@ class Base64DataManager {
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
             const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
             const leafKey = dataSegments[dataSegments.length - 1];
-            await this._processPaths(currentResource, dataSegments, [], async ({ parent, indices }) => {
-                const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
+            // finalResource is the stored document patched by the generic diff, which never sees
+            // `_blobMeta`: after a `-delete`, or a PUT that removes or moves elements, its array
+            // positions hold other elements than stored.
+            const followElements = dataSegments.includes('[]') &&
+                (smartMerge || !this.isResourceTypeEnabled(currentResource.resourceType));
+            const storedPointers = [];
+            this._processPathsSync(currentResource, dataSegments, [], ({ parent }) => {
+                if (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash) {
+                    storedPointers.push(parent[blobMetaLeaf]);
+                }
+            });
+            if (followElements && storedPointers.length === 0) {
+                continue;
+            }
+            await this._processPaths(followElements ? finalResource : currentResource, dataSegments, [], async ({ indices }) => {
+                const storedParent = this._parentAt(currentResource, dataSegments, indices);
+                let blobMeta = storedParent ? storedParent[blobMetaLeaf] : undefined;
+                const incomingParent = this._parentAt(mergedResource, dataSegments, indices);
+                if (followElements && typeof (incomingParent && incomingParent[leafKey]) !== 'string') {
+                    blobMeta = this._putOwnPointerAt(finalResource, entry, indices, {
+                        carried: incomingParent ? incomingParent[blobMetaLeaf] : undefined,
+                        positional: blobMeta,
+                        storedPointers,
+                        patches,
+                        requestInfo
+                    });
+                }
                 if (!blobMeta || !blobMeta.hash) {
                     return; // not externalized — nothing to reconcile
                 }
-                const incomingParent = this._parentAt(mergedResource, dataSegments, indices);
                 const incomingValue = incomingParent ? incomingParent[leafKey] : undefined;
                 const resolvedPath = `/${this._substituteIndices(dataSegments, indices)}`;
                 if (typeof incomingValue === 'string') {
@@ -408,8 +495,9 @@ class Base64DataManager {
                     }
                     return;
                 }
-                // Omitted: no literal value anywhere to hand _processEntry.
-                if (!smartMerge) {
+                // Omitted: no literal value anywhere to hand _processEntry. For a type that is not
+                // enabled a read returns no data, so an omitted leaf is kept, not removed.
+                if (!smartMerge && this.isResourceTypeEnabled(currentResource.resourceType)) {
                     this.clearExternalizedLeaf(finalResource, entry, requestInfo, indices);
                     patches.push({ op: 'remove', path: resolvedPath });
                     return;
@@ -425,6 +513,43 @@ class Base64DataManager {
             });
         }
         return patches;
+    }
+
+    /**
+     * Gives the element at `indices` of `finalResource` its own pointer, for `reconcileLeavesAsync`
+     * inside an array with `smartMerge` or for a type that is not enabled, when the element brought
+     * no `data`. Its own pointer is the `_blobMeta` it brought from the stored document
+     * (`carried`), accepted only when it is one of `storedPointers` (same hash and ms). The pointer
+     * at this position (`positional`) is replaced when it is another one, and cleared when the
+     * element brought none. Appends a patch for each change to `patches`.
+     * @param {Object} finalResource - mutated in place.
+     * @param {{dataPath: string, blobMetaPath: string}} entry
+     * @param {number[]} indices
+     * @param {Object} options
+     * @param {Object|undefined} options.carried - the `_blobMeta` of the element in the merged document.
+     * @param {Object|undefined} options.positional - the stored `_blobMeta` at this position.
+     * @param {Object[]} options.storedPointers - every `_blobMeta` of the stored document on this path.
+     * @param {Array<{op: string, path: string, value?: *}>} options.patches - appended to.
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} options.requestInfo
+     * @returns {Object|undefined} the element's own pointer; undefined when it has none.
+     * @private
+     */
+    _putOwnPointerAt (finalResource, entry, indices, { carried, positional, storedPointers, patches, requestInfo }) {
+        const dataSegments = this._parseJsonPointer(entry.dataPath);
+        const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+        const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+        const samePointer = (a, b) => a.hash === b.hash &&
+            this._toEpochMs(a.lastUpdated) === this._toEpochMs(b.lastUpdated);
+        const own = carried && storedPointers.find((stored) => samePointer(stored, carried));
+        if (own && !(positional && samePointer(own, positional))) {
+            this._parentAt(finalResource, dataSegments, indices)[blobMetaLeaf] = { ...own };
+            patches.push({ op: 'replace', path: `/${this._substituteIndices(blobMetaSegments, indices)}`, value: own });
+        } else if (!own && positional && positional.hash) {
+            // the stored pointer at this position belongs to another element
+            this.clearExternalizedLeaf(finalResource, entry, requestInfo, indices);
+            patches.push({ op: 'remove', path: `/${this._substituteIndices(dataSegments, indices)}` });
+        }
+        return own || undefined;
     }
 
     /**

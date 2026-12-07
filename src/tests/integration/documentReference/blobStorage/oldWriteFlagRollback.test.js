@@ -119,4 +119,73 @@ describe('DocumentReference attachments when the flag is turned off after writin
             modifierExtension: [labelOf(DATA_C)]
         });
     });
+
+    test('off: a $merge of the document just read changes nothing; on again: the same data', async () => {
+        const clients = createSharedMockClients();
+        const id = 'flag-rollback-merge-read';
+        const seeded = await seedWithFlagOn(clients, id);
+
+        const off = createRequestWithFlag(false, clients);
+        const readOff = await read(off, id);
+        newRequestId();
+        const resp = await off.post('/4_0_0/DocumentReference/$merge').send(readOff).set(getHeaders()).expect(200);
+        await drainPostRequest(requestId);
+        const result = Array.isArray(resp.body) ? resp.body[0] : resp.body;
+        expect(result.updated).toBe(false);
+
+        const stored = await readDocumentReferenceFromMongo(id);
+        expect(storedForms(stored)).toEqual({ content: ['live'], extension: ['live'], modifierExtension: ['live'] });
+        expect(blobMetasOf(stored)).toEqual(blobMetasOf(seeded));
+        const on = createRequestWithFlag(true, clients);
+        expect(attachmentLabels(await read(on, id))).toEqual({
+            content: [labelOf(DATA_A)],
+            extension: [labelOf(DATA_B)],
+            modifierExtension: [labelOf(DATA_C)]
+        });
+    });
+
+    test.each([
+        {
+            name: 'the body just read, with another status',
+            titles: ['a'],
+            datas: [DATA_A],
+            change: (body) => ({ ...body, status: 'superseded' }),
+            expected: [['a', DATA_A]]
+        },
+        {
+            name: 'the body without the first of two attachments',
+            titles: ['a', 'b'],
+            datas: [DATA_A, DATA_B],
+            change: (body) => ({ ...body, content: [body.content[1]] }),
+            expected: [['b', DATA_B]]
+        },
+        {
+            name: 'the body with two attachments swapped',
+            titles: ['a', 'b'],
+            datas: [DATA_A, DATA_B],
+            change: (body) => ({ ...body, content: [body.content[1], body.content[0]] }),
+            expected: [['b', DATA_B], ['a', DATA_A]]
+        }
+    ])('off: a PUT of $name keeps the data of each attachment; on again: the same data', async ({ titles, datas, change, expected }) => {
+        const clients = createSharedMockClients();
+        const id = 'flag-rollback-put';
+        const resource = buildDocumentReference({ id, datas });
+        resource.content.forEach((item, i) => {
+            item.attachment.title = titles[i];
+        });
+        newRequestId();
+        await createRequestWithFlag(true, clients)
+            .put(`/4_0_0/DocumentReference/${id}`).send(resource).set(getHeaders()).expect(201);
+        await drainPostRequest(requestId);
+
+        const off = createRequestWithFlag(false, clients);
+        const readOff = await read(off, id);
+        newRequestId();
+        await off.put(`/4_0_0/DocumentReference/${id}`).send(change(readOff)).set(getHeaders()).expect(200);
+        await drainPostRequest(requestId);
+
+        const after = await read(createRequestWithFlag(true, clients), id);
+        expect(after.content.map((item) => [item.attachment.title, labelOf(item.attachment.data)]))
+            .toEqual(expected.map(([title, data]) => [title, labelOf(data)]));
+    });
 });

@@ -758,7 +758,7 @@ describe('Base64DataManager — reconcileLeavesAsync', () => {
             content: attachments.map((attachment) => ({ attachment }))
         });
         const currentResource = docRef([{ _blobMeta: blobMetaA }]);
-        const mergedResource = docRef([{}, { data: 'Qg==' }]);
+        const mergedResource = docRef([{ _blobMeta: blobMetaA }, { data: 'Qg==' }]);
         const finalResource = docRef([{ _blobMeta: { ...blobMetaA } }, { data: 'Qg==' }]);
         const requestInfo = { requestId: 'reconcile-req-6' };
         const patches = await ctx.mgr.reconcileLeavesAsync(finalResource, currentResource, mergedResource, true, requestInfo);
@@ -766,6 +766,19 @@ describe('Base64DataManager — reconcileLeavesAsync', () => {
         expect(finalResource.content[0].attachment).toEqual({ _blobMeta: blobMetaA });
         expect(finalResource.content[1].attachment).toEqual({ data: 'Qg==' });
     });
+
+    const withDocumentReferenceFlag = (value) => {
+        const key = 'BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED';
+        const saved = process.env[key];
+        process.env[key] = value;
+        const { mgr } = makeManager();
+        if (saved === undefined) {
+            delete process.env[key];
+        } else {
+            process.env[key] = saved;
+        }
+        return mgr;
+    };
 
     test('array path, smartMerge false: an omitted leaf clears only its own sidecar', async () => {
         const hashA = await computeContentHashAsync('QQ==');
@@ -779,9 +792,28 @@ describe('Base64DataManager — reconcileLeavesAsync', () => {
         const mergedResource = docRef([{ data: 'QQ==' }]);
         const finalResource = docRef([{ _blobMeta: { ...blobMetaA } }]);
         const requestInfo = { requestId: 'reconcile-req-7' };
-        const patches = await ctx.mgr.reconcileLeavesAsync(finalResource, currentResource, mergedResource, false, requestInfo);
+        const mgr = withDocumentReferenceFlag('1');
+        const patches = await mgr.reconcileLeavesAsync(finalResource, currentResource, mergedResource, false, requestInfo);
         expect(patches).toEqual([{ op: 'remove', path: '/content/1/attachment/data' }]);
         expect(finalResource.content[0].attachment).toEqual({ _blobMeta: blobMetaA, data: 'QQ==' });
+    });
+
+    test('array path, smartMerge false, DocumentReference flag off: an omitted leaf keeps its sidecar', async () => {
+        const blobMetaA = { hash: 'hash-a', rawSize: 4, lastUpdated: new Date('2026-07-10T00:00:00.000Z') };
+        const blobMetaB = { hash: 'hash-b', rawSize: 4, lastUpdated: new Date('2026-07-10T00:00:01.000Z') };
+        const docRef = (attachments) => ({
+            resourceType: 'DocumentReference', id: 'r8', _uuid: 'uuid-r8', meta: {},
+            content: attachments.map((attachment) => ({ attachment }))
+        });
+        const currentResource = docRef([{ _blobMeta: blobMetaA }, { _blobMeta: blobMetaB }]);
+        // the elements as resourceMerger hands them over: recognised, each with its own pointer
+        const mergedResource = docRef([{ title: 'a', _blobMeta: blobMetaA }, { title: 'b', _blobMeta: blobMetaB }]);
+        const finalResource = docRef([{ _blobMeta: { ...blobMetaA }, title: 'a' }, { _blobMeta: { ...blobMetaB }, title: 'b' }]);
+        const requestInfo = { requestId: 'reconcile-req-8' };
+        const mgr = withDocumentReferenceFlag('0');
+        const patches = await mgr.reconcileLeavesAsync(finalResource, currentResource, mergedResource, false, requestInfo);
+        expect(patches).toEqual([]);
+        expect(finalResource.content.map((item) => item.attachment._blobMeta)).toEqual([blobMetaA, blobMetaB]);
     });
 });
 
