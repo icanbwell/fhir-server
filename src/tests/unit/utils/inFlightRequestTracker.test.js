@@ -3,6 +3,7 @@
 const http = require('http');
 const { describe, test, expect, afterEach } = require('@jest/globals');
 const { trackInFlightRequests } = require('../../../utils/inFlightRequestTracker');
+const { waitForConditionAsync } = require('../fixtures/waitForConditionAsync');
 
 /**
  * Runs against a real HTTP server and real client sockets. The gauge is the boundary, so the
@@ -50,20 +51,6 @@ describe('trackInFlightRequests', () => {
         return { req, done };
     };
 
-    /**
-     * Polls until `condition` holds, failing after a bounded number of event-loop turns
-     * @param {() => boolean} condition
-     */
-    const waitFor = async (condition) => {
-        for (let turn = 0; turn < 1000; turn++) {
-            if (condition()) {
-                return;
-            }
-            await new Promise((resolve) => setImmediate(resolve));
-        }
-        throw new Error('condition not met within 1000 event-loop turns');
-    };
-
     test('counts concurrent requests while they run, and stops counting each once it responds', async () => {
         const { gauge, pending, port, requestArrived } = await startServerAsync();
 
@@ -75,10 +62,10 @@ describe('trackInFlightRequests', () => {
 
         pending[0].end('ok');
         await first.done;
-        await waitFor(() => gauge.value === 1);
+        await waitForConditionAsync(() => gauge.value === 1);
         pending[1].end('ok');
         await second.done;
-        await waitFor(() => gauge.value === 0);
+        await waitForConditionAsync(() => gauge.value === 0);
 
         expect(gauge.changes).toEqual([1, 1, -1, -1]);
     });
@@ -92,7 +79,7 @@ describe('trackInFlightRequests', () => {
         req.destroy();
         await done;
 
-        await waitFor(() => gauge.value === 0);
+        await waitForConditionAsync(() => gauge.value === 0);
         expect(gauge.changes).toEqual([1, -1]);
     });
 

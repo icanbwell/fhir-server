@@ -12,6 +12,7 @@ const http = require('http');
 const net = require('net');
 const { EventEmitter } = require('events');
 const { CLUSTER_MESSAGE_TYPES } = require('../../utils/cluster/clusterDispatchConstants');
+const { waitForConditionAsync } = require('./fixtures/waitForConditionAsync');
 const {
     describe,
     test,
@@ -81,20 +82,6 @@ describe('createServer', () => {
             }).on('error', reject);
         });
 
-    /**
-     * Polls until `condition` holds, failing after a bounded number of event-loop turns
-     * @param {() => boolean} condition
-     */
-    const waitForAsync = async (condition) => {
-        for (let turn = 0; turn < 1000; turn++) {
-            if (condition()) {
-                return;
-            }
-            await new Promise((resolve) => setImmediate(resolve));
-        }
-        throw new Error('condition not met within 1000 event-loop turns');
-    };
-
     beforeEach(() => {
         order = [];
         createTerminusMock = jestGlobal.fn(() => order.push('createTerminus'));
@@ -161,7 +148,7 @@ describe('createServer', () => {
             await get(server.address().port, '/counted');
 
             // the response closes on its own tick, not ordered against the client's 'end'
-            await waitForAsync(() => inFlightChangeMock.mock.calls.length === 2);
+            await waitForConditionAsync(() => inFlightChangeMock.mock.calls.length === 2);
             expect(inFlightChangeMock.mock.calls).toEqual([[1], [-1]]);
         } finally {
             if (originalPort === undefined) {
