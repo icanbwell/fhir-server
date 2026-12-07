@@ -1462,7 +1462,11 @@ describe('AuthService', () => {
 
         test.each([
             ['iss is not on the allowlist', { iss: 'https://other.example.com' }],
-            ['iss is missing', {}]
+            ['iss is missing', {}],
+            ['iss is an empty string', { iss: '' }],
+            ['iss is an array containing an allowed value', { iss: ['https://allowed.example.com'] }],
+            ['iss is a number', { iss: 123 }],
+            ['iss differs only by a trailing slash', { iss: 'https://allowed.example.com/' }]
         ])('rejects when %s', (_name, claims) => {
             authService.issuerWhitelist = ['https://allowed.example.com'];
             const done = jest.fn();
@@ -1472,6 +1476,20 @@ describe('AuthService', () => {
                 token: 'tok',
                 done
             });
+            expect(done).toHaveBeenCalledWith(null, false, { reason: 'issuer_not_allowed' });
+        });
+
+        test('does not call the userinfo endpoint for a rejected issuer', () => {
+            authService.issuerWhitelist = ['https://allowed.example.com'];
+            const userInfoSpy = jest.spyOn(authService, 'getUserInfoFromUserInfoEndpoint');
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://other.example.com' },
+                token: 'tok',
+                done
+            });
+            expect(userInfoSpy).not.toHaveBeenCalled();
             expect(done).toHaveBeenCalledWith(null, false, { reason: 'issuer_not_allowed' });
         });
 

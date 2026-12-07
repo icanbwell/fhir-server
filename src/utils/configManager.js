@@ -1174,11 +1174,13 @@ class ConfigManager {
      * Allowlisted issuer (iss) claim values parsed from AUTH_ISSUER_WHITELIST env var.
      * When empty, the issuer claim is not checked (backwards-compatible default), so trust is by
      * signing key only. When set, a token whose iss is not listed is rejected even if its
-     * signature verifies against a trusted key.
+     * signature verifies against a trusted key. Values are compared to iss by exact string match, so
+     * they must match the token's iss byte for byte (including any trailing slash).
      * @returns {string[]}
      */
     get authIssuerWhitelist() {
-        return this._parseCommaSeparatedList(env.AUTH_ISSUER_WHITELIST, []);
+        // drop empty entries so a blank value or trailing comma cannot enable a list that matches nothing
+        return this._parseCommaSeparatedList(env.AUTH_ISSUER_WHITELIST, []).filter(Boolean);
     }
 
     /**

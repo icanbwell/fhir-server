@@ -262,7 +262,9 @@ describe('ConfigManager', () => {
         test.each([
             ['splits on comma', 'iss1,iss2', ['iss1', 'iss2']],
             ['trims whitespace around entries', 'iss1, iss2 ,iss3', ['iss1', 'iss2', 'iss3']],
-            ['returns empty array when empty', '', []]
+            ['returns empty array when empty', '', []],
+            ['returns empty array for a blank value', '   ', []],
+            ['drops empty entries from a trailing comma', 'iss1,', ['iss1']]
         ])('authIssuerWhitelist %s', (_name, value, expected) => {
             process.env.AUTH_ISSUER_WHITELIST = value;
             expect(new ConfigManager().authIssuerWhitelist).toEqual(expected);
