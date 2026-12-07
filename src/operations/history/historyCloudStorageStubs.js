@@ -6,7 +6,8 @@ const { RESOURCE_CLOUD_STORAGE_PATH_KEY } = require('../../constants');
 const { logWarn } = require('../common/logging');
 
 /**
- * Name under which the history entries of a resource type are held in cloud storage
+ * History-bucket prefix of a resource type's cloud-storage stubs (equal to its MongoDB history
+ * collection name)
  * @param {string} resourceType
  * @return {string}
  */

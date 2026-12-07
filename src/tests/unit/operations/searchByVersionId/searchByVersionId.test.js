@@ -698,7 +698,8 @@ describe('SearchByVersionIdOperation', () => {
             const stored = {
                 resource: {
                     resourceType: 'Patient', id: 'test-id', _uuid: UUID,
-                    meta: { versionId: '2', lastUpdated: '2026-01-01T00:00:00.000Z' }
+                    meta: { versionId: '2', lastUpdated: '2026-01-01T00:00:00.000Z' },
+                    gender: 'unknown'
                 }
             };
             historyClickHouseRepository.findVersionAsync.mockResolvedValue({
@@ -718,6 +719,9 @@ describe('SearchByVersionIdOperation', () => {
             expect(cloudStorageClient.downloadAsync)
                 .toHaveBeenCalledWith(`Patient_4_0_0_History/${UUID}/f1.json`);
             expect(result.id).toBe('test-id');
+            // the stored body replaced the stub: its own field is there, the pointer is not
+            expect(result.gender).toBe('unknown');
+            expect(result._ref).toBeUndefined();
         });
 
         test('a ClickHouse failure is rethrown with no MongoDB fallback', async () => {

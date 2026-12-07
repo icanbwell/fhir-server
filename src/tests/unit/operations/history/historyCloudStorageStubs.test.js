@@ -1,5 +1,5 @@
 const { beforeEach, describe, expect, jest, test } = require('@jest/globals');
-// not hoisted by this config, so it must come before the module under test is required
+// kept before the require so the mock applies whether or not it is hoisted
 jest.mock('../../../../operations/common/logging', () => ({ logWarn: jest.fn() }));
 const { logWarn } = require('../../../../operations/common/logging');
 const {
@@ -18,7 +18,7 @@ const fakeClient = () => ({
 });
 
 describe('historyCloudStorageCollection', () => {
-    test('names the MongoDB history collection of the type', () => {
+    test('is the history-bucket prefix of the type, which equals its MongoDB history collection name', () => {
         expect(historyCloudStorageCollection('Binary')).toBe('Binary_4_0_0_History');
     });
 });

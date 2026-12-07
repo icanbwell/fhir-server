@@ -29,7 +29,7 @@ Server, `MockS3Client`, `MockKafkaClientV2`).
 - Stub S3 path: `{resourceType}_4_0_0_History/{resource._uuid}/{_ref}.json` in the history bucket.
 - Batch size: `configManager.cloudStorageBatchDownloadSize` (`CLOUD_STORAGE_BATCH_DOWNLOAD_SIZE`).
 - The MongoDB history read path is not changed.
-- Commit messages: `DCON-7060 <summary>`; no AI attribution. Branch `MS-DCON-7060`. Before any push,
+- Commit messages start with the Jira key (`<JIRA-KEY> <summary>`); no AI attribution. Before any push,
   run `software-developers:ea-review`.
 
 ## Review Focus
@@ -131,7 +131,7 @@ Same command as Step 2. Expected: PASS. Then `make lint`. Expected: no errors.
 
 ```bash
 git add src/admin/scripts/migrateHistoryToKafka.js src/tests/unit/admin/scripts/migrateHistoryToKafka.test.js
-git commit -m "DCON-7060 move Binary history cloud-storage stubs to ClickHouse as they are"
+git commit -m "<JIRA-KEY> move Binary history cloud-storage stubs to ClickHouse as they are"
 ```
 
 ---
@@ -240,7 +240,7 @@ Expected: PASS. Then `make lint`.
 git add src/operations/history/historyCloudStorageStubs.js src/operations/history/history.js \
   src/tests/unit/operations/history/historyCloudStorageStubs.test.js \
   src/tests/integration/history/binaryHistoryClickHouse/binaryHistoryClickHouse.test.js
-git commit -m "DCON-7060 resolve history cloud-storage stubs on ClickHouse _history reads"
+git commit -m "<JIRA-KEY> resolve history cloud-storage stubs on ClickHouse _history reads"
 ```
 
 ---
@@ -290,7 +290,7 @@ Expected: PASS. Then `make lint`.
 ```bash
 git add src/operations/searchByVersionId/searchByVersionId.js src/operations/history/historyClickHouseGuards.js \
   docs/specs/history-clickhouse-read.md src/tests/integration/history/binaryHistoryClickHouse/binaryHistoryClickHouse.test.js
-git commit -m "DCON-7060 resolve history cloud-storage stubs on ClickHouse vread"
+git commit -m "<JIRA-KEY> resolve history cloud-storage stubs on ClickHouse vread"
 ```
 
 ---
@@ -301,4 +301,4 @@ git commit -m "DCON-7060 resolve history cloud-storage stubs on ClickHouse vread
 - [ ] Read `review.md` and check the diff against it (history read path; no new access path, no PHI in
   logs).
 - [ ] Commit `docs/specs/binary-history-clickhouse.md` and this plan with the first commit, or in a
-  `DCON-7060 add Binary ClickHouse history design and plan` commit.
+  `<JIRA-KEY> add Binary ClickHouse history design and plan` commit.
