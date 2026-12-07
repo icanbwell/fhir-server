@@ -17,6 +17,7 @@ const DATA_A = largeData('A');
 const DATA_B = largeData('B');
 const DATA_C = largeData('C');
 const DATA_D = largeData('D');
+const DATA_E = largeData('E');
 
 const attachmentOf = (data) => ({ attachment: { contentType: 'application/pdf', data } });
 const replaceData = (index, data) => [{ op: 'replace', path: `/content/${index}/attachment/data`, value: data }];
@@ -112,6 +113,19 @@ describe('DocumentReference live objects after a write: the current and the prev
                 { datas: [DATA_A, DATA_A], patch: [{ op: 'add', path: '/content/-', value: attachmentOf(DATA_A) }] },
                 { datas: [DATA_A, DATA_C], patch: replaceData(1, DATA_C) }
             ]
+        },
+        'three different reordered, then one added, then one removed': {
+            stored: [DATA_A, DATA_B, DATA_C],
+            steps: [
+                { datas: [DATA_C, DATA_A, DATA_B], patch: [{ op: 'move', from: '/content/2', path: '/content/0' }] },
+                {
+                    datas: [DATA_C, DATA_A, DATA_B, DATA_D],
+                    patch: [{ op: 'add', path: '/content/-', value: attachmentOf(DATA_D) }],
+                    addsOrRemovesOnly: true
+                },
+                { datas: [DATA_C, DATA_B, DATA_D], patch: [{ op: 'remove', path: '/content/1' }], addsOrRemovesOnly: true },
+                { datas: [DATA_C, DATA_B, DATA_E], patch: replaceData(2, DATA_E) }
+            ]
         }
     };
 
@@ -125,12 +139,21 @@ describe('DocumentReference live objects after a write: the current and the prev
         expect(liveKeysOf(previous._uuid)).toEqual(referencedKeys(previous));
 
         for (const step of steps) {
+            const keysBefore = liveKeysOf(previous._uuid);
             await write(request, verb, id, step);
 
             const resource = await read(request, id);
             expect(contentLabels(resource)).toEqual(step.datas.map(labelOf));
             const current = await readDocumentReferenceFromMongo(id);
-            expect(liveKeysOf(current._uuid)).toEqual(referencedKeys(previous, current));
+            const keys = liveKeysOf(current._uuid);
+            if (step.addsOrRemovesOnly) {
+                // A write that changes no stored attachment starts no cleanup (as for Binary): the
+                // older objects may stay until the next change, but nothing referenced goes.
+                expect(keys).toEqual(expect.arrayContaining(referencedKeys(previous, current)));
+                expect([...keysBefore, ...referencedKeys(current)]).toEqual(expect.arrayContaining(keys));
+            } else {
+                expect(keys).toEqual(referencedKeys(previous, current));
+            }
             previous = current;
         }
     });
