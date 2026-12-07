@@ -371,17 +371,15 @@ describe('SearchByVersionIdOperation', () => {
                 configurable: true
             });
 
+            // A cloud storage stub is a history entry whose resource keeps only the uuid and meta
             const historyResult = {
                 resource: {
                     id: 'test-id',
-                    _uuid: 'uuid-1',
-                    resourceType: 'Patient',
-                    meta: { versionId: '2' }
+                    resource: { _uuid: 'uuid-1', meta: { versionId: '2' } },
+                    _ref: 'v2'
                 },
                 collectionName: 'Patient_4_0_0_History'
             };
-            // Add the cloud storage path key (_ref) to historyResource
-            historyResult.resource['_ref'] = 'v2';
 
             mocks.databaseHistoryFactory.createDatabaseHistoryManager.mockReturnValue({
                 findOneAsync: jest.fn().mockResolvedValue(historyResult)
@@ -407,6 +405,9 @@ describe('SearchByVersionIdOperation', () => {
             });
 
             expect(result).toBeDefined();
+            expect(cloudStorageClient.downloadAsync).toHaveBeenCalledWith(
+                'Patient_4_0_0_History/uuid-1/v2.json'
+            );
         });
 
         test('handles database error by throwing NotFoundError', async () => {
