@@ -115,9 +115,9 @@ class AuthService {
         this.audienceWhitelist = this.configManager.authAudienceWhitelist;
 
         /**
-         * Issuers and client ids allowed to hold an all-tenant access scope. When both are empty the
-         * restriction is off (backwards-compatible default); when either is set, a token carrying an
-         * all-tenant access scope must match one of them.
+         * Issuers, and `issuer|clientId` pairs, allowed to hold an all-tenant access scope. When both are
+         * empty the restriction is off (backwards-compatible default); when either is set, a token
+         * carrying an all-tenant access scope must match one of them.
          * @type {string[]}
          */
         this.allTenantAccessAllowedIssuers = this.configManager.authAllTenantAccessAllowedIssuers || [];
@@ -125,7 +125,7 @@ class AuthService {
         /**
          * @type {string[]}
          */
-        this.allTenantAccessAllowedClientIds = this.configManager.authAllTenantAccessAllowedClientIds || [];
+        this.allTenantAccessAllowedClients = this.configManager.authAllTenantAccessAllowedClients || [];
 
         /**
          * @type {string[]}
@@ -627,11 +627,11 @@ class AuthService {
      * @returns {boolean}
      */
     isAllowedToHoldAllTenantAccess({jwt_payload, client_id}) {
-        if (this.allTenantAccessAllowedIssuers.length === 0 && this.allTenantAccessAllowedClientIds.length === 0) {
+        if (this.allTenantAccessAllowedIssuers.length === 0 && this.allTenantAccessAllowedClients.length === 0) {
             return true;
         }
         return this.allTenantAccessAllowedIssuers.includes(jwt_payload.iss) ||
-            this.allTenantAccessAllowedClientIds.includes(client_id);
+            this.allTenantAccessAllowedClients.includes(`${jwt_payload.iss}|${client_id}`);
     }
 
     /**

@@ -146,7 +146,7 @@ describe('AuthService', () => {
 
         test('sets all-tenant access allowlists from config', () => {
             Object.defineProperty(mockConfigManager, 'authAllTenantAccessAllowedIssuers', { get: () => ['iss-1'], configurable: true });
-            Object.defineProperty(mockConfigManager, 'authAllTenantAccessAllowedClientIds', { get: () => ['cid-1'], configurable: true });
+            Object.defineProperty(mockConfigManager, 'authAllTenantAccessAllowedClients', { get: () => ['iss-1|cid-1'], configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
             const svc = new AuthService({
@@ -155,7 +155,7 @@ describe('AuthService', () => {
                 delegatedAccessRulesManager: mockDelegatedAccessRulesManager
             });
             expect(svc.allTenantAccessAllowedIssuers).toEqual(['iss-1']);
-            expect(svc.allTenantAccessAllowedClientIds).toEqual(['cid-1']);
+            expect(svc.allTenantAccessAllowedClients).toEqual(['iss-1|cid-1']);
         });
 
         test('sets audienceBlacklist from config', () => {
@@ -698,21 +698,24 @@ describe('AuthService', () => {
 
 
             const allowedIssuer = 'https://internal.example.com';
+            const selfIssuer = 'https://self.example.com';
             const allowedClient = 'staff-client';
+            const allowedPair = `${selfIssuer}|${allowedClient}`;
 
             test.each([
-                ['restriction is off', [], [], 'user/*.* access/*.*', 'https://self.example.com', 'any-client', true],
+                ['restriction is off', [], [], 'user/*.* access/*.*', selfIssuer, 'any-client', true],
                 ['issuer is allowed', [allowedIssuer], [], 'user/*.* access/*.*', allowedIssuer, 'any-client', true],
-                ['client id is allowed', [allowedIssuer], [allowedClient], 'user/*.* access/*.*', 'https://self.example.com', allowedClient, true],
-                ['neither issuer nor client is allowed', [allowedIssuer], [allowedClient], 'user/*.* access/*.*', 'https://self.example.com', 'self-registered', false],
-                ['only a client allowlist is set and client is not on it', [], [allowedClient], 'user/*.* access/*.read', allowedIssuer, 'self-registered', false],
-                ['iss is missing', [allowedIssuer], [], 'user/*.* access/*.*', undefined, 'any-client', false],
-                ['client id is missing and only the client allowlist is set', [], [allowedClient], 'user/*.* access/*.*', allowedIssuer, undefined, false],
-                ['scope has only a tenant-scoped access code', [allowedIssuer], [], 'user/*.* access/client.*', 'https://self.example.com', 'self-registered', true],
-                ['scope has no access scope', [allowedIssuer], [], 'user/Patient.read', 'https://self.example.com', 'self-registered', true]
-            ])('when %s', (_name, issuers, clientIds, scope, iss, clientId, expectedAllowed) => {
+                ['issuer and client id pair is allowed', [allowedIssuer], [allowedPair], 'user/*.* access/*.*', selfIssuer, allowedClient, true],
+                ['allowed client id comes from a different issuer', [], [allowedPair], 'user/*.* access/*.*', 'https://other.example.com', allowedClient, false],
+                ['neither issuer nor client is allowed', [allowedIssuer], [allowedPair], 'user/*.* access/*.*', selfIssuer, 'self-registered', false],
+                ['only a client list is set and client is not on it', [], [allowedPair], 'user/*.* access/*.read', allowedIssuer, 'self-registered', false],
+                ['iss is missing', [allowedIssuer], [allowedPair], 'user/*.* access/*.*', undefined, allowedClient, false],
+                ['client id is missing and only the client list is set', [], [allowedPair], 'user/*.* access/*.*', selfIssuer, undefined, false],
+                ['scope has only a tenant-scoped access code', [allowedIssuer], [], 'user/*.* access/client.*', selfIssuer, 'self-registered', true],
+                ['scope has no access scope', [allowedIssuer], [], 'user/Patient.read', selfIssuer, 'self-registered', true]
+            ])('when %s', (_name, issuers, clients, scope, iss, clientId, expectedAllowed) => {
                 authService.allTenantAccessAllowedIssuers = issuers;
-                authService.allTenantAccessAllowedClientIds = clientIds;
+                authService.allTenantAccessAllowedClients = clients;
                 const done = jest.fn();
                 authService.processUserInfo({
                     username: 'u',

@@ -260,18 +260,24 @@ describe('ConfigManager', () => {
         });
 
         test.each([
-            ['authAllTenantAccessAllowedIssuers', 'AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS'],
-            ['authAllTenantAccessAllowedClientIds', 'AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENT_IDS']
-        ])('%s parses a trimmed comma list and defaults to empty', (getter, envName) => {
-            process.env[envName] = 'a, b ,c';
-            expect(new ConfigManager()[getter]).toEqual(['a', 'b', 'c']);
+            ['authAllTenantAccessAllowedIssuers', 'AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS', 'a, b ,c', ['a', 'b', 'c']],
+            ['authAllTenantAccessAllowedClients', 'AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS', 'i1|c1, i2|c2 ,', ['i1|c1', 'i2|c2']]
+        ])('%s parses a trimmed comma list and defaults to empty', (getter, envName, value, expected) => {
+            process.env[envName] = value;
+            expect(new ConfigManager()[getter]).toEqual(expected);
             process.env[envName] = '   ';
             expect(new ConfigManager()[getter]).toEqual([]);
-            process.env[envName] = 'a,';
-            expect(new ConfigManager()[getter]).toEqual(['a']);
             delete process.env[envName];
             expect(new ConfigManager()[getter]).toEqual([]);
         });
+
+        test.each([['no-separator'], ['|clientOnly'], ['issuerOnly|'], ['i1|c1,broken']])(
+            'authAllTenantAccessAllowedClients throws for the malformed entry %s',
+            (value) => {
+                process.env.AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS = value;
+                expect(() => new ConfigManager().authAllTenantAccessAllowedClients).toThrow(/issuer\|clientId/);
+            }
+        );
 
         test('authAudienceBlacklist splits on comma', () => {
             process.env.AUTH_AUDIENCE_BLACKLIST = 'aud1,aud2';

@@ -1172,9 +1172,9 @@ class ConfigManager {
 
     /**
      * Issuers (iss claim) allowed to carry an all-tenant access scope (`access/*.*`, `access/*.read`, ...),
-     * parsed from AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS. When this and the client id list are both
+     * parsed from AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS. When this and the client list are both
      * empty the restriction is off; when either is set, a token with such a scope must match one of them.
-     * Values are compared by exact string match.
+     * Values are compared by exact string match. An issuer on this list may hold the scope for any client.
      * @returns {string[]}
      */
     get authAllTenantAccessAllowedIssuers() {
@@ -1182,14 +1182,23 @@ class ConfigManager {
     }
 
     /**
-     * Client ids allowed to carry an all-tenant access scope, parsed from
-     * AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENT_IDS. The client id is the `client_id` claim, or the first
-     * claim named in AUTH_CUSTOM_CLIENT_ID (not `cid`). A client id is not tied to an issuer, so ids
-     * must be unique across every configured issuer.
-     * @returns {string[]}
+     * Clients allowed to carry an all-tenant access scope, parsed from
+     * AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS as comma-separated `issuer|clientId` pairs. A client id
+     * only counts together with the issuer that issued the token, because client ids are only unique
+     * within one issuer. The client id is the `client_id` claim, or the first claim named in
+     * AUTH_CUSTOM_CLIENT_ID (not `cid`). A malformed entry (no `|`, or an empty side) throws, so a typo
+     * cannot silently turn the restriction off.
+     * @returns {string[]} entries in `issuer|clientId` form
      */
-    get authAllTenantAccessAllowedClientIds() {
-        return this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENT_IDS, []).filter(Boolean);
+    get authAllTenantAccessAllowedClients() {
+        const entries = this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS, []).filter(Boolean);
+        for (const entry of entries) {
+            const separatorAt = entry.indexOf('|');
+            if (separatorAt <= 0 || separatorAt === entry.length - 1) {
+                throw new Error('AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS entries must be issuer|clientId pairs');
+            }
+        }
+        return entries;
     }
 
     /**
