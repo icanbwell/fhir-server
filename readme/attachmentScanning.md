@@ -87,7 +87,11 @@ counted in `fhir_attachment_scan_mode_info`, so a deployment left at `off` can b
 - health-data-service needs no change to stay safe: it classifies a failed `$merge` entry by
   `issue.code` (`invalid`/`too-long` become 400, `transient`/`timeout` its retryable 502). It does not
   read `details.coding`, so a malware rejection reads as any other 400 to the member.
-- The EA exception for the behavior change (writes that succeed today fail) is the approved TDD, https://icanbwell.atlassian.net/wiki/x/boDRmwE (the design's section on the behavior change).
+- The EA exception for the behavior change (writes that succeed today fail). The TDD
+  (https://icanbwell.atlassian.net/wiki/x/boDRmwE) lists it as not yet filed: file it (rationale, scope, owner, ticket,
+  expiry) and link it in the ADR.
+- EA's acceptance of forwarding the caller's own bearer token to the scanner, with a review date (see the risk
+  acceptance in the ADR). The TDD does not mention it.
 
 ## Authentication
 
