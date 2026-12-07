@@ -1,42 +1,57 @@
 const REDACTED = '[redacted]';
-const MAX_NAME_LENGTH = 100;
+const REDACTED_NAME = '[redacted-name]';
 
 /**
- * Query parameters whose values are safe to log: paging, sorting and shaping controls that never
- * carry an identifier. Every other value (email, identifier, name, birthdate, patient, ...) is redacted.
- * @type {Set<string>}
+ * A query parameter name is logged only when it has the shape of a FHIR search parameter name
+ * (letters, digits, `_`, `.`, `-`, and `:` for a modifier). Anything else, such as an email address or
+ * a resource reference used as a name, is replaced.
  */
-const LOGGABLE_QUERY_PARAMETERS = new Set([
-    '_count',
-    '_sort',
-    '_elements',
-    '_include',
-    '_revinclude',
-    '_summary',
-    '_lastUpdated',
-    '_total',
-    '_format'
+const SAFE_PARAMETER_NAME = /^[A-Za-z_][\w.:-]{0,63}$/;
+
+const NAME_LIST = '[A-Za-z_][\\w.-]{0,63}';
+const SORT_VALUE = new RegExp(`^-?${NAME_LIST}((,|%2C)-?${NAME_LIST}){0,9}$`);
+const REFERENCE_LIST_VALUE = /^[A-Za-z0-9_.:*,-]{1,200}$/;
+const DATE_PREFIX = '(eq|ne|gt|lt|ge|le|sa|eb|ap)?';
+
+/**
+ * Query parameters whose values may be logged, each with the pattern a value must fully match.
+ * A value that does not match becomes [redacted], so a name on this list is not enough to log free
+ * text. Every parameter not listed here has its value redacted.
+ * @type {Map<string, RegExp>}
+ */
+const LOGGABLE_QUERY_PARAMETERS = new Map([
+    ['_count', /^\d{1,6}$/],
+    ['_total', /^(none|estimate|accurate)$/],
+    ['_summary', /^(true|false|text|data|count)$/],
+    ['_format', /^(json|xml|ttl|text(\/|%2F)(xml|turtle)|application(\/|%2F)(fhir(\+|%2B)(json|xml)|json|xml))$/i],
+    ['_sort', SORT_VALUE],
+    ['_elements', REFERENCE_LIST_VALUE],
+    ['_include', REFERENCE_LIST_VALUE],
+    ['_revinclude', REFERENCE_LIST_VALUE],
+    ['_lastUpdated', new RegExp(`^${DATE_PREFIX}\\d{4}(-\\d{2}(-\\d{2}(T[0-9:.%A-FZ+-]{0,30})?)?)?$`)]
 ]);
 
 /**
- * Returns the parameter name without a search modifier (`name:exact` -> `name`), URL-decoded.
+ * URL-decodes a parameter name, returning the raw text when it cannot be decoded.
  * @param {string} rawName
  * @returns {string}
  */
-function baseParameterName(rawName) {
-    let name = rawName;
+function decodeName(rawName) {
     try {
-        name = decodeURIComponent(rawName.replace(/\+/g, ' '));
+        return decodeURIComponent(rawName.replace(/\+/g, ' '));
     } catch {
-        // keep the raw name: an undecodable name is never on the allowlist
+        return rawName;
     }
-    return name.split(':')[0];
 }
 
 /**
- * Makes a request URL safe to log. The path is kept. The query string keeps every parameter name,
- * but a value is kept only for parameters in LOGGABLE_QUERY_PARAMETERS; all other values become
- * [redacted], so searches by email, identifier or name do not put PHI in the logs.
+ * Makes a request URL safe to log. The path is kept. In the query string:
+ * - a parameter name is kept only if, once decoded, it has the shape of a search parameter name;
+ * - a value is kept only for a parameter in LOGGABLE_QUERY_PARAMETERS and only if it matches that
+ *   parameter's pattern (so `_count=1;email=a` or `_sort=a%26email%3Db` are redacted);
+ * - a pair with no `=` is kept only if it is a safe name, so `?jane%40example.com` and
+ *   `?_count%3Dsecret` are redacted.
+ * Everything else becomes [redacted], so searches by email, identifier or name do not put PHI in logs.
  * @param {string|undefined} url the originalUrl of a request
  * @returns {string|undefined}
  */
@@ -55,20 +70,21 @@ function redactQueryForLog(url) {
     }
     const redactedParameters = query.split('&').map((pair) => {
         const equalsAt = pair.indexOf('=');
-        if (equalsAt === -1) {
-            return pair.slice(0, MAX_NAME_LENGTH);
+        const rawName = equalsAt === -1 ? pair : pair.slice(0, equalsAt);
+        const decodedName = decodeName(rawName);
+        if (!SAFE_PARAMETER_NAME.test(decodedName)) {
+            return equalsAt === -1 ? REDACTED : `${REDACTED_NAME}=${REDACTED}`;
         }
-        const rawName = pair.slice(0, equalsAt);
+        if (equalsAt === -1) {
+            return rawName;
+        }
         const value = pair.slice(equalsAt + 1);
-        const shownName = rawName.slice(0, MAX_NAME_LENGTH);
-        return LOGGABLE_QUERY_PARAMETERS.has(baseParameterName(rawName))
-            ? `${shownName}=${value}`
-            : `${shownName}=${REDACTED}`;
+        const valuePattern = LOGGABLE_QUERY_PARAMETERS.get(decodedName.split(':')[0]);
+        return valuePattern && valuePattern.test(value) ? `${rawName}=${value}` : `${rawName}=${REDACTED}`;
     });
     return `${path}?${redactedParameters.join('&')}`;
 }
 
 module.exports = {
-    redactQueryForLog,
-    LOGGABLE_QUERY_PARAMETERS
+    redactQueryForLog
 };
