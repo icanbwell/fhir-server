@@ -74,8 +74,9 @@ counted in `fhir_attachment_scan_mode_info`, so a deployment left at `off` can b
 
 - document-scanner accepts the caller's token: its audience, a `client_id` claim and a tenant claim
   on member tokens (and its change that drops the `scan:create` scope check is merged).
-- health-data-service maps the new error codes; today it turns every errored `$merge` entry into a
-  400.
+- health-data-service needs no change to stay safe: it classifies a failed `$merge` entry by
+  `issue.code` (`invalid`/`too-long` become 400, `transient`/`timeout` its retryable 502). It does not
+  read `details.coding`, so a malware rejection reads as any other 400 to the member.
 - The EA exception for the behavior change (writes that succeed today fail) is the approved TDD, https://icanbwell.atlassian.net/wiki/x/boDRmwE (BAI-1873).
 
 ## Authentication
@@ -86,7 +87,7 @@ the `jwt` cookie, else the `token` query parameter. A write with no usable token
 except a bulk import, which marks its request with `skipAttachmentScan` and is not scanned in this
 phase; it is counted as `skipped`. Redirects from
 the scanner are not followed. The scanner must accept that token: its audience, a `client_id` claim and a tenant claim
-(`AUTH_TENANT_CLAIM`, default `tenant_id`). Until member tokens are accepted, every patient write
+(`AUTH_TENANT_CLAIM`: the scanner's default is `tenant_id`, its Helm values set `managingOrganization`). A member token whose issuer, audience or claims the scanner does not accept gets a 401 or 403, so every patient write
 that carries attachment bytes fails closed in `enforce` with `SCANNER_UNAVAILABLE`.
 
 ## Rejections
