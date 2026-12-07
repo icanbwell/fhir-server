@@ -1,5 +1,5 @@
 const { assertTypeEquals, assertIsValid } = require('./assertType');
-const { KafkaClient } = require('./kafkaClient');
+const { KafkaClientV2 } = require('./kafkaClientV2');
 const { RethrownError } = require('./rethrownError');
 const { ConfigManager } = require('./configManager');
 const { CloudEvent, Kafka } = require('cloudevents');
@@ -36,16 +36,16 @@ class CompositionGenerationEventProducer {
     /**
      * Constructor
      * @param {Object} params
-     * @param {KafkaClient} params.kafkaClient
+     * @param {KafkaClientV2} params.kafkaClientV2 client for the V2 MSK cluster the composition generator consumes from
      * @param {string} params.compositionGenerateTopic main (not priority) composition generation trigger topic
      * @param {ConfigManager} params.configManager
      */
-    constructor({ kafkaClient, compositionGenerateTopic, configManager }) {
+    constructor({ kafkaClientV2, compositionGenerateTopic, configManager }) {
         /**
-         * @type {KafkaClient}
+         * @type {KafkaClientV2}
          */
-        this.kafkaClient = kafkaClient;
-        assertTypeEquals(kafkaClient, KafkaClient);
+        this.kafkaClientV2 = kafkaClientV2;
+        assertTypeEquals(kafkaClientV2, KafkaClientV2);
         /**
          * @type {string}
          */
@@ -114,7 +114,7 @@ class CompositionGenerationEventProducer {
             }, {});
 
             // produce the event to the Kafka topic
-            await this.kafkaClient.sendCloudEventMessageAsync({
+            await this.kafkaClientV2.sendCloudEventMessageAsync({
                 topic: this.compositionGenerateTopic,
                 messages: [{ key: personId, value: message.body, headers: eventHeaders }]
             });

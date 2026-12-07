@@ -7,8 +7,8 @@ jestObj.mock('../../../utils/assertType', () => ({
     assertIsValid: jestObj.fn()
 }));
 
-jestObj.mock('../../../utils/kafkaClient', () => ({
-    KafkaClient: class KafkaClient {}
+jestObj.mock('../../../utils/kafkaClientV2', () => ({
+    KafkaClientV2: class KafkaClientV2 {}
 }));
 
 jestObj.mock('../../../utils/configManager', () => ({
@@ -53,7 +53,7 @@ describe('CompositionGenerationEventProducer', () => {
         mockKafkaClient = { sendCloudEventMessageAsync: jestObj.fn().mockResolvedValue(undefined) };
         mockConfigManager = { kafkaEnablePersonPatientManualLinkingEvents: true };
         producer = new CompositionGenerationEventProducer({
-            kafkaClient: mockKafkaClient,
+            kafkaClientV2: mockKafkaClient,
             compositionGenerateTopic: 'composition.generate',
             configManager: mockConfigManager
         });
