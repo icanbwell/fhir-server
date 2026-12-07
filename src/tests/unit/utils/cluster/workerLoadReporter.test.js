@@ -8,6 +8,11 @@ const {
 } = require('../../../../utils/cluster/workerLoadReporter');
 const { CLUSTER_MESSAGE_TYPES } = require('../../../../utils/cluster/clusterDispatchConstants');
 
+/**
+ * A socket as the primary hands it over: paused, so the reporter must resume it
+ */
+const fakeSocket = () => Object.assign(new EventEmitter(), { resume: jestObj.fn() });
+
 describe('WorkerLoadReporter', () => {
     let channel;
     let sent;
@@ -15,7 +20,8 @@ describe('WorkerLoadReporter', () => {
     let tick;
     let reporter;
 
-    const lastReport = () => sent.filter((m) => m.type === CLUSTER_MESSAGE_TYPES.LOAD_REPORT).at(-1);
+    const lastReport = () =>
+        sent.filter((m) => m.type === CLUSTER_MESSAGE_TYPES.LOAD_REPORT).at(-1);
 
     beforeEach(() => {
         channel = new EventEmitter();
@@ -63,7 +69,7 @@ describe('WorkerLoadReporter', () => {
     });
 
     test('takes a socket from the primary into the HTTP server and resumes it', () => {
-        const socket = Object.assign(new EventEmitter(), { resume: jestObj.fn() });
+        const socket = fakeSocket();
         const connections = [];
         server.on('connection', (s) => connections.push(s));
 
@@ -76,7 +82,7 @@ describe('WorkerLoadReporter', () => {
     });
 
     test('counts a received connection as in flight until its first request starts and ends', () => {
-        const socket = Object.assign(new EventEmitter(), { resume: jestObj.fn() });
+        const socket = fakeSocket();
         channel.emit('message', { type: CLUSTER_MESSAGE_TYPES.CONNECTION }, socket);
         tick();
         expect(lastReport().inFlight).toBe(1);
@@ -92,7 +98,7 @@ describe('WorkerLoadReporter', () => {
     });
 
     test('stops counting a received connection that closes without a request', () => {
-        const socket = Object.assign(new EventEmitter(), { resume: jestObj.fn() });
+        const socket = fakeSocket();
         channel.emit('message', { type: CLUSTER_MESSAGE_TYPES.CONNECTION }, socket);
 
         socket.emit('close');
@@ -103,7 +109,11 @@ describe('WorkerLoadReporter', () => {
 
     test.each([
         ['another message type', { type: 'other' }, { resume: jestObj.fn() }],
-        ['a connection message without a socket', { type: CLUSTER_MESSAGE_TYPES.CONNECTION }, undefined],
+        [
+            'a connection message without a socket',
+            { type: CLUSTER_MESSAGE_TYPES.CONNECTION },
+            undefined
+        ],
         ['a non-object message', 'hello', undefined]
     ])('ignores %s', (_name, message, socket) => {
         const connections = [];
@@ -116,7 +126,7 @@ describe('WorkerLoadReporter', () => {
 
     describe('waitForConnectionsToCloseAsync', () => {
         const receive = () => {
-            const socket = Object.assign(new EventEmitter(), { resume: jestObj.fn() });
+            const socket = fakeSocket();
             channel.emit('message', { type: CLUSTER_MESSAGE_TYPES.CONNECTION }, socket);
             return socket;
         };
@@ -141,13 +151,19 @@ describe('WorkerLoadReporter', () => {
                 clearTimeoutFn: (id) => timers.delete(id)
             });
             timedReporter.attach(new EventEmitter());
-            const socket = Object.assign(new EventEmitter(), { resume: jestObj.fn() });
-            timedReporter.channel.emit('message', { type: CLUSTER_MESSAGE_TYPES.CONNECTION }, socket);
+            const socket = fakeSocket();
+            timedReporter.channel.emit(
+                'message',
+                { type: CLUSTER_MESSAGE_TYPES.CONNECTION },
+                socket
+            );
             return { timedReporter, timers, socket };
         };
 
         test('resolves at once when no connection from the primary is open', async () => {
-            await expect(reporter.waitForConnectionsToCloseAsync({ timeoutMs: 1000 })).resolves.toBe(true);
+            await expect(
+                reporter.waitForConnectionsToCloseAsync({ timeoutMs: 1000 })
+            ).resolves.toBe(true);
         });
 
         test('resolves once the last open connection closes', async () => {
@@ -209,11 +225,7 @@ describe('WorkerLoadReporter', () => {
                 clearTimeoutFn: () => {}
             });
             timed.attach(new EventEmitter());
-            timed.channel.emit(
-                'message',
-                { type: CLUSTER_MESSAGE_TYPES.CONNECTION },
-                Object.assign(new EventEmitter(), { resume: jestObj.fn() })
-            );
+            timed.channel.emit('message', { type: CLUSTER_MESSAGE_TYPES.CONNECTION }, fakeSocket());
 
             const waiting = timed.waitForConnectionsToCloseAsync({ timeoutMs: 5000 });
             expire();
@@ -250,7 +262,7 @@ describe('WorkerLoadReporter', () => {
             ['the confirmation arrives first', ['confirm', 'close']],
             ['the connection closes first', ['close', 'confirm']]
         ])('resolves only once both have happened, when %s', async (_name, order) => {
-            const socket = Object.assign(new EventEmitter(), { resume: jestObj.fn() });
+            const socket = fakeSocket();
             channel.emit('message', { type: CLUSTER_MESSAGE_TYPES.CONNECTION }, socket);
             reporter.markDraining();
             const waiting = reporter.waitForConnectionsToCloseAsync({ timeoutMs: 60000 });
@@ -282,7 +294,9 @@ describe('WorkerLoadReporter', () => {
 
             reporter.markDraining();
 
-            await expect(reporter.waitForConnectionsToCloseAsync({ timeoutMs: 60000 })).resolves.toBe(true);
+            await expect(
+                reporter.waitForConnectionsToCloseAsync({ timeoutMs: 60000 })
+            ).resolves.toBe(true);
         });
     });
 
@@ -306,8 +320,16 @@ describe('createIpcSender', () => {
 
     test.each([
         ['a successful send', null, 0],
-        ['a closed channel, expected while the worker exits', { code: 'ERR_IPC_CHANNEL_CLOSED' }, 0],
-        ['any other error, which would stop the load reports', { code: 'EPIPE', message: 'broken pipe' }, 1]
+        [
+            'a closed channel, expected while the worker exits',
+            { code: 'ERR_IPC_CHANNEL_CLOSED' },
+            0
+        ],
+        [
+            'any other error, which would stop the load reports',
+            { code: 'EPIPE', message: 'broken pipe' },
+            1
+        ]
     ])('logs %s only when needed', (_name, error, expectedLogs) => {
         const channel = fakeChannel({ error });
         const logError = jestObj.fn();
@@ -317,18 +339,23 @@ describe('createIpcSender', () => {
         expect(channel.send).toHaveBeenCalledTimes(1);
         expect(logError).toHaveBeenCalledTimes(expectedLogs);
         if (expectedLogs) {
-            expect(logError).toHaveBeenCalledWith('Failed to send a message to the cluster primary', {
-                messageType: CLUSTER_MESSAGE_TYPES.LOAD_REPORT,
-                error: 'broken pipe',
-                code: 'EPIPE'
-            });
+            expect(logError).toHaveBeenCalledWith(
+                'Failed to send a message to the cluster primary',
+                {
+                    messageType: CLUSTER_MESSAGE_TYPES.LOAD_REPORT,
+                    error: 'broken pipe',
+                    code: 'EPIPE'
+                }
+            );
         }
     });
 
     test('sends nothing once the channel is disconnected', () => {
         const channel = fakeChannel({ connected: false });
 
-        createIpcSender({ channel, logError: jestObj.fn() })({ type: CLUSTER_MESSAGE_TYPES.DRAINING });
+        createIpcSender({ channel, logError: jestObj.fn() })({
+            type: CLUSTER_MESSAGE_TYPES.DRAINING
+        });
 
         expect(channel.send).not.toHaveBeenCalled();
     });

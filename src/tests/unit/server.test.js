@@ -12,7 +12,14 @@ const http = require('http');
 const net = require('net');
 const { EventEmitter } = require('events');
 const { CLUSTER_MESSAGE_TYPES } = require('../../utils/cluster/clusterDispatchConstants');
-const { describe, test, expect, beforeEach, afterEach, jest: jestGlobal } = require('@jest/globals');
+const {
+    describe,
+    test,
+    expect,
+    beforeEach,
+    afterEach,
+    jest: jestGlobal
+} = require('@jest/globals');
 
 describe('createServer', () => {
     let order;
@@ -55,7 +62,9 @@ describe('createServer', () => {
     };
 
     const waitForListening = (srv) =>
-        srv.listening ? Promise.resolve() : new Promise((resolve) => srv.once('listening', resolve));
+        srv.listening
+            ? Promise.resolve()
+            : new Promise((resolve) => srv.once('listening', resolve));
 
     const get = (port, path) =>
         new Promise((resolve, reject) => {
@@ -141,10 +150,11 @@ describe('createServer', () => {
      * @param {string[]} steps
      */
     const shutdownContainer = (steps) => {
-        const step = (name) => jestGlobal.fn(() => {
-            steps.push(name);
-            return Promise.resolve();
-        });
+        const step = (name) =>
+            jestGlobal.fn(() => {
+                steps.push(name);
+                return Promise.resolve();
+            });
         return {
             ...fakeContainer(),
             postRequestProcessor: { waitTillAllRequestsDoneAsync: step('flush') },
@@ -192,7 +202,9 @@ describe('createServer', () => {
         const createServer = loadCreateServer();
         const steps = [];
         const { reporter, channel } = realReporter();
-        server = await createServer(() => shutdownContainer(steps), { workerLoadReporter: reporter });
+        server = await createServer(() => shutdownContainer(steps), {
+            workerLoadReporter: reporter
+        });
         await waitForListening(server);
         const { client, primary } = await handOverConnectionAsync(channel);
         const { onSignal } = createTerminusMock.mock.calls[0][1];
@@ -220,33 +232,38 @@ describe('createServer', () => {
     test.each([
         ['the primary has not confirmed draining', false],
         ['the primary has confirmed draining', true]
-    ])('at shutdown, flushes anyway once the wait for connections from the primary times out, when %s', async (_name, confirmed) => {
-        const createServer = loadCreateServer();
-        const steps = [];
-        const { reporter, channel } = realReporter({
-            setTimeoutFn: (fn) => setImmediate(fn),
-            clearTimeoutFn: (handle) => clearImmediate(handle)
-        });
-        server = await createServer(() => shutdownContainer(steps), { workerLoadReporter: reporter });
-        await waitForListening(server);
-        const { client, primary } = await handOverConnectionAsync(channel);
-        if (confirmed) {
-            channel.emit('message', { type: CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED });
-        }
-        const { onSignal } = createTerminusMock.mock.calls[0][1];
-        try {
-            await onSignal();
+    ])(
+        'at shutdown, flushes anyway once the wait for connections from the primary times out, when %s',
+        async (_name, confirmed) => {
+            const createServer = loadCreateServer();
+            const steps = [];
+            const { reporter, channel } = realReporter({
+                setTimeoutFn: (fn) => setImmediate(fn),
+                clearTimeoutFn: (handle) => clearImmediate(handle)
+            });
+            server = await createServer(() => shutdownContainer(steps), {
+                workerLoadReporter: reporter
+            });
+            await waitForListening(server);
+            const { client, primary } = await handOverConnectionAsync(channel);
+            if (confirmed) {
+                channel.emit('message', { type: CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED });
+            }
+            const { onSignal } = createTerminusMock.mock.calls[0][1];
+            try {
+                await onSignal();
 
-            expect(steps).toContain('flush');
-            expect(logErrorSpy).toHaveBeenCalledWith(
-                'Connections from the cluster primary were still open at shutdown',
-                { openConnections: 1, drainConfirmed: confirmed, timeoutMs: expect.any(Number) }
-            );
-        } finally {
-            client.destroy();
-            await new Promise((resolve) => primary.close(resolve));
+                expect(steps).toContain('flush');
+                expect(logErrorSpy).toHaveBeenCalledWith(
+                    'Connections from the cluster primary were still open at shutdown',
+                    { openConnections: 1, drainConfirmed: confirmed, timeoutMs: expect.any(Number) }
+                );
+            } finally {
+                client.destroy();
+                await new Promise((resolve) => primary.close(resolve));
+            }
         }
-    });
+    );
 
     test('marks the worker draining when the shutdown delay ends, not before', async () => {
         jestGlobal.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });

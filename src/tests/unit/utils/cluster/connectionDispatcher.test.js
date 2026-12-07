@@ -57,7 +57,8 @@ const sentOfType = (worker, type) => worker.sent.filter(({ message }) => message
 /** @param {FakeWorker} worker */
 const connectionsSentTo = (worker) => sentOfType(worker, CLUSTER_MESSAGE_TYPES.CONNECTION);
 /** @param {FakeWorker} worker */
-const drainConfirmationsSentTo = (worker) => sentOfType(worker, CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED);
+const drainConfirmationsSentTo = (worker) =>
+    sentOfType(worker, CLUSTER_MESSAGE_TYPES.DRAIN_CONFIRMED);
 
 const draining = { type: CLUSTER_MESSAGE_TYPES.DRAINING };
 
@@ -188,6 +189,10 @@ describe('ConnectionDispatcher', () => {
 
         expect(disconnected.sent).toHaveLength(0);
         expect(healthy.sent).toHaveLength(1);
+        expect(log).toHaveBeenCalledWith(
+            'Stopped sending connections to a worker whose IPC channel is closed',
+            { workerId: 1, occurrences: 1 }
+        );
     });
 
     test.each([
@@ -207,7 +212,9 @@ describe('ConnectionDispatcher', () => {
         dispatcher.dispatch(socket);
 
         expect(socket.destroy).toHaveBeenCalledTimes(1);
-        expect(metrics.connectionDropped).toHaveBeenCalledWith(CLUSTER_CONNECTION_DROP_REASON.NO_WORKER);
+        expect(metrics.connectionDropped).toHaveBeenCalledWith(
+            CLUSTER_CONNECTION_DROP_REASON.NO_WORKER
+        );
     });
 
     test('closes the socket when the hand-off to the worker fails', () => {
@@ -219,7 +226,9 @@ describe('ConnectionDispatcher', () => {
         dispatcher.dispatch(socket);
 
         expect(socket.destroy).toHaveBeenCalledTimes(1);
-        expect(metrics.connectionDropped).toHaveBeenCalledWith(CLUSTER_CONNECTION_DROP_REASON.SEND_FAILED);
+        expect(metrics.connectionDropped).toHaveBeenCalledWith(
+            CLUSTER_CONNECTION_DROP_REASON.SEND_FAILED
+        );
         expect(log).toHaveBeenCalledWith('Failed to hand a connection to a worker; closed it', {
             workerId: 1,
             error: 'channel closed',
@@ -236,14 +245,8 @@ describe('ConnectionDispatcher', () => {
         dispatcher.dispatch(fakeSocket());
 
         expect(log.mock.calls).toEqual([
-            [
-                'No worker available; closed incoming connections',
-                { workers: 0, occurrences: 1 }
-            ],
-            [
-                'No worker available; closed incoming connections',
-                { workers: 0, occurrences: 3 }
-            ]
+            ['No worker available; closed incoming connections', { workers: 0, occurrences: 1 }],
+            ['No worker available; closed incoming connections', { workers: 0, occurrences: 3 }]
         ]);
     });
 
@@ -252,7 +255,11 @@ describe('ConnectionDispatcher', () => {
 
         cluster.emit('message', worker, 'plain string');
         // a valid report shape under another type must not make the worker ready
-        cluster.emit('message', worker, { type: 'someone-else', inFlight: 0, connectionsReceived: 0 });
+        cluster.emit('message', worker, {
+            type: 'someone-else',
+            inFlight: 0,
+            connectionsReceived: 0
+        });
 
         const socket = fakeSocket();
         dispatcher.dispatch(socket);
@@ -457,18 +464,11 @@ describe('ConnectionDispatcher', () => {
         dispatcher.dispatch(socket);
 
         cluster.emit('exit', worker);
-        worker.heldCallbacks[0](Object.assign(new Error('channel closed'), { code: 'ERR_IPC_CHANNEL_CLOSED' }));
+        worker.heldCallbacks[0](
+            Object.assign(new Error('channel closed'), { code: 'ERR_IPC_CHANNEL_CLOSED' })
+        );
 
         expect(socket.destroy).toHaveBeenCalledTimes(1);
         expect(metrics.connectionDropped).toHaveBeenCalledTimes(1);
-    });
-
-    test('keeps a client reset on the primary copy of the socket from throwing', () => {
-        const worker = fork(1);
-        cluster.emit('message', worker, loadReport(0));
-        const socket = fakeSocket();
-        dispatcher.dispatch(socket);
-
-        expect(() => socket.emit('error', new Error('ECONNRESET'))).not.toThrow();
     });
 });

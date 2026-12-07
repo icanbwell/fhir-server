@@ -109,6 +109,8 @@ describe('least-busy cluster (real processes)', () => {
 
         expect(code).toBe(0);
         expect(events.filter((e) => e.event === 'flushed')).toHaveLength(3);
-        expect(events.filter((e) => e.event === 'workerExit').map((e) => e.code)).toEqual([0, 0, 0]);
+        expect(events.filter((e) => e.event === 'workerExit').map((e) => e.code)).toEqual([
+            0, 0, 0
+        ]);
     }, 30000);
 });

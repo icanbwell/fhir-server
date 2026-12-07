@@ -35,7 +35,16 @@ class ConnectionDispatcher {
      * @param {() => number} [params.random]
      * @param {() => number} [params.now]
      */
-    constructor({ cluster, net, loadTable, port, log, metrics, random = Math.random, now = Date.now }) {
+    constructor({
+        cluster,
+        net,
+        loadTable,
+        port,
+        log,
+        metrics,
+        random = Math.random,
+        now = Date.now
+    }) {
         this.cluster = cluster;
         this.net = net;
         this.loadTable = loadTable;
@@ -70,7 +79,7 @@ class ConnectionDispatcher {
         this.cluster.on('exit', (worker) => {
             this.loadTable.removeWorker(worker.id);
             this.dropPendingHandOffs(worker.id);
-            this.closeIfShutDown();
+            this.closeIfShutdownDrained();
         });
         this.cluster.on('message', (worker, message) => this.handleWorkerMessage(worker, message));
     }
@@ -83,13 +92,13 @@ class ConnectionDispatcher {
      */
     closeOnceWorkersDrain() {
         this.shuttingDown = true;
-        this.closeIfShutDown();
+        this.closeIfShutdownDrained();
     }
 
     /**
      * Closes the listener when shutdown has started and no worker will take a connection again.
      */
-    closeIfShutDown() {
+    closeIfShutdownDrained() {
         if (this.shuttingDown && this.loadTable.allDraining()) {
             this.closeAsync();
         }
@@ -156,15 +165,19 @@ class ConnectionDispatcher {
             case CLUSTER_MESSAGE_TYPES.LOAD_REPORT:
                 if (!this.loadTable.recordReport(worker.id, message)) {
                     // A worker whose reports are all rejected never gets traffic, so say why.
-                    this.logThrottled('invalidLoadReport', 'Ignored an invalid worker load report', {
-                        workerId: worker.id
-                    });
+                    this.logThrottled(
+                        'invalidLoadReport',
+                        'Ignored an invalid worker load report',
+                        {
+                            workerId: worker.id
+                        }
+                    );
                 }
                 break;
             case CLUSTER_MESSAGE_TYPES.DRAINING:
                 this.loadTable.markDraining(worker.id);
                 this.confirmDrainIfHandedOver(worker);
-                this.closeIfShutDown();
+                this.closeIfShutdownDrained();
                 break;
             default:
                 // other IPC traffic (cluster internals, other features) is not ours
@@ -196,7 +209,15 @@ class ConnectionDispatcher {
             }
             const worker = this.cluster.workers[workerId];
             if (!worker || !worker.isConnected()) {
+                // draining is final: a worker whose channel closed gets no more connections
                 this.loadTable.markDraining(workerId);
+                this.logThrottled(
+                    'workerUnavailable',
+                    'Stopped sending connections to a worker whose IPC channel is closed',
+                    {
+                        workerId
+                    }
+                );
                 continue;
             }
             this.sendToWorker(worker, socket);
@@ -205,7 +226,7 @@ class ConnectionDispatcher {
 
         this.dropConnection(socket, CLUSTER_CONNECTION_DROP_REASON.NO_WORKER);
         // the loop may have marked disconnected workers as draining
-        this.closeIfShutDown();
+        this.closeIfShutdownDrained();
         this.logThrottled('noWorker', 'No worker available; closed incoming connections', {
             workers: this.loadTable.size()
         });
@@ -286,10 +307,14 @@ class ConnectionDispatcher {
         for (const socket of sockets) {
             this.dropConnection(socket, CLUSTER_CONNECTION_DROP_REASON.WORKER_EXITED);
         }
-        this.logThrottled('workerExitedWithPendingHandOffs', 'A worker exited before taking connections sent to it; closed them', {
-            workerId,
-            connections: sockets.length
-        });
+        this.logThrottled(
+            'workerExitedWithPendingHandOffs',
+            'A worker exited before taking connections sent to it; closed them',
+            {
+                workerId,
+                connections: sockets.length
+            }
+        );
     }
 
     /**

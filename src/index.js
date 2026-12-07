@@ -53,7 +53,9 @@ const main = async function () {
         fhirSchemaValidator.preWarm();
 
         await createServer(() => container, {
-            workerLoadReporter: primaryDispatchesConnections ? createWorkerLoadReporter() : undefined
+            workerLoadReporter: primaryDispatchesConnections
+                ? createWorkerLoadReporter()
+                : undefined
         });
 
         // Connect the V2 Kafka producer now (a no-op when V2 Kafka is disabled, and never throws),
@@ -98,7 +100,12 @@ if (cluster.isPrimary && isClustered) {
         // Before forking, so every worker's 'fork' event is seen
         dispatcher.trackWorkers();
         dispatcher.listenAsync().catch((error) => {
-            console.error(JSON.stringify({ message: 'Connection dispatcher failed to listen', error: error.message }));
+            console.error(
+                JSON.stringify({
+                    message: 'Connection dispatcher failed to listen',
+                    error: error.message
+                })
+            );
             process.exit(1);
         });
     }

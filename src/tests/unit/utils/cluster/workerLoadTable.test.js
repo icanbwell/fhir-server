@@ -1,7 +1,10 @@
 'use strict';
 
 const { describe, test, expect } = require('@jest/globals');
-const { OVERDUE_GRACE_INTERVALS, WorkerLoadTable } = require('../../../../utils/cluster/workerLoadTable');
+const {
+    OVERDUE_GRACE_INTERVALS,
+    WorkerLoadTable
+} = require('../../../../utils/cluster/workerLoadTable');
 
 const REPORT_INTERVAL_MS = 25;
 

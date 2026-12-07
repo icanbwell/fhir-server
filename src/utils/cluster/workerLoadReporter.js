@@ -1,4 +1,7 @@
-const { CLUSTER_MESSAGE_TYPES, IPC_CHANNEL_CLOSED_ERROR_CODE } = require('./clusterDispatchConstants');
+const {
+    CLUSTER_MESSAGE_TYPES,
+    IPC_CHANNEL_CLOSED_ERROR_CODE
+} = require('./clusterDispatchConstants');
 
 /**
  * Runs in a cluster worker when the primary dispatches connections (CLUSTER_SCHEDULING=least_busy).
@@ -213,7 +216,6 @@ class WorkerLoadReporter {
             connectionsReceived: this.connectionsReceived
         });
     }
-
 }
 
 /**
