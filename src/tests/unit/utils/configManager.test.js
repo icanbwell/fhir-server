@@ -259,6 +259,16 @@ describe('ConfigManager', () => {
             expect(new ConfigManager().authAudienceWhitelist).toEqual(['aud1', 'aud2', 'aud3']);
         });
 
+        test.each([
+            ['authAllTenantAccessAllowedIssuers', 'AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS'],
+            ['authAllTenantAccessAllowedClientIds', 'AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENT_IDS']
+        ])('%s parses a trimmed comma list and defaults to empty', (getter, envName) => {
+            process.env[envName] = 'a, b ,c';
+            expect(new ConfigManager()[getter]).toEqual(['a', 'b', 'c']);
+            delete process.env[envName];
+            expect(new ConfigManager()[getter]).toEqual([]);
+        });
+
         test('authAudienceBlacklist splits on comma', () => {
             process.env.AUTH_AUDIENCE_BLACKLIST = 'aud1,aud2';
             expect(new ConfigManager().authAudienceBlacklist).toEqual(['aud1', 'aud2']);

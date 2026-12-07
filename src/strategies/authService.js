@@ -112,6 +112,19 @@ class AuthService {
         this.audienceWhitelist = this.configManager.authAudienceWhitelist;
 
         /**
+         * Issuers and client ids allowed to hold an all-tenant access scope. When both are empty the
+         * restriction is off (backwards-compatible default); when either is set, a token carrying an
+         * all-tenant access scope must match one of them.
+         * @type {string[]}
+         */
+        this.allTenantAccessAllowedIssuers = this.configManager.authAllTenantAccessAllowedIssuers || [];
+
+        /**
+         * @type {string[]}
+         */
+        this.allTenantAccessAllowedClientIds = this.configManager.authAllTenantAccessAllowedClientIds || [];
+
+        /**
          * @type {string[]}
          */
         this.audienceBlacklist = this.configManager.authAudienceBlacklist;
@@ -297,6 +310,16 @@ class AuthService {
         if (!scope) {
             logWarn('Auth rejected', {reason: 'no_scope', username, subject});
             done(null, false, {reason: 'no_scope'});
+            return;
+        }
+        if (this.hasAllTenantAccessScope(scope) && !this.isAllowedToHoldAllTenantAccess({jwt_payload, client_id})) {
+            logWarn('Auth rejected', {
+                reason: 'all_tenant_access_not_allowed',
+                issuer: jwt_payload.iss,
+                clientId: client_id,
+                subject
+            });
+            done(null, false, { reason: 'all_tenant_access_not_allowed' });
             return;
         }
         const context = {};
@@ -579,6 +602,31 @@ class AuthService {
      */
     hasPatientScope(scope) {
         return scope.split(' ').some((token) => token.toLowerCase().startsWith('patient/'));
+    }
+
+    /**
+     * Whether a space-separated scope string holds an all-tenant access scope (`access/*.<cruds>`).
+     * Tenant-scoped access codes such as `access/client.*` are not all-tenant.
+     * @param {string} scope
+     * @returns {boolean}
+     */
+    hasAllTenantAccessScope(scope) {
+        return scope.split(' ').some((token) => token.startsWith('access/*.'));
+    }
+
+    /**
+     * Whether the token may hold an all-tenant access scope. Always true while the restriction is
+     * off; otherwise the token's issuer or client id must be on the allowlist.
+     * @param {Object} jwt_payload
+     * @param {string|undefined} client_id
+     * @returns {boolean}
+     */
+    isAllowedToHoldAllTenantAccess({jwt_payload, client_id}) {
+        if (this.allTenantAccessAllowedIssuers.length === 0 && this.allTenantAccessAllowedClientIds.length === 0) {
+            return true;
+        }
+        return this.allTenantAccessAllowedIssuers.includes(jwt_payload.iss) ||
+            this.allTenantAccessAllowedClientIds.includes(client_id);
     }
 
     /**

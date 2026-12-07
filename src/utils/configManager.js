@@ -1171,6 +1171,24 @@ class ConfigManager {
     }
 
     /**
+     * Issuers (iss claim) allowed to carry an all-tenant access scope (`access/*.*`, `access/*.read`, ...),
+     * parsed from AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS. See authAllTenantAccessRestricted.
+     * @returns {string[]}
+     */
+    get authAllTenantAccessAllowedIssuers() {
+        return this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS, []);
+    }
+
+    /**
+     * Client ids allowed to carry an all-tenant access scope, parsed from
+     * AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENT_IDS. See authAllTenantAccessRestricted.
+     * @returns {string[]}
+     */
+    get authAllTenantAccessAllowedClientIds() {
+        return this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENT_IDS, []);
+    }
+
+    /**
      * Denylisted audience (aud) claim values parsed from AUTH_AUDIENCE_BLACKLIST env var.
      * When empty, no audience is denied (backwards-compatible default).
      * @returns {string[]}
