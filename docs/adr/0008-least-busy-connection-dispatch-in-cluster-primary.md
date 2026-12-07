@@ -57,7 +57,11 @@ How it works:
   (`src/utils/cluster/connectionDispatcher.js`).
 - Each worker takes sockets from IPC into its HTTP server (`server.emit('connection', socket)`)
   and sends a load report every `CLUSTER_LOAD_REPORT_INTERVAL_MS` (default 25 ms): in-flight
-  requests and connections received so far (`src/utils/cluster/workerLoadReporter.js`).
+  requests and connections received so far (`src/utils/cluster/workerLoadReporter.js`). A
+  connection whose first request has not started counts as in flight, for at most 1 second
+  (`AWAITING_FIRST_REQUEST_MAX_MS`): long enough for a client that is about to send, short enough
+  that a client that connects and sends nothing does not hold the worker's score up until the
+  socket timeout closes it.
 - The primary scores each worker and picks the lowest score, with ties broken at random
   (`src/utils/cluster/workerLoadTable.js`):
 
@@ -85,6 +89,17 @@ How it works:
 
 - A worker gets connections only after its first report, which it sends once its server is up,
   and none after it reports draining.
+- When every worker is busy, the connection still goes to the lowest score and waits in that
+  worker, as it would under round-robin; nothing is shed. `no_worker` means only that no worker
+  is started and serving. Shedding (503 with `Retry-After` above a score threshold) was left out
+  on purpose: the ingress already spreads requests across pods, a 503 from a busy pod would turn
+  queueing into client errors, and there is no data yet to set a threshold from. It can be added
+  later from the rollout's `fhir_cluster_dispatch_worker_score` if queueing shows up there.
+- Readiness probes (`/ready`) pass through the primary like any other connection, so a stalled
+  primary fails them. The worker is chosen before the request is read, so the probe lands on the
+  least busy worker, and the request-count and memory gates in
+  `src/routeHandlers/probeChecker.js` judge that worker, where round-robin judges whichever
+  worker is next. A pod therefore stays ready while at least one worker is under those limits.
 - A worker reports draining when Terminus' shutdown delay (`SHUTDOWN_DELAY_MS`) ends, not when
   SIGTERM arrives. During the delay the endpoint is still in the ingress's list, and every worker in
   the pod receives SIGTERM at the same moment. Marking them draining on the signal would leave the
@@ -123,10 +138,16 @@ How it works:
 - Bad: the primary does more per connection than Node's round-robin (a score over N workers,
   O(6)), and it handles about 40 load reports a second per worker. Both are small next to the
   socket hand-off, which round-robin also does. The primary must not take on other per-connection
-  work.
+  work. Measured locally (8-core laptop, 6 workers answering at once, clients on the same machine
+  opening a new connection per request): about 12,800 connections/s in both modes, with the
+  primary below 50% of one core and its event-loop delay p99 near 1 ms. The clients, not the
+  primary, were the limit. The busiest pod's peak request rate over a week was under 1% of that,
+  so the primary has about two orders of magnitude of headroom.
 - Bad: we own the scheduling code instead of relying on Node's.
 - Neutral: a connection that carries several requests (a cluster-local caller with keep-alive)
-  stays on one worker, as with round-robin. Through the ingress that is rare.
+  stays on one worker, as with round-robin. In an hour of traced traffic, every `$everything` and
+  `$merge` request came through the ingress, which opens a new connection per request, so the
+  CPU-heavy requests are the ones this applies to.
 - Neutral: the choice is made per connection; nothing moves a request that is already waiting.
 
 ### Confirmation
@@ -135,11 +156,12 @@ How it works:
   reports, IPC failures, config validation), `src/tests/unit/utils/metrics.test.js`, the wiring
   in `src/tests/unit/index.test.js` and `src/tests/unit/server.test.js`.
 - `src/tests/unit/utils/cluster/leastBusyCluster.test.js` runs a real primary and three workers
-  in a child process: requests spread across workers over real IPC hand-offs, a request avoids a
-  worker blocked on a CPU-heavy request, and on SIGTERM a request already in flight completes,
-  then every worker flushes and exits 0 before the primary exits.
+  in a child process: requests spread across workers over real IPC hand-offs, a request and a
+  readiness probe avoid a worker blocked on a CPU-heavy request, connections arriving while every
+  worker is blocked are all served with none dropped, and on SIGTERM a request already in flight
+  completes, then every worker flushes and exits 0 before the primary exits.
 - Before rolling out, turn it on for one deployment (the one with the widest per-worker spread)
-  and compare per-worker request time in Groundcover with round-robin:
+  and compare per-worker request time in the observability dashboards with round-robin:
   `sum by (process_pid) (rate(http_server_request_duration_seconds_sum[5m]))` against the pod
   mean, along with p95/p99 latency. Every worker also reports
   `fhir_http_server_in_flight_requests` in both modes; read it by `k8s_pod_name, process_pid`
@@ -150,6 +172,15 @@ How it works:
       and the end of shutdown; `worker_exited` follows a worker crash.
     - `fhir_cluster_dispatch_worker_score`: the score of the worker picked. A rising value means
       every worker in the pod is busy.
+    - `fhir_cluster_worker_score{worker_slot}`: every available worker's score at export time;
+      the spread across a pod's workers shows how evenly load is shared. Slots run from 0 to the
+      worker count - 1, and a replacement worker takes the slot of the one it replaces; the
+      primary logs each worker's slot and pid when it forks the worker.
+    - `fhir_cluster_available_workers`: workers started and not draining.
+    - `fhir_cluster_primary_event_loop_delay_seconds{statistic=p99|max}`: a sustained delay here
+      means the primary itself is the bottleneck.
+- Accept this ADR only after that comparison, with per-pod p99, busiest-worker time against the
+  mean, 5xx and connection resets, is attached here.
 
 ## Pros and Cons of the Options
 

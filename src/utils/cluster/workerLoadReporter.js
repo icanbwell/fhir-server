@@ -19,6 +19,14 @@ const SERVER_ERROR_STATUS = 500;
 const FAILURE_HALF_LIFE_MS = 1000;
 
 /**
+ * How long a connection taken from the primary counts as load before its first request starts.
+ * Long enough for any client that is about to send, short enough that a client that connects and
+ * then sends nothing (a pre-opened connection, a scanner) stops counting against the worker well
+ * before the socket timeout closes it.
+ */
+const AWAITING_FIRST_REQUEST_MAX_MS = 1000;
+
+/**
  * Runs in a cluster worker when the primary dispatches connections (CLUSTER_SCHEDULING=least_busy).
  * Takes sockets sent by the primary into the worker's HTTP server, and reports the worker's load
  * (in-flight requests, including connections whose first request has not started, and connections
@@ -60,16 +68,17 @@ class WorkerLoadReporter {
         /**
          * Connections taken from the primary whose first request has not started yet. They count
          * as load: a report sent in that gap would otherwise show an idle worker that is about to
-         * start a request.
-         * @type {Set<import('net').Socket>}
+         * start a request. Each counts for at most AWAITING_FIRST_REQUEST_MAX_MS.
+         * @type {Map<import('net').Socket, number>} socket to the time it was received
          */
-        this.awaitingFirstRequest = new Set();
+        this.awaitingFirstRequest = new Map();
         this.connectionsReceived = 0;
         /**
          * Server-error responses, decayed. Reported so the primary does not keep choosing a
          * worker that answers quickly only because it is failing (see WorkerLoadTable).
          */
         this.recentFailures = new DecayingCount({ halfLifeMs: FAILURE_HALF_LIFE_MS, now });
+        this.now = now;
         /**
          * Connections taken from the primary that are still open. net.Server does not count
          * sockets given to it with emit('connection'), so server.close() does not wait for them;
@@ -128,7 +137,7 @@ class WorkerLoadReporter {
                 return;
             }
             this.connectionsReceived += 1;
-            this.awaitingFirstRequest.add(socket);
+            this.awaitingFirstRequest.set(socket, this.now());
             this.openConnections.add(socket);
             socket.once('close', () => {
                 this.awaitingFirstRequest.delete(socket);
@@ -236,12 +245,27 @@ class WorkerLoadReporter {
     }
 
     /**
+     * @returns {number} connections still waiting for their first request that were received
+     *  within the last AWAITING_FIRST_REQUEST_MAX_MS
+     */
+    countRecentlyReceivedIdleConnections() {
+        const countedSince = this.now() - AWAITING_FIRST_REQUEST_MAX_MS;
+        let count = 0;
+        for (const receivedAt of this.awaitingFirstRequest.values()) {
+            if (receivedAt > countedSince) {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    /**
      * Sends the current load snapshot to the primary.
      */
     report() {
         this.send({
             type: CLUSTER_MESSAGE_TYPES.LOAD_REPORT,
-            inFlight: this.inFlight + this.awaitingFirstRequest.size,
+            inFlight: this.inFlight + this.countRecentlyReceivedIdleConnections(),
             connectionsReceived: this.connectionsReceived,
             recentFailures: this.recentFailures.value()
         });
@@ -277,6 +301,7 @@ function createIpcSender({ channel, logError }) {
 }
 
 module.exports = {
+    AWAITING_FIRST_REQUEST_MAX_MS,
     FAILURE_HALF_LIFE_MS,
     WorkerLoadReporter,
     createIpcSender

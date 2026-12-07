@@ -10,13 +10,17 @@ jest.mock('@opentelemetry/api', () => {
     const mockMeter = {
         createCounter: jest.fn(() => mockCounter),
         createUpDownCounter: jest.fn(() => mockUpDownCounter),
-        createHistogram: jest.fn(() => mockHistogram)
+        createHistogram: jest.fn(() => mockHistogram),
+        // one object per gauge, so a test can tell which gauge an observation went to
+        createObservableGauge: jest.fn((name) => ({ name })),
+        addBatchObservableCallback: jest.fn()
     };
     return {
         metrics: {
             getMeter: jest.fn(() => mockMeter)
         },
         __mockCounter: mockCounter,
+        __mockMeter: mockMeter,
         __mockHistogram: mockHistogram
     };
 });
@@ -87,6 +91,11 @@ const {
     delegatedAccessDecisionCounter,
     recordClusterConnectionDispatched,
     recordClusterConnectionDropped,
+    observeClusterPrimary,
+    PRIMARY_EVENT_LOOP_DELAY_STATISTIC,
+    clusterAvailableWorkersGauge,
+    clusterWorkerScoreGauge,
+    clusterPrimaryEventLoopDelayGauge,
     clusterConnectionsDispatchedCounter,
     clusterConnectionsDroppedCounter,
     clusterDispatchWorkerScoreHistogram,
@@ -719,6 +728,44 @@ describe('metrics.js', () => {
             recordClusterConnectionDropped(reason);
 
             expect(clusterConnectionsDroppedCounter.add).toHaveBeenCalledWith(1, { reason: expected });
+        });
+    });
+
+    describe('observeClusterPrimary', () => {
+        test('observes the available workers, each worker score by slot, and the primary loop delay', () => {
+            const { __mockMeter } = require('@opentelemetry/api');
+            observeClusterPrimary({
+                readAvailableWorkerScores: () => [
+                    { slot: 0, score: 2 },
+                    { slot: 1, score: 0 }
+                ],
+                takeEventLoopDelaySample: () => ({ p99Seconds: 0.004, maxSeconds: 0.02 })
+            });
+            const [callback, observables] = __mockMeter.addBatchObservableCallback.mock.calls.at(-1);
+            const result = { observe: jest.fn() };
+
+            callback(result);
+
+            expect(observables).toEqual([
+                clusterAvailableWorkersGauge,
+                clusterWorkerScoreGauge,
+                clusterPrimaryEventLoopDelayGauge
+            ]);
+            expect(result.observe.mock.calls).toEqual([
+                [clusterAvailableWorkersGauge, 2],
+                [clusterWorkerScoreGauge, 2, { worker_slot: '0' }],
+                [clusterWorkerScoreGauge, 0, { worker_slot: '1' }],
+                [
+                    clusterPrimaryEventLoopDelayGauge,
+                    0.004,
+                    { statistic: PRIMARY_EVENT_LOOP_DELAY_STATISTIC.P99 }
+                ],
+                [
+                    clusterPrimaryEventLoopDelayGauge,
+                    0.02,
+                    { statistic: PRIMARY_EVENT_LOOP_DELAY_STATISTIC.MAX }
+                ]
+            ]);
         });
     });
 

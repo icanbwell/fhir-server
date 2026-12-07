@@ -3,6 +3,7 @@
 const { EventEmitter } = require('events');
 const { describe, test, expect, jest: jestObj, beforeEach } = require('@jest/globals');
 const {
+    AWAITING_FIRST_REQUEST_MAX_MS,
     FAILURE_HALF_LIFE_MS,
     WorkerLoadReporter,
     createIpcSender
@@ -112,6 +113,39 @@ describe('WorkerLoadReporter', () => {
 
         expect(lastReport().inFlight).toBe(0);
     });
+
+    test.each([
+        ['still counts it just before the limit', AWAITING_FIRST_REQUEST_MAX_MS - 1, 1],
+        ['stops counting it at the limit', AWAITING_FIRST_REQUEST_MAX_MS, 0]
+    ])(
+        'a connection that sends no request: %s, so an idle client cannot hold the score up',
+        (_name, elapsedMs, expectedInFlight) => {
+            const clock = { now: 0 };
+            const reports = [];
+            let clockedTick;
+            const clockedReporter = new WorkerLoadReporter({
+                channel: new EventEmitter(),
+                send: (message) => reports.push(message),
+                intervalMs: 25,
+                setIntervalFn: (fn) => {
+                    clockedTick = fn;
+                    return { unref: () => {} };
+                },
+                now: () => clock.now
+            });
+            clockedReporter.attach(new EventEmitter());
+            clockedReporter.channel.emit(
+                'message',
+                { type: CLUSTER_MESSAGE_TYPES.CONNECTION },
+                fakeSocket()
+            );
+
+            clock.now = elapsedMs;
+            clockedTick();
+
+            expect(reports.at(-1).inFlight).toBe(expectedInFlight);
+        }
+    );
 
     test.each([
         ['another message type', { type: 'other' }, { resume: jestObj.fn() }],

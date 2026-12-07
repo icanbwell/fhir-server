@@ -75,7 +75,15 @@ class ConnectionDispatcher {
      * Subscribes to cluster events. Call before forking workers so no 'fork' event is missed.
      */
     trackWorkers() {
-        this.cluster.on('fork', (worker) => this.loadTable.addWorker(worker.id));
+        this.cluster.on('fork', (worker) => {
+            const slot = this.loadTable.addWorker(worker.id);
+            // ties the worker_slot label of the primary's gauges to the worker's own process_pid
+            this.log('Cluster worker forked', {
+                workerId: worker.id,
+                pid: worker.process.pid,
+                slot
+            });
+        });
         this.cluster.on('exit', (worker) => {
             this.loadTable.removeWorker(worker.id);
             this.dropPendingHandOffs(worker.id);

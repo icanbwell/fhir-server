@@ -52,7 +52,7 @@ class WorkerLoadTable {
         this.blockedMsPerRequest = blockedMsPerRequest;
         this.now = now;
         /**
-         * @type {Map<number, {ready: boolean, draining: boolean, inFlight: number,
+         * @type {Map<number, {slot: number, ready: boolean, draining: boolean, inFlight: number,
          *  connectionsReceived: number, connectionsDispatched: number, recentFailures: number,
          *  reportedAt: number}>}
          */
@@ -62,9 +62,14 @@ class WorkerLoadTable {
     /**
      * Registers a newly forked worker. It gets no connections until its first load report.
      * @param {number} workerId
+     * @returns {number} the worker's slot: the lowest number from 0 that no other current worker
+     *  holds, so a replacement worker takes the slot of the one it replaces
      */
     addWorker(workerId) {
+        const existing = this.workers.get(workerId);
+        const slot = existing ? existing.slot : this.lowestFreeSlot();
         this.workers.set(workerId, {
+            slot,
             ready: false,
             draining: false,
             inFlight: 0,
@@ -73,6 +78,19 @@ class WorkerLoadTable {
             recentFailures: 0,
             reportedAt: 0
         });
+        return slot;
+    }
+
+    /**
+     * @returns {number}
+     */
+    lowestFreeSlot() {
+        const taken = new Set([...this.workers.values()].map((state) => state.slot));
+        let slot = 0;
+        while (taken.has(slot)) {
+            slot += 1;
+        }
+        return slot;
     }
 
     /**
@@ -182,6 +200,20 @@ class WorkerLoadTable {
             overdueMs / this.blockedMsPerRequest +
             state.recentFailures
         );
+    }
+
+    /**
+     * @returns {Array<{slot: number, score: number}>} every worker that can take a connection now
+     *  (reported at least once and not draining), by slot, with its current score
+     */
+    readAvailableWorkerScores() {
+        const scores = [];
+        for (const [workerId, state] of this.workers) {
+            if (state.ready && !state.draining) {
+                scores.push({ slot: state.slot, score: this.score(workerId) });
+            }
+        }
+        return scores;
     }
 
     /**

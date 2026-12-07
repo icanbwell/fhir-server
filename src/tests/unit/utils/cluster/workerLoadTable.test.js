@@ -180,8 +180,14 @@ describe('WorkerLoadTable', () => {
         ['missing field', { inFlight: 0 }],
         ['string field', { inFlight: '1', connectionsReceived: 0 }],
         ['negative recent failures', { inFlight: 0, connectionsReceived: 0, recentFailures: -1 }],
-        ['non-numeric recent failures', { inFlight: 0, connectionsReceived: 0, recentFailures: 'x' }],
-        ['infinite recent failures', { inFlight: 0, connectionsReceived: 0, recentFailures: Infinity }],
+        [
+            'non-numeric recent failures',
+            { inFlight: 0, connectionsReceived: 0, recentFailures: 'x' }
+        ],
+        [
+            'infinite recent failures',
+            { inFlight: 0, connectionsReceived: 0, recentFailures: Infinity }
+        ],
         ['NaN recent failures', { inFlight: 0, connectionsReceived: 0, recentFailures: NaN }]
     ])('ignores an invalid report (%s) and keeps the worker not ready', (_name, badReport) => {
         const table = tableWith([]);
@@ -237,12 +243,43 @@ describe('WorkerLoadTable', () => {
     });
 
     test.each([
-        ['adds recent failures to the score', { inFlight: 1, connectionsReceived: 0, recentFailures: 2.5 }, 3.5],
+        [
+            'adds recent failures to the score',
+            { inFlight: 1, connectionsReceived: 0, recentFailures: 2.5 },
+            3.5
+        ],
         ['treats missing recent failures as 0', { inFlight: 1, connectionsReceived: 0 }, 1]
     ])('%s', (_name, workerReport, expectedScore) => {
         const table = tableWith([[1, workerReport]]);
 
         expect(table.score(1)).toBe(expectedScore);
+    });
+
+    test('lists the score of every worker that can take a connection, for the gauges', () => {
+        const table = tableWith([
+            [1, report(2)],
+            [2, report(0)],
+            [3, report(0)]
+        ]);
+        table.markDraining(3);
+        table.addWorker(4);
+
+        expect(table.readAvailableWorkerScores()).toEqual([
+            { slot: 0, score: 2 },
+            { slot: 1, score: 0 }
+        ]);
+    });
+
+    test('gives a replacement worker the slot of the worker it replaces, keeping slots bounded', () => {
+        const table = tableWith([]);
+        const slots = [1, 2, 3].map((workerId) => table.addWorker(workerId));
+        table.removeWorker(2);
+
+        const replacementSlot = table.addWorker(4);
+
+        expect(slots).toEqual([0, 1, 2]);
+        expect(replacementSlot).toBe(1);
+        expect(table.addWorker(4)).toBe(1);
     });
 
     test('stops choosing a worker that answers fast only because it is failing', () => {

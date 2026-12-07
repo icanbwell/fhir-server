@@ -74,10 +74,17 @@ const LABEL = Object.freeze({
     PATH: 'path',
     POOL: 'pool',
     REASON: 'reason',
+    WORKER_SLOT: 'worker_slot',
+    STATISTIC: 'statistic',
     STATUS: 'status',
     GROUP_ID: 'group_id',
     SUBJECT: 'subject',
     DECISION: 'decision'
+});
+
+const PRIMARY_EVENT_LOOP_DELAY_STATISTIC = Object.freeze({
+    P99: 'p99',
+    MAX: 'max'
 });
 
 const OUTCOME = Object.freeze({
@@ -507,11 +514,30 @@ const clusterConnectionsDroppedCounter = meter.createCounter('fhir_cluster_conne
 });
 
 const clusterDispatchWorkerScoreHistogram = meter.createHistogram('fhir_cluster_dispatch_worker_score', {
-    description: 'Load score of the worker the cluster primary picked for each connection: in-flight requests, plus connections sent but not yet taken, plus blocked time (overdue load report / CLUSTER_BLOCKED_MS_PER_REQUEST). This is the least loaded worker, so a rising value means every worker in the pod is busy.',
+    description: 'Load score of the worker the cluster primary picked for each connection: in-flight requests, plus connections sent but not yet taken, plus blocked time (overdue load report / CLUSTER_BLOCKED_MS_PER_REQUEST), plus recent server errors. This is the least loaded worker, so a rising value means every worker in the pod is busy.',
     unit: '1',
     advice: {
         explicitBucketBoundaries: [0, 1, 2, 4, 8, 16, 32, 64]
     }
+});
+
+// Observed by the cluster primary in least_busy mode at each export (see observeClusterPrimary).
+const clusterAvailableWorkersGauge = meter.createObservableGauge('fhir_cluster_available_workers', {
+    description: 'Workers the cluster primary can send connections to right now: started (sent a load report) and not draining. Below the pod worker count outside start-up and shutdown means workers are restarting.',
+    unit: '1'
+});
+
+// worker_slot is bounded by the worker count: a replacement worker takes the slot of the one it
+// replaces. The primary logs each worker's slot and pid when it forks the worker.
+const clusterWorkerScoreGauge = meter.createObservableGauge('fhir_cluster_worker_score', {
+    description: 'Load score of each worker the cluster primary can send connections to, by worker_slot (0 to the worker count - 1; a replacement worker takes the slot of the one it replaces), at export time. The spread between the workers of a pod shows how evenly load is shared; read it by k8s_pod_name, worker_slot.',
+    unit: '1'
+});
+
+// statistic is one of PRIMARY_EVENT_LOOP_DELAY_STATISTIC.
+const clusterPrimaryEventLoopDelayGauge = meter.createObservableGauge('fhir_cluster_primary_event_loop_delay_seconds', {
+    description: 'Event-loop delay of the cluster primary since the previous export, by statistic (p99|max). The primary hands every connection of the pod to a worker, so a sustained delay here delays every new connection.',
+    unit: 's'
 });
 
 const everythingCacheInvalidationFailedCounter = meter.createCounter('fhir_everything_cache_invalidation_failed_total', {
@@ -1056,6 +1082,27 @@ function recordClusterConnectionDispatched (workerScore) {
 }
 
 /**
+ * Registers the cluster primary's gauges (fhir_cluster_available_workers,
+ * fhir_cluster_worker_score, fhir_cluster_primary_event_loop_delay_seconds), read at each export.
+ * Call once, in the primary, when it dispatches connections itself.
+ * @param {Object} params
+ * @param {() => Array<{slot: number, score: number}>} params.readAvailableWorkerScores
+ * @param {() => {p99Seconds: number, maxSeconds: number}} params.takeEventLoopDelaySample
+ */
+function observeClusterPrimary ({ readAvailableWorkerScores, takeEventLoopDelaySample }) {
+    meter.addBatchObservableCallback((result) => {
+        const scores = readAvailableWorkerScores();
+        result.observe(clusterAvailableWorkersGauge, scores.length);
+        for (const { slot, score } of scores) {
+            result.observe(clusterWorkerScoreGauge, score, { [LABEL.WORKER_SLOT]: String(slot) });
+        }
+        const delay = takeEventLoopDelaySample();
+        result.observe(clusterPrimaryEventLoopDelayGauge, delay.p99Seconds, { [LABEL.STATISTIC]: PRIMARY_EVENT_LOOP_DELAY_STATISTIC.P99 });
+        result.observe(clusterPrimaryEventLoopDelayGauge, delay.maxSeconds, { [LABEL.STATISTIC]: PRIMARY_EVENT_LOOP_DELAY_STATISTIC.MAX });
+    }, [clusterAvailableWorkersGauge, clusterWorkerScoreGauge, clusterPrimaryEventLoopDelayGauge]);
+}
+
+/**
  * Emit fhir_cluster_connections_dropped_total.
  * @param {string} reason one of CLUSTER_CONNECTION_DROP_REASON (cluster/clusterDispatchConstants.js)
  */
@@ -1145,6 +1192,11 @@ module.exports = {
     recordGraphQlPartialResponse,
     recordClusterConnectionDispatched,
     recordClusterConnectionDropped,
+    observeClusterPrimary,
+    PRIMARY_EVENT_LOOP_DELAY_STATISTIC,
+    clusterAvailableWorkersGauge,
+    clusterWorkerScoreGauge,
+    clusterPrimaryEventLoopDelayGauge,
     recordHttpServerInFlightRequestsChange,
 
     // Pure helpers — exported for direct unit testing.

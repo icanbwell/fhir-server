@@ -16,6 +16,7 @@ const {
 class FakeWorker {
     constructor(id) {
         this.id = id;
+        this.process = { pid: 1000 + id };
         this.connected = true;
         this.sent = [];
         this.sendError = null;
@@ -119,6 +120,31 @@ describe('ConnectionDispatcher', () => {
             { message: { type: CLUSTER_MESSAGE_TYPES.CONNECTION }, handle: socket }
         ]);
         expect(socket.destroy).not.toHaveBeenCalled();
+    });
+
+    test('logs each forked worker with its pid and slot, which the gauges are labelled by', () => {
+        fork(1);
+        fork(2);
+
+        expect(log.mock.calls).toEqual([
+            ['Cluster worker forked', { workerId: 1, pid: 1001, slot: 0 }],
+            ['Cluster worker forked', { workerId: 2, pid: 1002, slot: 1 }]
+        ]);
+    });
+
+    test('gives a worker forked after another exits the slot it freed', () => {
+        fork(1);
+        const exited = fork(2);
+        cluster.emit('exit', exited);
+        log.mockClear();
+
+        fork(3);
+
+        expect(log).toHaveBeenCalledWith('Cluster worker forked', {
+            workerId: 3,
+            pid: 1003,
+            slot: 1
+        });
     });
 
     test('stops sending to a worker once it reports draining', () => {
@@ -301,6 +327,7 @@ describe('ConnectionDispatcher', () => {
         cluster.emit('message', worker, loadReport(0));
         const socket = fakeSocket();
         dispatcher.dispatch(socket);
+        log.mockClear();
 
         expect(() => socket.emit('error', Object.assign(new Error(code), { code }))).not.toThrow();
         expect(log).toHaveBeenCalledTimes(expectedLogs);

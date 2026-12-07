@@ -66,7 +66,7 @@ describe('index.js (process entry point)', () => {
      * Loads src/index.js fresh with all its dependencies mocked.
      * @param {{isPrimary?: boolean, workerCount?: number, createServerImpl?: Function, cronImpl?: Function}} opts
      */
-    function loadIndex ({ isPrimary = false, workerCount, createServerImpl, cronImpl, clusterScheduling, listenError } = {}) {
+    function loadIndex ({ isPrimary = false, workerCount, createServerImpl, cronImpl, clusterScheduling, listenError, metricsMock } = {}) {
         if (workerCount === undefined) {
             delete process.env.WORKER_COUNT;
         } else {
@@ -148,6 +148,9 @@ describe('index.js (process entry point)', () => {
         }));
         jestGlobal.doMock('../../utils/fhirSchemaValidator', () => ({ fhirSchemaValidator: { preWarm: preWarmMock } }));
 
+        if (metricsMock) {
+            jestGlobal.doMock('../../utils/metrics', () => metricsMock);
+        }
         jestGlobal.isolateModules(() => {
             require('../../index');
         });
@@ -305,6 +308,11 @@ describe('index.js (process entry point)', () => {
     });
 
     describe('CLUSTER_SCHEDULING=least_busy', () => {
+        const createMetricsMock = () => ({
+            recordClusterConnectionDispatched: jestGlobal.fn(),
+            recordClusterConnectionDropped: jestGlobal.fn(),
+            observeClusterPrimary: jestGlobal.fn()
+        });
         const exitHandlers = (clusterMock) =>
             clusterMock.on.mock.calls.filter(([event]) => event === 'exit').map(([, handler]) => handler);
 
@@ -330,8 +338,8 @@ describe('index.js (process entry point)', () => {
             });
             await flush();
             const forkHandler = clusterMock.on.mock.calls.find(([event]) => event === 'fork')[1];
-            forkHandler({ id: 1 });
-            forkHandler({ id: 2 });
+            forkHandler({ id: 1, process: { pid: 1 } });
+            forkHandler({ id: 2, process: { pid: 2 } });
             processOnSpy.mock.calls.find(([event]) => event === 'SIGTERM')[1]();
 
             const exitWorker = (id) => exitHandlers(clusterMock).forEach((handler) => handler({ id, process: { pid: id } }, 0, null));
@@ -339,6 +347,42 @@ describe('index.js (process entry point)', () => {
             expect(netServer.close).not.toHaveBeenCalled();
             exitWorker(2);
             expect(netServer.close).toHaveBeenCalledTimes(1);
+        });
+
+        test('primary registers its gauges, reading each available worker\'s score by slot and its own loop delay', async () => {
+            const metricsMock = createMetricsMock();
+            const { clusterMock } = loadIndex({
+                isPrimary: true,
+                workerCount: 2,
+                clusterScheduling: 'least_busy',
+                metricsMock
+            });
+            await flush();
+            const worker = { id: 1, process: { pid: 4242 } };
+            clusterMock.workers[1] = worker;
+            clusterMock.on.mock.calls.find(([event]) => event === 'fork')[1](worker);
+            clusterMock.on.mock.calls.find(([event]) => event === 'message')[1](worker, {
+                type: 'fhir:cluster:load-report',
+                inFlight: 2,
+                connectionsReceived: 0
+            });
+
+            const [{ readAvailableWorkerScores, takeEventLoopDelaySample }] =
+                metricsMock.observeClusterPrimary.mock.calls[0];
+
+            expect(readAvailableWorkerScores()).toEqual([{ slot: 0, score: 2 }]);
+            expect(takeEventLoopDelaySample()).toEqual({
+                p99Seconds: expect.any(Number),
+                maxSeconds: expect.any(Number)
+            });
+        });
+
+        test('primary registers no cluster gauges under the default policy', async () => {
+            const metricsMock = createMetricsMock();
+            loadIndex({ isPrimary: true, workerCount: 2, metricsMock });
+            await flush();
+
+            expect(metricsMock.observeClusterPrimary).not.toHaveBeenCalled();
         });
 
         test('primary exits with code 1 when it cannot listen on the service port', async () => {

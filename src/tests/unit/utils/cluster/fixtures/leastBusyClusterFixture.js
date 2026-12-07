@@ -11,6 +11,7 @@
  *   {event: 'waitStarted', pid}      a worker started GET /wait
  *   {event: 'flushed', pid}          a worker's Terminus onSignal ran
  *   {event: 'workerExit', code}      a worker exited
+ *   {event: 'dropped', reason}       the primary closed a connection without serving it
  *
  * GET /slow announces slowStarted, then holds the worker's event loop for 1 s. GET /wait announces
  * waitStarted and answers after 1 s without blocking, like a request waiting on a database. Any
@@ -46,7 +47,10 @@ if (cluster.isPrimary) {
         }),
         port: 0,
         log: () => {},
-        metrics: { connectionDispatched: () => {}, connectionDropped: () => {} }
+        metrics: {
+            connectionDispatched: () => {},
+            connectionDropped: (reason) => emit({ event: 'dropped', reason })
+        }
     });
     dispatcher.trackWorkers();
     let readyWorkers = 0;

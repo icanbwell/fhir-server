@@ -4,6 +4,7 @@
 // Load the rest of the modules
 const cluster = require('cluster');
 const net = require('net');
+const { monitorEventLoopDelay } = require('perf_hooks');
 const { initSentry } = require('./utils/initSentry');
 const { createServer } = require('./server');
 const { createContainer } = require('./createContainer');
@@ -19,8 +20,13 @@ const { WorkerLoadTable } = require('./utils/cluster/workerLoadTable');
 const { ConnectionDispatcher } = require('./utils/cluster/connectionDispatcher');
 const {
     recordClusterConnectionDispatched,
-    recordClusterConnectionDropped
+    recordClusterConnectionDropped,
+    observeClusterPrimary
 } = require('./utils/metrics');
+const { EventLoopDelaySampler } = require('./utils/cluster/eventLoopDelaySampler');
+
+/** How often the primary samples its own event-loop delay */
+const PRIMARY_EVENT_LOOP_DELAY_RESOLUTION_MS = 10;
 
 // Validates OpenTelemetry setup, which only this entrypoint (loaded via
 // --require=./src/otel_instrumentation.js) actually attempts.
@@ -71,13 +77,14 @@ if (cluster.isPrimary && isClustered) {
     /** @type {ConnectionDispatcher|null} */
     let dispatcher = null;
     if (primaryDispatchesConnections) {
+        const loadTable = new WorkerLoadTable({
+            reportIntervalMs: clusterScheduling.reportIntervalMs,
+            blockedMsPerRequest: clusterScheduling.blockedMsPerRequest
+        });
         dispatcher = new ConnectionDispatcher({
             cluster,
             net,
-            loadTable: new WorkerLoadTable({
-                reportIntervalMs: clusterScheduling.reportIntervalMs,
-                blockedMsPerRequest: clusterScheduling.blockedMsPerRequest
-            }),
+            loadTable,
             port: Number(fhirServerConfig.server.port),
             log: (message, args) => console.log(JSON.stringify({ message, ...args })),
             metrics: {
@@ -87,6 +94,15 @@ if (cluster.isPrimary && isClustered) {
         });
         // Before forking, so every worker's 'fork' event is seen
         dispatcher.trackWorkers();
+        const eventLoopDelaySampler = new EventLoopDelaySampler({
+            histogram: monitorEventLoopDelay({ resolution: PRIMARY_EVENT_LOOP_DELAY_RESOLUTION_MS }),
+            resolutionMs: PRIMARY_EVENT_LOOP_DELAY_RESOLUTION_MS
+        });
+        eventLoopDelaySampler.start();
+        observeClusterPrimary({
+            readAvailableWorkerScores: () => loadTable.readAvailableWorkerScores(),
+            takeEventLoopDelaySample: () => eventLoopDelaySampler.takeSample()
+        });
         dispatcher.listenAsync().catch((error) => {
             console.error(
                 JSON.stringify({

@@ -83,18 +83,47 @@ describe('least-busy cluster (real processes)', () => {
         expect(pids.size).toBeGreaterThan(1);
     });
 
-    test('sends a request to an idle worker instead of one blocked on a slow request', async () => {
-        const slowStarted = nextEvent('slowStarted');
-        const slow = get(port, '/slow');
-        const { pid: blockedPid } = await slowStarted;
+    // The primary picks a worker per connection, before any request is read, so a readiness
+    // probe is placed like any other request.
+    test.each([
+        ['a request', '/fast'],
+        ['a readiness probe', '/ready']
+    ])(
+        'sends %s to an idle worker instead of one blocked on a slow request',
+        async (_name, urlPath) => {
+            const slowStarted = nextEvent('slowStarted');
+            const slow = get(port, '/slow');
+            const { pid: blockedPid } = await slowStarted;
+            await new Promise((resolve) => setTimeout(resolve, BLOCK_DETECTION_WAIT_MS));
+
+            const fast = await get(port, urlPath);
+            await slow;
+
+            // round-robin would have queued it behind the block in one case in three
+            expect(fast.pid).not.toBe(String(blockedPid));
+        }
+    );
+
+    test('when every worker is blocked, queues new connections on the workers and serves them all', async () => {
+        const countOf = (name) => events.filter((e) => e.event === name).length;
+        const slowStartedBefore = countOf('slowStarted');
+        const slowRequests = [1, 2, 3].map(() => get(port, '/slow'));
+        while (countOf('slowStarted') < slowStartedBefore + 3) {
+            await nextEvent('slowStarted');
+        }
+        const blockedPids = events
+            .filter((e) => e.event === 'slowStarted')
+            .slice(slowStartedBefore)
+            .map((e) => e.pid);
         await new Promise((resolve) => setTimeout(resolve, BLOCK_DETECTION_WAIT_MS));
 
-        const fast = await get(port, '/fast');
-        await slow;
+        const fastResponses = await Promise.all([1, 2, 3].map(() => get(port, '/fast')));
+        await Promise.all(slowRequests);
 
-        // round-robin would have queued it behind the block in one case in three
-        expect(fast.pid).not.toBe(String(blockedPid));
-    });
+        expect(new Set(blockedPids).size).toBe(3);
+        expect(fastResponses).toEqual([1, 2, 3].map(() => ({ pid: expect.any(String) })));
+        expect(countOf('dropped')).toBe(0);
+    }, 30000);
 
     test('shuts down gracefully: in-flight requests finish, every worker flushes and exits 0, then the primary exits', async () => {
         const waitStarted = nextEvent('waitStarted');
