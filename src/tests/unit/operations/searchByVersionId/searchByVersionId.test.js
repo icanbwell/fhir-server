@@ -694,10 +694,30 @@ describe('SearchByVersionIdOperation', () => {
             expect(historyClickHouseRepository.findVersionAsync).not.toHaveBeenCalled();
         });
 
-        test('fails clearly when the version is a cloud storage stub', async () => {
-            historyClickHouseRepository.findVersionAsync.mockResolvedValue({ id: 'e1', _ref: 'path' });
+        test('downloads a cloud storage stub from the type\'s history path and swaps it in', async () => {
+            const stored = {
+                resource: {
+                    resourceType: 'Patient', id: 'test-id', _uuid: UUID,
+                    meta: { versionId: '2', lastUpdated: '2026-01-01T00:00:00.000Z' }
+                }
+            };
+            historyClickHouseRepository.findVersionAsync.mockResolvedValue({
+                id: 'e1', resource: { _uuid: UUID, meta: { versionId: '2' } }, _ref: 'f1'
+            });
+            const cloudStorageClient = createMockInstance(CloudStorageClient);
+            cloudStorageClient.downloadAsync = jest.fn().mockResolvedValue(JSON.stringify(stored));
+            Object.defineProperty(mocks.configManager, 'cloudStorageHistoryResources', {
+                get: () => ['Patient'], configurable: true
+            });
+            searchByVersionIdOp = new SearchByVersionIdOperation({
+                ...mocks, historyClickHouseRepository, historyResourceCloudStorageClient: cloudStorageClient
+            });
 
-            await expect(run()).rejects.toThrow('cloud storage');
+            const result = await run();
+
+            expect(cloudStorageClient.downloadAsync)
+                .toHaveBeenCalledWith(`Patient_4_0_0_History/${UUID}/f1.json`);
+            expect(result.id).toBe('test-id');
         });
 
         test('a ClickHouse failure is rethrown with no MongoDB fallback', async () => {

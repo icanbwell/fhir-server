@@ -50,7 +50,7 @@ Examples use a synthetic uuid `11111111-1111-4111-8111-111111111111`. All need a
 | `GET /4_0_0/Patient/{uuid}/_history` with a `patient/*` scope | 403. |
 | Any history read (instance, type-level or version) by a delegated user | 403 on both MongoDB and ClickHouse. History has no per-version delegated-consent filtering on either store. |
 | `GET /4_0_0/Group/{uuid}/_history` or `GroupMember` | Not supported. Do not enable these types (history not backfilled in full). |
-| A version not backfilled into ClickHouse, or a version stored in cloud storage | Not returned (404 for a version read), or 500 for a cloud storage stub. |
+| A version not backfilled into ClickHouse | Not returned (404 for a version read). |
 | ClickHouse error or timeout | 500. No MongoDB fallback. |
 | A type not in the flag list | Unchanged: MongoDB; none of the rules above apply. |
 
@@ -71,8 +71,10 @@ Examples use a synthetic uuid `11111111-1111-4111-8111-111111111111`. All need a
 - Arguments the read cannot honour (for example `_lastUpdated`) are rejected with 400 instead of being
   dropped. `_historyCursor` is accepted only for flagged resource types, and are not
   added to the global strict-mode allow-list.
-- A history entry that was moved to cloud storage (a stub) cannot be served from ClickHouse and
-  fails with 500.
+- A history entry that was moved to cloud storage (a stub) is resolved from the history bucket as on
+  MongoDB (path `<Type>_4_0_0_History/<uuid>/<ref>.json`), for the types in
+  `CLOUD_STORAGE_HISTORY_RESOURCES`. A download failure is a 500; a missing object leaves the stub
+  without its data, as on MongoDB.
 - `_count` is the page size; it defaults to `DB_SEARCH_LIMIT` (100) and is capped by
   `RESOURCE_HISTORY_CLICKHOUSE_MAX_PAGE_SIZE` (default 100).
 - `_since` (optional, instance and type-level) is an ISO 8601 date or instant; only versions recorded

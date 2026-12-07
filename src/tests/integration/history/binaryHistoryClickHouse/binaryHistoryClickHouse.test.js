@@ -179,6 +179,14 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
     const getAsync = (request, url) => withNockSuspended(() => request.get(url).set(getHeaders()));
 
     /**
+     * Stub paths a version read (vread) downloaded one by one from the history bucket (not the
+     * S3-held `data` of a version, which has no `.json` file id).
+     */
+    const stubDownloadsOf = (historySpy) => historySpy.mock.calls
+        .map(([path]) => path)
+        .filter((path) => path.endsWith('.json'));
+
+    /**
      * Reads `url` from MongoDB.
      * @return {Promise<{status: number, body: Object, historyDownloads: number, stubPaths: string[]}>}
      */
@@ -192,7 +200,10 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
                 status,
                 body,
                 historyDownloads: historySpy.mock.calls.length,
-                stubPaths: stubSpy.mock.calls.flatMap(([{ filePaths }]) => filePaths)
+                stubPaths: [
+                    ...stubSpy.mock.calls.flatMap(([{ filePaths }]) => filePaths),
+                    ...stubDownloadsOf(historySpy)
+                ]
             };
         } finally {
             historySpy.mockRestore();
@@ -221,7 +232,10 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
                 status,
                 body,
                 historyDownloads: historySpy.mock.calls.length,
-                stubPaths: stubSpy.mock.calls.flatMap(([{ filePaths }]) => filePaths)
+                stubPaths: [
+                    ...stubSpy.mock.calls.flatMap(([{ filePaths }]) => filePaths),
+                    ...stubDownloadsOf(historySpy)
+                ]
             };
         } finally {
             liveSpy.mockRestore();
@@ -492,18 +506,33 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
 
         /**
          * History URLs to compare for these resources, each with the uuids whose history it returns.
+         * A version read (vread) also carries the uuid and version it reads.
          * @param {string[]} uuids
          * @param {Object<string, string[]>} versions version ids of each uuid
-         * @return {{url: string, uuids: string[]}[]}
+         * @return {{url: string, uuids: string[], version?: string}[]}
          */
         const historyUrls = (uuids, versions) => [
             ...uuids.map((uuid) => ({ url: `/4_0_0/Binary/${uuid}/_history`, uuids: [uuid] })),
             { url: '/4_0_0/Binary/_history', uuids },
-            { url: `/4_0_0/Binary/_history?_id=${uuids.join(',')}`, uuids }
+            { url: `/4_0_0/Binary/_history?_id=${uuids.join(',')}`, uuids },
+            ...uuids.flatMap((uuid) => versions[uuid].map((version) => ({
+                url: `/4_0_0/Binary/${uuid}/_history/${version}`,
+                uuids: [uuid],
+                version
+            })))
         ];
 
         const stubPathsOf = (stubPaths, uuids) =>
             stubPaths.filter((path) => uuids.some((uuid) => path.includes(`/${uuid}/`))).sort();
+
+        /**
+         * Stub paths a read of `urlSpec` must download: those of its uuids, or for a vread only
+         * the one of its version.
+         */
+        const expectedStubPaths = ({ stubPaths, stubPathByVersion }, { uuids, version }) =>
+            version === undefined
+                ? stubPathsOf(stubPaths, uuids)
+                : [stubPathByVersion[`${uuids[0]}/${version}`]].filter(Boolean);
 
         /**
          * Each scenario writes Binaries and returns the versions written per id and the versions to
@@ -570,31 +599,42 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
                 versions[uuid] = written[id];
             }
             const stubPaths = [];
+            const stubPathByVersion = {};
             for (const [id, versionIds] of Object.entries(stubbed)) {
                 const uuid = uuids[ids.indexOf(id)];
-                stubPaths.push(...await convertHistoryToStubsAsync({
-                    container,
-                    filter: { 'resource._uuid': uuid, 'resource.meta.versionId': { $in: versionIds } }
-                }));
+                for (const versionId of versionIds) {
+                    const [path] = await convertHistoryToStubsAsync({
+                        container,
+                        filter: { 'resource._uuid': uuid, 'resource.meta.versionId': versionId }
+                    });
+                    stubPaths.push(path);
+                    stubPathByVersion[`${uuid}/${versionId}`] = path;
+                }
             }
+            const stubs = { stubPaths, stubPathByVersion };
 
             const urls = historyUrls(uuids, versions);
             const baseline = {};
-            for (const { url, uuids: urlUuids } of urls) {
+            for (const urlSpec of urls) {
+                const { url } = urlSpec;
                 baseline[url] = await readFromMongoAsync(request, container, url);
                 expect({ url, status: baseline[url].status }).toStrictEqual({ url, status: 200 });
                 // the MongoDB read resolved the same stubs from the history bucket
-                expect([...baseline[url].stubPaths].sort()).toStrictEqual(stubPathsOf(stubPaths, urlUuids));
+                expect([...baseline[url].stubPaths].sort()).toStrictEqual(expectedStubPaths(stubs, urlSpec));
             }
 
             await migrateBinaryHistoryAsync(container);
 
-            for (const { url, uuids: urlUuids } of urls) {
+            for (const urlSpec of urls) {
+                const { url } = urlSpec;
                 const clickHouse = await readFromClickHouseAsync(request, container, url);
                 expect({ url, status: clickHouse.status }).toStrictEqual({ url, status: baseline[url].status });
                 expect(comparable(clickHouse.body)).toStrictEqual(comparable(baseline[url].body));
-                expect([...clickHouse.stubPaths].sort()).toStrictEqual(stubPathsOf(stubPaths, urlUuids));
-                for (const entry of clickHouse.body.entry) {
+                expect([...clickHouse.stubPaths].sort()).toStrictEqual(expectedStubPaths(stubs, urlSpec));
+                const entries = urlSpec.version === undefined
+                    ? clickHouse.body.entry
+                    : [{ resource: clickHouse.body }];
+                for (const entry of entries) {
                     for (const field of ['_ref', '_blobMeta', '_recorded']) {
                         expect({ url, field, inEntry: field in entry, inResource: field in entry.resource })
                             .toStrictEqual({ url, field, inEntry: false, inResource: false });
@@ -617,19 +657,33 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
             });
             delete container.historyResourceCloudStorageClient.uploadedData[stubPath];
 
-            const url = `/4_0_0/Binary/${uuid}/_history`;
-            const mongo = await readFromMongoAsync(request, container, url);
+            const urls = [`/4_0_0/Binary/${uuid}/_history`, `/4_0_0/Binary/${uuid}/_history/1`];
+            const mongoReads = [];
+            for (const url of urls) {
+                mongoReads.push(await readFromMongoAsync(request, container, url));
+            }
             await migrateBinaryHistoryAsync(container);
-            const clickHouse = await readFromClickHouseAsync(request, container, url);
 
-            expect(clickHouse.status).toBe(mongo.status);
-            expect(comparable(clickHouse.body)).toStrictEqual(comparable(mongo.body));
-            const v1 = clickHouse.body.entry.find((e) => e.resource.meta.versionId === '1');
-            expect(v1.resource.resourceType).toBe('Binary');
-            expect(v1.resource.data).toBeUndefined();
+            for (const [i, url] of urls.entries()) {
+                const mongo = mongoReads[i];
+                const clickHouse = await readFromClickHouseAsync(request, container, url);
+
+                expect(clickHouse.status).toBe(mongo.status);
+                expect(comparable(clickHouse.body)).toStrictEqual(comparable(mongo.body));
+                // the deleted object was looked up, and was absent
+                expect(clickHouse.stubPaths).toContain(stubPath);
+                const v1 = clickHouse.body.entry
+                    ? clickHouse.body.entry.find((e) => e.resource.meta.versionId === '1').resource
+                    : clickHouse.body;
+                expect(v1.resourceType).toBe('Binary');
+                expect(v1.data).toBeUndefined();
+            }
         });
 
-        test('history bucket download fails: ClickHouse _history returns 500', async () => {
+        test.each([
+            ['_history', '/_history', 'findPageAsync'],
+            ['vread', '/_history/1', 'findVersionAsync']
+        ])('history bucket download fails: ClickHouse %s returns 500', async (_name, suffix, repoMethod) => {
             const request = await createTestRequest(registerMockClients);
             const container = getTestContainer();
             const id = 'binary-ch-stub-error';
@@ -643,11 +697,24 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
             });
             await migrateBinaryHistoryAsync(container);
 
-            jest.spyOn(container.historyResourceCloudStorageClient, 'downloadInBatchAsync')
+            const client = container.historyResourceCloudStorageClient;
+            const batchSpy = jest.spyOn(client, 'downloadInBatchAsync')
                 .mockRejectedValue(new Error('synthetic S3 failure'));
+            const singleSpy = jest.spyOn(client, 'downloadAsync')
+                .mockRejectedValue(new Error('synthetic S3 failure'));
+            const repoSpy = jest.spyOn(container.historyClickHouseRepository, repoMethod);
             process.env[READ_FLAG] = 'Binary';
-            const resp = await getAsync(request, `/4_0_0/Binary/${uuid}/_history`);
-            expect(resp.status).toBe(500);
+            try {
+                const resp = await getAsync(request, `/4_0_0/Binary/${uuid}${suffix}`);
+                expect(resp.status).toBe(500);
+                // the failure came from the ClickHouse read path
+                expect(repoSpy).toHaveBeenCalledTimes(1);
+            } finally {
+                delete process.env[READ_FLAG];
+                batchSpy.mockRestore();
+                singleSpy.mockRestore();
+                repoSpy.mockRestore();
+            }
         });
     });
 });

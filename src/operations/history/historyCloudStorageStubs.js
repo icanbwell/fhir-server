@@ -56,7 +56,8 @@ async function downloadCloudStorageStubsAsync({
         return {};
     }
     const downloaded = await cloudStorageClient.downloadInBatchAsync({ filePaths, batch: batchSize });
-    const found = Object.keys(downloaded || {}).length;
+    // the real client can hold a null body for a path; only a value counts as found
+    const found = Object.values(downloaded || {}).filter(Boolean).length;
     if (found < filePaths.length) {
         logWarn('History cloud storage entries missing', {
             collectionName,

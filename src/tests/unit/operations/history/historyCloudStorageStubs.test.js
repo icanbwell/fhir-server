@@ -1,4 +1,7 @@
-const { describe, expect, jest, test } = require('@jest/globals');
+const { beforeEach, describe, expect, jest, test } = require('@jest/globals');
+// not hoisted by this config, so it must come before the module under test is required
+jest.mock('../../../../operations/common/logging', () => ({ logWarn: jest.fn() }));
+const { logWarn } = require('../../../../operations/common/logging');
 const {
     historyCloudStorageCollection,
     cloudStorageStubPath,
@@ -59,5 +62,51 @@ describe('downloadCloudStorageStubsAsync', () => {
                 expect(client.downloadInBatchAsync).not.toHaveBeenCalled();
             }
         }
+    });
+});
+
+describe('downloadCloudStorageStubsAsync missing entries', () => {
+    const OTHER_STUB = { id: 'e3', resource: { _uuid: 'uuid-2' }, _ref: 'file-2' };
+    const OTHER_PATH = `${COLLECTION}/uuid-2/file-2.json`;
+
+    beforeEach(() => {
+        logWarn.mockClear();
+    });
+
+    test.each([
+        ['an absent path', { [STUB_PATH]: '{}' }],
+        ['a null value', { [STUB_PATH]: '{}', [OTHER_PATH]: null }]
+    ])('warns with the counts when %s is not found', async (_name, downloaded) => {
+        const client = { downloadInBatchAsync: jest.fn().mockResolvedValue(downloaded) };
+
+        await downloadCloudStorageStubsAsync({
+            cloudStorageClient: client,
+            enabledForType: true,
+            batchSize: 10,
+            collectionName: COLLECTION,
+            entries: [STUB, OTHER_STUB]
+        });
+
+        expect(logWarn).toHaveBeenCalledWith('History cloud storage entries missing', {
+            collectionName: COLLECTION,
+            requested: 2,
+            found: 1
+        });
+    });
+
+    test('does not warn when every stub is found', async () => {
+        const client = {
+            downloadInBatchAsync: jest.fn().mockResolvedValue({ [STUB_PATH]: '{}', [OTHER_PATH]: '{}' })
+        };
+
+        await downloadCloudStorageStubsAsync({
+            cloudStorageClient: client,
+            enabledForType: true,
+            batchSize: 10,
+            collectionName: COLLECTION,
+            entries: [STUB, OTHER_STUB]
+        });
+
+        expect(logWarn).not.toHaveBeenCalled();
     });
 });

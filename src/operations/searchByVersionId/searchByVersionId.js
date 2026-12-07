@@ -1,8 +1,8 @@
 const { NotFoundError, ForbiddenError, BadRequestError } = require('../../utils/httpErrors');
 const { HistoryReadRouter } = require('../history/historyReadRouter');
-const { TABLES } = require('../../constants/clickHouseConstants');
+const { historyCloudStorageCollection } = require('../history/historyCloudStorageStubs');
 const {
-    assertSupportedHistoryArgs, resolveHistoryUuid, assertNotDelegatedUser, assertNoCloudStorageStubs
+    assertSupportedHistoryArgs, resolveHistoryUuid, assertNotDelegatedUser
 } = require('../history/historyClickHouseGuards');
 const { EnrichmentManager } = require('../../enrich/enrich');
 const { assertTypeEquals, assertIsValid } = require('../../utils/assertType');
@@ -149,7 +149,8 @@ class SearchByVersionIdOperation {
      * @param {Object} params
      * @param {string} params.resourceType
      * @param {ParsedArgs} params.parsedArgs
-     * @return {Promise<{resource: object, collectionName: string}|null>} null when the version is not in ClickHouse
+     * @return {Promise<{resource: object, collectionName: string}|null>} `collectionName` is where the
+     * version's cloud storage copy lives (used when the version is a `_ref` stub); null when the version is not in ClickHouse
      */
     async findVersionInClickHouseAsync ({ resourceType, parsedArgs }) {
         const { version_id: versionId } = parsedArgs;
@@ -168,8 +169,7 @@ class SearchByVersionIdOperation {
         if (!raw) {
             return null;
         }
-        assertNoCloudStorageStubs([raw]);
-        return { resource: raw, collectionName: TABLES.RESOURCE_HISTORY };
+        return { resource: raw, collectionName: historyCloudStorageCollection(resourceType) };
     }
 
     /**
