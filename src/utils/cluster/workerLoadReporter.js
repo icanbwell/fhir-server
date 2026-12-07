@@ -2,6 +2,7 @@ const {
     CLUSTER_MESSAGE_TYPES,
     IPC_CHANNEL_CLOSED_ERROR_CODE
 } = require('./clusterDispatchConstants');
+const { trackInFlightRequests } = require('../inFlightRequestTracker');
 
 /**
  * Runs in a cluster worker when the primary dispatches connections (CLUSTER_SCHEDULING=least_busy).
@@ -76,14 +77,16 @@ class WorkerLoadReporter {
      * @param {import('http').Server} server
      */
     attach(server) {
-        // Prepended so the count goes up before the request handler runs, not after a
-        // synchronous handler has already finished.
-        server.prependListener('request', (req, res) => {
+        trackInFlightRequests({
+            server,
+            recordChange: (delta) => {
+                this.inFlight += delta;
+            }
+        });
+        // Runs in the same 'request' emit as the count, before the request handler, so no load
+        // report sees the connection both awaiting its first request and in flight.
+        server.prependListener('request', (req) => {
             this.awaitingFirstRequest.delete(req.socket);
-            this.inFlight += 1;
-            res.once('close', () => {
-                this.inFlight -= 1;
-            });
         });
 
         /**

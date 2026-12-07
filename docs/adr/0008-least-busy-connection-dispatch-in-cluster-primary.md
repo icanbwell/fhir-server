@@ -133,7 +133,10 @@ How it works:
 - Before rolling out, turn it on for one deployment (fhir-server-internal has the widest spread)
   and compare per-worker request time in Groundcover with round-robin:
   `sum by (process_pid) (rate(http_server_request_duration_seconds_sum[5m]))` against the pod
-  mean, along with p95/p99 latency. The primary's own metrics:
+  mean, along with p95/p99 latency. Every worker also reports
+  `fhir_http_server_in_flight_requests` in both modes; read it by `k8s_pod_name, process_pid`
+  (pids repeat across pods) to see whether one worker holds a queue while the others are idle.
+  The primary's own metrics:
     - `fhir_cluster_connections_dispatched_total`
     - `fhir_cluster_connections_dropped_total{reason}`: `no_worker` is expected only around start
       and the end of shutdown; `worker_exited` follows a worker crash.

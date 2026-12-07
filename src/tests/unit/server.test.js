@@ -26,6 +26,7 @@ describe('createServer', () => {
     let createTerminusMock;
     let server;
     let logErrorSpy;
+    let inFlightChangeMock;
 
     const fakeContainer = () => ({
         mongoDatabaseManager: { connectAsync: jestGlobal.fn(() => Promise.resolve()) },
@@ -45,6 +46,11 @@ describe('createServer', () => {
         }));
         // registers process-wide uncaughtException handlers, not part of this test
         jestGlobal.doMock('../../middleware/errorHandler', () => ({}));
+        // the OTel gauge is the boundary; record its changes instead
+        jestGlobal.doMock('../../utils/metrics', () => ({
+            ...jestGlobal.requireActual('../../utils/metrics'),
+            recordHttpServerInFlightRequestsChange: inFlightChangeMock
+        }));
         // Winston is the log sink: the real logging helpers run, and its error() is observed
         jestGlobal.doMock('../../winstonInit', () => {
             const actual = jestGlobal.requireActual('../../winstonInit');
@@ -75,10 +81,25 @@ describe('createServer', () => {
             }).on('error', reject);
         });
 
+    /**
+     * Polls until `condition` holds, failing after a bounded number of event-loop turns
+     * @param {() => boolean} condition
+     */
+    const waitForAsync = async (condition) => {
+        for (let turn = 0; turn < 1000; turn++) {
+            if (condition()) {
+                return;
+            }
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+        throw new Error('condition not met within 1000 event-loop turns');
+    };
+
     beforeEach(() => {
         order = [];
         createTerminusMock = jestGlobal.fn(() => order.push('createTerminus'));
         logErrorSpy = jestGlobal.fn();
+        inFlightChangeMock = jestGlobal.fn();
     });
 
     afterEach(async () => {
@@ -123,6 +144,32 @@ describe('createServer', () => {
         expect(server.address().address).toBe('127.0.0.1');
         expect(order).toEqual(['createTerminus', 'attach']);
         expect(workerLoadReporter.attach).toHaveBeenCalledWith(server);
+    });
+
+    test.each([
+        ['on the service port', undefined],
+        ['behind the cluster primary', { attach: () => {}, markDraining: () => {} }]
+    ])('records each request in the in-flight gauge when listening %s', async (_name, workerLoadReporter) => {
+        const originalPort = process.env.PORT;
+        // config.js reads the port from the environment when it is loaded; 0 picks a free port
+        process.env.PORT = '0';
+        try {
+            const createServer = loadCreateServer();
+            server = await createServer(fakeContainer, { workerLoadReporter });
+            await waitForListening(server);
+
+            await get(server.address().port, '/counted');
+
+            // the response closes on its own tick, not ordered against the client's 'end'
+            await waitForAsync(() => inFlightChangeMock.mock.calls.length === 2);
+            expect(inFlightChangeMock.mock.calls).toEqual([[1], [-1]]);
+        } finally {
+            if (originalPort === undefined) {
+                delete process.env.PORT;
+            } else {
+                process.env.PORT = originalPort;
+            }
+        }
     });
 
     test('serves a socket handed to it the way the cluster primary hands one over', async () => {

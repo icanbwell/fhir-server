@@ -480,6 +480,13 @@ const mongoPoolWaitQueueSizeUpDownCounter = meter.createUpDownCounter('fhir_mong
     description: 'Requests currently waiting to check a connection out of a MongoDB pool, by pool. Any sustained non-zero value means requests are queued behind fhir_mongo_pool_connections_in_use before their query starts. Derived from checkout started/finished events, so alert on it staying above 0 for a sustained period, not on a single sample.'
 });
 
+// Recorded by every process that serves HTTP (each cluster worker, or the single process), in
+// every CLUSTER_SCHEDULING mode. No label of its own: the resource's process_pid, with the pod,
+// tells the workers apart.
+const httpServerInFlightRequestsUpDownCounter = meter.createUpDownCounter('fhir_http_server_in_flight_requests', {
+    description: 'HTTP requests this process is handling right now, from the request starting to its response closing (including a client that went away first). Read it by k8s_pod_name and process_pid to see how load spreads across the workers of a pod. A worker that exits keeps its last value until its series goes stale, so aggregate over a recent window (max by k8s_pod_name, process_pid), not an unbounded sum.'
+});
+
 const viewControlOutcomeCounter = meter.createCounter('fhir_view_control_outcome_total', {
     description: 'Data view control lookups, once per subject per request, by outcome (hidden|no_consent|not_enrolled|no_person|fail_closed), subject (user|opt_in) and, for fail_closed, reason. hidden / (hidden + no_consent) is how often the block changes a response; fail_closed is a read refused because the Consent could not be checked; opt_in is service-token use of _applyDataViewControl.'
 });
@@ -933,6 +940,14 @@ function recordMongoPoolConnectionCreated (pool) {
 }
 
 /**
+ * Apply a change to fhir_http_server_in_flight_requests.
+ * @param {number} delta +1 when a request starts, -1 when its response closes
+ */
+function recordHttpServerInFlightRequestsChange (delta) {
+    httpServerInFlightRequestsUpDownCounter.add(delta);
+}
+
+/**
  * Apply a change to fhir_mongo_pool_connections_in_use. The caller owns the occupancy
  * state and passes only real changes, so a zero or non-finite delta is dropped here.
  * @param {string} pool
@@ -1075,6 +1090,7 @@ module.exports = {
     kafkaConsumerGroupJoinsCounter,
     groupMemberMergeEntriesCounter,
     groupMemberRemoveByEntityCounter,
+    httpServerInFlightRequestsUpDownCounter,
     mongoPoolCheckoutDurationHistogram,
     mongoPoolCheckoutFailedCounter,
     mongoPoolClearedCounter,
@@ -1129,6 +1145,7 @@ module.exports = {
     recordGraphQlPartialResponse,
     recordClusterConnectionDispatched,
     recordClusterConnectionDropped,
+    recordHttpServerInFlightRequestsChange,
 
     // Pure helpers — exported for direct unit testing.
     tallyMergeOutcomes,

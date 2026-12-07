@@ -89,7 +89,9 @@ const {
     recordClusterConnectionDropped,
     clusterConnectionsDispatchedCounter,
     clusterConnectionsDroppedCounter,
-    clusterDispatchWorkerScoreHistogram
+    clusterDispatchWorkerScoreHistogram,
+    recordHttpServerInFlightRequestsChange,
+    httpServerInFlightRequestsUpDownCounter
 } = require('../../../utils/metrics');
 const { CLUSTER_CONNECTION_DROP_REASON } = require('../../../utils/cluster/clusterDispatchConstants');
 
@@ -698,6 +700,14 @@ describe('metrics.js', () => {
 
             expect(clusterConnectionsDispatchedCounter.add).toHaveBeenCalledWith(1);
             expect(clusterDispatchWorkerScoreHistogram.record).toHaveBeenCalledWith(2.5);
+        });
+    });
+
+    describe('recordHttpServerInFlightRequestsChange', () => {
+        test.each([[1], [-1]])('applies %d with no labels of its own', (delta) => {
+            recordHttpServerInFlightRequestsChange(delta);
+
+            expect(httpServerInFlightRequestsUpDownCounter.add).toHaveBeenCalledWith(delta);
         });
     });
 

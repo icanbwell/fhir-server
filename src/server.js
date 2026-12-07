@@ -5,6 +5,8 @@ const { fhirServerConfig } = require('./config');
 const { logError, logInfo } = require('./operations/common/logging');
 const { logSystemEventAsync } = require('./operations/common/systemEventLogging');
 const { getImageVersion } = require('./utils/getImageVersion');
+const { trackInFlightRequests } = require('./utils/inFlightRequestTracker');
+const { recordHttpServerInFlightRequestsChange } = require('./utils/metrics');
 const { handleReadinessCheck } = require('./routeHandlers/probeChecker');
 const {
     readCheckoutTimeoutExitSettings,
@@ -97,6 +99,7 @@ async function createServer (fnGetContainer, { workerLoadReporter } = {}) {
     };
 
     const server = http.createServer(app);
+    trackInFlightRequests({ server, recordChange: recordHttpServerInFlightRequestsChange });
     if (workerLoadReporter) {
         // The primary owns the service port. Listening on a private loopback port (exclusive, so
         // it is not shared through the cluster primary) keeps the server in the listening state
