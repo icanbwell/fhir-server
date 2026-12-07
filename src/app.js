@@ -43,6 +43,7 @@ const {generateNonce} = require('./utils/nonce');
 const {handleServerError} = require('./routeHandlers/handleError');
 const {shouldReturnHtml} = require('./utils/requestHelpers.js');
 const {generateLogDetail} = require('./utils/requestCompletionLogData.js');
+const {redactQueryForLog} = require('./utils/redactQueryForLog');
 const {incrementRequestCount, decrementRequestCount, getRequestCount} = require('./utils/requestCounter');
 const {FhirRequestInfoBuilder} = require('./utils/fhirRequestInfoBuilder');
 
@@ -121,12 +122,14 @@ function createApp({fnGetContainer}) {
         req.id = req.id || req.header(`${REQUEST_ID_HEADER}`) || uniqueRequestId;
 
         const reqPath = req.originalUrl;
+        // reqPath drives routing decisions; only this redacted copy is written to logs
+        const loggedReqPath = redactQueryForLog(reqPath);
         const reqMethod = req.method.toUpperCase();
 
         // Check if the current request count exceeds the configured limit
         if (getRequestCount() > configManager.noOfRequestsPerPod) {
             logInfo('Too Many Requests', {
-                path: reqPath,
+                path: loggedReqPath,
                 method: reqMethod,
                 request: {id: req.id, systemGeneratedRequestId: req.uniqueRequestId},
                 requestCount: getRequestCount()
@@ -138,7 +141,7 @@ function createApp({fnGetContainer}) {
             incrementRequestCount();
 
             logInfo('Incoming Request', {
-                path: reqPath,
+                path: loggedReqPath,
                 method: reqMethod,
                 request: {id: req.id, systemGeneratedRequestId: req.uniqueRequestId},
                 requestCount: getRequestCount()
@@ -154,7 +157,7 @@ function createApp({fnGetContainer}) {
             const logData = {
                 status: res.statusCode,
                 responseTime: `${(finishTime - startTime) / 1000}s`,
-                requestUrl: reqPath,
+                requestUrl: loggedReqPath,
                 method: reqMethod,
                 userAgent: req.headers['user-agent'],
                 originService: req.headers['origin-service'],
@@ -220,7 +223,7 @@ function createApp({fnGetContainer}) {
                 const abortTime = new Date().getTime();
                 logInfo('Request Aborted', {
                     abortTime: `${(abortTime - startTime) / 1000}s`,
-                    requestUrl: reqPath,
+                    requestUrl: loggedReqPath,
                     method: reqMethod,
                     request: {id: req.id, systemGeneratedRequestId: req.uniqueRequestId},
                     requestCount: getRequestCount(),
@@ -255,7 +258,7 @@ function createApp({fnGetContainer}) {
             const isAdminUrl = reqPath.startsWith('/admin');
             // if not graphql url and if keepOldUI flag is not passed and is a resourceUrl then redirect to new UI
             if (!isGraphQLUrl && isTrue(process.env.REDIRECT_TO_NEW_UI) && (isAdminUrl || isResourceUrl)) {
-                logInfo('Redirecting to new UI', { path: reqPath });
+                logInfo('Redirecting to new UI', { path: redactQueryForLog(reqPath) });
                 res.redirect(new URL(reqPath, process.env.FHIR_SERVER_UI_URL).toString());
                 return;
             }

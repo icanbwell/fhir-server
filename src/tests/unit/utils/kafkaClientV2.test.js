@@ -151,6 +151,19 @@ describe('KafkaClientV2', () => {
             expect(kafkaClient.producerConnected).toBe(false);
         });
 
+        test.each([
+            [true, true],
+            [false, false]
+        ])('creates the producer with allowAutoTopicCreation %s from configManager', (configured, expected) => {
+            const { Kafka } = require('kafkajs');
+            mockConfigManagerInstance.kafkaV2AllowAutoTopicCreation = configured;
+
+            new KafkaClientV2({ configManager: mockConfigManagerInstance });
+
+            const kafkaInstance = Kafka.mock.results[Kafka.mock.results.length - 1].value;
+            expect(kafkaInstance.producer).toHaveBeenCalledWith({ allowAutoTopicCreation: expected });
+        });
+
         test('registers DISCONNECT event handler that sets producerConnected to false', () => {
             expect(mockProducerOn).toHaveBeenCalledWith('producer.disconnect', expect.any(Function));
 

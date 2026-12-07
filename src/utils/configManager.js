@@ -303,7 +303,7 @@ class ConfigManager {
     }
 
     /**
-     *  whether to send fhir person patient manual linking/unlinking events to kafka
+     *  whether to request composition regeneration on manual person patient link/unlink
      */
     get kafkaEnablePersonPatientManualLinkingEvents() {
         return isTrue(env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS);
@@ -1182,6 +1182,50 @@ class ConfigManager {
      */
     get authAudienceWhitelist() {
         return this._parseCommaSeparatedList(env.AUTH_AUDIENCE_WHITELIST, []);
+    }
+
+    /**
+     * Issuers (iss claim) allowed to carry an all-tenant access scope (`access/*.*`, `access/*.read`, ...),
+     * parsed from AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS. When this and the client list are both
+     * empty the restriction is off; when either is set, a token with such a scope must match one of them.
+     * Values are compared by exact string match. An issuer on this list may hold the scope for any client.
+     * @returns {string[]}
+     */
+    get authAllTenantAccessAllowedIssuers() {
+        return this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS, []).filter(Boolean);
+    }
+
+    /**
+     * Clients allowed to carry an all-tenant access scope, parsed from
+     * AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS as comma-separated `issuer|clientId` pairs. A client id
+     * only counts together with the issuer that issued the token, because client ids are only unique
+     * within one issuer. The client id is the `client_id` claim, or the first claim named in
+     * AUTH_CUSTOM_CLIENT_ID (not `cid`). A malformed entry (no `|`, or an empty side) throws, so a typo
+     * cannot silently turn the restriction off.
+     * @returns {string[]} entries in `issuer|clientId` form
+     */
+    get authAllTenantAccessAllowedClients() {
+        const entries = this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS, []).filter(Boolean);
+        for (const entry of entries) {
+            const separatorAt = entry.indexOf('|');
+            if (separatorAt <= 0 || separatorAt === entry.length - 1) {
+                throw new Error('AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS entries must be issuer|clientId pairs');
+            }
+        }
+        return entries;
+    }
+
+    /**
+     * Allowlisted issuer (iss) claim values parsed from AUTH_ISSUER_WHITELIST env var.
+     * When empty, the issuer claim is not checked (backwards-compatible default), so trust is by
+     * signing key only. When set, a token whose iss is not listed is rejected even if its
+     * signature verifies against a trusted key. Values are compared to iss by exact string match, so
+     * they must match the token's iss byte for byte (including any trailing slash).
+     * @returns {string[]}
+     */
+    get authIssuerWhitelist() {
+        // drop empty entries so a blank value or trailing comma cannot enable a list that matches nothing
+        return this._parseCommaSeparatedList(env.AUTH_ISSUER_WHITELIST, []).filter(Boolean);
     }
 
     /**
@@ -2073,6 +2117,19 @@ class ConfigManager {
      */
     get kafkaV2Brokers() {
         return env.KAFKA_V2_URLS ? env.KAFKA_V2_URLS.split(',') : [];
+    }
+
+    /**
+     * Whether the V2 producer asks the broker to auto-create a missing topic when it fetches topic
+     * metadata (kafkajs `allowAutoTopicCreation`). MSK IAM authorizes that request as
+     * `kafka-cluster:CreateTopic`, so a role that may only write to a topic must run with this off.
+     * Defaults to on (the kafkajs default) when unset or empty. Any other value is read like the other
+     * boolean flags: only '1' or 'true' keep it on, so set KAFKA_V2_ALLOW_AUTO_TOPIC_CREATION=0 to turn it off.
+     * @return {boolean}
+     */
+    get kafkaV2AllowAutoTopicCreation() {
+        const value = env.KAFKA_V2_ALLOW_AUTO_TOPIC_CREATION;
+        return isTrueWithFallback(value === '' ? undefined : value, true);
     }
 
     /**

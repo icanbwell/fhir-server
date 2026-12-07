@@ -23,10 +23,11 @@
  * broker rejection, timeout with an unknown outcome) stays in MongoDB and is logged by its MongoDB `_id`
  * only. Re-running is safe: the key, `ce_id` and `_recorded` are derived from the document, so a
  * record sent twice collapses into one row in ClickHouse.
- * A cloud-storage stub is also left in MongoDB, because it cannot be read from ClickHouse.
- * The script refuses to run while the ClickHouse history table still has a TTL (before
- * clickhouse-migrations/12-resource-history-remove-ttl.sql has been applied), because records older than
- * the TTL would be deleted from MongoDB and then dropped by ClickHouse.
+ * A Binary cloud-storage stub (`_ref`) is moved as it is, and its content stays in the history bucket.
+ * `_blobMeta` entries (configurable per resource type) are moved as they are too. A `_ref` stub of any
+ * other type is left in MongoDB.
+ * The script refuses to run while the ClickHouse history table still has a TTL, because records older
+ * than the TTL would be deleted from MongoDB and then dropped by ClickHouse.
  *
  * Usage:
  *   node src/admin/scripts/migrateHistoryToKafka.js --start 01-11-2026T00:00 --end 02-11-2026T00:00
@@ -37,6 +38,9 @@ const { BulkInsertUpdateEntry } = require('../../dataLayer/bulkInsertUpdateEntry
 const { RESOURCE_CLOUD_STORAGE_PATH_KEY } = require('../../constants');
 const { TABLES } = require('../../constants/clickHouseConstants');
 const { logInfo, logError, logWarn } = require('../../operations/common/logging');
+const {
+    historyCloudStoragePrefix, isCloudStorageStubType
+} = require('../../operations/history/historyCloudStorageStubs');
 
 const WINDOW_MS = 60 * 1000;
 const DELETE_RECORDED_OFFSET_MS = 5;
@@ -49,9 +53,9 @@ Times are UTC; --start is inclusive and --end exclusive. Records are selected by
 resource.meta.lastUpdated in 1-minute windows. MongoDB and Kafka connections come from the
 standard FHIR server environment. The resource type must be listed in
 RESOURCE_HISTORY_KAFKA_RESOURCES and RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES, and
-ENABLE_EVENTS_KAFKA_V2 must be on. Types whose history
-is kept in cloud storage (CLOUD_STORAGE_HISTORY_RESOURCES) are refused, and so is any run while
-the ClickHouse history table still has a TTL (ENABLE_CLICKHOUSE must be on so it can be checked).
+ENABLE_EVENTS_KAFKA_V2 must be on. Any run is refused while the ClickHouse history table still has a
+TTL (ENABLE_CLICKHOUSE must be on so it can be checked). Binary cloud-storage stubs (_ref) are moved
+as they are (their S3 content stays in the history bucket); _ref stubs of other types stay in MongoDB.
 
 Options:
   --start <time>          Start of the range, e.g. 01-11-2026T00:00 (required)
@@ -208,12 +212,16 @@ function resolveRecorded (doc) {
  * the resolved `_recorded`; the MongoDB document itself is not changed.
  * @param {Object} doc
  * @param {string} resourceType
+ * @param {Object} [options]
+ * @param {boolean} [options.acceptsCloudStorageStubs] whether a cloud-storage stub of this type is moved as
+ *     it is; otherwise a stub is rejected
  * @returns {BulkInsertUpdateEntry}
  * @throws {Error} when the document cannot become a history message
  */
-function toHistoryEntry (doc, resourceType) {
-    // A cloud-storage stub holds a pointer instead of the resource, and ClickHouse history reads reject it.
-    if (doc[RESOURCE_CLOUD_STORAGE_PATH_KEY]) {
+function toHistoryEntry (doc, resourceType, { acceptsCloudStorageStubs = false } = {}) {
+    // A cloud-storage stub holds a pointer instead of the resource; only types whose ClickHouse reads
+    // resolve the pointer may take it.
+    if (doc[RESOURCE_CLOUD_STORAGE_PATH_KEY] && !acceptsCloudStorageStubs) {
         throw new Error('history entry is stored in cloud storage');
     }
     const resource = doc.resource;
@@ -229,7 +237,7 @@ function toHistoryEntry (doc, resourceType) {
         isCreateOperation: false,
         isUpdateOperation: false,
         resourceType,
-        id: resource.id,
+        id: resource.id ?? doc.id,
         uuid: resource._uuid,
         resource,
         operation: { insertOne: { document } },
@@ -261,13 +269,15 @@ function deliveredFilter (ids, uuids) {
  * @param {import('../../dataLayer/historyKafkaProducer').HistoryKafkaProducer} params.historyKafkaProducer
  * @param {string} params.requestId
  * @param {number|null} [params.kafkaBatchSize] messages per produce call; null uses the producer's setting
+ * @param {boolean} [params.acceptsCloudStorageStubs] whether cloud-storage stubs are moved as they are
  * @returns {Promise<{produced: number, deleted: number, failed: number}>}
  */
 async function processDocsAsync ({
-    docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize = null
+    docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize = null,
+    acceptsCloudStorageStubs = false
 }) {
     const result = await produceAndDeleteAsync({
-        docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize
+        docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs
     });
     logInfo('Batch done', {
         resourceType,
@@ -285,7 +295,7 @@ async function processDocsAsync ({
  * @returns {Promise<{produced: number, deleted: number, failed: number}>}
  */
 async function produceAndDeleteAsync ({
-    docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize
+    docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs
 }) {
     // produceAsync treats a type it is not enabled for as "nothing to send" and reports no failures,
     // which here would delete records that never reached Kafka.
@@ -296,7 +306,7 @@ async function produceAndDeleteAsync ({
     const entries = [];
     for (const doc of docs) {
         try {
-            entries.push(toHistoryEntry(doc, resourceType));
+            entries.push(toHistoryEntry(doc, resourceType, { acceptsCloudStorageStubs }));
         } catch (error) {
             failed++;
             logError('History record cannot be converted; left in MongoDB', {
@@ -403,12 +413,11 @@ async function resolveHistoryTableHasTtlAsync ({ dryRun, clickHouseClientManager
  * @param {boolean} params.dryRun
  * @param {{isEnabledFor: (resourceType: string) => boolean}} params.historyKafkaProducer
  * @param {{readsFromClickHouse: (resourceType: string) => boolean}} params.historyReadRouter
- * @param {{cloudStorageHistoryResources: string[]}} params.configManager
  * @param {boolean} params.historyTableHasTtl whether the ClickHouse history table still has a TTL
  * @returns {string|null}
  */
 function findRefusalReason ({
-    resourceType, dryRun, historyKafkaProducer, historyReadRouter, configManager, historyTableHasTtl
+    resourceType, dryRun, historyKafkaProducer, historyReadRouter, historyTableHasTtl
 }) {
     if (dryRun) {
         return null;
@@ -422,12 +431,9 @@ function findRefusalReason ({
         return 'history reads for this resource type still come from MongoDB; add it to ' +
             'RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES first';
     }
-    if (configManager.cloudStorageHistoryResources.includes(resourceType)) {
-        return 'history of this resource type is kept in cloud storage and cannot be read from ClickHouse';
-    }
     if (historyTableHasTtl) {
-        return `${TABLES.RESOURCE_HISTORY} still has a TTL, so records older than it would be lost; apply ` +
-            'clickhouse-migrations/12-resource-history-remove-ttl.sql first';
+        return `${TABLES.RESOURCE_HISTORY} still has a TTL, so records older than it would be lost; remove it first ` +
+            `(ALTER TABLE ${TABLES.RESOURCE_HISTORY} REMOVE TTL)`;
     }
     return null;
 }
@@ -440,13 +446,12 @@ function findRefusalReason ({
  * @param {boolean} params.dryRun
  * @param {{isEnabledFor: (resourceType: string) => boolean}} params.historyKafkaProducer
  * @param {{readsFromClickHouse: (resourceType: string) => boolean}} params.historyReadRouter
- * @param {{cloudStorageHistoryResources: string[]}} params.configManager
  * @param {{queryAsync: Function, closeAsync: Function}|null} params.clickHouseClientManager null when
  *     ENABLE_CLICKHOUSE is off
  * @returns {Promise<string|null>}
  */
 async function checkRefusalAsync ({
-    resourceType, dryRun, historyKafkaProducer, historyReadRouter, configManager, clickHouseClientManager
+    resourceType, dryRun, historyKafkaProducer, historyReadRouter, clickHouseClientManager
 }) {
     let historyTableHasTtl;
     try {
@@ -455,7 +460,7 @@ async function checkRefusalAsync ({
         return error.message;
     }
     return findRefusalReason({
-        resourceType, dryRun, historyKafkaProducer, historyReadRouter, configManager, historyTableHasTtl
+        resourceType, dryRun, historyKafkaProducer, historyReadRouter, historyTableHasTtl
     });
 }
 
@@ -469,10 +474,12 @@ async function checkRefusalAsync ({
  * @param {number} params.readBatchSize
  * @param {boolean} params.dryRun
  * @param {number|null} [params.kafkaBatchSize] messages per produce call; null uses the producer's setting
+ * @param {boolean} [params.acceptsCloudStorageStubs] whether cloud-storage stubs are moved as they are
  * @returns {Promise<{read: number, produced: number, deleted: number, failed: number}>}
  */
 async function migrateWindowAsync ({
-    window, resourceType, collection, historyKafkaProducer, readBatchSize, dryRun, kafkaBatchSize = null
+    window, resourceType, collection, historyKafkaProducer, readBatchSize, dryRun, kafkaBatchSize = null,
+    acceptsCloudStorageStubs = false
 }) {
     const totals = { read: 0, produced: 0, deleted: 0, failed: 0 };
     if (dryRun) {
@@ -483,7 +490,7 @@ async function migrateWindowAsync ({
     const cursor = collection.find(windowFilter(window)).batchSize(readBatchSize);
     const flushAsync = async (docs) => {
         const result = await processDocsAsync({
-            docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize
+            docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs
         });
         totals.produced += result.produced;
         totals.deleted += result.deleted;
@@ -560,13 +567,14 @@ async function main () {
     const container = createContainer();
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer } = container;
     const { resourceType } = options;
+    // `_ref` stubs exist only in Binary history; they are moved as they are
+    const acceptsCloudStorageStubs = isCloudStorageStubType(resourceType);
 
     const refusal = await checkRefusalAsync({
         resourceType,
         dryRun: options.dryRun,
         historyKafkaProducer,
         historyReadRouter: container.historyReadRouter,
-        configManager: container.configManager,
         clickHouseClientManager: container.clickHouseClientManager
     });
     if (refusal) {
@@ -575,7 +583,8 @@ async function main () {
     }
 
     const windows = buildWindows(options.start, options.end);
-    const collectionName = `${resourceType}_4_0_0_History`;
+    // the history-bucket prefix of a type equals its MongoDB history collection name
+    const collectionName = historyCloudStoragePrefix(resourceType);
     logInfo('History migration: MongoDB -> Kafka', {
         collection: collectionName,
         topic: container.configManager.resourceHistoryKafkaTopic,
@@ -616,7 +625,8 @@ async function main () {
                     historyKafkaProducer,
                     readBatchSize: options.readBatchSize,
                     dryRun: options.dryRun,
-                    kafkaBatchSize: options.kafkaBatchSize
+                    kafkaBatchSize: options.kafkaBatchSize,
+                    acceptsCloudStorageStubs
                 });
                 totals.windows++;
                 totals.read += result.read;
