@@ -68,6 +68,7 @@ describe('CompositionGenerationEventProducer', () => {
         const event = Kafka.binary.mock.calls[0][0];
         expect(event.type).toBe(COMPOSITION_GENERATE_REQUESTED_EVENT_TYPE);
         expect(event.source).toBe('https://www.icanbwell.com/fhir-server');
+        expect(event.subject).toBe('person-123');
         expect(JSON.parse(event.data)).toEqual({
             person_id: 'person-123',
             composition_type: 'all',

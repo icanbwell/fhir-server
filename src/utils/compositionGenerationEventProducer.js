@@ -13,6 +13,21 @@ const { CLOUD_EVENT } = require('../constants');
 const COMPOSITION_GENERATE_REQUESTED_EVENT_TYPE = 'composition.generate.requested';
 
 /**
+ * composition_type value that requests every composition domain for the Person
+ * @type {string}
+ */
+const COMPOSITION_TYPE_ALL = 'all';
+
+/**
+ * Why a generation was requested
+ * @type {Readonly<{LINKED: string, UNLINKED: string}>}
+ */
+const GENERATION_REASON = Object.freeze({
+    LINKED: 'patient_person_manually_linked',
+    UNLINKED: 'patient_person_manually_unlinked'
+});
+
+/**
  * Asks the composition generator to regenerate every composition for a Person.
  * Sent when an admin links or unlinks a Patient and a Person, because the Person's
  * Patient set (and so its Composition content) just changed.
@@ -61,7 +76,7 @@ class CompositionGenerationEventProducer {
             datacontenttype: 'application/json;charset=utf-8',
             data: JSON.stringify({
                 person_id: personId,
-                composition_type: 'all',
+                composition_type: COMPOSITION_TYPE_ALL,
                 reason
             })
         };
@@ -86,7 +101,7 @@ class CompositionGenerationEventProducer {
 
             const cloudEvent = this._createCloudEvent({
                 personId,
-                reason: isLinking ? 'patient_person_manually_linked' : 'patient_person_manually_unlinked'
+                reason: isLinking ? GENERATION_REASON.LINKED : GENERATION_REASON.UNLINKED
             });
 
             const message = Kafka.binary(cloudEvent);
@@ -117,5 +132,7 @@ class CompositionGenerationEventProducer {
 
 module.exports = {
     CompositionGenerationEventProducer,
-    COMPOSITION_GENERATE_REQUESTED_EVENT_TYPE
+    COMPOSITION_GENERATE_REQUESTED_EVENT_TYPE,
+    COMPOSITION_TYPE_ALL,
+    GENERATION_REASON
 };
