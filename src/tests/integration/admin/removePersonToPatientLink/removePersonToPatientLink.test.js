@@ -105,16 +105,18 @@ describe('Person Tests', () => {
 
             let mockHeaders = {
                 'content-type': 'application/json;charset=utf-8',
-                ce_type: 'PatientPersonManuallyUnlinked',
+                ce_type: 'composition.generate.requested',
                 ce_source: 'https://www.icanbwell.com/fhir-server',
+                ce_subject: PERSON_UUID,
                 ce_specversion: '1.0',
                 ce_datacontenttype: 'application/json;charset=utf-8'
             };
             expect(mockKafkaClient.cloudEventMessages.length).toBe(1);
             expect(mockKafkaClient.cloudEventMessages[0].value).toBe(
                 JSON.stringify({
-                    personId: PERSON_UUID,
-                    patientId: PATIENT_UUID
+                    person_id: PERSON_UUID,
+                    composition_type: 'all',
+                    reason: 'patient_person_manually_unlinked'
                 })
             );
             delete mockKafkaClient.cloudEventMessages[0].headers['ce_time'];
@@ -141,16 +143,18 @@ describe('Person Tests', () => {
 
             mockHeaders = {
                 'content-type': 'application/json;charset=utf-8',
-                ce_type: 'PatientPersonManuallyLinked',
+                ce_type: 'composition.generate.requested',
                 ce_source: 'https://www.icanbwell.com/fhir-server',
+                ce_subject: PERSON_UUID,
                 ce_specversion: '1.0',
                 ce_datacontenttype: 'application/json;charset=utf-8'
             };
             expect(mockKafkaClient.cloudEventMessages.length).toBe(1);
             expect(mockKafkaClient.cloudEventMessages[0].value).toBe(
                 JSON.stringify({
-                    personId: PERSON_UUID,
-                    patientId: PATIENT_UUID
+                    person_id: PERSON_UUID,
+                    composition_type: 'all',
+                    reason: 'patient_person_manually_linked'
                 })
             );
             delete mockKafkaClient.cloudEventMessages[0].headers['ce_time'];

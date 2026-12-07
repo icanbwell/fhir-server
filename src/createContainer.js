@@ -152,7 +152,7 @@ const { PatientDataViewControlManager } = require('./utils/patientDataViewContro
 const { PatientDataViewControlExclusion } = require('./utils/patientDataViewControlExclusion');
 const { RemoveHelper } = require('./operations/remove/removeHelper');
 const { FhirOperationUsageEventProducer } = require('./utils/fhirOperationUsageEventProducer');
-const { PatientPersonManualLinkingEventProducer } = require('./utils/patientPersonManualLinkingEventProducer');
+const { CompositionGenerationEventProducer } = require('./utils/compositionGenerationEventProducer');
 const { CronTasksProcessor } = require('./utils/cronTasksProcessor');
 const { PatientPersonDataChangeEventProducer } = require('./utils/patientPersonDataChangeEventProducer');
 const { RedisClient } = require('./utils/redisClient');
@@ -410,9 +410,9 @@ const createContainer = function () {
        fhirOperationAccessEventTopic: process.env.KAFKA_FHIR_OPERATION_USAGE_EVENT_TOPIC || 'fhir.operation.usage.events',
        kafkaClient: c.kafkaClient
     }));
-    container.register('patientPersonManualLinkingEventProducer', (c) => new PatientPersonManualLinkingEventProducer({
+    container.register('compositionGenerationEventProducer', (c) => new CompositionGenerationEventProducer({
        configManager: c.configManager,
-       patientPersonLinkEventTopic: process.env.KAFKA_PATIENT_PERSON_LINK_EVENT_TOPIC || 'fhir.manual.person.linking.events',
+       compositionGenerateTopic: process.env.KAFKA_COMPOSITION_GENERATE_TOPIC || 'composition.generate',
        kafkaClient: c.kafkaClient
     }));
 
@@ -1584,7 +1584,7 @@ const createContainer = function () {
         postSaveProcessor: c.postSaveProcessor,
         patientFilterManager: c.patientFilterManager,
         removeHelper: c.removeHelper,
-        patientPersonManualLinkingEventProducer: c.patientPersonManualLinkingEventProducer,
+        compositionGenerationEventProducer: c.compositionGenerationEventProducer,
         writePipelineSwitch: c.writePipelineSwitch,
         adminWriteRunner: c.adminWriteRunner
     }));
