@@ -13,7 +13,7 @@ S3 during migration:
 |---|---|---|
 | Inline | the full history entry | in the entry |
 | `_blobMeta` | the entry, with `data` over 64 KB replaced by `_blobMeta` | `Binary_4_0_0_History/{uuid}/{hash}` in the history bucket |
-| `_ref` stub | `id`, `resource._uuid`, `resource._sourceId`, `resource.meta`, `_recorded`, `_ref` | the whole entry as JSON at `Binary_4_0_0_History/{uuid}/{_ref}.json` in the history bucket |
+| `_ref` stub | `id`, `resource._uuid`, `resource._sourceId`, `resource.meta`, `_ref`, and `_recorded` only on stubs of entries written after history entries started carrying `_recorded`; never `request` | the whole entry as JSON at `Binary_4_0_0_History/{uuid}/{_ref}.json` in the history bucket |
 
 ## Non-goals
 
@@ -54,6 +54,10 @@ S3 during migration:
 - `toHistoryEntry` accepts a `_ref` stub. The stub becomes `raw` as is (without MongoDB `_id`), with
   `_ref` kept. `_uuid`, `version_id`, `access_tags` and `_recorded` come from the stub's
   `resource._uuid`, `resource.meta` and `_recorded`, as for any other entry.
+- A stub with no `_recorded` takes `resource.meta.lastUpdated`. A stub has no `request`, so a DELETE
+  entry is not recognised by `request.method`; it still stays a separate row from the last version
+  because a delete stamps its history entry with its own `lastUpdated` (the same `versionId`, a later
+  time). The integration test covers a deleted Binary whose stubs have no `_recorded`.
 - `_blobMeta` entries need no change.
 - Usage text and header comment are updated (they say cloud-storage types and stubs are refused or left in
   MongoDB).

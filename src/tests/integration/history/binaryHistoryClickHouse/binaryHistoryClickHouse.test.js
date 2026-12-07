@@ -643,6 +643,47 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
             }
         });
 
+        test('deleted Binary stubbed before entries carried _recorded: the DELETE entry is kept', async () => {
+            const request = await createTestRequest(registerMockClients);
+            const container = getTestContainer();
+            const id = 'binary-ch-stub-deleted';
+
+            await putAsync(request, container, buildBinary({ id, data: LARGE_DATA }), 201);
+            await putAsync(request, container, buildBinary({ id, data: SMALL_DATA }), 200);
+            const uuid = await readUuidAsync(container, id);
+            await request.delete(`/4_0_0/Binary/${id}`).set(getHeaders()).expect(204);
+            await drainAsync(container);
+            await convertHistoryToStubsAsync({ container, filter: { 'resource._uuid': uuid } });
+            const collection = await historyCollectionAsync(container);
+            // stubs made before history entries carried `_recorded` have neither it nor `request`
+            await collection.updateMany({ 'resource._uuid': uuid }, { $unset: { _recorded: '' } });
+            const mongoDocs = await collection.countDocuments({ 'resource._uuid': uuid });
+            expect(mongoDocs).toBe(3);
+
+            const urls = [`/4_0_0/Binary/${uuid}/_history`, `/4_0_0/Binary/_history?_id=${uuid}`];
+            const baseline = {};
+            for (const url of urls) {
+                baseline[url] = await readFromMongoAsync(request, container, url);
+                expect({ url, status: baseline[url].status }).toStrictEqual({ url, status: 200 });
+                expect({ url, entries: baseline[url].body.entry.length }).toStrictEqual({ url, entries: 3 });
+            }
+
+            await migrateBinaryHistoryAsync(container);
+
+            const [{ count }] = await withNockSuspended(() => container.clickHouseClientManager.queryAsync({
+                query: `SELECT count() AS count FROM ${TABLES.RESOURCE_HISTORY} FINAL ` +
+                    'WHERE resource_type = {resourceType:String} AND _uuid = {uuid:String}',
+                query_params: { resourceType: 'Binary', uuid }
+            }));
+            expect(Number(count)).toBe(mongoDocs);
+            for (const url of urls) {
+                const clickHouse = await readFromClickHouseAsync(request, container, url);
+                expect({ url, status: clickHouse.status }).toStrictEqual({ url, status: 200 });
+                expect(comparable(clickHouse.body)).toStrictEqual(comparable(baseline[url].body));
+                expect(clickHouse.body.entry.map((e) => e.request.method)).toContain('DELETE');
+            }
+        });
+
         test('S3 object of a stub is missing: both stores return the stub without data', async () => {
             const request = await createTestRequest(registerMockClients);
             const container = getTestContainer();
