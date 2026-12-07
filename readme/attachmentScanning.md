@@ -34,6 +34,8 @@ Do not set `enforce` until the follow-ups in the design are done (see "Before `e
 - Known gaps, not scanned: other resource types (for example `Communication`, `Media`,
   `QuestionnaireResponse`, unless contained in a `DocumentReference` or `Binary`), `data:` URIs, `Attachment.url`, bytes already stored and sent again unchanged,
   `$import`, and the bulk write paths that bypass create, update, patch and `$merge`.
+- Not checked: the content type or the file's magic bytes, and downloads are not served with `nosniff` or as an
+  attachment. A clean verdict does not make HTML or SVG with script safe; these checks are a follow-up.
 - Scanned writes are those with a patient token (`requestInfo.isUser`, any scope starting with
   `patient/`). A user-scoped app (`user/...` scopes only) is not scanned under scope `patient`;
   `ATTACHMENT_SCAN_SCOPE=all` scans every write, service tokens included.
