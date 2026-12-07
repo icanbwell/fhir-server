@@ -49,8 +49,8 @@ Examples use a synthetic uuid `11111111-1111-4111-8111-111111111111`. All need a
 | `GET /4_0_0/Patient/{uuid}/_history` with a tenant scope (`access/client-1.read`) | 403. Needs a non-tenant `access/*` scope. |
 | `GET /4_0_0/Patient/{uuid}/_history` with a `patient/*` scope | 403. |
 | Any history read (instance, type-level or version) by a delegated user | 403 on both MongoDB and ClickHouse. History has no per-version delegated-consent filtering on either store. |
-| `GET /4_0_0/Group/{uuid}/_history` or `GroupMember` | Not supported. Do not enable these types (13-month retention). |
-| Versions older than 13 months of a type in the TTL list, or a version stored in cloud storage | Not returned (404 for a version read), or 500 for a cloud storage stub. |
+| `GET /4_0_0/Group/{uuid}/_history` or `GroupMember` | Not supported. Do not enable these types (history not backfilled in full). |
+| A version not backfilled into ClickHouse | Not returned (404 for a version read). |
 | ClickHouse error or timeout | 500. No MongoDB fallback. |
 | A type not in the flag list | Unchanged: MongoDB; none of the rules above apply. |
 
@@ -71,8 +71,9 @@ Examples use a synthetic uuid `11111111-1111-4111-8111-111111111111`. All need a
 - Arguments the read cannot honour (for example `_lastUpdated`) are rejected with 400 instead of being
   dropped. `_historyCursor` is accepted only for flagged resource types, and are not
   added to the global strict-mode allow-list.
-- A history entry that was moved to cloud storage (a stub) cannot be served from ClickHouse and
-  fails with 500.
+- A history entry that was moved to cloud storage (a stub) is resolved from the history bucket as on
+  MongoDB (path `<Type>_4_0_0_History/<uuid>/<ref>.json`); stubs are Binary history only. A download failure is a 500; a missing object leaves the stub
+  without its data, as on MongoDB.
 - `_count` is the page size; it defaults to `DB_SEARCH_LIMIT` (100) and is capped by
   `RESOURCE_HISTORY_CLICKHOUSE_MAX_PAGE_SIZE` (default 100).
 - `_since` (optional, instance and type-level) is an ISO 8601 date or instant; only versions recorded
@@ -117,13 +118,12 @@ Entries get the same attachment/base64 transforms, `response` fill-in and enrich
   history-specific timeout setting. A read that exceeds it fails with a 500.
 - Any ClickHouse error or timeout returns 500. There is no fallback to MongoDB; the per-type flag
   is the rollback.
-- For a type in the table's TTL list (`clickhouse-init/08-resource-history.sql`), versions older than 13 months
-  are not in ClickHouse, so they are not returned (history is truncated, a version read returns 404). A type
-  outside the list (for example Consent) is kept indefinitely; its history is complete only if it was
-  backfilled in full, because the backfill loads just the last 13 months.
+- The ClickHouse history table has no TTL, so every version that reached it is kept. A type's history is
+  complete only if it was backfilled in full; a version deleted by the TTL the table used to have is not
+  in ClickHouse, so it is not returned (history is truncated, a version read returns 404).
 - `Group` and `GroupMember` are not supported yet. A Group's roster at a version is rebuilt from
-  GroupMember history, so incomplete GroupMember history would return incomplete rosters. Group is not in
-  the TTL list, but GroupMember is not covered by this change and neither is backfilled in full. Do not add
+  GroupMember history, so incomplete GroupMember history would return incomplete rosters. GroupMember is not
+  covered by this change and neither is backfilled in full. Do not add
   either to `RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES` until ClickHouse holds their complete history (or the roster
   is served another way); support is planned for later.
 

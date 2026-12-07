@@ -31,6 +31,10 @@ const {
     recordKafkaRetryExhausted,
     recordHistoryMongoFallbackFailed,
     historyMongoFallbackFailedCounter,
+    recordHistoryStubDownload,
+    recordHistoryStubDownloadError,
+    historyStubDownloadsCounter,
+    historyStubDownloadDurationHistogram,
     recordImportOperationTriggered,
     recordImportResourceOutcomes,
     recordImportRangeDuration,
@@ -715,6 +719,44 @@ describe('metrics.js', () => {
             expect(historyMongoFallbackFailedCounter.add).toHaveBeenCalledWith(count, {
                 [LABEL.RESOURCE_TYPE]: expType,
                 [LABEL.REASON]: expReason
+            });
+        });
+    });
+
+    describe('recordHistoryStubDownload', () => {
+        test.each([
+            ['Binary', 3, 2, 'Binary'],
+            [undefined, 1, 1, 'unknown']
+        ])('counts found and missing stubs of %s and records the duration', (type, requested, found, expType) => {
+            recordHistoryStubDownload(type, requested, found, 0.25);
+
+            expect(historyStubDownloadsCounter.add).toHaveBeenCalledWith(found, {
+                [LABEL.RESOURCE_TYPE]: expType,
+                [LABEL.OUTCOME]: 'found'
+            });
+            expect(historyStubDownloadsCounter.add).toHaveBeenCalledWith(requested - found, {
+                [LABEL.RESOURCE_TYPE]: expType,
+                [LABEL.OUTCOME]: 'missing'
+            });
+            expect(historyStubDownloadDurationHistogram.record).toHaveBeenCalledWith(0.25, {
+                [LABEL.RESOURCE_TYPE]: expType
+            });
+        });
+    });
+
+    describe('recordHistoryStubDownloadError', () => {
+        test.each([
+            ['Binary', 3, 'Binary'],
+            [undefined, 1, 'unknown']
+        ])('counts the stubs of a failed download of %s as error and records the duration', (type, requested, expType) => {
+            recordHistoryStubDownloadError(type, requested, 0.5);
+
+            expect(historyStubDownloadsCounter.add).toHaveBeenCalledWith(requested, {
+                [LABEL.RESOURCE_TYPE]: expType,
+                [LABEL.OUTCOME]: 'error'
+            });
+            expect(historyStubDownloadDurationHistogram.record).toHaveBeenCalledWith(0.5, {
+                [LABEL.RESOURCE_TYPE]: expType
             });
         });
     });

@@ -85,6 +85,12 @@ const OUTCOME = Object.freeze({
     ERROR: 'error'
 });
 
+const HISTORY_STUB_OUTCOME = Object.freeze({
+    FOUND: 'found',
+    MISSING: 'missing',
+    ERROR: 'error'
+});
+
 const VALIDATION_STAGE = Object.freeze({
     SCHEMA: 'schema',
     META: 'meta',
@@ -152,6 +158,14 @@ const GROUP_MEMBER_MERGE_OUTCOME = Object.freeze({
     NO_CHANGE: 'no_change',
     // sent for a member over the per-member entry limit, so the write was rejected
     REJECTED: 'rejected'
+});
+
+// What a remove-by-entity PATCH op did on an embedded Group.
+const GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME = Object.freeze({
+    // an entry the op removed
+    REMOVED: 'removed',
+    // an op that matched no entry
+    NOT_FOUND: 'not_found'
 });
 
 // What the data view control lookup did for one subject in one request. hidden: the Consent hides
@@ -338,6 +352,15 @@ const historyClickHouseReadRowsHistogram = meter.createHistogram('fhir_history_c
     description: 'History rows returned by one ClickHouse _history query, by resource_type.'
 });
 
+const historyStubDownloadsCounter = meter.createCounter('fhir_history_stub_downloads_total', {
+    description: 'History cloud-storage stubs requested from the history bucket on a ClickHouse _history read, by resource_type and outcome (found/missing/error).'
+});
+
+const historyStubDownloadDurationHistogram = meter.createHistogram('fhir_history_stub_download_duration_seconds', {
+    description: 'Wall-clock duration of one history-bucket stub download on a ClickHouse _history read, by resource_type.',
+    unit: 's'
+});
+
 const historyMongoFallbackCounter = meter.createCounter('fhir_history_mongo_fallback_total', {
     description: 'History documents written to MongoDB because the Kafka produce failed while the MongoDB history write is disabled, by resource_type and reason.'
 });
@@ -407,6 +430,10 @@ const kafkaConsumerGroupJoinsCounter = meter.createCounter('fhir_kafka_consumer_
 
 const groupMemberMergeEntriesCounter = meter.createCounter('fhir_group_member_merge_entries_total', {
     description: 'Group member entries a write did not store as sent, by outcome: merged_away (merged into the first entry of the same member), left_as_is (not merged, entity.reference is not a relative Type/id reference; counted only when the same write merged other entries), no_change (an extended Group add equal to the stored member, so nothing was written) and rejected (sent for a member over the per-member entry limit, so the write was rejected).'
+});
+
+const groupMemberRemoveByEntityCounter = meter.createCounter('fhir_group_member_remove_by_entity_total', {
+    description: 'Group member remove-by-entity PATCH ops on embedded Groups, by outcome: removed (entries a remove-by-entity removed) and not_found (remove-by-entity ops that matched no entry).'
 });
 
 const mongoCheckoutTimeoutSelfExitCounter = meter.createCounter('fhir_mongo_checkout_timeout_self_exit_total', {
@@ -663,6 +690,39 @@ function recordHistoryClickHouseRead (resourceType, success, rows, durationSecon
 }
 
 /**
+ * Record one download of history cloud-storage stubs for a ClickHouse _history read.
+ * @param {string} resourceType
+ * @param {number} requested stubs requested
+ * @param {number} found stubs the bucket returned a body for
+ * @param {number} durationSeconds
+ */
+function recordHistoryStubDownload (resourceType, requested, found, durationSeconds) {
+    const labels = { [LABEL.RESOURCE_TYPE]: resourceType || UNKNOWN };
+    historyStubDownloadsCounter.add(found, {
+        ...labels, [LABEL.OUTCOME]: HISTORY_STUB_OUTCOME.FOUND
+    });
+    historyStubDownloadsCounter.add(requested - found, {
+        ...labels, [LABEL.OUTCOME]: HISTORY_STUB_OUTCOME.MISSING
+    });
+    historyStubDownloadDurationHistogram.record(durationSeconds, labels);
+}
+
+/**
+ * Record a download of history cloud-storage stubs for a ClickHouse _history read that threw: every
+ * stub requested counts as `error`.
+ * @param {string} resourceType
+ * @param {number} requested stubs requested
+ * @param {number} durationSeconds
+ */
+function recordHistoryStubDownloadError (resourceType, requested, durationSeconds) {
+    const labels = { [LABEL.RESOURCE_TYPE]: resourceType || UNKNOWN };
+    historyStubDownloadsCounter.add(requested, {
+        ...labels, [LABEL.OUTCOME]: HISTORY_STUB_OUTCOME.ERROR
+    });
+    historyStubDownloadDurationHistogram.record(durationSeconds, labels);
+}
+
+/**
  * Emit fhir_import_operations_triggered_total once per TaskCreated event the
  * orchestrator begins processing.
  */
@@ -782,6 +842,21 @@ function recordGroupMemberMergeEntries (outcome, count = 1) {
     }
     const isKnown = Object.values(GROUP_MEMBER_MERGE_OUTCOME).includes(outcome);
     groupMemberMergeEntriesCounter.add(count, { [LABEL.OUTCOME]: isKnown ? outcome : UNKNOWN });
+}
+
+/**
+ * Emit fhir_group_member_remove_by_entity_total. An outcome outside
+ * GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME collapses to UNKNOWN so a typo cannot widen label
+ * cardinality.
+ * @param {string} outcome - one of GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME
+ * @param {number} [count]
+ */
+function recordGroupMemberRemoveByEntity (outcome, count = 1) {
+    if (!(count > 0)) {
+        return;
+    }
+    const isKnown = Object.values(GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME).includes(outcome);
+    groupMemberRemoveByEntityCounter.add(count, { [LABEL.OUTCOME]: isKnown ? outcome : UNKNOWN });
 }
 
 /**
@@ -959,6 +1034,7 @@ module.exports = {
     importTaskDurationHistogram,
     kafkaConsumerGroupJoinsCounter,
     groupMemberMergeEntriesCounter,
+    groupMemberRemoveByEntityCounter,
     mongoPoolCheckoutDurationHistogram,
     mongoPoolCheckoutFailedCounter,
     mongoPoolClearedCounter,
@@ -980,6 +1056,10 @@ module.exports = {
     recordKafkaRetryExhausted,
     recordHistoryKafkaProduce,
     recordHistoryClickHouseRead,
+    recordHistoryStubDownload,
+    recordHistoryStubDownloadError,
+    historyStubDownloadsCounter,
+    historyStubDownloadDurationHistogram,
     recordHistoryMongoFallback,
     recordHistoryMongoFallbackFailed,
     recordImportOperationTriggered,
@@ -991,6 +1071,7 @@ module.exports = {
     recordImportTaskFinished,
     recordKafkaConsumerGroupJoin,
     recordGroupMemberMergeEntries,
+    recordGroupMemberRemoveByEntity,
     recordMongoCheckoutTimeoutSelfExit,
     recordMongoPoolCheckoutDuration,
     recordMongoPoolCheckoutFailed,
@@ -1027,5 +1108,6 @@ module.exports = {
     IMPORT_RANGE_OUTCOME,
     IMPORT_TASK_STATUS,
     GROUP_MEMBER_MERGE_OUTCOME,
+    GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME,
     UNKNOWN
 };

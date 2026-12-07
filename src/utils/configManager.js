@@ -62,6 +62,15 @@ class ConfigManager {
     }
 
     /**
+     * whether to log each read by a patient-scoped token of a resource type that has no patient
+     * or person filter. Changes no response; off by default.
+     * @return {boolean}
+     */
+    get logPatientScopeNonPatientResourceReads() {
+        return isTrue(env.LOG_PATIENT_SCOPE_NON_PATIENT_RESOURCE_READS);
+    }
+
+    /**
      * current environment value
      * @return {string|null}
      */
@@ -280,7 +289,7 @@ class ConfigManager {
     }
 
     /**
-     *  whether to send fhir person patient manual linking/unlinking events to kafka
+     *  whether to request composition regeneration on manual person patient link/unlink
      */
     get kafkaEnablePersonPatientManualLinkingEvents() {
         return isTrue(env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS);
@@ -1162,6 +1171,19 @@ class ConfigManager {
     }
 
     /**
+     * Allowlisted issuer (iss) claim values parsed from AUTH_ISSUER_WHITELIST env var.
+     * When empty, the issuer claim is not checked (backwards-compatible default), so trust is by
+     * signing key only. When set, a token whose iss is not listed is rejected even if its
+     * signature verifies against a trusted key. Values are compared to iss by exact string match, so
+     * they must match the token's iss byte for byte (including any trailing slash).
+     * @returns {string[]}
+     */
+    get authIssuerWhitelist() {
+        // drop empty entries so a blank value or trailing comma cannot enable a list that matches nothing
+        return this._parseCommaSeparatedList(env.AUTH_ISSUER_WHITELIST, []).filter(Boolean);
+    }
+
+    /**
      * Denylisted audience (aud) claim values parsed from AUTH_AUDIENCE_BLACKLIST env var.
      * When empty, no audience is denied (backwards-compatible default).
      * @returns {string[]}
@@ -1449,8 +1471,8 @@ class ConfigManager {
      * Resource types whose MongoDB history write is replaced by the Kafka produce. Only takes effect
      * for types also listed in RESOURCE_HISTORY_KAFKA_RESOURCES. A history document whose produce
      * fails is still written to MongoDB. Enable a type only once its history reads are served
-     * from ClickHouse and the ClickHouse history table's TTL (13 months by default) matches the required
-     * history retention; MongoDB history has no expiry. Empty (default) keeps writing MongoDB history.
+     * from ClickHouse. Neither MongoDB history nor the ClickHouse history table expires rows.
+     * Empty (default) keeps writing MongoDB history.
      * Configuration: RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES=Observation,Condition
      * @return {string[]}
      */

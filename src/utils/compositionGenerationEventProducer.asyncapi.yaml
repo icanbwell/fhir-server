@@ -1,0 +1,89 @@
+asyncapi: 3.0.0
+info:
+  title: Composition Generation Requests
+  version: '1.0.0'
+  description: >-
+    A request to regenerate every composition for a Person, produced by the FHIR server after an admin
+    links or unlinks a Patient and a Person. Sent only when
+    ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS is on. CloudEvents 1.0 in Kafka binary mode
+    (ce_-prefixed headers); the message value is the JSON payload. This replaces the earlier
+    PatientPersonManuallyLinked and PatientPersonManuallyUnlinked events, which are no longer sent.
+operations:
+  CompositionGenerateRequested:
+    channel:
+      $ref: '#/channels/CompositionGenerateChannel'
+    action: send
+channels:
+  CompositionGenerateChannel:
+    address: composition.generate
+    summary: Main composition generation trigger topic (name set by KAFKA_COMPOSITION_GENERATE_TOPIC)
+    bindings:
+      kafka:
+        topic: composition.generate
+    messages:
+      CompositionGenerateRequested:
+        $ref: '#/components/messages/CompositionGenerateRequested'
+        bindings:
+          kafka:
+            key:
+              type: string
+              description: The Person _uuid alone, so runs for one Person stay on one partition.
+components:
+  messages:
+    CompositionGenerateRequested:
+      description: >-
+        Regenerate all compositions for one Person. Delivery is at-least-once; regeneration is idempotent.
+        A failed produce fails the admin request after the link change has been written.
+      headers:
+        type: object
+        properties:
+          ce_specversion:
+            type: string
+            const: '1.0'
+          ce_id:
+            type: string
+            description: Unique id of the event.
+          ce_type:
+            type: string
+            const: composition.generate.requested
+          ce_source:
+            type: string
+            const: https://www.icanbwell.com/fhir-server
+          ce_subject:
+            type: string
+            description: The Person _uuid.
+          ce_time:
+            type: string
+            format: date-time
+          content-type:
+            type: string
+            const: application/json;charset=utf-8
+        required:
+          - ce_specversion
+          - ce_id
+          - ce_type
+          - ce_source
+          - content-type
+      payload:
+        $ref: '#/components/schemas/CompositionGenerateRequest'
+  schemas:
+    CompositionGenerateRequest:
+      type: object
+      description: Contains no patient id and no clinical data.
+      properties:
+        person_id:
+          type: string
+          description: The Person _uuid.
+        composition_type:
+          type: string
+          const: all
+          description: Every composition domain.
+        reason:
+          type: string
+          enum:
+            - patient_person_manually_linked
+            - patient_person_manually_unlinked
+      required:
+        - person_id
+        - composition_type
+        - reason

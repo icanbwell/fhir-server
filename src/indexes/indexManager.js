@@ -438,7 +438,22 @@ args: {
      * @return {Promise<{indexes:IndexConfig[], name}>}
      */
     async deleteIndexesInCollectionAsync ({ collection_name, db }) {
-        await db.collection(collection_name).dropIndexes();
+        try {
+            await db.collection(collection_name).dropIndexes();
+        } catch (e) {
+            // Logged and skipped, so a failure on one collection does not stop the rest.
+            // A failed dropIndexes() drops nothing, so the collection keeps its indexes.
+            await logSystemErrorAsync(
+                {
+                    event: 'dropIndexes',
+                    message: `Error dropping indexes for collection ${collection_name}`,
+                    args: {
+                        collection: collection_name
+                    },
+                    error: e
+                }
+            );
+        }
     }
 
     /**
@@ -639,7 +654,9 @@ args: {
          */
         let collectionNames = [];
 
-        for await (const collection of db.listCollections()) {
+        // Views have no indexes of their own, and dropIndexes() on a view throws
+        // CommandNotSupportedOnView, so views are left out here.
+        for await (const collection of db.listCollections({ type: { $ne: 'view' } }, { nameOnly: true })) {
             if (isNotSystemCollection(collection.name)) {
                 collectionNames.push(collection.name);
             }
