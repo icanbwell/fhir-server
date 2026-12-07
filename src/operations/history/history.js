@@ -2,8 +2,11 @@ const { NotFoundError, ForbiddenError, BadRequestError } = require('../../utils/
 const { HistoryReadRouter } = require('./historyReadRouter');
 const { TABLES } = require('../../constants/clickHouseConstants');
 const {
-    assertSupportedHistoryArgs, resolveHistoryUuid, resolveHistoryUuids, assertNotDelegatedUser, assertNoCloudStorageStubs, parseSinceArg
+    assertSupportedHistoryArgs, resolveHistoryUuid, resolveHistoryUuids, assertNotDelegatedUser, parseSinceArg
 } = require('./historyClickHouseGuards');
+const {
+    historyCloudStorageCollection, cloudStorageStubPath, downloadCloudStorageStubsAsync
+} = require('./historyCloudStorageStubs');
 const { assertTypeEquals, assertIsValid } = require('../../utils/assertType');
 const { DatabaseHistoryFactory } = require('../../dataLayer/databaseHistoryFactory');
 const { FhirLoggingManager } = require('../common/fhirLoggingManager');
@@ -500,15 +503,23 @@ class BaseHistoryOperationProcessor {
             if (entries.length === 0 && !cursor) {
                 throw new NotFoundError('History not found ' + this.errorMessagePostfix);
             }
-            assertNoCloudStorageStubs(entries);
+            const cloudStorageCollectionName = historyCloudStorageCollection(resourceType);
+            const downloadedData = await downloadCloudStorageStubsAsync({
+                cloudStorageClient: this.historyResourceCloudStorageClient,
+                enabledForType: this.configManager.cloudStorageHistoryResources.includes(resourceType),
+                batchSize: this.configManager.cloudStorageBatchDownloadSize,
+                collectionName: cloudStorageCollectionName,
+                entries
+            });
             return await this.buildHistoryBundleAsync({
                 requestInfo,
                 parsedArgs,
                 resourceType,
                 startTime,
                 historyResources: entries,
-                downloadedData: {},
+                downloadedData,
                 collectionName: TABLES.RESOURCE_HISTORY,
+                cloudStorageCollectionName,
                 query: { resource_type: resourceType, ...(uuid ? { _uuid: uuid } : {}), ...(uuids ? { _uuid: { $in: uuids } } : {}) },
                 options: {},
                 explanations: [],
@@ -538,6 +549,8 @@ class BaseHistoryOperationProcessor {
      * @param {object[]} params.historyResources
      * @param {Object} params.downloadedData history documents fetched from cloud storage, by path
      * @param {string} params.collectionName
+     * @param {string} [params.cloudStorageCollectionName] name the stubs' cloud storage paths start with;
+     *     defaults to collectionName
      * @param {import('mongodb').Document} params.query
      * @param {import('mongodb').FindOptions} params.options
      * @param {import('mongodb').Document[]} params.explanations
@@ -553,6 +566,7 @@ class BaseHistoryOperationProcessor {
         historyResources,
         downloadedData,
         collectionName,
+        cloudStorageCollectionName = collectionName,
         query,
         options,
         explanations,
@@ -568,10 +582,11 @@ class BaseHistoryOperationProcessor {
         // order set by the Mongo query is preserved even when S3 fetches finish out of order.
         const entries = await Promise.all(
             historyResources.map(async (historyResource) => {
-                const downloadedResourceData =
-                    downloadedData[
-                        `${collectionName}/${historyResource?.resource?._uuid}/${historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]}.json`
-                    ];
+                const stubPath = cloudStorageStubPath({
+                    collectionName: cloudStorageCollectionName,
+                    entry: historyResource
+                });
+                const downloadedResourceData = stubPath ? downloadedData[stubPath] : undefined;
                 if (downloadedResourceData) {
                     historyResource = JSON.parse(downloadedResourceData);
                 }

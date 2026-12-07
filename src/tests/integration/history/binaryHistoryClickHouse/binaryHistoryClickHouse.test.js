@@ -21,6 +21,10 @@ const { MockS3Client } = require('../../export/mocks/s3Client');
 const { withNockSuspended } = require('../../testContainerUtils');
 const { CLOUD_STORAGE_CLIENTS } = require('../../../../constants');
 const { TABLES } = require('../../../../constants/clickHouseConstants');
+const {
+    MigrateToCloudStorageRunner
+} = require('../../../../operations/history/script/migrateToCloudStorageRunner');
+const { processDocsAsync } = require('../../../../admin/scripts/migrateHistoryToKafka');
 
 // Above the 64 KB threshold: `data` is moved to S3 and only `_blobMeta` stays in the stored resource.
 const LARGE_DATA = 'A'.repeat(80 * 1024);
@@ -175,34 +179,70 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
     const getAsync = (request, url) => withNockSuspended(() => request.get(url).set(getHeaders()));
 
     /**
-     * Reads `url` from MongoDB, then from ClickHouse, and checks both return the same status and body.
-     * For a successful ClickHouse read it also checks every S3 download came from the history bucket.
-     * @return {Promise<{mongo: Object, clickHouse: Object}>}
+     * Reads `url` from MongoDB.
+     * @return {Promise<{status: number, body: Object, historyDownloads: number, stubPaths: string[]}>}
      */
-    const readFromBothStoresAsync = async (request, container, url) => {
+    const readFromMongoAsync = async (request, container, url) => {
         delete process.env[READ_FLAG];
-        const mongo = await getAsync(request, url);
+        const historySpy = jest.spyOn(container.historyResourceCloudStorageClient, 'downloadAsync');
+        const stubSpy = jest.spyOn(container.historyResourceCloudStorageClient, 'downloadInBatchAsync');
+        try {
+            const { status, body } = await getAsync(request, url);
+            return {
+                status,
+                body,
+                historyDownloads: historySpy.mock.calls.length,
+                stubPaths: stubSpy.mock.calls.flatMap(([{ filePaths }]) => filePaths)
+            };
+        } finally {
+            historySpy.mockRestore();
+            stubSpy.mockRestore();
+        }
+    };
 
+    /**
+     * Reads `url` from ClickHouse and checks the read was served by ClickHouse and downloaded nothing
+     * from the live bucket.
+     * @return {Promise<{status: number, body: Object, historyDownloads: number, stubPaths: string[]}>}
+     */
+    const readFromClickHouseAsync = async (request, container, url) => {
         process.env[READ_FLAG] = 'Binary';
         const liveSpy = jest.spyOn(container.base64FieldCloudStorageClient, 'downloadAsync');
         const historySpy = jest.spyOn(container.historyResourceCloudStorageClient, 'downloadAsync');
+        const stubSpy = jest.spyOn(container.historyResourceCloudStorageClient, 'downloadInBatchAsync');
         const pageSpy = jest.spyOn(container.historyClickHouseRepository, 'findPageAsync');
         const versionSpy = jest.spyOn(container.historyClickHouseRepository, 'findVersionAsync');
         try {
-            const clickHouse = await getAsync(request, url);
+            const { status, body } = await getAsync(request, url);
             // the flagged read was served by ClickHouse, not MongoDB
             expect(pageSpy.mock.calls.length + versionSpy.mock.calls.length).toBe(1);
-            expect({ url, status: clickHouse.status }).toStrictEqual({ url, status: mongo.status });
-            expect(comparable(clickHouse.body)).toStrictEqual(comparable(mongo.body));
             expect(liveSpy).not.toHaveBeenCalled();
-            return { mongo, clickHouse, historyDownloads: historySpy.mock.calls.length };
+            return {
+                status,
+                body,
+                historyDownloads: historySpy.mock.calls.length,
+                stubPaths: stubSpy.mock.calls.flatMap(([{ filePaths }]) => filePaths)
+            };
         } finally {
             liveSpy.mockRestore();
             historySpy.mockRestore();
+            stubSpy.mockRestore();
             pageSpy.mockRestore();
             versionSpy.mockRestore();
             delete process.env[READ_FLAG];
         }
+    };
+
+    /**
+     * Reads `url` from MongoDB, then from ClickHouse, and checks both return the same status and body.
+     * @return {Promise<{mongo: Object, clickHouse: Object, historyDownloads: number}>}
+     */
+    const readFromBothStoresAsync = async (request, container, url) => {
+        const mongo = await readFromMongoAsync(request, container, url);
+        const clickHouse = await readFromClickHouseAsync(request, container, url);
+        expect({ url, status: clickHouse.status }).toStrictEqual({ url, status: mongo.status });
+        expect(comparable(clickHouse.body)).toStrictEqual(comparable(mongo.body));
+        return { mongo, clickHouse, historyDownloads: clickHouse.historyDownloads };
     };
 
     const historyDataOf = (response) => response.body.entry.map((e) => e.resource.data);
@@ -390,5 +430,224 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
             );
             expect({ flag, status: resp.status }).toStrictEqual({ flag, status: 403 });
         }
+    });
+
+    /**
+     * MongoDB history documents moved to the history bucket by MigrateToCloudStorageRunner (`_ref`
+     * stubs), then moved to ClickHouse as they are by migrateHistoryToKafka.
+     */
+    describe('_ref stubs migrated by migrateHistoryToKafka', () => {
+        const HISTORY_COLLECTION = 'Binary_4_0_0_History';
+
+        const historyCollectionAsync = async (container) => {
+            const db = await container.mongoDatabaseManager.getResourceHistoryDbAsync();
+            return db.collection(HISTORY_COLLECTION);
+        };
+
+        /**
+         * Replaces the matching history documents with `_ref` stubs, uploading each whole document to
+         * the history bucket. Calls processRecordAsync directly since processAsync skips recent docs.
+         * @return {Promise<string[]>} history bucket paths of the stubbed documents
+         */
+        const convertHistoryToStubsAsync = async ({ container, filter }) => {
+            const collection = await historyCollectionAsync(container);
+            const docs = await collection.find(filter).toArray();
+            expect(docs.length).toBeGreaterThan(0);
+            const runner = new MigrateToCloudStorageRunner({
+                mongoDatabaseManager: container.mongoDatabaseManager,
+                collectionName: HISTORY_COLLECTION,
+                batchSize: 100,
+                limit: 0,
+                historyResourceCloudStorageClient: container.historyResourceCloudStorageClient,
+                configManager: container.configManager
+            });
+            const operations = (await Promise.all(docs.map((doc) => runner.processRecordAsync(doc))))
+                .filter((op) => op !== null);
+            expect(operations).toHaveLength(docs.length);
+            await collection.bulkWrite(operations);
+            return operations.map(
+                ({ replaceOne: { replacement } }) =>
+                    `${HISTORY_COLLECTION}/${replacement.resource._uuid}/${replacement._ref}.json`
+            );
+        };
+
+        /**
+         * Moves every Binary history document from MongoDB to ClickHouse the way the migration job does.
+         */
+        const migrateBinaryHistoryAsync = async (container) => {
+            container.kafkaClientV2.clear();
+            const collection = await historyCollectionAsync(container);
+            const docs = await collection.find({}).toArray();
+            const result = await processDocsAsync({
+                docs,
+                resourceType: 'Binary',
+                collection,
+                historyKafkaProducer: container.historyKafkaProducer,
+                requestId: 'synthetic-migration',
+                acceptsCloudStorageStubs: true
+            });
+            expect(result.failed).toBe(0);
+            await loadProducedHistoryIntoClickHouseAsync(container, docs.length);
+        };
+
+        /**
+         * History URLs to compare for these resources, each with the uuids whose history it returns.
+         * @param {string[]} uuids
+         * @param {Object<string, string[]>} versions version ids of each uuid
+         * @return {{url: string, uuids: string[]}[]}
+         */
+        const historyUrls = (uuids, versions) => [
+            ...uuids.map((uuid) => ({ url: `/4_0_0/Binary/${uuid}/_history`, uuids: [uuid] })),
+            { url: '/4_0_0/Binary/_history', uuids },
+            { url: `/4_0_0/Binary/_history?_id=${uuids.join(',')}`, uuids }
+        ];
+
+        const stubPathsOf = (stubPaths, uuids) =>
+            stubPaths.filter((path) => uuids.some((uuid) => path.includes(`/${uuid}/`))).sort();
+
+        /**
+         * Each scenario writes Binaries and returns the versions written per id and the versions to
+         * turn into stubs per id.
+         */
+        const stubScenarios = [
+            [
+                'stubs only',
+                async ({ request, container }) => {
+                    const id = 'binary-ch-stub-a';
+                    await putAsync(request, container, buildBinary({ id, data: LARGE_DATA }), 201);
+                    await putAsync(request, container, buildBinary({ id, data: SMALL_DATA }), 200);
+                    await putAsync(request, container, buildBinary({ id, data: ALT_LARGE_DATA }), 200);
+                    return { written: { [id]: ['1', '2', '3'] }, stubbed: { [id]: ['1', '2', '3'] } };
+                }
+            ],
+            [
+                '_blobMeta only',
+                async ({ request, container }) => {
+                    const id = 'binary-ch-stub-a';
+                    await putAsync(request, container, buildBinary({ id, data: LARGE_DATA }), 201);
+                    await putAsync(request, container, buildBinary({ id, data: ALT_LARGE_DATA }), 200);
+                    return { written: { [id]: ['1', '2'] }, stubbed: {} };
+                }
+            ],
+            [
+                'inline only',
+                async ({ request, container }) => {
+                    const id = 'binary-ch-stub-a';
+                    await putAsync(request, container, buildBinary({ id, data: SMALL_DATA }), 201);
+                    await putAsync(request, container, buildBinary({ id, data: ALT_SMALL_DATA }), 200);
+                    return { written: { [id]: ['1', '2'] }, stubbed: {} };
+                }
+            ],
+            [
+                'mix in one Bundle',
+                async ({ request, container }) => {
+                    const a = 'binary-ch-stub-a';
+                    const b = 'binary-ch-stub-b';
+                    await putAsync(request, container, buildBinary({ id: a, data: LARGE_DATA }), 201);
+                    await putAsync(request, container, buildBinary({ id: b, data: SMALL_DATA }), 201);
+                    await putAsync(request, container, buildBinary({ id: a, data: SMALL_DATA }), 200);
+                    await putAsync(request, container, buildBinary({ id: b, data: ALT_LARGE_DATA }), 200);
+                    await putAsync(request, container, buildBinary({ id: a, data: ALT_LARGE_DATA }), 200);
+                    return {
+                        written: { [a]: ['1', '2', '3'], [b]: ['1', '2'] },
+                        stubbed: { [a]: ['1'], [b]: ['2'] }
+                    };
+                }
+            ]
+        ];
+
+        test.each(stubScenarios)('%s: ClickHouse _history matches the MongoDB read', async (_name, writeAsync) => {
+            const request = await createTestRequest(registerMockClients);
+            const container = getTestContainer();
+
+            const { written, stubbed } = await writeAsync({ request, container });
+            const ids = Object.keys(written);
+            const uuids = [];
+            const versions = {};
+            for (const id of ids) {
+                const uuid = await readUuidAsync(container, id);
+                uuids.push(uuid);
+                versions[uuid] = written[id];
+            }
+            const stubPaths = [];
+            for (const [id, versionIds] of Object.entries(stubbed)) {
+                const uuid = uuids[ids.indexOf(id)];
+                stubPaths.push(...await convertHistoryToStubsAsync({
+                    container,
+                    filter: { 'resource._uuid': uuid, 'resource.meta.versionId': { $in: versionIds } }
+                }));
+            }
+
+            const urls = historyUrls(uuids, versions);
+            const baseline = {};
+            for (const { url, uuids: urlUuids } of urls) {
+                baseline[url] = await readFromMongoAsync(request, container, url);
+                expect({ url, status: baseline[url].status }).toStrictEqual({ url, status: 200 });
+                // the MongoDB read resolved the same stubs from the history bucket
+                expect([...baseline[url].stubPaths].sort()).toStrictEqual(stubPathsOf(stubPaths, urlUuids));
+            }
+
+            await migrateBinaryHistoryAsync(container);
+
+            for (const { url, uuids: urlUuids } of urls) {
+                const clickHouse = await readFromClickHouseAsync(request, container, url);
+                expect({ url, status: clickHouse.status }).toStrictEqual({ url, status: baseline[url].status });
+                expect(comparable(clickHouse.body)).toStrictEqual(comparable(baseline[url].body));
+                expect([...clickHouse.stubPaths].sort()).toStrictEqual(stubPathsOf(stubPaths, urlUuids));
+                for (const entry of clickHouse.body.entry) {
+                    for (const field of ['_ref', '_blobMeta', '_recorded']) {
+                        expect({ url, field, inEntry: field in entry, inResource: field in entry.resource })
+                            .toStrictEqual({ url, field, inEntry: false, inResource: false });
+                    }
+                }
+            }
+        });
+
+        test('S3 object of a stub is missing: both stores return the stub without data', async () => {
+            const request = await createTestRequest(registerMockClients);
+            const container = getTestContainer();
+            const id = 'binary-ch-stub-missing';
+
+            await putAsync(request, container, buildBinary({ id, data: LARGE_DATA }), 201);
+            await putAsync(request, container, buildBinary({ id, data: SMALL_DATA }), 200);
+            const uuid = await readUuidAsync(container, id);
+            const [stubPath] = await convertHistoryToStubsAsync({
+                container,
+                filter: { 'resource._uuid': uuid, 'resource.meta.versionId': '1' }
+            });
+            delete container.historyResourceCloudStorageClient.uploadedData[stubPath];
+
+            const url = `/4_0_0/Binary/${uuid}/_history`;
+            const mongo = await readFromMongoAsync(request, container, url);
+            await migrateBinaryHistoryAsync(container);
+            const clickHouse = await readFromClickHouseAsync(request, container, url);
+
+            expect(clickHouse.status).toBe(mongo.status);
+            expect(comparable(clickHouse.body)).toStrictEqual(comparable(mongo.body));
+            const v1 = clickHouse.body.entry.find((e) => e.resource.meta.versionId === '1');
+            expect(v1.resource.resourceType).toBe('Binary');
+            expect(v1.resource.data).toBeUndefined();
+        });
+
+        test('history bucket download fails: ClickHouse _history returns 500', async () => {
+            const request = await createTestRequest(registerMockClients);
+            const container = getTestContainer();
+            const id = 'binary-ch-stub-error';
+
+            await putAsync(request, container, buildBinary({ id, data: LARGE_DATA }), 201);
+            await putAsync(request, container, buildBinary({ id, data: SMALL_DATA }), 200);
+            const uuid = await readUuidAsync(container, id);
+            await convertHistoryToStubsAsync({
+                container,
+                filter: { 'resource._uuid': uuid, 'resource.meta.versionId': '1' }
+            });
+            await migrateBinaryHistoryAsync(container);
+
+            jest.spyOn(container.historyResourceCloudStorageClient, 'downloadInBatchAsync')
+                .mockRejectedValue(new Error('synthetic S3 failure'));
+            process.env[READ_FLAG] = 'Binary';
+            const resp = await getAsync(request, `/4_0_0/Binary/${uuid}/_history`);
+            expect(resp.status).toBe(500);
+        });
     });
 });
