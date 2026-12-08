@@ -95,6 +95,16 @@ class WorkerLoadTable {
 
     /**
      * @param {number} workerId
+     * @returns {number} connections sent to the worker that its reports do not yet show it
+     *  received; 0 for an unknown worker
+     */
+    connectionsNotYetReceived(workerId) {
+        const state = this.workers.get(workerId);
+        return state ? Math.max(0, state.connectionsDispatched - state.connectionsReceived) : 0;
+    }
+
+    /**
+     * @param {number} workerId
      */
     removeWorker(workerId) {
         this.workers.delete(workerId);
@@ -220,13 +230,15 @@ class WorkerLoadTable {
      * Picks the ready, non-draining worker with the lowest score. Ties are broken at random so
      * idle workers share connections instead of the first one taking all of them.
      * @param {() => number} [random] returns a number in [0, 1)
+     * @param {ReadonlySet<number>} [excludedWorkerIds] workers not to pick, such as one a hand-off
+     *  of this connection already failed on
      * @returns {number|null} the worker id, or null when no worker can take a connection
      */
-    pickWorkerId(random = Math.random) {
+    pickWorkerId(random = Math.random, excludedWorkerIds) {
         let best = [];
         let bestScore = Infinity;
         for (const [workerId, state] of this.workers) {
-            if (!state.ready || state.draining) {
+            if (!state.ready || state.draining || excludedWorkerIds?.has(workerId)) {
                 continue;
             }
             const score = this.score(workerId);

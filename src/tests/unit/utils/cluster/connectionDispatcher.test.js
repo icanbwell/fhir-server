@@ -2,7 +2,9 @@
 
 const { EventEmitter } = require('events');
 const net = require('net');
-const { describe, test, expect, jest: jestObj, beforeEach } = require('@jest/globals');
+const path = require('path');
+const { fork: forkProcess } = require('child_process');
+const { describe, test, expect, jest: jestObj, beforeEach, afterEach } = require('@jest/globals');
 const { ConnectionDispatcher } = require('../../../../utils/cluster/connectionDispatcher');
 const { WorkerLoadTable } = require('../../../../utils/cluster/workerLoadTable');
 const {
@@ -28,13 +30,11 @@ class FakeWorker {
         return this.connected;
     }
 
-    send(message, handleOrCallback, maybeCallback) {
-        // like Node's worker.send: the handle is optional
-        const [handle, callback] =
-            typeof handleOrCallback === 'function'
-                ? [undefined, handleOrCallback]
-                : [handleOrCallback, maybeCallback];
-        this.sent.push({ message, handle });
+    send(message, ...rest) {
+        // like Node's worker.send(message[, handle[, options]][, callback])
+        const callback = rest.pop();
+        const [handle, options] = rest;
+        this.sent.push({ message, handle, options });
         if (this.heldCallbacks) {
             this.heldCallbacks.push(callback);
             return;
@@ -43,11 +43,22 @@ class FakeWorker {
     }
 }
 
+/**
+ * A paused socket in the primary. `_handle` is what Node clears once it has written the
+ * descriptor to a worker; set it to null to stand for a socket a worker may already have.
+ */
 const fakeSocket = () => {
     const socket = new EventEmitter();
-    socket.destroy = jestObj.fn();
+    socket._handle = {};
+    socket.destroyed = false;
+    socket.destroy = jestObj.fn(() => {
+        socket.destroyed = true;
+    });
     return socket;
 };
+
+const ipcChannelClosed = () =>
+    Object.assign(new Error('Channel closed'), { code: 'ERR_IPC_CHANNEL_CLOSED' });
 
 /**
  * @param {FakeWorker} worker
@@ -87,7 +98,12 @@ describe('ConnectionDispatcher', () => {
         cluster = new EventEmitter();
         cluster.workers = {};
         log = jestObj.fn();
-        metrics = { connectionDispatched: jestObj.fn(), connectionDropped: jestObj.fn() };
+        metrics = {
+            connectionDispatched: jestObj.fn(),
+            connectionDropped: jestObj.fn(),
+            connectionRetried: jestObj.fn(),
+            connectionsUnconfirmed: jestObj.fn()
+        };
         now = 0;
         dispatcher = new ConnectionDispatcher({
             cluster,
@@ -255,10 +271,12 @@ describe('ConnectionDispatcher', () => {
         expect(metrics.connectionDropped).toHaveBeenCalledWith(
             CLUSTER_CONNECTION_DROP_REASON.SEND_FAILED
         );
-        expect(log).toHaveBeenCalledWith('Failed to hand a connection to a worker; closed it', {
+        expect(metrics.connectionRetried).not.toHaveBeenCalled();
+        expect(log).toHaveBeenCalledWith('Failed to hand a connection to a worker', {
             workerId: 1,
             error: 'channel closed',
             code: 'EPIPE',
+            retried: false,
             occurrences: 1
         });
     });
@@ -303,9 +321,11 @@ describe('ConnectionDispatcher', () => {
 
         dispatcher.dispatch(fakeSocket());
 
-        // without the rollback, worker 1 would score 1 (tied with worker 2) instead of 0
+        // the failed one was retried on worker 2; worker 1 is charged only for the second
+        // connection (without the rollback it would score 2)
         expect(failing.sent).toHaveLength(2);
-        expect(other.sent).toHaveLength(0);
+        expect(other.sent).toHaveLength(1);
+        expect(dispatcher.loadTable.score(failing.id)).toBe(1);
     });
 
     test('logs a rejected load report, because that worker would otherwise never get traffic', () => {
@@ -478,8 +498,8 @@ describe('ConnectionDispatcher', () => {
             [CLUSTER_CONNECTION_DROP_REASON.WORKER_EXITED]
         ]);
         expect(log).toHaveBeenCalledWith(
-            'A worker exited before taking connections sent to it; closed them',
-            expect.objectContaining({ workerId: 1, connections: 2 })
+            'A worker exited before taking connections sent to it',
+            expect.objectContaining({ workerId: 1, connections: 2, retried: 0 })
         );
     });
 
@@ -497,5 +517,250 @@ describe('ConnectionDispatcher', () => {
 
         expect(socket.destroy).toHaveBeenCalledTimes(1);
         expect(metrics.connectionDropped).toHaveBeenCalledTimes(1);
+    });
+
+    describe('retrying a failed hand-off on another worker', () => {
+        /** two ready workers; the first is idle, so it is picked first */
+        const forkTwo = () => {
+            const first = fork(1);
+            const second = fork(2);
+            cluster.emit('message', first, loadReport(0));
+            cluster.emit('message', second, loadReport(3));
+            return { first, second };
+        };
+
+        test('sends the socket to another worker when the hand-off fails, and stops using a worker whose channel closed', () => {
+            const { first, second } = forkTwo();
+            first.sendError = ipcChannelClosed();
+            const socket = fakeSocket();
+
+            dispatcher.dispatch(socket);
+            dispatcher.dispatch(fakeSocket());
+
+            expect(connectionsSentTo(second).map(({ handle }) => handle)[0]).toBe(socket);
+            expect(metrics.connectionRetried).toHaveBeenCalledWith(
+                CLUSTER_CONNECTION_DROP_REASON.SEND_FAILED
+            );
+            expect(metrics.connectionDropped).not.toHaveBeenCalled();
+            // the second connection skips worker 1 although it has the lower score
+            expect(connectionsSentTo(first)).toHaveLength(1);
+            expect(connectionsSentTo(second)).toHaveLength(2);
+        });
+
+        test('offers a socket to each worker at most once, then closes it as send_failed', () => {
+            const { first, second } = forkTwo();
+            first.sendError = new Error('first failed');
+            second.sendError = new Error('second failed');
+            const socket = fakeSocket();
+
+            dispatcher.dispatch(socket);
+
+            expect(connectionsSentTo(first)).toHaveLength(1);
+            expect(connectionsSentTo(second)).toHaveLength(1);
+            expect(metrics.connectionRetried).toHaveBeenCalledTimes(1);
+            expect(socket.destroy).toHaveBeenCalledTimes(1);
+            expect(metrics.connectionDropped.mock.calls).toEqual([
+                [CLUSTER_CONNECTION_DROP_REASON.SEND_FAILED]
+            ]);
+        });
+
+        test('hands connections still queued for a worker that exits to another worker', () => {
+            const { first, second } = forkTwo();
+            first.heldCallbacks = [];
+            const acknowledged = fakeSocket();
+            const queued = [fakeSocket(), fakeSocket()];
+            dispatcher.dispatch(acknowledged);
+            // keep worker 1 the least busy so the queued ones go to it too
+            cluster.emit('message', second, loadReport(9));
+            queued.forEach((socket) => dispatcher.dispatch(socket));
+            first.heldCallbacks[0](null);
+
+            delete cluster.workers[first.id];
+            cluster.emit('exit', first);
+
+            expect(connectionsSentTo(second).map(({ handle }) => handle)).toEqual(queued);
+            // the written one is the worker's now; the primary closed its own copy
+            [acknowledged, ...queued].forEach((socket) =>
+                expect(socket.destroy).not.toHaveBeenCalled()
+            );
+            expect(metrics.connectionRetried.mock.calls).toEqual([
+                [CLUSTER_CONNECTION_DROP_REASON.WORKER_EXITED],
+                [CLUSTER_CONNECTION_DROP_REASON.WORKER_EXITED]
+            ]);
+            expect(metrics.connectionDropped).not.toHaveBeenCalled();
+            // the acknowledged one was written but never reported received
+            expect(metrics.connectionsUnconfirmed).toHaveBeenCalledWith(1);
+            expect(log).toHaveBeenCalledWith(
+                'A worker exited before taking connections sent to it',
+                expect.objectContaining({ workerId: 1, connections: 2, retried: 2 })
+            );
+        });
+
+        test('closes a socket whose send failed after the descriptor was written, instead of sending it again', () => {
+            const { first, second } = forkTwo();
+            const socket = fakeSocket();
+            first.send = (message, handle, callback) => {
+                first.sent.push({ message, handle });
+                // Node clears the handle when it writes the descriptor; the worker may have it
+                handle._handle = null;
+                callback(new Error('write EPIPE'));
+            };
+
+            dispatcher.dispatch(socket);
+
+            expect(connectionsSentTo(second)).toHaveLength(0);
+            expect(socket.destroy).toHaveBeenCalledTimes(1);
+            expect(metrics.connectionRetried).not.toHaveBeenCalled();
+            expect(metrics.connectionDropped.mock.calls).toEqual([
+                [CLUSTER_CONNECTION_DROP_REASON.SEND_FAILED]
+            ]);
+        });
+
+        test('logs and counts as unconfirmed, but does not retry or drop, a connection written to a worker that exits before reporting it', () => {
+            const { first, second } = forkTwo();
+            const socket = fakeSocket();
+            // the send callback runs once the message is written, as in Node
+            dispatcher.dispatch(socket);
+
+            delete cluster.workers[first.id];
+            cluster.emit('exit', first);
+
+            expect(connectionsSentTo(second)).toHaveLength(0);
+            expect(socket.destroy).not.toHaveBeenCalled();
+            expect(metrics.connectionRetried).not.toHaveBeenCalled();
+            expect(metrics.connectionDropped).not.toHaveBeenCalled();
+            expect(metrics.connectionsUnconfirmed).toHaveBeenCalledWith(1);
+            expect(log).toHaveBeenCalledWith(
+                'A worker exited before reporting connections written to it; they may be lost',
+                { workerId: 1, connections: 1, occurrences: 1 }
+            );
+        });
+
+        test('does not log connections a worker reported receiving before it exited', () => {
+            const { first } = forkTwo();
+            dispatcher.dispatch(fakeSocket());
+            cluster.emit('message', first, { ...loadReport(1), connectionsReceived: 1 });
+
+            delete cluster.workers[first.id];
+            cluster.emit('exit', first);
+
+            expect(log).not.toHaveBeenCalledWith(
+                'A worker exited before reporting connections written to it; they may be lost',
+                expect.anything()
+            );
+            expect(metrics.connectionsUnconfirmed).not.toHaveBeenCalled();
+        });
+
+        test('closes the descriptor Node keeps for a hand-off its exited worker never acknowledged', () => {
+            const { first } = forkTwo();
+            const handle = { close: jestObj.fn() };
+            first.process._pendingMessage = { handle };
+
+            delete cluster.workers[first.id];
+            cluster.emit('exit', first);
+
+            expect(handle.close).toHaveBeenCalledTimes(1);
+            expect(first.process._pendingMessage).toBeNull();
+        });
+
+        test('closes a queued connection that was already closed instead of sending it to another worker', () => {
+            const { first, second } = forkTwo();
+            first.heldCallbacks = [];
+            const queued = fakeSocket();
+            dispatcher.dispatch(queued);
+            queued.destroyed = true;
+
+            delete cluster.workers[first.id];
+            cluster.emit('exit', first);
+
+            expect(connectionsSentTo(second)).toHaveLength(0);
+            expect(metrics.connectionRetried).not.toHaveBeenCalled();
+            expect(metrics.connectionDropped.mock.calls).toEqual([
+                [CLUSTER_CONNECTION_DROP_REASON.WORKER_EXITED]
+            ]);
+        });
+
+        test('ignores the callback of a queued hand-off that was already retried after its worker exited', () => {
+            const { first, second } = forkTwo();
+            first.heldCallbacks = [];
+            const socket = fakeSocket();
+            dispatcher.dispatch(socket);
+            delete cluster.workers[first.id];
+            cluster.emit('exit', first);
+
+            first.heldCallbacks[0](ipcChannelClosed());
+
+            expect(connectionsSentTo(second)).toHaveLength(1);
+            expect(metrics.connectionRetried).toHaveBeenCalledTimes(1);
+            expect(metrics.connectionDropped).not.toHaveBeenCalled();
+            expect(socket.destroy).not.toHaveBeenCalled();
+        });
+    });
+});
+
+/**
+ * The retry decision reads `socket._handle` (see holdsUnsentHandle). This pins the Node
+ * behaviour it relies on, so a Node upgrade that changes it fails here.
+ */
+describe('Node IPC socket hand-off, as ConnectionDispatcher relies on it', () => {
+    const BLOCK_MS = 500;
+    /** one written to the blocked process, the rest queued behind it */
+    const SOCKETS = 3;
+    let child;
+    let server;
+    const clients = [];
+    const accepted = [];
+
+    afterEach(() => {
+        [...clients, ...accepted].forEach((socket) => socket.destroy());
+        clients.length = 0;
+        accepted.length = 0;
+        if (child && child.exitCode === null && child.signalCode === null) {
+            child.kill('SIGKILL');
+        }
+        // Stops listening at once. Its callback would wait for the dead child to report its
+        // connections, so it is not awaited.
+        if (server) {
+            server.close();
+        }
+    });
+
+    test('clears the handle of a socket written to a blocked process, keeps it on the ones queued behind it, calls back only for the written one, and keeps its descriptor after the process exits', async () => {
+        child = forkProcess(path.join(__dirname, 'fixtures', 'blockingIpcChild.js'));
+        await new Promise((resolve) => child.once('message', resolve));
+        server = net.createServer({ pauseOnConnect: true }, (socket) => {
+            socket.on('error', () => {});
+            accepted.push(socket);
+        });
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        for (let i = 0; i < SOCKETS; i++) {
+            const client = net.connect(server.address().port, '127.0.0.1');
+            client.on('error', () => {});
+            clients.push(client);
+        }
+        while (accepted.length < SOCKETS) {
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+        const exited = new Promise((resolve) => child.once('exit', resolve));
+        child.send({ type: 'block', ms: BLOCK_MS });
+        const calledBack = [];
+
+        accepted.forEach((socket, i) =>
+            child.send({ type: 'connection' }, socket, (error) => calledBack.push({ i, error }))
+        );
+        const handlesAfterSend = accepted.map((socket) => Boolean(socket._handle));
+        await exited;
+
+        expect(handlesAfterSend).toEqual([false, ...Array(SOCKETS - 1).fill(true)]);
+        expect(calledBack).toEqual([{ i: 0, error: null }]);
+        expect(accepted.map((socket) => Boolean(socket._handle))).toEqual([
+            false,
+            ...Array(SOCKETS - 1).fill(true)
+        ]);
+        // Node still holds the written one's descriptor, so its client has not been closed
+        expect(child._pendingMessage).toEqual(expect.objectContaining({ handle: expect.anything() }));
+        const writtenClosed = new Promise((resolve) => clients[0].once('close', resolve));
+        child._pendingMessage.handle.close();
+        await writtenClosed;
     });
 });

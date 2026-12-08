@@ -311,6 +311,8 @@ describe('index.js (process entry point)', () => {
         const createMetricsMock = () => ({
             recordClusterConnectionDispatched: jestGlobal.fn(),
             recordClusterConnectionDropped: jestGlobal.fn(),
+            recordClusterConnectionRetried: jestGlobal.fn(),
+            recordClusterConnectionsUnconfirmed: jestGlobal.fn(),
             observeClusterPrimary: jestGlobal.fn()
         });
         const exitHandlers = (clusterMock) =>

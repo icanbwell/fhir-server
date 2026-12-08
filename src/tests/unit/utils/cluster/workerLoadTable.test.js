@@ -93,6 +93,23 @@ describe('WorkerLoadTable', () => {
         expect(table.pickWorkerId(() => 0)).toBe(expected);
     });
 
+    test.each([
+        ['an unknown worker', 9, 0],
+        ['connections sent but not reported', 1, 2],
+        ['every connection reported', 2, 0]
+    ])('connectionsNotYetReceived for %s', (_name, workerId, expected) => {
+        const table = tableWith([
+            [1, report(0)],
+            [2, report(0)]
+        ]);
+        table.recordDispatch(1);
+        table.recordDispatch(1);
+        table.recordDispatch(2);
+        table.recordReport(2, report(0, 1));
+
+        expect(table.connectionsNotYetReceived(workerId)).toBe(expected);
+    });
+
     test('a blocked worker is preferred again once it reports', () => {
         const clock = { now: 1000 };
         const table = tableWith(

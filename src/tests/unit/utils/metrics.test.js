@@ -91,6 +91,8 @@ const {
     delegatedAccessDecisionCounter,
     recordClusterConnectionDispatched,
     recordClusterConnectionDropped,
+    recordClusterConnectionRetried,
+    recordClusterConnectionsUnconfirmed,
     observeClusterPrimary,
     PRIMARY_EVENT_LOOP_DELAY_STATISTIC,
     clusterAvailableWorkersGauge,
@@ -98,11 +100,16 @@ const {
     clusterPrimaryEventLoopDelayGauge,
     clusterConnectionsDispatchedCounter,
     clusterConnectionsDroppedCounter,
+    clusterConnectionsRetriedCounter,
+    clusterConnectionsUnconfirmedCounter,
     clusterDispatchWorkerScoreHistogram,
     recordHttpServerInFlightRequestsChange,
     httpServerInFlightRequestsUpDownCounter
 } = require('../../../utils/metrics');
-const { CLUSTER_CONNECTION_DROP_REASON } = require('../../../utils/cluster/clusterDispatchConstants');
+const {
+    CLUSTER_CONNECTION_DROP_REASON,
+    CLUSTER_HAND_OFF_RETRY_REASON
+} = require('../../../utils/cluster/clusterDispatchConstants');
 
 describe('metrics.js', () => {
     beforeEach(() => {
@@ -720,14 +727,37 @@ describe('metrics.js', () => {
         });
     });
 
-    describe('recordClusterConnectionDropped', () => {
+    describe.each([
+        [
+            'recordClusterConnectionDropped',
+            () => recordClusterConnectionDropped,
+            () => clusterConnectionsDroppedCounter,
+            CLUSTER_CONNECTION_DROP_REASON,
+            'an unexpected reason'
+        ],
+        [
+            'recordClusterConnectionRetried',
+            () => recordClusterConnectionRetried,
+            () => clusterConnectionsRetriedCounter,
+            CLUSTER_HAND_OFF_RETRY_REASON,
+            CLUSTER_CONNECTION_DROP_REASON.NO_WORKER
+        ]
+    ])('%s', (_name, getRecord, getCounter, vocabulary, outsideReason) => {
         test.each([
-            ...Object.values(CLUSTER_CONNECTION_DROP_REASON).map((reason) => [reason, reason]),
-            ['an unexpected reason', UNKNOWN]
+            ...Object.values(vocabulary).map((reason) => [reason, reason]),
+            [outsideReason, UNKNOWN]
         ])('reason %s emits %s', (reason, expected) => {
-            recordClusterConnectionDropped(reason);
+            getRecord()(reason);
 
-            expect(clusterConnectionsDroppedCounter.add).toHaveBeenCalledWith(1, { reason: expected });
+            expect(getCounter().add).toHaveBeenCalledWith(1, { reason: expected });
+        });
+    });
+
+    describe('recordClusterConnectionsUnconfirmed', () => {
+        test('adds the count with no labels', () => {
+            recordClusterConnectionsUnconfirmed(2);
+
+            expect(clusterConnectionsUnconfirmedCounter.add).toHaveBeenCalledWith(2);
         });
     });
 

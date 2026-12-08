@@ -1,10 +1,43 @@
 const {
     CLUSTER_MESSAGE_TYPES,
     CLUSTER_CONNECTION_DROP_REASON,
+    CLUSTER_HAND_OFF_RETRY_REASON,
     IPC_CHANNEL_CLOSED_ERROR_CODE
 } = require('./clusterDispatchConstants');
 
 const THROTTLED_LOG_INTERVAL_MS = 5000;
+
+/**
+ * Whether the socket can still be handed to a worker: it is open and the primary still owns its
+ * descriptor, so no worker can have received it. Node's IPC send sets `_handle` to null when it
+ * writes the descriptor to a worker. Sockets still queued for a worker, or whose send failed
+ * before writing, keep it. There is no public API for this, so it is read in this one place
+ * (pinned by the Node IPC test in connectionDispatcher.test.js).
+ * @param {import('net').Socket} socket
+ * @returns {boolean}
+ */
+function holdsUnsentHandle(socket) {
+    return !socket.destroyed && Boolean(socket._handle);
+}
+
+/**
+ * Closes the descriptor Node keeps for the last hand-off written to a worker that exited before
+ * acknowledging it. Node holds it until the acknowledgement and never closes it otherwise, so
+ * the client would wait until it times out and the primary would leak the descriptor. The worker
+ * is gone: if it took the socket, the kernel closed its copy when it died; if not, closing this
+ * one resets the client. Mirrors what Node does on an acknowledgement; there is no public API
+ * for it, so the private field is read in this one place (pinned by the Node IPC test).
+ * @param {import('cluster').Worker} worker
+ */
+function closeUnacknowledgedHandOff(worker) {
+    const child = worker.process;
+    const pendingMessage = child && child._pendingMessage;
+    if (!pendingMessage || !pendingMessage.handle) {
+        return;
+    }
+    pendingMessage.handle.close();
+    child._pendingMessage = null;
+}
 
 /** Errors a client causes by going away; expected on the primary's copy of a socket */
 const CLIENT_DISCONNECT_ERROR_CODES = Object.freeze(['ECONNRESET', 'EPIPE']);
@@ -14,6 +47,10 @@ const CLIENT_DISCONNECT_ERROR_CODES = Object.freeze(['ECONNRESET', 'EPIPE']);
  * @property {(workerScore: number) => void} connectionDispatched
  * @property {(reason: string) => void} connectionDropped reason is one of
  *  CLUSTER_CONNECTION_DROP_REASON
+ * @property {(reason: string) => void} connectionRetried a failed hand-off was sent to another
+ *  worker instead of being closed; reason is one of CLUSTER_HAND_OFF_RETRY_REASON
+ * @property {(count: number) => void} connectionsUnconfirmed connections written to a worker that
+ *  exited before its load reports showed it received them; they may be lost
  */
 
 /**
@@ -63,10 +100,11 @@ class ConnectionDispatcher {
         /** set at shutdown: close the listener once no worker can take a connection */
         this.shuttingDown = false;
         /**
-         * Sockets sent to each worker whose send callback has not run yet. Node lets only one
-         * hand-off per worker wait for the worker's acknowledgement and queues the rest; if the
-         * worker dies, it drops the queued ones without calling their callbacks.
-         * @type {Map<number, Set<import('net').Socket>>}
+         * Sockets sent to each worker whose send callback has not run yet, with the workers each
+         * was already tried on. Node lets only one hand-off per worker wait for the worker's
+         * acknowledgement and queues the rest; if the worker dies, it drops the queued ones
+         * without calling their callbacks.
+         * @type {Map<number, Map<import('net').Socket, Set<number>>>}
          */
         this.pendingHandOffs = new Map();
     }
@@ -85,8 +123,11 @@ class ConnectionDispatcher {
             });
         });
         this.cluster.on('exit', (worker) => {
+            const notYetReceived = this.loadTable.connectionsNotYetReceived(worker.id);
             this.loadTable.removeWorker(worker.id);
-            this.dropPendingHandOffs(worker.id);
+            this.recordUnconfirmedHandOffs(worker.id, notYetReceived);
+            closeUnacknowledgedHandOff(worker);
+            this.retryPendingHandOffs(worker.id);
             this.closeIfShutdownDrained();
         });
         this.cluster.on('message', (worker, message) => this.handleWorkerMessage(worker, message));
@@ -209,53 +250,74 @@ class ConnectionDispatcher {
             }
         });
 
+        if (!this.handOff(socket, new Set())) {
+            this.dropConnection(socket, CLUSTER_CONNECTION_DROP_REASON.NO_WORKER);
+            this.logThrottled('noWorker', 'No worker available; closed incoming connections', {
+                workers: this.loadTable.size()
+            });
+        }
+    }
+
+    /**
+     * Sends the socket to the least busy worker it has not been tried on.
+     * @param {import('net').Socket} socket
+     * @param {Set<number>} triedWorkerIds workers a hand-off of this socket already failed on;
+     *  never picked again, so a socket is offered to each worker at most once
+     * @returns {boolean} false when no worker can take it; the caller then closes it
+     */
+    handOff(socket, triedWorkerIds) {
         const attempts = this.loadTable.size();
         for (let attempt = 0; attempt < attempts; attempt++) {
-            const workerId = this.loadTable.pickWorkerId(this.random);
+            const workerId = this.loadTable.pickWorkerId(this.random, triedWorkerIds);
             if (workerId === null) {
                 break;
             }
             const worker = this.cluster.workers[workerId];
             if (!worker || !worker.isConnected()) {
-                // draining is final: a worker whose channel closed gets no more connections
-                this.loadTable.markDraining(workerId);
-                this.logThrottled(
-                    'workerUnavailable',
-                    'Stopped sending connections to a worker whose IPC channel is closed',
-                    {
-                        workerId
-                    }
-                );
+                this.stopSendingTo(workerId);
                 continue;
             }
-            this.sendToWorker(worker, socket);
-            return;
+            this.sendToWorker(worker, socket, triedWorkerIds);
+            return true;
         }
-
-        this.dropConnection(socket, CLUSTER_CONNECTION_DROP_REASON.NO_WORKER);
         // the loop may have marked disconnected workers as draining
         this.closeIfShutdownDrained();
-        this.logThrottled('noWorker', 'No worker available; closed incoming connections', {
-            workers: this.loadTable.size()
-        });
+        return false;
+    }
+
+    /**
+     * Draining is final: a worker whose IPC channel closed gets no more connections.
+     * @param {number} workerId
+     */
+    stopSendingTo(workerId) {
+        this.loadTable.markDraining(workerId);
+        this.logThrottled(
+            'workerUnavailable',
+            'Stopped sending connections to a worker whose IPC channel is closed',
+            {
+                workerId
+            }
+        );
     }
 
     /**
      * @param {import('cluster').Worker} worker
      * @param {import('net').Socket} socket
+     * @param {Set<number>} triedWorkerIds see handOff
      */
-    sendToWorker(worker, socket) {
+    sendToWorker(worker, socket, triedWorkerIds) {
         this.metrics.connectionDispatched(this.loadTable.score(worker.id));
         this.loadTable.recordDispatch(worker.id);
-        const pending = this.pendingHandOffs.get(worker.id) || new Set();
-        pending.add(socket);
+        const pending = this.pendingHandOffs.get(worker.id) || new Map();
+        pending.set(socket, triedWorkerIds);
         this.pendingHandOffs.set(worker.id, pending);
-        // Without `keepOpen`, Node closes the primary's copy of the socket once the handle is sent,
-        // so the primary holds no descriptor for a handed-off connection and nothing is left to
-        // release on success.
+        // The callback runs once the message is written to the channel, not when the worker takes
+        // the socket. Without `keepOpen`, Node closes the primary's copy once the worker
+        // acknowledges it, so nothing is left to release on success. (Closing it sooner resets a
+        // connection a blocked worker has not taken yet.)
         worker.send({ type: CLUSTER_MESSAGE_TYPES.CONNECTION }, socket, (error) => {
             if (!pending.delete(socket)) {
-                // already closed and counted when the worker exited
+                // already handled when the worker exited
                 return;
             }
             if (this.loadTable.isDraining(worker.id)) {
@@ -266,13 +328,44 @@ class ConnectionDispatcher {
             }
             // The worker never received it, so it must not count against the worker's score.
             this.loadTable.cancelDispatch(worker.id);
-            this.dropConnection(socket, CLUSTER_CONNECTION_DROP_REASON.SEND_FAILED);
-            this.logThrottled('sendFailed', 'Failed to hand a connection to a worker; closed it', {
+            if (error.code === IPC_CHANNEL_CLOSED_ERROR_CODE) {
+                this.stopSendingTo(worker.id);
+            }
+            const retried = this.retryHandOff(
+                socket,
+                worker.id,
+                triedWorkerIds,
+                CLUSTER_HAND_OFF_RETRY_REASON.SEND_FAILED
+            );
+            this.logThrottled('sendFailed', 'Failed to hand a connection to a worker', {
                 workerId: worker.id,
                 error: error.message,
-                code: error.code
+                code: error.code,
+                retried
             });
         });
+    }
+
+    /**
+     * Offers a socket whose hand-off failed to another worker, or closes it when that is not safe
+     * or no worker is left. Safe only while the primary still holds the socket's descriptor (a
+     * failed send, or one still queued when its worker exited): a worker cannot have read from a
+     * descriptor it never received, so a retried request is never seen by two workers.
+     * @param {import('net').Socket} socket
+     * @param {number} failedWorkerId
+     * @param {Set<number>} triedWorkerIds see handOff
+     * @param {string} reason one of CLUSTER_HAND_OFF_RETRY_REASON, counted as retried or, if it is
+     *  closed, as dropped
+     * @returns {boolean} whether another worker was sent the socket
+     */
+    retryHandOff(socket, failedWorkerId, triedWorkerIds, reason) {
+        triedWorkerIds.add(failedWorkerId);
+        if (holdsUnsentHandle(socket) && this.handOff(socket, triedWorkerIds)) {
+            this.metrics.connectionRetried(reason);
+            return true;
+        }
+        this.dropConnection(socket, reason);
+        return false;
     }
 
     /**
@@ -299,28 +392,68 @@ class ConnectionDispatcher {
     }
 
     /**
-     * Closes the sockets still waiting to be handed to a worker that has exited. Node never
-     * calls back for them, so without this the client would wait until it times out.
+     * Counts connections already written to a worker that exited before reporting it received
+     * them. Node calls back for those when they are written, so they are no longer pending and
+     * cannot be retried: the worker may have read them. One the worker never took is reset (see
+     * closeUnacknowledgedHandOff); one it took but had not reported yet was being served when it
+     * died, or finished within the last report interval. The primary cannot tell them apart, so
+     * they are counted together, as connections that may be lost.
+     * @param {number} workerId
+     * @param {number} notYetReceived the worker's connectionsNotYetReceived before it was removed
+     */
+    recordUnconfirmedHandOffs(workerId, notYetReceived) {
+        const pending = this.pendingHandOffs.get(workerId);
+        const written = notYetReceived - (pending ? pending.size : 0);
+        if (written <= 0) {
+            return;
+        }
+        this.metrics.connectionsUnconfirmed(written);
+        this.logThrottled(
+            'workerExitedWithUnconfirmedHandOffs',
+            'A worker exited before reporting connections written to it; they may be lost',
+            {
+                workerId,
+                connections: written
+            }
+        );
+    }
+
+    /**
+     * Hands the sockets still queued for a worker that has exited to other workers, or closes
+     * them. Node never calls back for them, so without this the client would wait until it times
+     * out. Node writes a worker one socket at a time, after it acknowledged the previous one, so
+     * the queued ones never reached it.
      * @param {number} workerId
      */
-    dropPendingHandOffs(workerId) {
+    retryPendingHandOffs(workerId) {
         const pending = this.pendingHandOffs.get(workerId);
         this.pendingHandOffs.delete(workerId);
         if (!pending || pending.size === 0) {
             return;
         }
-        const sockets = [...pending];
+        const handOffs = [...pending];
         // emptied so a send callback that still runs for one of them sees it as already handled
         pending.clear();
-        for (const socket of sockets) {
-            this.dropConnection(socket, CLUSTER_CONNECTION_DROP_REASON.WORKER_EXITED);
+        let retried = 0;
+        for (const [socket, triedWorkerIds] of handOffs) {
+            if (
+                this.retryHandOff(
+                    socket,
+                    workerId,
+                    triedWorkerIds,
+                    CLUSTER_HAND_OFF_RETRY_REASON.WORKER_EXITED
+                )
+            ) {
+                retried += 1;
+            }
         }
         this.logThrottled(
             'workerExitedWithPendingHandOffs',
-            'A worker exited before taking connections sent to it; closed them',
+            'A worker exited before taking connections sent to it',
             {
                 workerId,
-                connections: sockets.length
+                connections: handOffs.length,
+                retried
             }
         );
     }

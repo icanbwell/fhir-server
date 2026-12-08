@@ -118,10 +118,28 @@ How it works:
   no open connections.
 - The primary accepts sockets with `noDelay`, which disables Nagle on them as `http.Server` does
   for sockets it accepts itself. The setting stays on the descriptor after the hand-off.
-- Node lets one socket hand-off per worker wait for the worker's acknowledgement and queues the
-  rest. If the worker dies, Node drops the queued ones without calling back. The primary tracks
-  hand-offs it has not had a callback for and, when that worker exits, closes them and counts them
-  as `worker_exited`, so those clients do not hang.
+- A hand-off that fails is offered to another worker, each worker at most once, as Node's
+  round-robin redistributes a connection a worker could not take. This covers two cases:
+    - the send to the chosen worker fails (`send_failed`; a worker whose IPC channel closed also
+      stops getting connections);
+    - the worker exits with connections still queued for it. Node writes one hand-off per worker
+      and queues the rest until the worker acknowledges it; if the worker dies, it drops the
+      queued ones without calling back. The primary tracks hand-offs it has not had a callback for
+      and, when that worker exits, offers them to the other workers (`worker_exited`).
+  A connection is retried only while the primary still holds its descriptor, which Node clears
+  once it writes it to a worker. A worker cannot have read from a descriptor it never received, so
+  no request reaches two workers. A connection no other worker can take is closed and counted
+  under the same reason, so its client does not hang.
+- The one hand-off Node had already written to a worker that dies before acknowledging it is not
+  retried: that worker may have read the request. Node calls back when the message is written,
+  not when the worker takes the socket, so the primary cannot tell this connection from one the
+  worker took and was serving. Node keeps that descriptor until the worker acknowledges it and
+  never closes it if the worker exits first, so under Node's round-robin the client waits until it
+  times out. When a worker exits, the primary closes that descriptor, so the client is reset
+  instead (the dead worker cannot serve it). Closing it as soon as the hand-off is written would
+  be simpler, but it resets a connection that a blocked worker has not yet taken. The primary also
+  counts the connections written to the worker that its load reports had not yet shown it
+  received in `fhir_cluster_connections_unconfirmed_total`, as connections that may be lost.
 - During shutdown the primary closes its listener once every worker is draining or has exited. A
   late client is then refused, which it can retry elsewhere, instead of being accepted and reset,
   and the primary exits as it does today.
@@ -144,6 +162,16 @@ How it works:
   primary, were the limit. The busiest pod's peak request rate over a week was under 1% of that,
   so the primary has about two orders of magnitude of headroom.
 - Bad: we own the scheduling code instead of relying on Node's.
+- Bad: two private Node fields are read, as there is no public API for either: the socket's
+  `_handle`, to tell whether a connection has been written to a worker, and the worker process's
+  `_pendingMessage`, to close the descriptor Node keeps for a worker that died. Each is read in
+  one function, and a real-process test in `connectionDispatcher.test.js` fails if a Node upgrade
+  changes either.
+- Neutral: when a worker crashes, the connections queued for it are served by other workers,
+  as under round-robin. The one already written to it is lost, as under round-robin, but its
+  client is reset rather than left waiting. In a test that blocked two of three workers, crashed
+  the third and sent nine requests meanwhile, none was closed by the primary, at most one was
+  reset, and none was left waiting.
 - Neutral: a connection that carries several requests (a cluster-local caller with keep-alive)
   stays on one worker, as with round-robin. In an hour of traced traffic, every `$everything` and
   `$merge` request came through the ingress, which opens a new connection per request, so the
@@ -158,8 +186,9 @@ How it works:
 - `src/tests/unit/utils/cluster/leastBusyCluster.test.js` runs a real primary and three workers
   in a child process: requests spread across workers over real IPC hand-offs, a request and a
   readiness probe avoid a worker blocked on a CPU-heavy request, connections arriving while every
-  worker is blocked are all served with none dropped, and on SIGTERM a request already in flight
-  completes, then every worker flushes and exits 0 before the primary exits.
+  worker is blocked are all served with none dropped, connections queued for a worker that
+  crashes are served once each by the others with none dropped, and on SIGTERM a request already
+  in flight completes, then every worker flushes and exits 0 before the primary exits.
 - Before rolling out, turn it on for one deployment (the one with the widest per-worker spread)
   and compare per-worker request time in the observability dashboards with round-robin:
   `sum by (process_pid) (rate(http_server_request_duration_seconds_sum[5m]))` against the pod
@@ -169,7 +198,12 @@ How it works:
   The primary's own metrics:
     - `fhir_cluster_connections_dispatched_total`
     - `fhir_cluster_connections_dropped_total{reason}`: `no_worker` is expected only around start
-      and the end of shutdown; `worker_exited` follows a worker crash.
+      and the end of shutdown; `send_failed` and `worker_exited` count failed hand-offs no other
+      worker could take.
+    - `fhir_cluster_connections_retried_total{reason}`: failed hand-offs served by another worker;
+      `worker_exited` follows a worker crash.
+    - `fhir_cluster_connections_unconfirmed_total`: connections written to a worker that exited
+      before reporting them; any increase follows a worker crash.
     - `fhir_cluster_dispatch_worker_score`: the score of the worker picked. A rising value means
       every worker in the pod is busy.
     - `fhir_cluster_worker_score{worker_slot}`: every available worker's score at export time;

@@ -33,6 +33,15 @@ const CLUSTER_CONNECTION_DROP_REASON = Object.freeze({
     WORKER_EXITED: 'worker_exited'
 });
 
+/**
+ * Why the primary sent a connection to another worker instead of closing it: the hand-off
+ * failures it retries. Also the label vocabulary of fhir_cluster_connections_retried_total.
+ */
+const CLUSTER_HAND_OFF_RETRY_REASON = Object.freeze({
+    SEND_FAILED: CLUSTER_CONNECTION_DROP_REASON.SEND_FAILED,
+    WORKER_EXITED: CLUSTER_CONNECTION_DROP_REASON.WORKER_EXITED
+});
+
 /** Node's error code when sending on an IPC channel that has already closed */
 const IPC_CHANNEL_CLOSED_ERROR_CODE = 'ERR_IPC_CHANNEL_CLOSED';
 
@@ -68,5 +77,6 @@ const IPC_CHANNEL_CLOSED_ERROR_CODE = 'ERR_IPC_CHANNEL_CLOSED';
 module.exports = {
     CLUSTER_MESSAGE_TYPES,
     CLUSTER_CONNECTION_DROP_REASON,
+    CLUSTER_HAND_OFF_RETRY_REASON,
     IPC_CHANNEL_CLOSED_ERROR_CODE
 };

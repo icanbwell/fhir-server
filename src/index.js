@@ -21,6 +21,8 @@ const { ConnectionDispatcher } = require('./utils/cluster/connectionDispatcher')
 const {
     recordClusterConnectionDispatched,
     recordClusterConnectionDropped,
+    recordClusterConnectionRetried,
+    recordClusterConnectionsUnconfirmed,
     observeClusterPrimary
 } = require('./utils/metrics');
 const { EventLoopDelaySampler } = require('./utils/cluster/eventLoopDelaySampler');
@@ -89,7 +91,9 @@ if (cluster.isPrimary && isClustered) {
             log: (message, args) => console.log(JSON.stringify({ message, ...args })),
             metrics: {
                 connectionDispatched: recordClusterConnectionDispatched,
-                connectionDropped: recordClusterConnectionDropped
+                connectionDropped: recordClusterConnectionDropped,
+                connectionRetried: recordClusterConnectionRetried,
+                connectionsUnconfirmed: recordClusterConnectionsUnconfirmed
             }
         });
         // Before forking, so every worker's 'fork' event is seen

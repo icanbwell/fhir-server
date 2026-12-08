@@ -59,7 +59,10 @@
 const { metrics: otelMetrics } = require('@opentelemetry/api');
 const { fhirSchemaValidator } = require('./fhirSchemaValidator');
 const { DELEGATED_ACCESS_REASON } = require('./delegatedAccessDecision');
-const { CLUSTER_CONNECTION_DROP_REASON } = require('./cluster/clusterDispatchConstants');
+const {
+    CLUSTER_CONNECTION_DROP_REASON,
+    CLUSTER_HAND_OFF_RETRY_REASON
+} = require('./cluster/clusterDispatchConstants');
 
 const LABEL = Object.freeze({
     OUTCOME: 'outcome',
@@ -502,15 +505,23 @@ const delegatedAccessDecisionCounter = meter.createCounter('fhir_delegated_acces
     description: 'Delegated (RelatedPerson) access decisions by decision (allow/refuse), reason (none for an allow), resource_type and operation (read/write).'
 });
 
-// The three cluster instruments below are recorded by the cluster primary only, when it hands
+// The five cluster instruments below are recorded by the cluster primary only, when it hands
 // connections to workers itself (CLUSTER_SCHEDULING=least_busy). They carry no worker label:
 // worker ids grow with every re-fork, so they would be an unbounded label.
 const clusterConnectionsDispatchedCounter = meter.createCounter('fhir_cluster_connections_dispatched_total', {
-    description: 'Connections the cluster primary handed to a worker. When most requests arrive on their own connection this tracks the pod request rate; callers that reuse connections (cluster-local service calls) make it lower than http_server_request_duration_seconds_count.'
+    description: 'Socket hand-offs from the cluster primary to a worker; a connection retried on another worker after a failed hand-off counts once per hand-off (see fhir_cluster_connections_retried_total). When most requests arrive on their own connection this tracks the pod request rate; callers that reuse connections (cluster-local service calls) make it lower than http_server_request_duration_seconds_count.'
 });
 
 const clusterConnectionsDroppedCounter = meter.createCounter('fhir_cluster_connections_dropped_total', {
-    description: 'Connections the cluster primary closed without serving, by reason (no_worker: every worker is starting, draining or gone; send_failed: the hand-off to the chosen worker failed; worker_exited: the worker exited before taking a connection sent to it). Expected briefly at pod start and at the end of shutdown; anything else means the pod is refusing traffic.'
+    description: 'Connections the cluster primary closed without serving, by reason (no_worker: every worker is starting, draining or gone; send_failed: the hand-off to the chosen worker failed; worker_exited: the worker exited before taking a connection sent to it). Expected briefly at pod start and at the end of shutdown; anything else means the pod is refusing traffic. send_failed and worker_exited count only failed hand-offs that could not be retried on another worker (see fhir_cluster_connections_retried_total). A connection already written to a worker that dies is counted in fhir_cluster_connections_unconfirmed_total instead.'
+});
+
+const clusterConnectionsRetriedCounter = meter.createCounter('fhir_cluster_connections_retried_total', {
+    description: 'Connections the cluster primary handed to another worker after a hand-off failed, by reason (send_failed: the hand-off to the chosen worker failed; worker_exited: the worker exited before taking it). Only connections no worker has received are retried, so no request is seen twice. Each retry is also counted in fhir_cluster_connections_dispatched_total. A failure that could not be retried is counted in fhir_cluster_connections_dropped_total instead.'
+});
+
+const clusterConnectionsUnconfirmedCounter = meter.createCounter('fhir_cluster_connections_unconfirmed_total', {
+    description: 'Connections the cluster primary had written to a worker that exited before its load reports showed it received them. Each was either never taken by the worker, so its client is reset, or was being served when the worker died (or finished within the last load report interval); the primary cannot tell which, so these may be lost rather than were lost. Not retried, since the worker may have read them, and not in fhir_cluster_connections_dropped_total.'
 });
 
 const clusterDispatchWorkerScoreHistogram = meter.createHistogram('fhir_cluster_dispatch_worker_score', {
@@ -1103,13 +1114,40 @@ function observeClusterPrimary ({ readAvailableWorkerScores, takeEventLoopDelayS
 }
 
 /**
+ * @param {string} reason
+ * @param {Readonly<Record<string, string>>} vocabulary the reasons the metric accepts
+ * @returns {string} the reason, or UNKNOWN when it is not in the vocabulary
+ */
+function boundedReasonLabel (reason, vocabulary) {
+    return Object.values(vocabulary).includes(reason) ? reason : UNKNOWN;
+}
+
+/**
  * Emit fhir_cluster_connections_dropped_total.
  * @param {string} reason one of CLUSTER_CONNECTION_DROP_REASON (cluster/clusterDispatchConstants.js)
  */
 function recordClusterConnectionDropped (reason) {
     clusterConnectionsDroppedCounter.add(1, {
-        [LABEL.REASON]: Object.values(CLUSTER_CONNECTION_DROP_REASON).includes(reason) ? reason : UNKNOWN
+        [LABEL.REASON]: boundedReasonLabel(reason, CLUSTER_CONNECTION_DROP_REASON)
     });
+}
+
+/**
+ * Emit fhir_cluster_connections_retried_total.
+ * @param {string} reason one of CLUSTER_HAND_OFF_RETRY_REASON (cluster/clusterDispatchConstants.js)
+ */
+function recordClusterConnectionRetried (reason) {
+    clusterConnectionsRetriedCounter.add(1, {
+        [LABEL.REASON]: boundedReasonLabel(reason, CLUSTER_HAND_OFF_RETRY_REASON)
+    });
+}
+
+/**
+ * Emit fhir_cluster_connections_unconfirmed_total.
+ * @param {number} count connections written to a worker that exited before reporting them
+ */
+function recordClusterConnectionsUnconfirmed (count) {
+    clusterConnectionsUnconfirmedCounter.add(count);
 }
 
 module.exports = {
@@ -1151,6 +1189,8 @@ module.exports = {
     graphqlPartialResponsesCounter,
     clusterConnectionsDispatchedCounter,
     clusterConnectionsDroppedCounter,
+    clusterConnectionsRetriedCounter,
+    clusterConnectionsUnconfirmedCounter,
     clusterDispatchWorkerScoreHistogram,
 
     // Recording functions — production code calls these.
@@ -1192,6 +1232,8 @@ module.exports = {
     recordGraphQlPartialResponse,
     recordClusterConnectionDispatched,
     recordClusterConnectionDropped,
+    recordClusterConnectionRetried,
+    recordClusterConnectionsUnconfirmed,
     observeClusterPrimary,
     PRIMARY_EVENT_LOOP_DELAY_STATISTIC,
     clusterAvailableWorkersGauge,

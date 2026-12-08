@@ -7,16 +7,21 @@
  *
  * Prints one JSON line per event on stdout for the test to read:
  *   {event: 'listening', port}       the primary accepts connections
+ *   {event: 'workerReady'}           a worker sent its first load report, so it gets connections
  *   {event: 'slowStarted', pid}      a worker is about to block on GET /slow
  *   {event: 'waitStarted', pid}      a worker started GET /wait
  *   {event: 'flushed', pid}          a worker's Terminus onSignal ran
- *   {event: 'workerExit', code}      a worker exited
+ *   {event: 'workerExit', code}      a worker exited; one that crashed is replaced, as in index.js
  *   {event: 'dropped', reason}       the primary closed a connection without serving it
+ *   {event: 'retried', reason}       the primary sent a connection to another worker after a
+ *                                    failed hand-off
+ *   {event: 'served', url}           a worker answered a request that does not block
  *
  * GET /slow announces slowStarted, then holds the worker's event loop for 1 s; GET /slow-long does
- * the same for 3 s. GET /wait announces waitStarted and answers after 1 s without blocking, like a
- * request waiting on a database. Any other path answers at once. Every response carries the serving
- * worker's pid in x-worker-pid.
+ * the same for 3 s. GET /slow-crash holds it for 1 s and then kills the worker, so connections sent
+ * to it meanwhile are still queued in the primary. GET /wait announces waitStarted and answers
+ * after 1 s without blocking, like a request waiting on a database. Any other path answers at once.
+ * Every response carries the serving worker's pid in x-worker-pid.
  */
 const cluster = require('cluster');
 const http = require('http');
@@ -36,6 +41,7 @@ const SHUTDOWN_DELAY_MS = 300;
 const SLOW_REQUEST_MS = 1000;
 const LONG_SLOW_REQUEST_MS = 3000;
 const WAIT_REQUEST_MS = 1000;
+const CRASH_PATH = '/slow-crash';
 
 const emit = (event) => console.log(JSON.stringify(event));
 
@@ -51,7 +57,9 @@ if (cluster.isPrimary) {
         log: () => {},
         metrics: {
             connectionDispatched: () => {},
-            connectionDropped: (reason) => emit({ event: 'dropped', reason })
+            connectionDropped: (reason) => emit({ event: 'dropped', reason }),
+            connectionRetried: (reason) => emit({ event: 'retried', reason }),
+            connectionsUnconfirmed: () => {}
         }
     });
     dispatcher.trackWorkers();
@@ -61,6 +69,7 @@ if (cluster.isPrimary) {
         if (message && message.type === CLUSTER_MESSAGE_TYPES.LOAD_REPORT && !worker.announced) {
             worker.announced = true;
             readyWorkers += 1;
+            emit({ event: 'workerReady' });
             if (readyWorkers === WORKERS) {
                 emit({ event: 'listening', port: dispatcher.server.address().port });
             }
@@ -71,7 +80,9 @@ if (cluster.isPrimary) {
             cluster.fork();
         }
     });
+    let shuttingDown = false;
     process.on('SIGTERM', () => {
+        shuttingDown = true;
         dispatcher.closeOnceWorkersDrain();
         for (const id in cluster.workers) {
             cluster.workers[id].process.kill('SIGTERM');
@@ -79,6 +90,9 @@ if (cluster.isPrimary) {
     });
     cluster.on('exit', (worker, code) => {
         emit({ event: 'workerExit', code });
+        if (!shuttingDown) {
+            cluster.fork();
+        }
     });
 } else {
     const reporter = new WorkerLoadReporter({
@@ -96,8 +110,13 @@ if (cluster.isPrimary) {
             setTimeout(() => respond(res), WAIT_REQUEST_MS);
             return;
         }
-        const blockMs = { '/slow': SLOW_REQUEST_MS, '/slow-long': LONG_SLOW_REQUEST_MS }[req.url];
+        const blockMs = {
+            '/slow': SLOW_REQUEST_MS,
+            '/slow-long': LONG_SLOW_REQUEST_MS,
+            [CRASH_PATH]: SLOW_REQUEST_MS
+        }[req.url];
         if (blockMs === undefined) {
+            emit({ event: 'served', url: req.url });
             respond(res);
             return;
         }
@@ -107,6 +126,10 @@ if (cluster.isPrimary) {
             const end = Date.now() + blockMs;
             while (Date.now() < end) {
                 // hold the event loop, like a CPU-heavy request
+            }
+            if (req.url === CRASH_PATH) {
+                // dies without returning to the event loop, so it never takes the queued sockets
+                process.kill(process.pid, 'SIGKILL');
             }
             respond(res);
         });

@@ -9,6 +9,7 @@ const http = require('http');
 const path = require('path');
 const { fork } = require('child_process');
 const { describe, test, expect, beforeAll, afterAll } = require('@jest/globals');
+const { CLUSTER_HAND_OFF_RETRY_REASON } = require('../../../../utils/cluster/clusterDispatchConstants');
 
 const FIXTURE = path.join(__dirname, 'fixtures', 'leastBusyClusterFixture.js');
 
@@ -33,17 +34,42 @@ const MAX_SATURATION_REQUESTS = 2 * WORKERS;
 /** How long the saturation test waits for one slow request to start before failing */
 const SLOW_START_TIMEOUT_MS = 5000;
 
+/** How long the crash test waits for the replacement worker's first load report */
+const WORKER_READY_TIMEOUT_MS = 10000;
+
+/**
+ * Requests the crash test sends while every worker is blocked. The worker blocked last is the
+ * least overdue, so it is sent about a third of them; all but the one Node passes it first stay
+ * queued in the primary.
+ */
+const REQUESTS_WHILE_CRASHING = 3 * WORKERS;
+
+/**
+ * How long the crash test waits for each request. The blocked workers answer within 3 s; a
+ * request still unanswered after this was left waiting by the crashed worker.
+ */
+const LOST_REQUEST_TIMEOUT_MS = 8000;
+
 /**
  * @param {number} port
  * @param {string} urlPath
- * @returns {Promise<{pid: string}>}
+ * @param {number} [timeoutMs] when set, gives up after this long without a response
+ * @returns {Promise<{pid: string}>} rejects with Error('reset') when the connection fails, or
+ *  Error('timeout') when timeoutMs passes first
  */
-const get = (port, urlPath) =>
+const get = (port, urlPath, timeoutMs) =>
     new Promise((resolve, reject) => {
-        http.get({ host: '127.0.0.1', port, path: urlPath, agent: false }, (res) => {
-            res.resume();
-            res.on('end', () => resolve({ pid: res.headers['x-worker-pid'] }));
-        }).on('error', reject);
+        const request = http.get(
+            { host: '127.0.0.1', port, path: urlPath, agent: false, timeout: timeoutMs },
+            (res) => {
+                res.resume();
+                res.on('end', () => resolve({ pid: res.headers['x-worker-pid'] }));
+            }
+        );
+        request.on('timeout', () => request.destroy(new Error('timeout')));
+        request.on('error', (error) =>
+            reject(error.message === 'timeout' ? error : new Error('reset'))
+        );
     });
 
 describe('least-busy cluster (real processes)', () => {
@@ -179,10 +205,66 @@ describe('least-busy cluster (real processes)', () => {
         expect(countOf('dropped')).toBe(0);
     }, 30000);
 
+    test('hands connections queued on a worker that crashes to other workers, serving each request once', async () => {
+        const after = (name, from) => events.slice(from).filter((e) => e.event === name);
+        const from = events.length;
+        const pause = () => new Promise((resolve) => setTimeout(resolve, BLOCK_DETECTION_WAIT_MS));
+        // Block every worker but one with a long request. Each is sent once the primary sees the
+        // previous block, so it goes to an idle worker.
+        await pause();
+        const longRequests = [];
+        const blocked = new Set();
+        while (blocked.size < WORKERS - 1 && longRequests.length < MAX_SATURATION_REQUESTS) {
+            const slowStarted = nextEventWithin('slowStarted', SLOW_START_TIMEOUT_MS);
+            longRequests.push(get(port, '/slow-long'));
+            blocked.add((await slowStarted).pid);
+            await pause();
+        }
+        // then the last idle one with a request that ends by killing its worker
+        const crashStarted = nextEventWithin('slowStarted', SLOW_START_TIMEOUT_MS);
+        const crash = get(port, '/slow-crash').catch(() => 'reset');
+        const crashPid = (await crashStarted).pid;
+        const workerExit = nextEvent('workerExit');
+        const replacementReady = nextEventWithin('workerReady', WORKER_READY_TIMEOUT_MS);
+        await pause();
+
+        const outcomes = await Promise.all(
+            Array.from({ length: REQUESTS_WHILE_CRASHING }, (_v, i) =>
+                get(port, `/fast?request=${i}`, LOST_REQUEST_TIMEOUT_MS).then(
+                    () => 'served',
+                    (error) => error.message
+                )
+            )
+        );
+        await workerExit;
+        await Promise.all([crash, ...longRequests]);
+
+        const servedUrls = after('served', from).map((e) => e.url);
+        // the replacement worker must be ready before the shutdown test counts flushes
+        await replacementReady;
+        const retried = after('retried', from);
+        const dropped = after('dropped', from);
+        expect(blocked.has(crashPid)).toBe(false);
+        // each request reached a worker at most once
+        expect(new Set(servedUrls).size).toBe(servedUrls.length);
+        expect(outcomes.filter((o) => o === 'served')).toHaveLength(servedUrls.length);
+        expect(retried.length).toBeGreaterThan(0);
+        expect(
+            retried.every((e) => e.reason === CLUSTER_HAND_OFF_RETRY_REASON.WORKER_EXITED)
+        ).toBe(true);
+        expect(dropped).toEqual([]);
+        // Only the connection Node had already written to the dying worker can be lost, and the
+        // primary closes it, so its client is reset rather than left waiting
+        expect(outcomes.filter((o) => o !== 'served').length).toBeLessThanOrEqual(1);
+        expect(outcomes).not.toContain('timeout');
+    }, 30000);
+
     test('shuts down gracefully: in-flight requests finish, every worker flushes and exits 0, then the primary exits', async () => {
         const waitStarted = nextEvent('waitStarted');
         const inFlight = get(port, '/wait');
         await waitStarted;
+        // earlier tests may have crashed and replaced a worker
+        const from = events.length;
 
         child.kill('SIGTERM');
 
@@ -191,8 +273,9 @@ describe('least-busy cluster (real processes)', () => {
         const code = await exited;
 
         expect(code).toBe(0);
-        expect(events.filter((e) => e.event === 'flushed')).toHaveLength(WORKERS);
-        expect(events.filter((e) => e.event === 'workerExit').map((e) => e.code)).toEqual(
+        const shutdownEvents = events.slice(from);
+        expect(shutdownEvents.filter((e) => e.event === 'flushed')).toHaveLength(WORKERS);
+        expect(shutdownEvents.filter((e) => e.event === 'workerExit').map((e) => e.code)).toEqual(
             Array(WORKERS).fill(0)
         );
     }, 30000);
