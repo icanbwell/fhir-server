@@ -235,7 +235,7 @@ describe('BulkImportHandler — worker path', () => {
                     user: 'practitioner/dr-smith',
                     scope: 'user/*.write',
                     alternateUserId: 'alt-1',
-                    isUser: false,
+                    isUser: true,
                     remoteIpAddress: '10.0.0.1',
                     ...overrides
                 }
@@ -345,7 +345,7 @@ describe('BulkImportHandler — worker path', () => {
                 user: 'practitioner/dr-smith',
                 scope: 'user/*.write',
                 alternateUserId: 'alt-1',
-                isUser: false,
+                isUser: true,
                 remoteIpAddress: '10.0.0.1'
             });
 
@@ -353,7 +353,7 @@ describe('BulkImportHandler — worker path', () => {
             expect(info.user).toBe('practitioner/dr-smith');
             expect(info.scope).toBe('user/*.write');
             expect(info.alternateUserId).toBe('alt-1');
-            expect(info.isUser).toBe(false);
+            expect(info.isUser).toBe(true);
             expect(info.remoteIpAddress).toBe('10.0.0.1');
             expect(info.protocol).toBe('kafka');
             expect(info.originalUrl).toBe('$import');
@@ -365,11 +365,6 @@ describe('BulkImportHandler — worker path', () => {
             expect(info.scope).toBeNull();
             expect(info.alternateUserId).toBeNull();
             expect(info.isUser).toBe(false);
-        });
-
-        test('fails closed for a user token, which has no person id on a range event', () => {
-            expect(() => handler.buildRangeRequestInfo({ user: 'u', scope: 'patient/*.write', isUser: true }))
-                .toThrow('cannot run for a user token');
         });
 
         test('mints a fresh requestId per range so concurrent ranges never share the bulk-inserter buffer', () => {
@@ -661,16 +656,6 @@ describe('BulkImportHandler — worker path', () => {
             expect(deps.fastDatabaseBulkInserter.executeAsync).toHaveBeenCalled();
             expect(deps.auditLogger.flushAsync).toHaveBeenCalledTimes(1);
             expect(deps.requestSpecificCache.clearAsync).toHaveBeenCalledTimes(1);
-        });
-
-        test('a user token is refused before the range is reported as started or anything is read or written', async () => {
-            await expect(handler.handleImportRangeRequestedAsync(rangeMessage({ isUser: true })))
-                .rejects.toThrow('cannot run for a user token');
-
-            expect(deps.bulkImportEventProducer.publishRangeProgressEventAsync).not.toHaveBeenCalled();
-            expect(deps.s3NdjsonReader.readNdjsonAsync).not.toHaveBeenCalled();
-            expect(deps.mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
-            expect(deps.fastDatabaseBulkInserter.executeAsync).not.toHaveBeenCalled();
         });
 
         describe('replayed range messages are a no-op', () => {

@@ -281,7 +281,7 @@ describe('BulkImportHandler, write pipeline path', () => {
                     user: 'practitioner/synthetic-user',
                     scope: 'user/*.write',
                     alternateUserId: 'alt-1',
-                    isUser: false,
+                    isUser: true,
                     remoteIpAddress: '10.0.0.1'
                 }
             }),

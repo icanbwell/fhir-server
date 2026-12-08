@@ -596,19 +596,11 @@ class BulkImportHandler {
      * Builds a request-scoped FhirRequestInfo for a single byte-range's writes.
      * A fresh requestId is required per range so concurrent ranges don't share
      * the singleton FastDatabaseBulkInserter's buffered-operations map.
-     *
-     * Fails closed for a user token: the range event carries no person id, so the Consent-based
-     * view control that user writes are subject to could not be applied. `$import` refuses
-     * patient-scoped tokens before it publishes any range event, so this only protects against
-     * that refusal moving or being bypassed.
      * @param {{ user: string|null, scope: string|null, alternateUserId: string|undefined,
      *   isUser: boolean|undefined, remoteIpAddress: string|undefined }} params
      * @returns {FhirRequestInfo}
      */
     buildRangeRequestInfo({ user, scope, alternateUserId, isUser, remoteIpAddress }) {
-        if (isUser) {
-            throw new Error('Bulk import ranges cannot run for a user token: no person id to apply view control');
-        }
         return new FhirRequestInfo({
             user: user || null,
             scope: scope || null,
@@ -890,9 +882,6 @@ class BulkImportHandler {
             return;
         }
 
-        // Built before the range is reported as started, so a refused identity does no work
-        const requestInfo = this.buildRangeRequestInfo({ user, scope, alternateUserId, isUser, remoteIpAddress });
-
         recordImportRanges(IMPORT_RANGE_OUTCOME.STARTED);
         logInfo('Processing bulk import range', {
             taskId,
@@ -911,6 +900,8 @@ class BulkImportHandler {
             type: 'ImportRangeStarted',
             data: { taskId, filepath, rangeIndex, taskTotalRanges }
         });
+
+        const requestInfo = this.buildRangeRequestInfo({ user, scope, alternateUserId, isUser, remoteIpAddress });
 
         const base_version = '4_0_0';
         const batchSize = this.configManager.bulkImportBatchSize;

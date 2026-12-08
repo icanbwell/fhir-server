@@ -110,7 +110,7 @@ With this Consent, the user's reads never return `Encounter/24753e41-956d-4c4a-8
 | REST PATCH | a hidden stored resource is a 404, identical to a missing one, and nothing is written. A PATCH by a source id drops hidden matches before the multiple-match check |
 | REST PUT | a hidden stored resource is a 404 and nothing is written, but a missing id is created, so a PUT still shows that a hidden id exists. A PUT to a hidden id is never turned into a create |
 | `$merge` | a hidden stored resource gets a not-found entry and is not merged (a missing id is created, so `$merge` also shows that a hidden id exists); the other entries of the request are unaffected. A failed Consent lookup fails the request with a 5xx and never writes a hidden resource. On the old path nothing from the request is written, because writes are held until every entry is checked. A streamed `$merge` commits in batches, so a request that spans several batches can have committed earlier batches before the lookup fails |
-| `$import` | not checked. Bulk import refuses patient-scoped tokens (the only tokens treated as a user's), so no request reaches it as a user. The range worker has no person id to check against, so it refuses a user token rather than write without the check |
+| `$import` | not checked. Bulk import refuses patient-scoped tokens (the only tokens treated as a user's), so no request reaches it as a user, and the range worker has no person id to check against |
 | PATCH and PUT responses for a Composition | sections that reference a hidden resource are removed, as on a read |
 | Patient and Person `$everything` | left out, including responses served from the Redis cache |
 | `$graph` | left out of every link query: the start resource, forward links and reverse links |
