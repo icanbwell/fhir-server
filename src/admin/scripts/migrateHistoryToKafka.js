@@ -3,7 +3,7 @@
  * Move history records of one resource type (default Composition) from the MongoDB history collection
  * to the history Kafka topic, then delete each record from MongoDB once Kafka has acked it.
  *
- * The time range [--start, --end) is split into 1-minute windows on `resource.meta.lastUpdated` (the
+ * The time range [--start, --end) is split into windows (1 minute by default, see --window-minutes) on `resource.meta.lastUpdated` (the
  * indexed field of every `*_History` collection; `_recorded` has no index). The collections are sharded on
  * `{ 'resource._uuid': 'hashed' }`, so a window read goes to every shard, each using its own
  * lastUpdated index, and deletes carry the shard key so they reach only the shards that own the records. A pool of workers takes the
@@ -42,7 +42,8 @@ const {
     historyCloudStoragePrefix, isCloudStorageStubType
 } = require('../../operations/history/historyCloudStorageStubs');
 
-const WINDOW_MS = 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const WINDOW_MS = MINUTE_MS;
 const DELETE_RECORDED_OFFSET_MS = 5;
 const WINDOW_ARG_PATTERN = /^(\d{2})-(\d{2})-(\d{4})T(\d{2}):(\d{2})$/;
 
@@ -50,7 +51,7 @@ const USAGE = `
 Usage: node src/admin/scripts/migrateHistoryToKafka.js --start <DD-MM-YYYYTHH:MM> --end <DD-MM-YYYYTHH:MM> [options]
 
 Times are UTC; --start is inclusive and --end exclusive. Records are selected by
-resource.meta.lastUpdated in 1-minute windows. MongoDB and Kafka connections come from the
+resource.meta.lastUpdated in windows of --window-minutes (default 1). MongoDB and Kafka connections come from the
 standard FHIR server environment. The resource type must be listed in
 RESOURCE_HISTORY_KAFKA_RESOURCES and RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES, and
 ENABLE_EVENTS_KAFKA_V2 must be on. Any run is refused while the ClickHouse history table still has a
@@ -61,6 +62,7 @@ Options:
   --start <time>          Start of the range, e.g. 01-11-2026T00:00 (required)
   --end <time>            End of the range, e.g. 02-11-2026T00:00 (required)
   --resource-type <type>  Resource type to migrate (default: Composition)
+  --window-minutes <n>    Length of each window in minutes (default: 1)
   --workers <n>           Windows processed in parallel (default: 4)
   --read-batch-size <n>   Documents read from MongoDB per batch (default: 100)
   --kafka-batch-size <n>  Messages per Kafka produce call (default: RESOURCE_HISTORY_KAFKA_BATCH_SIZE, 50)
@@ -106,7 +108,8 @@ function parsePositiveInt (flag, raw) {
 
 /**
  * @param {string[]} argv
- * @returns {{start: Date, end: Date, resourceType: string, workers: number, readBatchSize: number,
+ * @returns {{start: Date, end: Date, resourceType: string, windowMinutes: number, workers: number,
+ *     readBatchSize: number,
  *     dryRun: boolean, help: boolean}}
  * @throws {Error} on invalid arguments
  */
@@ -115,6 +118,7 @@ function parseArgs (argv) {
         start: undefined,
         end: undefined,
         resourceType: 'Composition',
+        windowMinutes: 1,
         workers: 4,
         readBatchSize: 100,
         kafkaBatchSize: null,
@@ -131,6 +135,9 @@ function parseArgs (argv) {
                 break;
             case '--resource-type':
                 options.resourceType = argv[++i];
+                break;
+            case '--window-minutes':
+                options.windowMinutes = parsePositiveInt('--window-minutes', argv[++i]);
                 break;
             case '--workers':
                 options.workers = parsePositiveInt('--workers', argv[++i]);
@@ -582,7 +589,7 @@ async function main () {
         return 1;
     }
 
-    const windows = buildWindows(options.start, options.end);
+    const windows = buildWindows(options.start, options.end, options.windowMinutes * MINUTE_MS);
     // the history-bucket prefix of a type equals its MongoDB history collection name
     const collectionName = historyCloudStoragePrefix(resourceType);
     logInfo('History migration: MongoDB -> Kafka', {
@@ -591,6 +598,7 @@ async function main () {
         start: options.start.toISOString(),
         end: options.end.toISOString(),
         windows: windows.length,
+        windowMinutes: options.windowMinutes,
         workers: options.workers,
         readBatchSize: options.readBatchSize,
         kafkaBatchSize: options.kafkaBatchSize ?? container.configManager.resourceHistoryKafkaBatchSize,
