@@ -240,6 +240,28 @@ const { BaseSerializer } = require('./fhir/writeSerializers/4_0_0/customSerializ
 const deepcopy = require('deepcopy');
 
 /**
+ * Builds a write pipeline step that loads the stored document in bulk and hides what the
+ * user's view control Consent hides, counted under the given operation label
+ * @param {SimpleContainer} c
+ * @param {{operation: string, prepareResponse?: boolean, idFromItem?: boolean}} options
+ * @return {FindExistingStep}
+ */
+function buildBulkViewControlStep (c, { operation, prepareResponse, idFromItem }) {
+    return new FindExistingStep({
+        existingResourceLoader: new ViewControlGuardedLoader({
+            existingResourceLoader: new BulkPreloadLoader({
+                databaseBulkLoader: c.databaseBulkLoader,
+                databaseQueryFactory: c.databaseQueryFactory
+            }),
+            patientDataViewControlExclusion: c.patientDataViewControlExclusion,
+            operation,
+            prepareResponse,
+            idFromItem
+        })
+    });
+}
+
+/**
  * Creates a container and sets up all the services
  * @return {SimpleContainer}
  */
@@ -893,28 +915,14 @@ const createContainer = function () {
                     })
                 }),
                 // PUT's stored-document loader with the view control guard
-                bulkViewControl: new FindExistingStep({
-                    existingResourceLoader: new ViewControlGuardedLoader({
-                        existingResourceLoader: new BulkPreloadLoader({
-                            databaseBulkLoader: c.databaseBulkLoader,
-                            databaseQueryFactory: c.databaseQueryFactory
-                        }),
-                        patientDataViewControlExclusion: c.patientDataViewControlExclusion,
-                        operation: VIEW_CONTROL_WRITE_OPERATION.UPDATE,
-                        prepareResponse: true
-                    })
+                bulkViewControl: buildBulkViewControlStep(c, {
+                    operation: VIEW_CONTROL_WRITE_OPERATION.UPDATE,
+                    prepareResponse: true
                 }),
                 // `$merge`'s stored-document loader: the same guard, counted under its own operation label
-                bulkViewControlMerge: new FindExistingStep({
-                    existingResourceLoader: new ViewControlGuardedLoader({
-                        existingResourceLoader: new BulkPreloadLoader({
-                            databaseBulkLoader: c.databaseBulkLoader,
-                            databaseQueryFactory: c.databaseQueryFactory
-                        }),
-                        patientDataViewControlExclusion: c.patientDataViewControlExclusion,
-                        operation: VIEW_CONTROL_WRITE_OPERATION.MERGE,
-                        idFromItem: true
-                    })
+                bulkViewControlMerge: buildBulkViewControlStep(c, {
+                    operation: VIEW_CONTROL_WRITE_OPERATION.MERGE,
+                    idFromItem: true
                 }),
                 adminTargets: new FindExistingStep({ existingResourceLoader: c.adminTargetLoader })
             },
