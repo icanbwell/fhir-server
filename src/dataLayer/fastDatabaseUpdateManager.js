@@ -209,14 +209,15 @@ class FastDatabaseUpdateManager {
             /**
              * @type {Object|null}
              */
-            let { updatedResource } = await this.resourceMerger.fastMergeResourceAsync({
+            let { updatedResource, mergedObject } = await this.resourceMerger.fastMergeResourceAsync({
                 requestInfo,
                 currentResource: resourceInDatabase,
                 resourceToMerge: doc,
-                smartMerge
+                smartMerge,
+                keepMergedObject: !!ownResource
             });
             updatedResource = await this.base64DataManager.resolveWriteForExternalizedDataChange(
-                updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource
+                updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource, mergedObject
             );
             if (!updatedResource) {
                 return { savedResource: null };
@@ -275,14 +276,15 @@ class FastDatabaseUpdateManager {
                         assertIfMatchSatisfied(resourceInDatabase);
                         ownResource = this.base64DataManager.snapshotOwnDocument(doc);
                         // merge with our resource
-                        ({ updatedResource } = await this.resourceMerger.fastMergeResourceAsync({
+                        ({ updatedResource, mergedObject } = await this.resourceMerger.fastMergeResourceAsync({
                             requestInfo,
                             currentResource: resourceInDatabase,
                             resourceToMerge: doc,
-                            smartMerge
+                            smartMerge,
+                            keepMergedObject: !!ownResource
                         }));
                         updatedResource = await this.base64DataManager.resolveWriteForExternalizedDataChange(
-                            updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource
+                            updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource, mergedObject
                         );
                         if (updatedResource) {
                             doc = updatedResource;

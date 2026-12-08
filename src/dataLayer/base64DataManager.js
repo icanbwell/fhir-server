@@ -1068,10 +1068,12 @@ class Base64DataManager {
      *        manager (updateMeta vs fastUpdateMeta), keeping this class merger-agnostic.
      * @param {Object} [ownResource] - the document this request wrote, whose array positions key
      *        the stash. With it, a path inside an array follows its elements (`_followOwnElements`).
+     * @param {Object} [mergedObject] - with `ownResource`: the merge of `ownResource` into `currentResource`
+     *        before the internal fields are removed, so each element still has its own `_blobMeta`.
      * @returns {Promise<Object|null>} the resource
      *        to persist, or null.
      */
-    async resolveWriteForExternalizedDataChange (mergeResult, currentResource, requestInfo, forceWriteFactory, ownResource) {
+    async resolveWriteForExternalizedDataChange (mergeResult, currentResource, requestInfo, forceWriteFactory, ownResource, mergedObject) {
         if (!this.enableBase64FieldCloudStorage) {
             return mergeResult;
         }
@@ -1086,7 +1088,7 @@ class Base64DataManager {
         const result = mergeResult || (followed.length > 0 ? forceWriteFactory(currentResource) : null);
         let moved = false;
         for (const entry of followed) {
-            const own = this._followOwnElements(result, ownResource, currentResource, entry, requestInfo);
+            const own = this._followOwnElements(result, mergedObject, ownResource, currentResource, entry, requestInfo);
             moved = moved || own.moved;
             diverged.push(...own.diverged);
         }
@@ -1160,11 +1162,13 @@ class Base64DataManager {
     /**
      * For `resolveWriteForExternalizedDataChange` inside an array: the merge diff never sees
      * `_blobMeta`, so each position of `result` keeps the pointer the re-read version has at that
-     * position, and the stash is keyed by the positions of `ownResource`. An element of `result`
-     * that equals an element of `ownResource` apart from this leaf's `data` and `_blobMeta` gets
-     * that element's pointer and stash; else one of `currentResource` equal to it gives its
-     * pointer; else it gets none. Each element is matched once.
+     * position, and the stash is keyed by the positions of `ownResource`. Each position of `result`
+     * gets the pointer of the same position of `mergedObject`, which the merge carried with its
+     * element; the element of `ownResource` with that pointer gives its stash. An element merged
+     * by `id` from both sides can hold `data` from one side and `_blobMeta` from the other: the
+     * side of `ownResource` wins, and when that cannot be told the element gets no pointer.
      * @param {Object} result - mutated in place.
+     * @param {Object} mergedObject - the merge before the internal fields are removed, same positions as `result`.
      * @param {Object} ownResource - the document this request wrote.
      * @param {Object} currentResource - the version being written over.
      * @param {{dataPath: string, blobMetaPath: string}} entry
@@ -1173,7 +1177,7 @@ class Base64DataManager {
      *        `diverged`: leaves whose pointer `currentResource` does not hold, as `_collectDivergedLeaves` returns them.
      * @private
      */
-    _followOwnElements (result, ownResource, currentResource, entry, requestInfo) {
+    _followOwnElements (result, mergedObject, ownResource, currentResource, entry, requestInfo) {
         const dataSegments = this._parseJsonPointer(entry.dataPath);
         const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
         const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
@@ -1181,58 +1185,60 @@ class Base64DataManager {
         const lastArray = dataSegments.lastIndexOf('[]');
         // `_parentAt` stops one segment short, so these reach the array element itself
         const elementSegments = dataSegments.slice(0, lastArray + 2);
-        const leafInElement = dataSegments.slice(lastArray + 1);
         const uuid = ownResource._uuid;
         const samePointer = (a, b) => (!a && !b) || (!!a && !!b && a.hash === b.hash &&
             this._toEpochMs(a.lastUpdated) === this._toEpochMs(b.lastUpdated));
-        const elementsOf = (resource) => {
-            const elements = [];
-            this._processPathsSync(resource, dataSegments, [], ({ parent, indices }) => {
-                const element = deepcopy(this._parentAt(resource, elementSegments, indices));
-                const leafParent = this._parentAt(element, leafInElement, []);
-                this._clearField(leafParent, blobMetaLeaf);
-                this._clearField(leafParent, leafKey);
-                const blobMeta = parent[blobMetaLeaf] && parent[blobMetaLeaf].hash ? parent[blobMetaLeaf] : undefined;
-                elements.push({ element, blobMeta, indices });
+        const pointerOf = (parent) => (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash ? parent[blobMetaLeaf] : undefined);
+        const own = [];
+        this._processPathsSync(ownResource, dataSegments, [], ({ parent, indices }) => {
+            own.push({
+                indices,
+                blobMeta: pointerOf(parent),
+                id: (this._parentAt(ownResource, elementSegments, indices) || {}).id,
+                originalData: this._readStashedOriginalData(requestInfo, uuid, dataSegments, indices),
+                currentData: this._readCurrentData(requestInfo, uuid, dataSegments, indices)
             });
-            return elements;
-        };
-        const takeEqual = (candidates, element) => {
-            const index = candidates.findIndex((candidate) => deepEqual(candidate.element, element));
-            return index < 0 ? undefined : candidates.splice(index, 1)[0];
-        };
-        const own = elementsOf(ownResource).map((element) => ({
-            ...element,
-            originalData: this._readStashedOriginalData(requestInfo, uuid, dataSegments, element.indices),
-            currentData: this._readCurrentData(requestInfo, uuid, dataSegments, element.indices)
-        }));
+        });
         for (const { indices } of own) {
             this._stashOriginalData(requestInfo, uuid, dataSegments, indices, undefined);
             this._stashCurrentData(requestInfo, uuid, dataSegments, indices, undefined);
         }
-        const stored = elementsOf(currentResource);
-        const storedPointers = stored.map(({ blobMeta }) => blobMeta).filter(Boolean);
+        const storedPointers = [];
+        this._processPathsSync(currentResource, dataSegments, [], ({ parent }) => {
+            const pointer = pointerOf(parent);
+            if (pointer) {
+                storedPointers.push(pointer);
+            }
+        });
         let moved = false;
         const diverged = [];
-        for (const { element, indices } of elementsOf(result)) {
-            const mine = takeEqual(own, element);
-            const match = mine || takeEqual(stored, element);
-            const blobMeta = match ? match.blobMeta : undefined;
-            const parent = this._parentAt(result, dataSegments, indices);
-            moved = moved || !samePointer(blobMeta, parent[blobMetaLeaf]);
-            if (blobMeta) {
-                parent[blobMetaLeaf] = { ...blobMeta };
-            } else {
-                this._clearField(parent, blobMetaLeaf);
+        this._processPathsSync(result, dataSegments, [], ({ parent, indices }) => {
+            const mergedParent = mergedObject ? this._parentAt(mergedObject, dataSegments, indices) : undefined;
+            let blobMeta = pointerOf(mergedParent);
+            if (blobMeta && mergedParent[leafKey] !== undefined) {
+                const element = this._parentAt(mergedObject, elementSegments, indices) || {};
+                const sameId = element.id !== undefined ? own.find((candidate) => candidate.id === element.id) : undefined;
+                if (!sameId || !samePointer(sameId.blobMeta, blobMeta)) {
+                    blobMeta = undefined; // this request's inline data, or a side that cannot be told
+                }
             }
+            moved = moved || !samePointer(blobMeta, pointerOf(parent));
+            if (!blobMeta) {
+                this._clearField(parent, blobMetaLeaf);
+                return;
+            }
+            parent[blobMetaLeaf] = { ...blobMeta };
+            moved = moved || parent[leafKey] !== undefined;
+            this._clearField(parent, leafKey);
+            const mine = own.find((candidate) => samePointer(candidate.blobMeta, blobMeta));
             if (!mine) {
-                continue;
+                return;
             }
             const stashed = mine.originalData;
             this._stashOriginalData(requestInfo, uuid, dataSegments, indices, stashed || undefined);
             this._stashCurrentData(requestInfo, uuid, dataSegments, indices, mine.currentData || undefined);
             if (stashed && stashed.hash && !storedPointers.some((pointer) => samePointer(pointer, blobMeta))) {
-                const ownPointer = blobMeta && blobMeta.hash === stashed.hash ? blobMeta : {};
+                const ownPointer = blobMeta.hash === stashed.hash ? blobMeta : {};
                 diverged.push({
                     dataSegments, blobMetaLeaf, indices,
                     incomingHash: stashed.hash,
@@ -1242,7 +1248,7 @@ class Base64DataManager {
                     initialLastUpdated: stashed.previousLastUpdated || (stashed.changed ? undefined : stashed.lastUpdated)
                 });
             }
-        }
+        });
         return { moved, diverged };
     }
 
