@@ -176,6 +176,8 @@ const { SourceIdentityResolver } = require('./operations/writePipeline/steps/ide
 const { UrlIdentityResolver } = require('./operations/writePipeline/steps/identify/urlIdentityResolver');
 const { BulkPreloadLoader } = require('./operations/writePipeline/steps/load/bulkPreloadLoader');
 const { SearchExistingLoader } = require('./operations/writePipeline/steps/load/searchExistingLoader');
+const { ViewControlGuardedLoader } = require('./operations/writePipeline/steps/load/viewControlGuardedLoader');
+const { VIEW_CONTROL_WRITE_OPERATION } = require('./utils/metrics');
 const { AccessFilteredFinder } = require('./operations/writePipeline/steps/load/accessFilteredFinder');
 const { AdminTargetLoader } = require('./operations/writePipeline/steps/load/adminTargetLoader');
 const { PrepareBodyStep } = require('./operations/writePipeline/steps/prepareBodyStep');
@@ -236,6 +238,28 @@ const { HistoryReadRouter } = require('./operations/history/historyReadRouter');
 const { AccessHistoryOperation } = require('./operations/accessHistory/accessHistory');
 const { BaseSerializer } = require('./fhir/writeSerializers/4_0_0/customSerializers');
 const deepcopy = require('deepcopy');
+
+/**
+ * Builds a write pipeline step that loads the stored document in bulk and hides what the
+ * user's view control Consent hides, counted under the given operation label
+ * @param {SimpleContainer} c
+ * @param {{operation: string, prepareResponse?: boolean, idFromItem?: boolean}} options
+ * @return {FindExistingStep}
+ */
+function buildBulkViewControlStep (c, { operation, prepareResponse, idFromItem }) {
+    return new FindExistingStep({
+        existingResourceLoader: new ViewControlGuardedLoader({
+            existingResourceLoader: new BulkPreloadLoader({
+                databaseBulkLoader: c.databaseBulkLoader,
+                databaseQueryFactory: c.databaseQueryFactory
+            }),
+            patientDataViewControlExclusion: c.patientDataViewControlExclusion,
+            operation,
+            prepareResponse,
+            idFromItem
+        })
+    });
+}
 
 /**
  * Creates a container and sets up all the services
@@ -662,7 +686,8 @@ const createContainer = function () {
                 databaseAttachmentManager: c.databaseAttachmentManager,
                 base64DataManager: c.base64DataManager,
                 postRequestProcessor: c.postRequestProcessor,
-                groupMemberMerger: c.groupMemberMerger
+                groupMemberMerger: c.groupMemberMerger,
+                patientDataViewControlExclusion: c.patientDataViewControlExclusion
             }
         )
     );
@@ -884,8 +909,20 @@ const createContainer = function () {
                     existingResourceLoader: new SearchExistingLoader({
                         searchManager: c.searchManager,
                         databaseQueryFactory: c.databaseQueryFactory,
-                        configManager: c.configManager
+                        configManager: c.configManager,
+                        patientDataViewControlExclusion: c.patientDataViewControlExclusion,
+                        operation: VIEW_CONTROL_WRITE_OPERATION.PATCH
                     })
+                }),
+                // PUT's stored-document loader with the view control guard
+                bulkViewControl: buildBulkViewControlStep(c, {
+                    operation: VIEW_CONTROL_WRITE_OPERATION.UPDATE,
+                    prepareResponse: true
+                }),
+                // `$merge`'s stored-document loader: the same guard, counted under its own operation label
+                bulkViewControlMerge: buildBulkViewControlStep(c, {
+                    operation: VIEW_CONTROL_WRITE_OPERATION.MERGE,
+                    idFromItem: true
                 }),
                 adminTargets: new FindExistingStep({ existingResourceLoader: c.adminTargetLoader })
             },
@@ -1023,14 +1060,16 @@ const createContainer = function () {
         base64DataManager: c.base64DataManager,
         databaseAttachmentManager: c.databaseAttachmentManager,
         identifierEnrichmentProvider: c.identifierEnrichmentProvider,
-        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider
+        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider,
+        patientDataViewControlExclusion: c.patientDataViewControlExclusion
     }));
 
     container.register('patchResponder', (c) => new PatchResponder({
         base64DataManager: c.base64DataManager,
         databaseAttachmentManager: c.databaseAttachmentManager,
         identifierEnrichmentProvider: c.identifierEnrichmentProvider,
-        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider
+        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider,
+        patientDataViewControlExclusion: c.patientDataViewControlExclusion
     }));
 
     container.register('adminResponder', () => new AdminResponder());
@@ -1246,7 +1285,8 @@ const createContainer = function () {
                 writePipelineSwitch: c.writePipelineSwitch,
                 writePipeline: c.writePipeline,
                 updateResponder: c.updateResponder,
-                groupMemberMerger: c.groupMemberMerger
+                groupMemberMerger: c.groupMemberMerger,
+                patientDataViewControlExclusion: c.patientDataViewControlExclusion
             }
         )
     );
@@ -1395,7 +1435,8 @@ const createContainer = function () {
             groupMemberMerger: c.groupMemberMerger,
             writePipelineSwitch: c.writePipelineSwitch,
             writePipeline: c.writePipeline,
-            patchResponder: c.patchResponder
+            patchResponder: c.patchResponder,
+            patientDataViewControlExclusion: c.patientDataViewControlExclusion
         }
     ));
     container.register('validateOperation', (c) => new ValidateOperation(

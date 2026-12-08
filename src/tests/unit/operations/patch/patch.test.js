@@ -62,6 +62,7 @@ const BaseSerializer = require('../../../../fhir/writeSerializers/4_0_0/customSe
 const { WritePipelineSwitch } = require('../../../../operations/writePipeline/writePipelineSwitch');
 const { WritePipeline } = require('../../../../operations/writePipeline/writePipeline');
 const { PatchResponder } = require('../../../../operations/writePipeline/operations/patch/responder');
+const { PatientDataViewControlExclusion } = require('../../../../utils/patientDataViewControlExclusion');
 const { PATCH_WRITE_PROFILE } = require('../../../../operations/writePipeline/operations/patch/profile');
 
 BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
@@ -99,8 +100,12 @@ describe('PatchOperation', () => {
             groupMemberMerger: createMockInstance(GroupMemberMerger),
             writePipelineSwitch: createMockInstance(WritePipelineSwitch),
             writePipeline: createMockInstance(WritePipeline),
-            patchResponder: createMockInstance(PatchResponder)
+            patchResponder: createMockInstance(PatchResponder),
+            patientDataViewControlExclusion: createMockInstance(PatientDataViewControlExclusion)
         };
+        mocks.patientDataViewControlExclusion.assertNotHiddenAsync = jest.fn().mockResolvedValue(undefined);
+        mocks.patientDataViewControlExclusion.excludeHiddenAsync = jest.fn(async ({ resources }) => resources);
+        mocks.patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync = jest.fn().mockResolvedValue(undefined);
 
         // Setup mocks
         mocks.scopesValidator.verifyHasValidScopesAsync = jest.fn().mockResolvedValue(undefined);
