@@ -112,6 +112,7 @@ describe('GraphHelper - branch coverage & security (Category A)', () => {
 
         const { GraphHelper } = require('../../../../operations/graph/graphHelpers');
         graphHelper = Object.create(GraphHelper.prototype);
+        graphHelper.patientScopeManager = { getPatientScopeIdsForRequestAsync: async () => undefined };
         graphHelper.configManager = mockConfigManager;
         graphHelper.searchManager = mockSearchManager;
         graphHelper.scopesValidator = mockScopesValidator;

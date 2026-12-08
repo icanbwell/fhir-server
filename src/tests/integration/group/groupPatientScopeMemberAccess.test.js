@@ -319,12 +319,12 @@ describe('Group.member under a patient-scoped token', () => {
             expect(group.quantity).toBe(1);
         });
 
-        test('search with _elements=quantity returns neither member nor quantity', async () => {
+        test('search with _elements=id,quantity returns neither member nor quantity', async () => {
             await seedPersonAndPatients();
             const groupId = await createEmbeddedGroup([OWN_MEMBER, OTHER_MEMBER]);
 
             const resp = await request
-                .get(`/4_0_0/Group?_id=${groupId}&_elements=quantity&_bundle=1`)
+                .get(`/4_0_0/Group?_id=${groupId}&_elements=id,quantity&_bundle=1`)
                 .set(patientHeaders());
 
             expect(resp).toHaveStatusCode(200);
@@ -408,6 +408,60 @@ describe('Group.member under a patient-scoped token', () => {
             expect(withExclusion).toHaveStatusCode(200);
             expect(groupIdsOf(plain)).toEqual([groupId]);
             expect(groupIdsOf(withExclusion)).toEqual(groupIdsOf(plain));
+        });
+
+        /**
+         * Patients stored by sourceId: the Person links shared-src and own-src (owner test-owner), and
+         * another tenant's Patient has the same sourceId shared-src under owner other-owner. The Group
+         * holds own-src and the other tenant's shared-src, but not the caller's shared-src.
+         */
+        async function seedSharedSourceIdGroup() {
+            const ownResp = await request
+                .post('/4_0_0/Person/1/$merge')
+                .send([
+                    {
+                        resourceType: 'Person',
+                        id: PERSON_UUID,
+                        meta: META,
+                        link: [{ target: { reference: 'Patient/shared-src' } }, { target: { reference: 'Patient/own-src' } }]
+                    },
+                    { resourceType: 'Patient', id: 'shared-src', meta: META },
+                    { resourceType: 'Patient', id: 'own-src', meta: META }
+                ])
+                .set(getHeaders());
+            expect(ownResp).toHaveMergeResponse({ created: true });
+            await waitForPostRequestTasks();
+            const otherResp = await request
+                .post('/4_0_0/Patient/1/$merge')
+                .send({ resourceType: 'Patient', id: 'shared-src', meta: OTHER_TENANT_META })
+                .set(getHeaders());
+            expect(otherResp).toHaveMergeResponse({ created: true });
+            await waitForPostRequestTasks();
+            return await createEmbeddedGroup([
+                { entity: { reference: 'Patient/own-src' }, period: { start: '2007' } },
+                { entity: { reference: 'Patient/shared-src|other-owner' }, period: { start: '2008' } }
+            ]);
+        }
+
+        test.each([
+            ['a patient token naming a sourceId only another tenant\'s member has in the Group finds nothing',
+                patientHeaders, 'Patient/shared-src', null],
+            ['a patient token naming its own sourceId finds the filtered Group',
+                patientHeaders, 'Patient/own-src', ['2007']],
+            ['a user token naming the shared sourceId finds the full Group',
+                getHeaders, 'Patient/shared-src', ['2007', '2008']]
+        ])('member= search by sourceId: %s', async (_label, headersOf, memberReference, expectedStarts) => {
+            const groupId = await seedSharedSourceIdGroup();
+
+            const resp = await request.get(`/4_0_0/Group?member=${memberReference}&_bundle=1`).set(headersOf());
+
+            expect(resp).toHaveStatusCode(200);
+            if (expectedStarts === null) {
+                expect(JSON.parse(resp.text).entry || []).toHaveLength(0);
+            } else {
+                const group = groupFromBundle(JSON.parse(resp.text), groupId);
+                expect(group.member.map((m) => m.period.start).sort()).toEqual(expectedStarts);
+            }
         });
 
         describe.each(GRAPHQL_VERSIONS)('$name', (version) => {

@@ -124,6 +124,7 @@ describe('EverythingHelper', () => {
         const { EverythingHelper } = require('../../../../operations/everything/everythingHelper');
 
         everythingHelper = Object.create(EverythingHelper.prototype);
+        everythingHelper.patientScopeManager = { getPatientScopeIdsForRequestAsync: async () => undefined };
         everythingHelper.databaseQueryFactory = mockDatabaseQueryFactory;
         everythingHelper.configManager = mockConfigManager;
         everythingHelper.bundleManager = mockBundleManager;

@@ -4,7 +4,8 @@ const {
     getMemberPatientId,
     filterGroupMembersForPatientIds,
     getPatientMemberUuids,
-    restrictGroupMemberSearchToPatientIds
+    restrictGroupMemberSearchToPatientIds,
+    hasBareSourceIdMemberValue
 } = require('../../../utils/groupMemberPatientScopeFilter');
 const { ParsedArgs } = require('../../../operations/query/parsedArgs');
 const { ParsedArgsItem } = require('../../../operations/query/parsedArgsItem');
@@ -256,5 +257,118 @@ describe('restrictGroupMemberSearchToPatientIds', () => {
 
         expect(result).toEqual({ parsedArgs, matchesNothing: false });
         expect(result.parsedArgs).toBe(parsedArgs);
+    });
+});
+
+describe('member values given as a bare Patient sourceId', () => {
+    const OWN_UUID_2 = '9b1f2c3d-4e5a-4b6c-8d7e-0f1a2b3c4d5e';
+    const patientIds = new Set([OWN_UUID, OWN_UUID_2, `person.${PERSON_UUID}`]);
+    // own-source is held by one of the caller's Patients; shared-source by two of them (two authorities)
+    const ownPatientUuidsBySourceId = new Map([
+        ['own-source', [OWN_UUID]],
+        ['shared-source', [OWN_UUID, OWN_UUID_2]]
+    ]);
+
+    function memberItem ({ value, modifiers = [], operator }) {
+        return new ParsedArgsItem({
+            queryParameter: 'member',
+            queryParameterValue: new QueryParameterValue({ value, operator }),
+            propertyObj: new SearchParameterDefinition({
+                type: 'reference', field: 'member.entity', target: ['Patient', 'Practitioner']
+            }),
+            modifiers
+        });
+    }
+
+    const memberSearch = (...items) => new ParsedArgs({ base_version: '4_0_0', parsedArgItems: items.map(memberItem) });
+
+    const memberItemsOf = (parsedArgs) => parsedArgs.parsedArgItems
+        .filter((item) => item.queryParameter === 'member')
+        .map((item) => ({ modifiers: item.modifiers, values: item.queryParameterValue.values }));
+
+    test.each([
+        ['a bare sourceId', 'Patient/own-source', true],
+        ['an untyped bare sourceId', 'own-source', true],
+        ['the caller\'s uuid', `Patient/${OWN_UUID}`, false],
+        ['the caller\'s proxy patient', `Patient/person.${PERSON_UUID}`, false],
+        ['a sourceId with an authority', 'Patient/own-source|owner', false],
+        ['a Practitioner sourceId', 'Practitioner/own-source', false]
+    ])('hasBareSourceIdMemberValue for %s', (_label, value, expected) => {
+        expect(hasBareSourceIdMemberValue({ parsedArgs: memberSearch({ value }), patientIds })).toBe(expected);
+    });
+
+    test('hasBareSourceIdMemberValue is false when the bare value is already one of the caller\'s ids', () => {
+        const parsedArgs = memberSearch({ value: 'Patient/legacy-id' });
+
+        expect(hasBareSourceIdMemberValue({ parsedArgs, patientIds: new Set(['legacy-id']) })).toBe(false);
+    });
+
+    test.each([
+        ['the caller\'s own sourceId', [{ value: 'Patient/own-source' }],
+            false, [{ modifiers: [], values: [`Patient/${OWN_UUID}`] }]],
+        ['the caller\'s own untyped sourceId', [{ value: 'own-source' }],
+            false, [{ modifiers: [], values: [`Patient/${OWN_UUID}`] }]],
+        ['a sourceId two of the caller\'s Patients share', [{ value: 'Patient/shared-source' }],
+            false, [{ modifiers: [], values: [`Patient/${OWN_UUID}`, `Patient/${OWN_UUID_2}`] }]],
+        ['another patient\'s sourceId', [{ value: 'Patient/other-source' }], true, undefined],
+        ['own and another patient\'s sourceId (OR)', [{ value: 'Patient/own-source,Patient/other-source' }],
+            false, [{ modifiers: [], values: [`Patient/${OWN_UUID}`] }]],
+        ['own sourceId and own uuid (OR)', [{ value: `Patient/own-source,Patient/${OWN_UUID_2}` }],
+            false, [{ modifiers: [], values: [`Patient/${OWN_UUID}`, `Patient/${OWN_UUID_2}`] }]],
+        ['own sourceId and own uuid (AND)', [{ value: ['Patient/own-source', `Patient/${OWN_UUID_2}`], operator: '$and' }],
+            false, [{ modifiers: [], values: [`Patient/${OWN_UUID}`, `Patient/${OWN_UUID_2}`] }]],
+        ['a shared sourceId and own uuid (AND)', [{ value: ['Patient/shared-source', `Patient/${OWN_UUID}`], operator: '$and' }],
+            true, undefined],
+        ['own uuid, then :not the caller\'s own sourceId', [
+            { value: `Patient/${OWN_UUID_2}` }, { value: 'Patient/own-source', modifiers: ['not'] }
+        ], false, [
+            { modifiers: [], values: [`Patient/${OWN_UUID_2}`] },
+            { modifiers: ['not'], values: [`Patient/${OWN_UUID}`] }
+        ]],
+        ['own uuid, then :not another patient\'s sourceId', [
+            { value: `Patient/${OWN_UUID}` }, { value: 'Patient/other-source', modifiers: ['not'] }
+        ], false, [{ modifiers: [], values: [`Patient/${OWN_UUID}`] }]]
+    ])('restricting member naming %s', (_label, items, expectedMatchesNothing, expectedItems) => {
+        const parsedArgs = memberSearch(...items);
+        const originalItems = memberItemsOf(parsedArgs);
+
+        const result = restrictGroupMemberSearchToPatientIds({ parsedArgs, patientIds, ownPatientUuidsBySourceId });
+
+        expect(result.matchesNothing).toBe(expectedMatchesNothing);
+        if (expectedItems) {
+            expect(memberItemsOf(result.parsedArgs)).toEqual(expectedItems);
+        }
+        expect(memberItemsOf(parsedArgs)).toEqual(originalItems);
+    });
+
+    test('a bare sourceId matches nothing when the caller\'s uuids by sourceId were not supplied', () => {
+        const result = restrictGroupMemberSearchToPatientIds({
+            parsedArgs: memberSearch({ value: 'Patient/own-source' }), patientIds
+        });
+
+        expect(result.matchesNothing).toBe(true);
+    });
+
+    test.each([
+        ['member=', []],
+        ['member:not=', ['not']]
+    ])('%s a shared sourceId expands to the caller\'s uuids combined with OR', (_label, modifiers) => {
+        const result = restrictGroupMemberSearchToPatientIds({
+            parsedArgs: memberSearch({ value: 'Patient/shared-source', modifiers }), patientIds, ownPatientUuidsBySourceId
+        });
+
+        const item = result.parsedArgs.parsedArgItems.find((i) => i.queryParameter === 'member');
+        expect(result.matchesNothing).toBe(false);
+        expect(item.queryParameterValue.values).toEqual([`Patient/${OWN_UUID}`, `Patient/${OWN_UUID_2}`]);
+        expect(item.queryParameterValue.operator).toBe('$or');
+    });
+
+    test('a rewritten sourceId updates the parsed references too', () => {
+        const result = restrictGroupMemberSearchToPatientIds({
+            parsedArgs: memberSearch({ value: 'Patient/own-source' }), patientIds, ownPatientUuidsBySourceId
+        });
+
+        expect(result.parsedArgs.get('member').references.map((r) => `${r.resourceType}/${r.id}`))
+            .toEqual([`Patient/${OWN_UUID}`]);
     });
 });

@@ -101,6 +101,7 @@ describe('EverythingHelper client disconnect', () => {
         jest.clearAllMocks();
         const { EverythingHelper } = require('../../../../operations/everything/everythingHelper');
         everythingHelper = Object.create(EverythingHelper.prototype);
+        everythingHelper.patientScopeManager = { getPatientScopeIdsForRequestAsync: async () => undefined };
         everythingHelper.configManager = {};
         everythingHelper.databaseAttachmentManager = {
             transformAttachments: jest.fn(async (r) => r)

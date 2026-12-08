@@ -61,6 +61,13 @@ before the query is built; `member=` and `member:not=` are restricted separately
   remain, so excluding another patient doesn't change the result.
 - Chained (`member:Patient.identifier=`) or any other modifier: the search matches nothing.
 
+A Patient sourceId with no source assigning authority (`Patient/<sourceId>`) is replaced by
+`Patient/<uuid>` for each of the caller's own Patients with that sourceId, combined with OR, and is
+dropped when none has it. The query then matches the caller's member entry by `_uuid`, never another
+patient's entry with the same sourceId under a different authority. Under repeated `member=` (AND), a
+sourceId that maps to more than one uuid makes the search match nothing. `SearchManager` reads the
+caller's Patients by `_uuid` (projection `_uuid`, `_sourceId`) only when such a value is present.
+
 A user token searches `member` as before.
 
 ### Validation error text

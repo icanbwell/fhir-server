@@ -122,6 +122,7 @@ describe('SearchStreamingOperation', () => {
 
         const { SearchStreamingOperation } = require('../../../../operations/search/searchStreaming');
         searchStreamingOp = Object.create(SearchStreamingOperation.prototype);
+        searchStreamingOp.patientScopeManager = { getPatientScopeIdsForRequestAsync: async () => undefined };
         searchStreamingOp.searchManager = mockSearchManager;
         searchStreamingOp.resourceLocatorFactory = mockResourceLocatorFactory;
         searchStreamingOp.auditLogger = mockAuditLogger;

@@ -91,18 +91,65 @@ function getPatientMemberUuids (patientIds) {
 }
 
 /**
- * Whether a value of a `member` search names one of the caller's patients. An untyped value is read
- * as a Patient id.
+ * The sourceId a `member` search value names when it is a Patient id with no source assigning
+ * authority (`Patient/<sourceId>` or `<sourceId>`), or null for a uuid, a proxy patient id, a value
+ * with an authority, or another resource type. Such a value cannot be resolved to a uuid without
+ * knowing the authority.
  * @param {string} value
- * @param {ReadonlySet<string>} patientIds
+ * @returns {string|null}
+ */
+function getBareSourceIdOfMemberValue (value) {
+    const { resourceType, id, sourceAssigningAuthority } = ReferenceParser.parseReference(value);
+    if ((resourceType && resourceType !== 'Patient') || !id || sourceAssigningAuthority) {
+        return null;
+    }
+    return isUuid(id) || id.startsWith(PERSON_PROXY_PREFIX) ? null : id;
+}
+
+/**
+ * Whether any `member` value of a search is a bare Patient sourceId that is not itself one of the
+ * caller's patient ids, so the caller's own Patient uuids by sourceId are needed to restrict it.
+ * @param {Object} params
+ * @param {import('../operations/query/parsedArgs').ParsedArgs} params.parsedArgs
+ * @param {ReadonlySet<string>} params.patientIds
  * @returns {boolean}
  */
-function isOwnPatientMemberValue (value, patientIds) {
+function hasBareSourceIdMemberValue ({ parsedArgs, patientIds }) {
+    return parsedArgs.parsedArgItems.some(
+        (item) => item.queryParameter === 'member' &&
+            (item.queryParameterValue?.values || []).some((value) => {
+                const bareSourceId = getBareSourceIdOfMemberValue(value);
+                return bareSourceId !== null && !patientIds.has(bareSourceId);
+            })
+    );
+}
+
+/**
+ * The values a `member` search value becomes for the caller: itself when it names one of the caller's
+ * patients, nothing when it names anyone else. An untyped value is read as a Patient id. A bare
+ * sourceId that is not itself a caller id becomes `Patient/<uuid>` for each of the caller's own
+ * Patients with that sourceId, so the query matches the caller's member entry by `_uuid` and never
+ * another patient's entry that shares the sourceId under a different authority.
+ * @param {string} value
+ * @param {ReadonlySet<string>} patientIds
+ * @param {ReadonlyMap<string, ReadonlyArray<string>>} ownPatientUuidsBySourceId
+ * @returns {string[]}
+ */
+function getOwnPatientMemberValues (value, patientIds, ownPatientUuidsBySourceId) {
+    const bareSourceId = getBareSourceIdOfMemberValue(value);
+    if (bareSourceId !== null) {
+        if (patientIds.has(bareSourceId)) {
+            return [value];
+        }
+        return (ownPatientUuidsBySourceId.get(bareSourceId) || [])
+            .filter((uuid) => patientIds.has(uuid))
+            .map((uuid) => `Patient/${uuid}`);
+    }
     const { resourceType, id, sourceAssigningAuthority } = ReferenceParser.parseReference(value);
     const patientId = getPatientIdFromReferenceParts({
         resourceType: resourceType || 'Patient', id, sourceAssigningAuthority
     });
-    return patientId !== null && patientIds.has(patientId);
+    return patientId !== null && patientIds.has(patientId) ? [value] : [];
 }
 
 /**
@@ -128,17 +175,20 @@ function getMemberItemKind (item) {
  * token cannot learn which Groups another patient belongs to. Every `member` item is restricted
  * (`member=` and `member:not=` are separate items):
  * - a match item drops values that are not the caller's; the search matches nothing when no value
- *   is left, or when values are combined with AND (repeated `member=`) and any is dropped;
+ *   is left, or when values are combined with AND (repeated `member=`) and any is dropped or expands
+ *   to more than one value;
  * - a `:not` item drops values that are not the caller's, and is removed when none are left, so
  *   excluding another patient neither narrows nor empties the result;
  * - a chained item or any other modifier makes the search match nothing.
  * @param {Object} params
  * @param {import('../operations/query/parsedArgs').ParsedArgs} params.parsedArgs
  * @param {ReadonlySet<string>} params.patientIds
+ * @param {ReadonlyMap<string, ReadonlyArray<string>>} [params.ownPatientUuidsBySourceId] the caller's own
+ *   Patient uuids by sourceId; needed only when a value is a bare sourceId (see hasBareSourceIdMemberValue)
  * @returns {{parsedArgs: import('../operations/query/parsedArgs').ParsedArgs, matchesNothing: boolean}}
- *   parsedArgs is the input itself when nothing was dropped, otherwise a restricted clone
+ *   parsedArgs is the input itself when nothing was changed, otherwise a restricted clone
  */
-function restrictGroupMemberSearchToPatientIds ({ parsedArgs, patientIds }) {
+function restrictGroupMemberSearchToPatientIds ({ parsedArgs, patientIds, ownPatientUuidsBySourceId = new Map() }) {
     if (!parsedArgs.parsedArgItems.some((item) => item.queryParameter === 'member')) {
         return { parsedArgs, matchesNothing: false };
     }
@@ -151,24 +201,32 @@ function restrictGroupMemberSearchToPatientIds ({ parsedArgs, patientIds }) {
         }
         const { values, operator } = item.queryParameterValue;
         const allValues = values || [];
-        const keptValues = allValues.filter((value) => isOwnPatientMemberValue(value, patientIds));
-        if (keptValues.length === allValues.length) {
+        const valuesPerInput = allValues.map(
+            (value) => getOwnPatientMemberValues(value, patientIds, ownPatientUuidsBySourceId)
+        );
+        if (valuesPerInput.every((ownValues, i) => ownValues.length === 1 && ownValues[0] === allValues[i])) {
             continue;
         }
         changed = true;
+        const keptValues = valuesPerInput.flat();
+        // a single value carries the default $and; only several values combined with $and are an AND
+        const isAnd = operator === '$and' && allValues.length > 1;
+        // a single value expanded to several uuids means any of them
+        const keptOperator = isAnd ? '$and' : '$or';
         if (kind === 'exclusion') {
             if (keptValues.length === 0) {
                 restricted.parsedArgItems = restricted.parsedArgItems.filter((i) => i !== item);
             } else {
-                item.queryParameterValue = new QueryParameterValue({ value: keptValues, operator });
+                item.queryParameterValue = new QueryParameterValue({ value: keptValues, operator: keptOperator });
             }
             continue;
         }
-        if (keptValues.length === 0 || operator === '$and') {
+        // AND needs each value kept as exactly one value; a dropped or expanded value can't stay exact
+        if (keptValues.length === 0 || (isAnd && valuesPerInput.some((v) => v.length !== 1))) {
             return { parsedArgs, matchesNothing: true };
         }
         // the setter re-parses item.references from the new values
-        item.queryParameterValue = new QueryParameterValue({ value: keptValues, operator });
+        item.queryParameterValue = new QueryParameterValue({ value: keptValues, operator: keptOperator });
     }
     return { parsedArgs: changed ? restricted : parsedArgs, matchesNothing: false };
 }
@@ -176,6 +234,7 @@ function restrictGroupMemberSearchToPatientIds ({ parsedArgs, patientIds }) {
 module.exports = {
     getPatientIdFromReferenceParts,
     restrictGroupMemberSearchToPatientIds,
+    hasBareSourceIdMemberValue,
     getMemberPatientId,
     filterGroupMembersForPatientIds,
     getPatientMemberUuids

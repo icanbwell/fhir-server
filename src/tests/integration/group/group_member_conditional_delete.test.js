@@ -316,7 +316,11 @@ describe('Group conditional delete by member (extended storage)', () => {
         expect(await liveMemberCount(readOnlyUuid)).toBe(1);
     });
 
-    test('patient-scoped token: extended Groups containing the caller\'s patient are not deleted and do not trigger too-costly', async () => {
+    /**
+     * Seeds Patient del-scope-patient linked from Person del-scope-person (both stored by sourceId)
+     * and returns headers for a patient-scoped token of that Person.
+     */
+    async function seedPatientScopeCallerAsync() {
         const meta = { source: 'http://test-system.com/Patient', security: defaultMeta().security };
         const patientResp = await request.put('/4_0_0/Patient/del-scope-patient')
             .send({ resourceType: 'Patient', id: 'del-scope-patient', meta })
@@ -335,14 +339,7 @@ describe('Group conditional delete by member (extended storage)', () => {
         const clientDb = await getTestContainer().mongoDatabaseManager.getClientDbAsync();
         const personUuid = (await clientDb.collection('Person_4_0_0').findOne({ id: 'del-scope-person' }))._uuid;
         const patientUuid = (await clientDb.collection('Patient_4_0_0').findOne({ id: 'del-scope-patient' }))._uuid;
-
-        const embedded = await createEmbeddedGroup(['Patient/del-scope-patient']);
-        const firstExtended = await createExtendedGroup(['Patient/del-scope-patient']);
-        const secondExtended = await createExtendedGroup(['Patient/del-scope-patient']);
-        const firstUuid = (await groupDoc(firstExtended.id))._uuid;
-        const secondUuid = (await groupDoc(secondExtended.id))._uuid;
-
-        const response = await deleteByMember('Patient/del-scope-patient', getHeadersWithCustomPayload({
+        return getHeadersWithCustomPayload({
             scope: 'patient/*.* user/*.* access/*.*',
             username: 'patient-scope-user',
             client_id: 'client',
@@ -351,7 +348,19 @@ describe('Group conditional delete by member (extended storage)', () => {
             bwellFhirPersonId: personUuid,
             bwellFhirPatientId: patientUuid,
             token_use: 'access'
-        }));
+        });
+    }
+
+    test('patient-scoped token: extended Groups containing the caller\'s patient are not deleted and do not trigger too-costly', async () => {
+        const patientScopeHeaders = await seedPatientScopeCallerAsync();
+
+        const embedded = await createEmbeddedGroup(['Patient/del-scope-patient']);
+        const firstExtended = await createExtendedGroup(['Patient/del-scope-patient']);
+        const secondExtended = await createExtendedGroup(['Patient/del-scope-patient']);
+        const firstUuid = (await groupDoc(firstExtended.id))._uuid;
+        const secondUuid = (await groupDoc(secondExtended.id))._uuid;
+
+        const response = await deleteByMember('Patient/del-scope-patient', patientScopeHeaders);
 
         // The patient may delete the embedded Group; both extended Groups match the widened patient
         // filter but fail canWriteResourceAsync (no inline member[]), so they are skipped before the
@@ -363,5 +372,16 @@ describe('Group conditional delete by member (extended storage)', () => {
         expect(await groupExists(secondExtended.id)).toBe(true);
         expect(await liveMemberCount(firstUuid)).toBe(1);
         expect(await liveMemberCount(secondUuid)).toBe(1);
+    });
+
+    test('patient-scoped token: a conditional delete naming another patient\'s sourceId deletes nothing', async () => {
+        const patientScopeHeaders = await seedPatientScopeCallerAsync();
+        const shared = await createEmbeddedGroup(['Patient/del-scope-patient', 'Patient/del-scope-other']);
+
+        const response = await deleteByMember('Patient/del-scope-other', patientScopeHeaders);
+
+        expect(response.status).toBe(200);
+        expect(response.body.deleted).toBe(0);
+        expect(await groupExists(shared.id)).toBe(true);
     });
 });
