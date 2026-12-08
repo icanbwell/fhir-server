@@ -252,9 +252,13 @@ How it works:
 
 ### 6. An npm package
 
-- Bad: none was found. PM2, throng and recluster use Node's round-robin. `@socket.io/sticky` and
-  `sticky-session` pass sockets from the primary but pin by client address, not load.
-  `poolifier` balances jobs sent as messages, not HTTP connections.
+- Bad: none was found. PM2, throng and recluster use Node's round-robin. `sticky-session` passes
+  sockets from the primary but pins by client address, not load. `poolifier` balances jobs sent
+  as messages, not HTTP connections.
+- Bad: `@socket.io/sticky` 2.x has a "least-connection" mode, but it counts Socket.IO sessions
+  that workers report, so for plain HTTP every count stays 0 and every connection goes to the
+  first worker. It also relays request and response bodies through the primary over IPC, turns
+  off keep-alive, and has no blocked-worker detection, hand-off retry or drain on shutdown.
 
 ## More Information
 
