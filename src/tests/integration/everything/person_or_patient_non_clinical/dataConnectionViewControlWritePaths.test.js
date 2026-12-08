@@ -359,6 +359,24 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             expect(stored.meta.versionId).toBe('1');
         });
 
+        test('a failed Consent lookup on an existing entry writes none of the request, including a new resource', async () => {
+            const newBody = { ...deepcopy(fx('CarePlan/carePlan2.json')), id: 'care-plan-new', title: NEW_TITLE };
+            const visibleBody = { ...deepcopy(fx('CarePlan/carePlan2.json')), id: VISIBLE, title: NEW_TITLE };
+            const spy = jestObj.spyOn(PatientDataViewControlManager.prototype, 'getConsentAsync')
+                .mockRejectedValue(new Error('consent store unavailable'));
+            try {
+                const resp = await request.post('/4_0_0/CarePlan/1/$merge')
+                    .send([newBody, visibleBody]).set(userHeaders());
+
+                expect(resp.status).toBeGreaterThanOrEqual(500);
+            } finally {
+                spy.mockRestore();
+            }
+            const stored = await storedCarePlans();
+            expect(stored['care-plan-new']).toBeUndefined();
+            expect(stored[VISIBLE].title).not.toBe(NEW_TITLE);
+        });
+
         test('PUT to a hidden id is a 404 while PUT to an id nothing stored is a create', async () => {
             const hidden = await putTitle(HIDDEN_UUID, 'carePlan.json', userHeaders());
             const missing = await putTitle('care-plan-new', 'carePlan2.json', userHeaders());
