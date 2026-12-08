@@ -1406,4 +1406,54 @@ describe('DelegatedAccessRulesManager', () => {
             expect(decision).toEqual({ allowed: true, reason: null });
         });
     });
+
+    describe('isDataSharingAccessConsent', () => {
+        const SYSTEM = 'http://www.icanbwell.com/consent-category';
+        const consentWith = (category) => ({ resourceType: 'Consent', category });
+
+        it.each([
+            ['the data-sharing access category', consentWith([{ coding: [{ system: SYSTEM, code: 'dataSharingAccess' }] }])],
+            [
+                'the category among other categories and codings',
+                consentWith([
+                    { coding: [{ system: SYSTEM, code: 'dataConnectionViewControl' }] },
+                    { coding: [{ system: 'urn:other', code: 'x' }, { system: SYSTEM, code: 'dataSharingAccess' }] }
+                ])
+            ]
+        ])('is true for a Consent with %s', (_label, resource) => {
+            expect(manager.isDataSharingAccessConsent(resource)).toBe(true);
+        });
+
+        it('follows the configured data-sharing access codes', () => {
+            Object.defineProperty(mockConfigManager, 'dataSharingAccessCodes', {
+                get: () => ['customSharingCode'],
+                configurable: true
+            });
+
+            expect(
+                manager.isDataSharingAccessConsent(
+                    consentWith([{ coding: [{ system: SYSTEM, code: 'customSharingCode' }] }])
+                )
+            ).toBe(true);
+            expect(
+                manager.isDataSharingAccessConsent(
+                    consentWith([{ coding: [{ system: SYSTEM, code: 'dataSharingAccess' }] }])
+                )
+            ).toBe(false);
+        });
+
+        it.each([
+            ['a Consent of another category', consentWith([{ coding: [{ system: SYSTEM, code: 'dataConnectionViewControl' }] }])],
+            ['the right code in another system', consentWith([{ coding: [{ system: 'urn:other', code: 'dataSharingAccess' }] }])],
+            ['a Consent with no category', { resourceType: 'Consent' }],
+            ['a category that is not an array', consentWith({ coding: [{ system: SYSTEM, code: 'dataSharingAccess' }] })],
+            ['a null category entry', consentWith([null])],
+            ['a coding that is not an array', consentWith([{ coding: 'dataSharingAccess' }])],
+            ['a resource that is not a Consent', { resourceType: 'Observation', category: [{ coding: [{ system: SYSTEM, code: 'dataSharingAccess' }] }] }],
+            ['null', null],
+            ['undefined', undefined]
+        ])('is false for %s', (_label, resource) => {
+            expect(manager.isDataSharingAccessConsent(resource)).toBe(false);
+        });
+    });
 });

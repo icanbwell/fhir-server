@@ -302,6 +302,31 @@ class DelegatedAccessRulesManager {
     }
 
     /**
+     * Returns whether the resource is a Consent of the data-sharing access category: a category
+     * coding whose system is the consent-category system and whose code is one of the configured
+     * data-sharing access codes. This is the Consent that grants a delegate its permissions, the
+     * same definition the Consent lookup uses. Anything else, including a malformed resource,
+     * is not.
+     * @param {Object|null|undefined} resource
+     * @return {boolean}
+     */
+    isDataSharingAccessConsent(resource) {
+        if (resource?.resourceType !== 'Consent' || !Array.isArray(resource.category)) {
+            return false;
+        }
+        const codes = this.configManager.dataSharingAccessCodes;
+        return resource.category.some(
+            (category) =>
+                Array.isArray(category?.coding) &&
+                category.coding.some(
+                    (coding) =>
+                        coding?.system === CONSENT_CATEGORY.DATA_SHARING_ACCESS.SYSTEM &&
+                        codes.includes(coding.code)
+                )
+        );
+    }
+
+    /**
      * Decides whether a delegate may write onto a stored resource, from the sensitivity labels it
      * carries. The labels are the codes of its `meta.security` entries in the sensitivity-category
      * system. No label allows. For each label in turn, `unclassified` refuses with

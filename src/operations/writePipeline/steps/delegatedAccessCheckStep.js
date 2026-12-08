@@ -8,7 +8,8 @@ const { ScopesValidator } = require('../../security/scopesValidator');
 const {
     allowDecision,
     refuseDecision,
-    DELEGATED_ACCESS_REASON
+    DELEGATED_ACCESS_REASON,
+    DELEGATED_ACCESS_REFUSAL_MESSAGE
 } = require('../../../utils/delegatedAccessDecision');
 const {
     recordDelegatedAccessDecision
@@ -16,8 +17,6 @@ const {
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../writeFailure');
 const { WriteItem } = require('../writeItem');
 const { WriteContext } = require('../writeContext');
-
-const REFUSAL_MESSAGE = 'User does not have valid permission for delegated access';
 
 /**
  * The `delegatedAccessCheck` step, once for the batch. It does nothing for a request that is not
@@ -29,8 +28,10 @@ const REFUSAL_MESSAGE = 'User does not have valid permission for delegated acces
  * stage with a 403. A stored resource is only decided when the caller may access it by the access
  * and patient scopes, checked on a copy; any other stored resource is left to the
  * `accessBeforeBuild` step, so the response never tells whether it exists or what labels it
- * carries. An item with no stored resource is a create and is allowed. Every decision is recorded
- * as a log line and a metric.
+ * carries. An item that writes the data-sharing access Consent that grants the delegate its
+ * permissions, by its incoming or its accessible stored resource, is refused with
+ * `own_consent_write` whatever the Consent grants. An item with no stored resource is a create and
+ * is allowed. Every decision is recorded as a log line and a metric.
  */
 class DelegatedAccessCheckStep {
     /**
@@ -81,10 +82,13 @@ class DelegatedAccessCheckStep {
                 context,
                 accessRequested: profile.accessRequested
             });
-            if (!storedIsAccessible) {
+            const writesOwnConsent = this._writesOwnConsent({ item, storedIsAccessible });
+            if (!writesOwnConsent && !storedIsAccessible) {
                 continue;
             }
-            const decision = this._decide({ filteringRules, item });
+            const decision = writesOwnConsent
+                ? refuseDecision(DELEGATED_ACCESS_REASON.OWN_CONSENT_WRITE)
+                : this._decide({ filteringRules, item });
             recordDelegatedAccessDecision({
                 decision,
                 resourceType: item.incoming.resourceType,
@@ -143,6 +147,24 @@ class DelegatedAccessCheckStep {
     }
 
     /**
+     * Returns whether the item writes the data-sharing access Consent that grants the delegate its
+     * permissions: its incoming resource is one (a create, an update or a `$merge`), or its stored
+     * resource is one and the caller may access it. A stored resource the caller may not access is
+     * not looked at, so the response never tells what it is. A PATCH body is not a resource: the
+     * patched document is checked by the `accessOnResult` step.
+     * @param {WriteItem} item
+     * @param {boolean} storedIsAccessible
+     * @returns {boolean}
+     */
+    _writesOwnConsent ({ item, storedIsAccessible }) {
+        return (
+            this.delegatedAccessRulesManager.isDataSharingAccessConsent(item.incoming) ||
+            (storedIsAccessible &&
+                this.delegatedAccessRulesManager.isDataSharingAccessConsent(item.stored))
+        );
+    }
+
+    /**
      * Returns the decision for one item: a refusal for no Consent, an allow for a create, else the
      * rules manager's decision on the stored resource's labels.
      * @param {Object|null} filteringRules
@@ -171,7 +193,7 @@ class DelegatedAccessCheckStep {
         return new WriteFailure({
             stage: WRITE_FAILURE_STAGE.ACCESS,
             subject: WriteFailure.subjectOf(item.incoming),
-            operationOutcome: buildOperationOutcomeFromIssues(new ForbiddenError(REFUSAL_MESSAGE).issue)
+            operationOutcome: buildOperationOutcomeFromIssues(new ForbiddenError(DELEGATED_ACCESS_REFUSAL_MESSAGE).issue)
         });
     }
 }
