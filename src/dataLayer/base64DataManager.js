@@ -331,9 +331,9 @@ class Base64DataManager {
     }
 
     /**
-     * For a resource type that is not enabled (the flag turned off after writing with it on): a
-     * read returns an attachment from the live bucket with neither `data` nor `_blobMeta`, so a
-     * client that sends the document it read back through `$merge` sends elements that
+     * For a resource type that is not enabled, or with the global flag off (turned off after writing
+     * with it on): a read returns an attachment from the live bucket with neither `data` nor
+     * `_blobMeta`, so a client that sends the document it read back through `$merge` sends elements that
      * `mergeArrays` never finds equal to the stored ones (those keep `_blobMeta`) and appends them
      * again, and through PUT sends elements `reconcileLeavesAsync` cannot tell apart. An incoming
      * array element without `data` that equals a stored element apart from that element's
@@ -344,8 +344,8 @@ class Base64DataManager {
      * @returns {Object} `resourceToMerge`, or a copy of it with those pointers added.
      */
     addStoredPointersToResentElements (resourceToMerge, currentCopy) {
-        if (!resourceToMerge || !currentCopy || !this.enableBase64FieldCloudStorage ||
-            this.isResourceTypeEnabled(currentCopy.resourceType)) {
+        if (!resourceToMerge || !currentCopy ||
+            (this.enableBase64FieldCloudStorage && this.isResourceTypeEnabled(currentCopy.resourceType))) {
             return resourceToMerge;
         }
         let result = resourceToMerge;
@@ -429,7 +429,8 @@ class Base64DataManager {
      * @param {Object} currentResource
      * @param {Object} mergedResource - the merged document before its internal fields are removed
      *        (with `smartMerge: false`, the incoming one); each leaf's value is read at the stored
-     *        leaf's position. With `smartMerge`, or for a type that is not enabled, inside an array,
+     *        leaf's position. With `smartMerge`, or for a type that is not enabled (also with the
+     *        global flag off, when only the array paths are reconciled, without S3), inside an array,
      *        at each position of `finalResource` instead: a stored element keeps its `_blobMeta`
      *        here, so its pointer follows it when a `-delete` or a PUT shifts the array.
      * @param {boolean} smartMerge - true: deepmerge semantics (omission keeps the old value); false:
@@ -438,13 +439,17 @@ class Base64DataManager {
      * @returns {Promise<Array<{op: string, path: string, value?: *}>>}
      */
     async reconcileLeavesAsync (finalResource, currentResource, mergedResource, smartMerge, requestInfo) {
-        if (!finalResource || !this.enableBase64FieldCloudStorage) {
+        if (!finalResource) {
             return [];
         }
-        const entries = this.resourcePaths[currentResource.resourceType];
-        if (!entries) {
+        // With the global flag off nothing is uploaded, but a pointer inside an array still has to
+        // follow its element, or turning the flag on again serves another attachment's bytes.
+        const entries = (this.resourcePaths[currentResource.resourceType] || [])
+            .filter((entry) => this.enableBase64FieldCloudStorage || entry.dataPath.includes('[]'));
+        if (entries.length === 0) {
             return [];
         }
+        const typeEnabled = this.enableBase64FieldCloudStorage && this.isResourceTypeEnabled(currentResource.resourceType);
         this._stashFirstRead(requestInfo, currentResource);
         const patches = [];
         for (const entry of entries) {
@@ -455,8 +460,7 @@ class Base64DataManager {
             // finalResource is the stored document patched by the generic diff, which never sees
             // `_blobMeta`: after a `-delete`, or a PUT that removes or moves elements, its array
             // positions hold other elements than stored.
-            const followElements = dataSegments.includes('[]') &&
-                (smartMerge || !this.isResourceTypeEnabled(currentResource.resourceType));
+            const followElements = dataSegments.includes('[]') && (smartMerge || !typeEnabled);
             const storedPointers = [];
             this._processPathsSync(currentResource, dataSegments, [], ({ parent }) => {
                 if (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash) {
@@ -497,7 +501,7 @@ class Base64DataManager {
                 }
                 // Omitted: no literal value anywhere to hand _processEntry. For a type that is not
                 // enabled a read returns no data, so an omitted leaf is kept, not removed.
-                if (!smartMerge && this.isResourceTypeEnabled(currentResource.resourceType)) {
+                if (!smartMerge && typeEnabled) {
                     this.clearExternalizedLeaf(finalResource, entry, requestInfo, indices);
                     patches.push({ op: 'remove', path: resolvedPath });
                     return;

@@ -188,4 +188,77 @@ describe('DocumentReference attachments when the flag is turned off after writin
         expect(after.content.map((item) => [item.attachment.title, labelOf(item.attachment.data)]))
             .toEqual(expected.map(([title, data]) => [title, labelOf(data)]));
     });
+
+    test.each([
+        {
+            name: 'PUT of the body just read, with another status',
+            verb: 'PUT',
+            change: (body) => ({ ...body, status: 'superseded' }),
+            expected: [['a', DATA_A], ['b', DATA_B]]
+        },
+        {
+            name: 'PUT of the body without the first attachment',
+            verb: 'PUT',
+            change: (body) => ({ ...body, content: [body.content[1]] }),
+            expected: [['b', DATA_B]]
+        },
+        {
+            name: 'PUT of the body with the attachments swapped',
+            verb: 'PUT',
+            change: (body) => ({ ...body, content: [body.content[1], body.content[0]] }),
+            expected: [['b', DATA_B], ['a', DATA_A]]
+        },
+        {
+            name: 'PUT of the body with new data for the first attachment',
+            verb: 'PUT',
+            change: (body) => ({
+                ...body,
+                content: [{ ...body.content[0], attachment: { ...body.content[0].attachment, data: DATA_D } }, body.content[1]]
+            }),
+            expected: [['a', DATA_D], ['b', DATA_B]]
+        },
+        {
+            name: '$merge of the body just read',
+            verb: 'MERGE',
+            change: (body) => body,
+            expected: [['a', DATA_A], ['b', DATA_B]]
+        },
+        {
+            name: '$merge deleting the first attachment by id',
+            verb: 'MERGE',
+            change: (body) => ({ ...body, content: [{ id: 'a-delete' }] }),
+            expected: [['b', DATA_B]]
+        }
+    ])('global flag off: a $name keeps the data of each attachment; on again: the same data', async ({ verb, change, expected }) => {
+        const clients = createSharedMockClients();
+        const id = `flag-rollback-global-${sequence + 1}`;
+        const resource = buildDocumentReference({ id, datas: [DATA_A, DATA_B] });
+        resource.content.forEach((item, i) => {
+            item.id = ['a', 'b'][i];
+            item.attachment.title = ['a', 'b'][i];
+        });
+        newRequestId();
+        await createRequestWithFlag(true, clients)
+            .put(`/4_0_0/DocumentReference/${id}`).send(resource).set(getHeaders()).expect(201);
+        await drainPostRequest(requestId);
+
+        process.env.BASE64_FIELD_CLOUD_STORAGE_ENABLED = '0';
+        try {
+            const off = createRequestWithFlag(true, clients);
+            const readOff = await read(off, id);
+            expect(readOff.content.map((item) => item.attachment.data)).toEqual([undefined, undefined]);
+            newRequestId();
+            const target = verb === 'MERGE'
+                ? off.post('/4_0_0/DocumentReference/$merge')
+                : off.put(`/4_0_0/DocumentReference/${id}`);
+            await target.send(change(readOff)).set(getHeaders()).expect(200);
+            await drainPostRequest(requestId);
+        } finally {
+            process.env.BASE64_FIELD_CLOUD_STORAGE_ENABLED = '1';
+        }
+
+        const after = await read(createRequestWithFlag(true, clients), id);
+        expect(after.content.map((item) => [item.attachment.title, labelOf(item.attachment.data)]))
+            .toEqual(expected.map(([title, data]) => [title, labelOf(data)]));
+    });
 });
