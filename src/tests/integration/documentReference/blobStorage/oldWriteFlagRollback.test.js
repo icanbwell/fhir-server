@@ -1,7 +1,7 @@
 process.env.WRITE_PIPELINE_OPERATIONS = '';
 
 const { describe, expect, test } = require('@jest/globals');
-const { getHeaders, mockHttpContext } = require('../../common');
+const { getHeaders, getTestContainer, mockHttpContext } = require('../../common');
 const {
     attachmentLabels,
     buildDocumentReference,
@@ -20,6 +20,8 @@ const DATA_A = largeData('A');
 const DATA_B = largeData('B');
 const DATA_C = largeData('C');
 const DATA_D = largeData('D');
+const DATA_E = largeData('E');
+const SMALL_E = Buffer.from('E'.repeat(30)).toString('base64');
 
 const blobMetasOf = (stored) => [
     stored.content[0].attachment._blobMeta,
@@ -260,5 +262,73 @@ describe('DocumentReference attachments when the flag is turned off after writin
         const after = await read(createRequestWithFlag(true, clients), id);
         expect(after.content.map((item) => [item.attachment.title, labelOf(item.attachment.data)]))
             .toEqual(expected.map(([title, data]) => [title, labelOf(data)]));
+    });
+
+    test.each([
+        { name: 'PUT of new large data', verb: 'PUT', data: DATA_E, form: 'live' },
+        { name: 'PUT of new small data', verb: 'PUT', data: SMALL_E, form: 'inline' },
+        { name: '$merge of new large data', verb: 'MERGE', data: DATA_E, form: 'live' },
+        { name: 'PATCH of new large data', verb: 'PATCH', data: DATA_E, form: 'live' },
+        // stored as before: the old pointer next to the GridFS file
+        { name: 'PUT of new large data over a pointer next to the GridFS file', verb: 'PUT', data: DATA_E, form: 'live', keepPointer: true },
+        { name: 'PUT of new small data over a pointer next to the GridFS file', verb: 'PUT', data: SMALL_E, form: 'inline', keepPointer: true },
+        { name: '$merge of new large data over a pointer next to the GridFS file', verb: 'MERGE', data: DATA_E, form: 'live', keepPointer: true }
+    ])('global flag off: new data for an attachment goes to GridFS without its pointer; on again: a $name is served', async ({
+        verb, data, form, keepPointer
+    }) => {
+        const clients = createSharedMockClients();
+        const id = `flag-rollback-global-data-${sequence + 1}`;
+        const resource = buildDocumentReference({ id, datas: [DATA_A, DATA_B] });
+        resource.content.forEach((item, i) => {
+            item.id = ['a', 'b'][i];
+            item.attachment.title = ['a', 'b'][i];
+        });
+        newRequestId();
+        await createRequestWithFlag(true, clients)
+            .put(`/4_0_0/DocumentReference/${id}`).send(resource).set(getHeaders()).expect(201);
+        await drainPostRequest(requestId);
+        const seeded = await readDocumentReferenceFromMongo(id);
+        const withDataOnFirst = (body, value) => ({
+            ...body,
+            content: [{ ...body.content[0], attachment: { ...body.content[0].attachment, data: value } }, body.content[1]]
+        });
+
+        process.env.BASE64_FIELD_CLOUD_STORAGE_ENABLED = '0';
+        try {
+            const off = createRequestWithFlag(true, clients);
+            const readOff = await read(off, id);
+            newRequestId();
+            await off.put(`/4_0_0/DocumentReference/${id}`).send(withDataOnFirst(readOff, DATA_C)).set(getHeaders()).expect(200);
+            await drainPostRequest(requestId);
+        } finally {
+            process.env.BASE64_FIELD_CLOUD_STORAGE_ENABLED = '1';
+        }
+        if (keepPointer) {
+            const db = await getTestContainer().mongoDatabaseManager.getClientDbAsync();
+            await db.collection('DocumentReference_4_0_0').updateOne(
+                { id }, { $set: { 'content.0.attachment._blobMeta': seeded.content[0].attachment._blobMeta } }
+            );
+        } else {
+            expect(storedForms(await readDocumentReferenceFromMongo(id)).content).toEqual(['gridfs', 'live']);
+        }
+        const on = createRequestWithFlag(true, clients);
+        const readOn = await read(on, id);
+        expect(readOn.content.map((item) => labelOf(item.attachment.data))).toEqual([labelOf(DATA_C), labelOf(DATA_B)]);
+
+        if (verb === 'PATCH') {
+            await patch(on, id, [{ op: 'replace', path: '/content/0/attachment/data', value: data }]);
+        } else {
+            newRequestId();
+            const target = verb === 'MERGE'
+                ? on.post('/4_0_0/DocumentReference/$merge')
+                : on.put(`/4_0_0/DocumentReference/${id}`);
+            await target.send(withDataOnFirst(readOn, data)).set(getHeaders()).expect(200);
+            await drainPostRequest(requestId);
+        }
+
+        expect(storedForms(await readDocumentReferenceFromMongo(id)).content).toEqual([form, 'live']);
+        expect((await gridFsFiles()).map((file) => file.active)).toEqual([false]);
+        expect((await read(on, id)).content.map((item) => [item.attachment.title, labelOf(item.attachment.data)]))
+            .toEqual([['a', labelOf(data)], ['b', labelOf(DATA_B)]]);
     });
 });

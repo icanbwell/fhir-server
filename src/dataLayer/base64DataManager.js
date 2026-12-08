@@ -132,6 +132,15 @@ class Base64DataManager {
      * @returns {Promise<Object>} the same `resource`.
      */
     async transformAsync (resource, operation, requestInfo, options = {}) {
+        if (resource && !this.enableBase64FieldCloudStorage && operation === BLOB_OP.INSERT) {
+            // turned off after writing with it on: as for a type that is not enabled, only inside
+            // arrays, so a plain field (Binary `/data`) is written as before
+            for (const entry of this.resourcePaths[resource.resourceType] || []) {
+                if (this._parseJsonPointer(entry.dataPath).includes('[]')) {
+                    this._dropReplacedPointers(resource, entry);
+                }
+            }
+        }
         if (!resource || !this.enableBase64FieldCloudStorage) {
             return resource;
         }
@@ -269,7 +278,8 @@ class Base64DataManager {
      * it externalized (`_blobMeta` present). Lets the generic diff run without ever seeing the leaf,
      * so it needs no help understanding hash/presence semantics. No-op for a leaf that's still
      * inline (never externalized) — the generic diff already handles that correctly with real
-     * values, at zero download cost.
+     * values, at zero download cost — and for a leaf that also has `_file_id`: its data is the
+     * GridFS file's (written with the global flag off next to the old pointer).
      * @param {Object} view - mutated in place.
      * @param {Object} currentResource
      * @returns {void}
@@ -289,7 +299,7 @@ class Base64DataManager {
             const leafKey = dataSegments[dataSegments.length - 1];
             this._processPathsSync(currentResource, dataSegments, [], ({ parent, indices }) => {
                 const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
-                if (!blobMeta || !blobMeta.hash) {
+                if (!blobMeta || !blobMeta.hash || parent._file_id) {
                     return;
                 }
                 const viewParent = this._parentAt(view, dataSegments, indices);
