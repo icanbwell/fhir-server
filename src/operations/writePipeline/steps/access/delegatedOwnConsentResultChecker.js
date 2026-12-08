@@ -21,27 +21,35 @@ const { AccessTagChangeChecker } = require('./accessTagChangeChecker');
  * whose write touches the data-sharing access Consent that grants the delegate its permissions: a
  * stored document or a built document of that category, so a delegate can neither create such a
  * Consent, change one, nor turn another Consent into one, whatever letters its own Consent
- * grants for `Consent`. The built document is checked, so the check covers create, update, patch
- * and `$merge` alike. An item whose built document is `null` is a no-op and is left alone. Each
+ * grants for `Consent`. The built document is checked, so it catches what the incoming resource
+ * does not show: a patch body is not a resource, and a smart merge combines the elements of the
+ * stored and the incoming document. It runs for PATCH and `$merge` only (the other operations turn
+ * `accessOnResult` off); the `delegatedAccessCheck` step checks a create and an update from the
+ * incoming resource. An item whose built document is `null` is a no-op and is left alone. Each
  * refusal is recorded as a delegated access decision. Every other item, and every item of a
- * request that is not delegated, goes to the access-tag change checker.
+ * request that is not delegated, goes to the access-tag change checker, when there is one, and
+ * otherwise is allowed. PATCH runs it with the access-tag change checker; `$merge`, whose
+ * access-tag change is checked before the build, runs it alone.
  */
 class DelegatedOwnConsentResultChecker {
     /**
      * @param {DelegatedAccessRulesManager} delegatedAccessRulesManager
-     * @param {AccessTagChangeChecker} accessTagChangeChecker
+     * @param {AccessTagChangeChecker} [accessTagChangeChecker] checks the access-tag change of the
+     *  items this checker does not refuse; none means those items are allowed
      */
-    constructor ({ delegatedAccessRulesManager, accessTagChangeChecker }) {
+    constructor ({ delegatedAccessRulesManager, accessTagChangeChecker = null }) {
         /**
          * @type {DelegatedAccessRulesManager}
          */
         this.delegatedAccessRulesManager = delegatedAccessRulesManager;
         assertTypeEquals(delegatedAccessRulesManager, DelegatedAccessRulesManager);
         /**
-         * @type {AccessTagChangeChecker}
+         * @type {AccessTagChangeChecker|null}
          */
         this.accessTagChangeChecker = accessTagChangeChecker;
-        assertTypeEquals(accessTagChangeChecker, AccessTagChangeChecker);
+        if (accessTagChangeChecker) {
+            assertTypeEquals(accessTagChangeChecker, AccessTagChangeChecker);
+        }
     }
 
     /**
@@ -56,7 +64,7 @@ class DelegatedOwnConsentResultChecker {
     async checkAsync ({ items, context, accessRequested }) {
         const { requestInfo } = context;
         if (requestInfo.userType !== AUTH_USER_TYPES.delegatedUser) {
-            return await this.accessTagChangeChecker.checkAsync({ items, context, accessRequested });
+            return await this._checkAccessTagChangeAsync({ items, context, accessRequested });
         }
         const refusals = items.map((item) => this._isOwnConsentWrite(item) ? this._buildFailure(item) : null);
         refusals.forEach((failure, index) => {
@@ -70,13 +78,28 @@ class DelegatedOwnConsentResultChecker {
             }
         });
         const remaining = items.filter((_, index) => !refusals[index]);
-        const remainingFailures = await this.accessTagChangeChecker.checkAsync({
+        const remainingFailures = await this._checkAccessTagChangeAsync({
             items: remaining,
             context,
             accessRequested
         });
         let next = 0;
         return refusals.map((failure) => failure ?? remainingFailures[next++]);
+    }
+
+    /**
+     * Returns the access-tag change checker's entry for each item, or null for each when there is
+     * no such checker.
+     * @param {WriteItem[]} items
+     * @param {WriteContext} context
+     * @param {string} accessRequested
+     * @returns {Promise<(WriteFailure|null)[]>}
+     */
+    async _checkAccessTagChangeAsync ({ items, context, accessRequested }) {
+        if (!this.accessTagChangeChecker) {
+            return items.map(() => null);
+        }
+        return await this.accessTagChangeChecker.checkAsync({ items, context, accessRequested });
     }
 
     /**

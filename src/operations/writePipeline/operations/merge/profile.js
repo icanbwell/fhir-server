@@ -1,13 +1,19 @@
 /**
  * The `$merge` profile: it asks for the `u` scope letter with the `merge` action and turns off
- * `validateAgainstStored`, which only a PUT runs, and `accessOnResult`, because the access-tag
- * change of a `$merge` is checked before the build.
+ * `validateAgainstStored`, which only a PUT runs. The access-tag change of a `$merge` is checked
+ * before the build, so its `accessOnResult` step is the `delegatedOwnConsent` variant, which only
+ * checks that a delegate's merged document is not the Consent that grants it its permissions: a
+ * smart merge combines the elements of the stored and the incoming document, so the incoming
+ * document alone does not show what is saved.
  */
 const MERGE_WRITE_PROFILE = Object.freeze({
     name: 'merge',
     accessRequested: 'u',
     action: 'merge',
-    off: Object.freeze(['validateAgainstStored', 'accessOnResult'])
+    off: Object.freeze(['validateAgainstStored']),
+    variants: Object.freeze({
+        accessOnResult: 'delegatedOwnConsent'
+    })
 });
 
 module.exports = {

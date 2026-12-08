@@ -949,7 +949,12 @@ const createContainer = function () {
                 })
             },
             accessOnResult: {
-                admin: new AccessCheckStep({ accessChecker: c.adminResultAccessChecker })
+                admin: new AccessCheckStep({ accessChecker: c.adminResultAccessChecker }),
+                delegatedOwnConsent: new AccessCheckStep({
+                    accessChecker: new DelegatedOwnConsentResultChecker({
+                        delegatedAccessRulesManager: c.delegatedAccessRulesManager
+                    })
+                })
             },
             attachments: {
                 alwaysCreateNew: new AttachmentsStep({

@@ -165,6 +165,26 @@ describe('Delegated writes of a data-sharing Consent', () => {
         );
     });
 
+    test('a $merge that combines the elements of a Consent of another category into a data-sharing one is refused', async () => {
+        const stored = consentOf(OTHER_CONSENT_ID, [
+            { id: 'category-1', coding: [{ id: 'coding-1', system: 'urn:synthetic:other', code: CONSENT_CATEGORY.DATA_SHARING_ACCESS.CODE }] }
+        ]);
+        await seedAsync(request, { consent: CONSENTS.writeIncludingConsent, resources: [stored] });
+        const incoming = consentOf(OTHER_CONSENT_ID, [
+            { id: 'category-1', coding: [{ id: 'coding-1', system: CONSENT_CATEGORY.DATA_SHARING_ACCESS.SYSTEM }] }
+        ]);
+
+        const resp = await request
+            .post('/4_0_0/Consent/$merge')
+            .send(incoming)
+            .set(delegatedHeaders());
+        await waitForRequestAsync(resp);
+
+        expect(writeOutcome('merge', resp)).toEqual({ status: 403, text: CONSENT_FORBIDDEN_TEXT });
+        const after = await readStoredAsync('Consent', OTHER_CONSENT_ID);
+        expect(after.category[0].coding[0].system).toBe('urn:synthetic:other');
+    });
+
     test.each(['update', 'patch', 'merge'])(
         '%s of a Consent of another category follows the Consent letters and is allowed',
         async (operation) => {

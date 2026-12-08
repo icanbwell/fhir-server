@@ -168,6 +168,25 @@ describe('DelegatedOwnConsentResultChecker', () => {
         expect(recordDelegatedAccessDecision).toHaveBeenCalledTimes(1);
     });
 
+    test('allows every item it does not refuse when it has no access-tag checker', async () => {
+        const checker = new DelegatedOwnConsentResultChecker({
+            delegatedAccessRulesManager: buildRulesManager()
+        });
+        const items = [
+            buildItem({ index: 0, candidate: consentOf(OTHER) }),
+            buildItem({ index: 1, candidate: consentOf(SHARING) })
+        ];
+
+        const failures = await checker.checkAsync({
+            items,
+            context: buildContext(AUTH_USER_TYPES.delegatedUser),
+            accessRequested: 'u'
+        });
+
+        expect(failures[0]).toBeNull();
+        expect(failures[1].stage).toBe(WRITE_FAILURE_STAGE.ACCESS);
+    });
+
     test.each([
         { userType: undefined },
         { userType: 'user' },

@@ -150,8 +150,9 @@ class DelegatedAccessCheckStep {
      * Returns whether the item writes the data-sharing access Consent that grants the delegate its
      * permissions: its incoming resource is one (a create, an update or a `$merge`), or its stored
      * resource is one and the caller may access it. A stored resource the caller may not access is
-     * not looked at, so the response never tells what it is. A PATCH body is not a resource: the
-     * patched document is checked by the `accessOnResult` step.
+     * not looked at, so the response never tells what it is. A PATCH body is not a resource and a
+     * smart `$merge` combines elements: the built document of those two is checked by the
+     * `accessOnResult` step.
      * @param {WriteItem} item
      * @param {boolean} storedIsAccessible
      * @returns {boolean}
