@@ -482,11 +482,13 @@ async function checkRefusalAsync ({
  * @param {boolean} params.dryRun
  * @param {number|null} [params.kafkaBatchSize] messages per produce call; null uses the producer's setting
  * @param {boolean} [params.acceptsCloudStorageStubs] whether cloud-storage stubs are moved as they are
+ * @param {{aborted: boolean}|null} [params.abortFlag] when it is set the window stops reading after the batch
+ *     in flight, so a stop does not wait for a long window to drain; records not read stay in MongoDB
  * @returns {Promise<{read: number, produced: number, deleted: number, failed: number}>}
  */
 async function migrateWindowAsync ({
     window, resourceType, collection, historyKafkaProducer, readBatchSize, dryRun, kafkaBatchSize = null,
-    acceptsCloudStorageStubs = false
+    acceptsCloudStorageStubs = false, abortFlag = null
 }) {
     const totals = { read: 0, produced: 0, deleted: 0, failed: 0 };
     if (dryRun) {
@@ -506,6 +508,12 @@ async function migrateWindowAsync ({
     try {
         let batch = [];
         for await (const doc of cursor) {
+            if (abortFlag?.aborted) {
+                logWarn('Stopping before the window is read to its end; the rest stays in MongoDB', {
+                    windowStart: window.start.toISOString()
+                });
+                break;
+            }
             totals.read++;
             batch.push(doc);
             if (batch.length >= readBatchSize) {
@@ -634,7 +642,8 @@ async function main () {
                     readBatchSize: options.readBatchSize,
                     dryRun: options.dryRun,
                     kafkaBatchSize: options.kafkaBatchSize,
-                    acceptsCloudStorageStubs
+                    acceptsCloudStorageStubs,
+                    abortFlag
                 });
                 totals.windows++;
                 totals.read += result.read;

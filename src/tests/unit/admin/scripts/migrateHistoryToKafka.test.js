@@ -499,6 +499,36 @@ describe('migrateHistoryToKafka script', () => {
             expect(cursor.close).toHaveBeenCalled();
         });
 
+        test('migrateWindowAsync stops reading when the abort flag is set and flushes what it already read', async () => {
+            const abortFlag = { aborted: false };
+            const docs = ['m1', 'm2', 'm3'].map((mongoId, i) =>
+                historyDoc({ mongoId, uuid: `u${i}`, recorded: '2026-11-01T10:00:31.000Z' }));
+            const cursor = {
+                async *[Symbol.asyncIterator] () {
+                    yield docs[0];
+                    abortFlag.aborted = true;
+                    yield docs[1];
+                    yield docs[2];
+                },
+                close: jest.fn(async () => {})
+            };
+            const collection = { ...fakeCollection(), find: jest.fn(() => ({ batchSize: () => cursor })) };
+
+            const result = await migrateWindowAsync({
+                window: { start: new Date('2026-11-01T10:00:00Z'), end: new Date('2026-11-01T10:01:00Z') },
+                resourceType: 'Composition',
+                collection,
+                historyKafkaProducer: producer,
+                readBatchSize: 10,
+                dryRun: false,
+                abortFlag
+            });
+
+            expect(result.read).toBe(1);
+            expect(result.produced).toBe(1);
+            expect(cursor.close).toHaveBeenCalled();
+        });
+
         test.each([
             ['Binary', true, { read: 1, produced: 1, deleted: 1, failed: 0 }, 1],
             ['Composition', false, { read: 1, produced: 0, deleted: 0, failed: 1 }, 0]
