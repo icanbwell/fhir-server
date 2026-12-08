@@ -1,6 +1,6 @@
-const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
 const { ReadPreference } = require('mongodb');
 const { generateUUIDv5 } = require('../../../../utils/uid.util');
+const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
 
 jest.mock('../../../../operations/common/logging', () => {
     const { jest: j } = require('@jest/globals');
@@ -19,10 +19,14 @@ const { PostRequestProcessor } = require('../../../../utils/postRequestProcessor
 const { AuditLogger } = require('../../../../utils/auditLogger');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { SecurityTagManager } = require('../../../../operations/common/securityTagManager');
-const { DatabaseUpdateFactory } = require('../../../../dataLayer/databaseUpdateFactory');
 const { DatabaseQueryFactory } = require('../../../../dataLayer/databaseQueryFactory');
-const { PostSaveProcessor } = require('../../../../dataLayer/postSaveProcessor');
 const { KafkaClientV2 } = require('../../../../utils/kafkaClientV2');
+const { ImportTaskWriter } = require('../../../../operations/writePipeline/operations/import/importTaskWriter');
+const {
+    ImportTaskFlushRejectedError
+} = require('../../../../operations/writePipeline/operations/import/importTaskFlushRejectedError');
+const { BulkImportTaskStateMachine } = require('../../../../operations/asyncJobs/bulkImport/bulkImportTaskStateMachine');
+const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
 const BaseSerializer = require('../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 const { SecurityTagSystem } = require('../../../../utils/securityTagSystem');
 const { BULK_IMPORT_TASK } = require('../../../../constants');
@@ -46,9 +50,9 @@ describe('ImportOperation - null safety and error handling', () => {
             auditLogger: createMockInstance(AuditLogger),
             configManager: createMockInstance(ConfigManager),
             securityTagManager: createMockInstance(SecurityTagManager),
-            databaseUpdateFactory: createMockInstance(DatabaseUpdateFactory),
             databaseQueryFactory: createMockInstance(DatabaseQueryFactory),
-            postSaveProcessor: createMockInstance(PostSaveProcessor),
+            importTaskWriter: createMockInstance(ImportTaskWriter),
+            bulkImportTaskStateMachine: createMockInstance(BulkImportTaskStateMachine),
             kafkaClientV2: createMockInstance(KafkaClientV2)
         };
 
@@ -76,7 +80,15 @@ describe('ImportOperation - null safety and error handling', () => {
         mocks.fhirLoggingManager.logOperationFailureAsync = jest.fn().mockResolvedValue(undefined);
         mocks.postRequestProcessor.add = jest.fn();
         mocks.securityTagManager.getSecurityTagsFromScope = jest.fn().mockReturnValue(['bwell']);
-        mocks.postSaveProcessor.afterSaveAsync = jest.fn().mockResolvedValue(undefined);
+        mocks.importTaskWriter.writeWithStoredAsync = jest.fn(async ({ task }) => ({
+            written: true,
+            failure: null,
+            savedTask: { ...task, _uuid: 'uuid-1', _id: 'mongo-object-id', meta: { ...task.meta, versionId: '1' } }
+        }));
+        mocks.bulkImportTaskStateMachine.buildOrchestratorRequestInfo = jest.fn().mockReturnValue({
+            requestId: 'orchestrator-request',
+            scope: 'user/Task.write access/*.*'
+        });
 
         importOp = new ImportOperation(mocks);
     });
@@ -264,27 +276,76 @@ describe('ImportOperation - null safety and error handling', () => {
         });
     });
 
-    // ========== markTaskFailedAsync - task not found ==========
-    describe('markTaskFailedAsync - task not found', () => {
-        test('returns gracefully when task does not exist', async () => {
-            const mockDatabaseQueryManager = {
-                fastFindOneAsync: jest.fn().mockResolvedValue(null)
-            };
-            mocks.databaseQueryFactory.createQuery = jest.fn().mockReturnValue(mockDatabaseQueryManager);
+    // ========== markTaskFailedAsync ==========
+    describe('markTaskFailedAsync', () => {
+        test('returns gracefully when the Task does not exist and writes nothing', async () => {
+            const fastFindOneAsync = jest.fn().mockResolvedValue(null);
+            mocks.databaseQueryFactory.createQuery = jest.fn().mockReturnValue({ fastFindOneAsync });
 
-            // Should not throw
-            await expect(
-                importOp.markTaskFailedAsync('nonexistent-task', 'some reason')
-            ).resolves.toBeUndefined();
+            await expect(importOp.markTaskFailedAsync('nonexistent', 'reason')).resolves.toBeUndefined();
+
+            expect(mocks.importTaskWriter.writeWithStoredAsync).not.toHaveBeenCalled();
+        });
+
+        test('reads the Task by uuid from the primary, and writes it as failed against the Task it read', async () => {
+            const before = new Date('2020-01-01T00:00:00.000Z');
+            const loaded = {
+                resourceType: 'Task',
+                id: 'job-1',
+                status: 'requested',
+                meta: { lastUpdated: before },
+                _uuid: 'uuid-1'
+            };
+            const fastFindOneAsync = jest.fn().mockResolvedValue(loaded);
+            mocks.databaseQueryFactory.createQuery = jest.fn().mockReturnValue({ fastFindOneAsync });
+
+            await importOp.markTaskFailedAsync('job-1', 'kafka down');
+
+            expect(fastFindOneAsync).toHaveBeenCalledTimes(1);
+            expect(fastFindOneAsync).toHaveBeenCalledWith({
+                query: { _uuid: generateUUIDv5('job-1|bwell') },
+                options: { readPreference: ReadPreference.PRIMARY }
+            });
+            expect(mocks.importTaskWriter.writeWithStoredAsync).toHaveBeenCalledTimes(1);
+            const { task, stored } = mocks.importTaskWriter.writeWithStoredAsync.mock.calls[0][0];
+            expect(task).toMatchObject({
+                id: 'job-1',
+                status: 'failed',
+                statusReason: { text: 'kafka down' },
+                _uuid: 'uuid-1'
+            });
+            expect(task.meta.lastUpdated.getTime()).toBeGreaterThan(before.getTime());
+            expect(stored).toBe(loaded);
+            expect(loaded.status).toBe('requested');
+            expect(loaded.statusReason).toBeUndefined();
+            expect(loaded.meta.lastUpdated).toBe(before);
+        });
+
+        test('writes with the scope built from the Task it read', async () => {
+            const loaded = { resourceType: 'Task', id: 'job-1', status: 'requested', meta: {}, _uuid: 'uuid-1' };
+            mocks.databaseQueryFactory.createQuery = jest.fn().mockReturnValue({
+                fastFindOneAsync: jest.fn().mockResolvedValue(loaded)
+            });
+
+            await importOp.markTaskFailedAsync('job-1', 'kafka down');
+
+            expect(mocks.bulkImportTaskStateMachine.buildOrchestratorRequestInfo).toHaveBeenCalledWith(loaded);
+            expect(mocks.importTaskWriter.writeWithStoredAsync.mock.calls[0][0].requestInfo).toEqual({
+                requestId: 'orchestrator-request',
+                scope: 'user/Task.write access/*.*'
+            });
         });
     });
 
-    // ========== createTaskAsync / importAsync - plain Task document ==========
-    describe('importAsync - Task document handed to the data layer', () => {
+    // ========== importAsync - the Task handed to the Task writer ==========
+    describe('importAsync - Task handed to the Task writer', () => {
         const requestInfo = {
             requestId: 'req-1',
             scope: 'user/*.*',
-            user: 'admin'
+            user: 'admin',
+            alternateUserId: 'admin-alt-id',
+            isUser: true,
+            headers: {}
         };
         const args = {
             base_version: '4_0_0',
@@ -297,33 +358,21 @@ describe('ImportOperation - null safety and error handling', () => {
                 ]
             }
         };
-        let insertOneAsync;
 
         beforeEach(() => {
-            insertOneAsync = jest.fn(async ({ doc }) => {
-                doc._uuid = 'uuid-1';
-                doc._id = 'mongo-object-id';
-                doc.meta.versionId = '1';
-                return doc;
-            });
             mocks.databaseQueryFactory.createQuery = jest.fn().mockReturnValue({
                 fastFindOneAsync: jest.fn().mockResolvedValue(null)
             });
-            mocks.databaseUpdateFactory.createFastDatabaseUpdateManager = jest.fn().mockReturnValue({
-                insertOneAsync
-            });
         });
 
-        test('inserts a plain Task owned by the bwell tenant with the bulk-import code and inputs', async () => {
+        test('hands the writer a plain Task owned by the bwell tenant with the bulk-import code and inputs', async () => {
             await importOp.importAsync({ requestInfo, args });
 
-            expect(mocks.databaseUpdateFactory.createFastDatabaseUpdateManager).toHaveBeenCalledWith({
-                resourceType: 'Task',
-                base_version: '4_0_0'
-            });
-            const { doc } = insertOneAsync.mock.calls[0][0];
-            expect(Object.getPrototypeOf(doc)).toBe(Object.prototype);
-            expect(doc).toMatchObject({
+            expect(mocks.importTaskWriter.writeWithStoredAsync).toHaveBeenCalledTimes(1);
+            const { task, stored } = mocks.importTaskWriter.writeWithStoredAsync.mock.calls[0][0];
+            expect(stored).toBeNull();
+            expect(Object.getPrototypeOf(task)).toBe(Object.prototype);
+            expect(task).toMatchObject({
                 resourceType: 'Task',
                 id: 'job-doc',
                 status: 'requested',
@@ -333,21 +382,41 @@ describe('ImportOperation - null safety and error handling', () => {
                     { type: { text: 'url' }, valueUri: 's3://my-bucket/b.ndjson' }
                 ]
             });
-            expect(doc.code.coding).toEqual([
+            expect(task.code.coding).toEqual([
                 expect.objectContaining({
                     system: BULK_IMPORT_TASK.TYPE_SYSTEM,
-                    code: BULK_IMPORT_TASK.TYPE_CODE,
-                    id: expect.any(String)
+                    code: BULK_IMPORT_TASK.TYPE_CODE
                 })
             ]);
-            expect(doc.meta.security.map((c) => [c.system, c.code])).toEqual([
+            expect(task.meta.security.map((c) => [c.system, c.code])).toEqual([
                 [SecurityTagSystem.owner, 'bwell'],
                 [SecurityTagSystem.sourceAssigningAuthority, 'bwell'],
                 [SecurityTagSystem.access, 'bwell']
             ]);
-            expect(doc.meta.source).toBe('bwell');
-            expect(doc.authoredOn).toBeInstanceOf(Date);
-            expect(doc.meta.lastUpdated).toBeInstanceOf(Date);
+            expect(task.meta.source).toBe('bwell');
+            expect(task.authoredOn).toBeInstanceOf(Date);
+        });
+
+        test('writes as the caller, with a request id of its own and a scope built from the Task\'s tags', async () => {
+            await importOp.importAsync({ requestInfo, args });
+
+            const { requestInfo: writeRequestInfo } = mocks.importTaskWriter.writeWithStoredAsync.mock.calls[0][0];
+            expect(writeRequestInfo).toBeInstanceOf(FhirRequestInfo);
+            expect(writeRequestInfo.requestId).not.toBe('req-1');
+            expect(writeRequestInfo.user).toBe('admin');
+            expect(writeRequestInfo.alternateUserId).toBe('admin-alt-id');
+            expect(writeRequestInfo.isUser).toBe(true);
+            expect(writeRequestInfo.scope).toBe('user/Task.write access/bwell.*');
+        });
+
+        test('the scope of the write never comes from the caller\'s own scope', async () => {
+            await importOp.importAsync({
+                requestInfo: { ...requestInfo, scope: 'user/*.* access/*.*' },
+                args
+            });
+
+            const { requestInfo: writeRequestInfo } = mocks.importTaskWriter.writeWithStoredAsync.mock.calls[0][0];
+            expect(writeRequestInfo.scope).not.toContain('*.*');
         });
 
         test('responds with the saved Task without internal fields and serializes dates as ISO strings', async () => {
@@ -363,102 +432,73 @@ describe('ImportOperation - null safety and error handling', () => {
             expect(response).not.toHaveProperty('_uuid');
             const wire = JSON.parse(JSON.stringify(response));
             expect(wire.authoredOn).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-            expect(wire.meta.lastUpdated).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-        });
-
-        test('hands the post-save handlers the saved doc, untouched by response serialization', async () => {
-            await importOp.importAsync({ requestInfo, args });
-
-            const { doc, eventType, resourceType } = mocks.postSaveProcessor.afterSaveAsync.mock.calls[0][0];
-            expect(eventType).toBe('C');
-            expect(resourceType).toBe('Task');
-            expect(doc._uuid).toBe('uuid-1');
-            expect(doc.authoredOn).toBeInstanceOf(Date);
-            expect(doc.meta.lastUpdated).toBeInstanceOf(Date);
         });
 
         test('rejects a duplicate id raised by the unique _uuid index as a BadRequest', async () => {
-            insertOneAsync.mockRejectedValue(Object.assign(new Error('dup'), { nested: { code: 11000 } }));
+            mocks.importTaskWriter.writeWithStoredAsync.mockRejectedValue(
+                new ImportTaskFlushRejectedError({
+                    taskId: 'job-doc',
+                    issue: { code: 'exception', diagnostics: JSON.stringify([{ code: 11000 }]) }
+                })
+            );
 
             await expect(importOp.importAsync({ requestInfo, args })).rejects.toThrow(
                 'An import Task with id "job-doc" already exists'
             );
-            expect(mocks.postSaveProcessor.afterSaveAsync).not.toHaveBeenCalled();
         });
-    });
 
-    // ========== markTaskFailedAsync - task found ==========
-    describe('markTaskFailedAsync - task found', () => {
-        test('replaces the stored Task with a failed copy and leaves the loaded document untouched', async () => {
-            const before = new Date('2026-01-01T00:00:00.000Z');
-            const loaded = {
-                resourceType: 'Task',
-                id: 'job-1',
-                status: 'requested',
-                meta: { lastUpdated: before },
-                _uuid: 'uuid-1'
-            };
-            const updateOneAsync = jest.fn().mockResolvedValue(undefined);
-            const fastFindOneAsync = jest.fn().mockResolvedValue(loaded);
+        test('rejects an id that already has a Task as a BadRequest without writing', async () => {
             mocks.databaseQueryFactory.createQuery = jest.fn().mockReturnValue({
-                fastFindOneAsync
-            });
-            mocks.databaseUpdateFactory.createFastDatabaseUpdateManager = jest.fn().mockReturnValue({
-                updateOneAsync
+                fastFindOneAsync: jest.fn().mockResolvedValue({ _uuid: 'uuid-1' })
             });
 
-            await importOp.markTaskFailedAsync('job-1', 'kafka down');
+            await expect(importOp.importAsync({ requestInfo, args })).rejects.toThrow(
+                'An import Task with id "job-doc" already exists'
+            );
+            expect(mocks.importTaskWriter.writeWithStoredAsync).not.toHaveBeenCalled();
+        });
 
-            expect(fastFindOneAsync).toHaveBeenCalledWith({
-                query: { _uuid: generateUUIDv5('job-1|bwell') },
-                options: { readPreference: ReadPreference.PRIMARY }
+        test('does not report another flush failure as a duplicate id', async () => {
+            const failure = new ImportTaskFlushRejectedError({
+                taskId: 'job-doc',
+                issue: { code: 'exception', diagnostics: JSON.stringify([{ code: 121 }]) }
+            });
+            mocks.importTaskWriter.writeWithStoredAsync.mockRejectedValue(failure);
+
+            await expect(importOp.importAsync({ requestInfo, args })).rejects.toBe(failure);
+        });
+
+        test('fails the request, naming the stage only, when a pipeline step rejects the Task', async () => {
+            mocks.importTaskWriter.writeWithStoredAsync.mockResolvedValue({
+                written: false,
+                failure: { stage: 'access', error: new Error('contains details') },
+                savedTask: null
             });
 
-            const { doc } = updateOneAsync.mock.calls[0][0];
-            expect(doc).toMatchObject({
-                id: 'job-1',
-                status: 'failed',
-                statusReason: { text: 'kafka down' },
-                _uuid: 'uuid-1'
-            });
-            expect(doc.meta.lastUpdated.getTime()).toBeGreaterThan(before.getTime());
-            expect(loaded.status).toBe('requested');
-            expect(loaded.statusReason).toBeUndefined();
-            expect(loaded.meta.lastUpdated).toBe(before);
+            await expect(importOp.importAsync({ requestInfo, args })).rejects.toThrow(
+                'The import Task was rejected by the write pipeline at the access stage'
+            );
         });
     });
 
     // ========== importAsync - Kafka failure after Task creation ==========
     describe('importAsync - Kafka publish failure after Task commit', () => {
-        test('marks task as failed when Kafka publish throws', async () => {
+        test('marks the Task as failed when the Kafka publish throws', async () => {
             Object.defineProperty(mocks.configManager, 'kafkaV2EnableEvents', {
                 get: () => true,
                 configurable: true
             });
             importOp = new ImportOperation(mocks);
-
-            const mockDatabaseQueryManager = {
-                fastFindOneAsync: jest.fn().mockResolvedValue(null)
-            };
-            const mockDatabaseUpdateManager = {
-                insertOneAsync: jest.fn(async ({ doc }) => doc),
-                updateOneAsync: jest.fn().mockResolvedValue(undefined)
-            };
-            mocks.databaseQueryFactory.createQuery = jest.fn().mockReturnValue(mockDatabaseQueryManager);
-            mocks.databaseUpdateFactory.createFastDatabaseUpdateManager = jest.fn().mockReturnValue(mockDatabaseUpdateManager);
+            const loaded = { resourceType: 'Task', id: 'job-kafka-fail', status: 'requested', meta: {} };
+            const fastFindOneAsync = jest.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(loaded);
+            mocks.databaseQueryFactory.createQuery = jest.fn().mockReturnValue({ fastFindOneAsync });
             mocks.kafkaClientV2.sendCloudEventMessageAsync = jest.fn().mockRejectedValue(
                 new Error('Kafka connection timeout')
             );
 
-            const requestInfo = {
-                requestId: 'req-1',
-                scope: 'user/*.*',
-                user: 'admin'
-            };
-
             await expect(
                 importOp.importAsync({
-                    requestInfo,
+                    requestInfo: { requestId: 'req-1', scope: 'user/*.*', user: 'admin', headers: {} },
                     args: {
                         base_version: '4_0_0',
                         resource: {
@@ -470,13 +510,17 @@ describe('ImportOperation - null safety and error handling', () => {
                 })
             ).rejects.toThrow('Kafka connection timeout');
 
-            // markTaskFailedAsync should have been called
-            // The second createQuery call is for markTaskFailedAsync
-            expect(mocks.databaseQueryFactory.createQuery).toHaveBeenCalledTimes(2);
+            const failedWrite = mocks.importTaskWriter.writeWithStoredAsync.mock.calls[1][0];
+            expect(failedWrite.task).toMatchObject({
+                id: 'job-kafka-fail',
+                status: 'failed',
+                statusReason: { text: 'Kafka connection timeout' }
+            });
+            expect(failedWrite.stored).toBe(loaded);
         });
     });
 
-    // ========== importAsync - TaskCreated event carries requester identity (BAI-432) ==========
+    // ========== importAsync - TaskCreated event carries requester identity ==========
     describe('importAsync - TaskCreated event identity fields', () => {
         test('publishes alternateUserId/isUser/remoteIpAddress from requestInfo on the TaskCreated event', async () => {
             Object.defineProperty(mocks.configManager, 'kafkaV2EnableEvents', {
@@ -484,16 +528,9 @@ describe('ImportOperation - null safety and error handling', () => {
                 configurable: true
             });
             importOp = new ImportOperation(mocks);
-
-            const mockDatabaseQueryManager = {
+            mocks.databaseQueryFactory.createQuery = jest.fn().mockReturnValue({
                 fastFindOneAsync: jest.fn().mockResolvedValue(null)
-            };
-            const mockDatabaseUpdateManager = {
-                insertOneAsync: jest.fn(async ({ doc }) => doc),
-                updateOneAsync: jest.fn().mockResolvedValue(undefined)
-            };
-            mocks.databaseQueryFactory.createQuery = jest.fn().mockReturnValue(mockDatabaseQueryManager);
-            mocks.databaseUpdateFactory.createFastDatabaseUpdateManager = jest.fn().mockReturnValue(mockDatabaseUpdateManager);
+            });
             mocks.kafkaClientV2.sendCloudEventMessageAsync = jest.fn().mockResolvedValue(undefined);
 
             const requestInfo = {
@@ -502,7 +539,8 @@ describe('ImportOperation - null safety and error handling', () => {
                 user: 'admin',
                 alternateUserId: 'admin-alt-id',
                 isUser: true,
-                remoteIpAddress: '203.0.113.5'
+                remoteIpAddress: '203.0.113.5',
+                headers: {}
             };
 
             await importOp.importAsync({

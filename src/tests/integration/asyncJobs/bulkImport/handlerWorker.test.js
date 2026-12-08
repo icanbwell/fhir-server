@@ -12,8 +12,8 @@ const makeCloudEvent = (overrides = {}) => {
         totalRanges: 1,
         taskTotalRanges: 1,
         requestId: 'req-001',
-        // mergeManager.mergeResourceAsync is now scope-checked the same way $merge's API
-        // path is (WriteAllowedByScopesValidator) -- a plain 'user/*.write' scope has no
+        // The range's resources are written on the write pipeline with this scope and
+        // scope-checked as $merge's API path is: a plain 'user/*.write' scope has no
         // access-tag grant and gets rejected as forbidden, same as it would via $merge.
         scope: 'user/*.write access/*.*',
         user: 'test-user',

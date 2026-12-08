@@ -14,6 +14,18 @@ const IMPORT_WRITE_PROFILE = Object.freeze({
     itemErrorsFailItem: true
 });
 
+/**
+ * The profile of a bulk-import Task write whose caller already holds the stored Task, or knows
+ * there is none: the `import` profile with its `findExisting` step taking the item's `stored` as
+ * the caller supplied it, so the write looks nothing up.
+ */
+const IMPORT_TASK_WRITE_PROFILE = Object.freeze({
+    ...IMPORT_WRITE_PROFILE,
+    name: 'importTask',
+    variants: Object.freeze({ findExisting: 'supplied' })
+});
+
 module.exports = {
-    IMPORT_WRITE_PROFILE
+    IMPORT_WRITE_PROFILE,
+    IMPORT_TASK_WRITE_PROFILE
 };

@@ -209,7 +209,11 @@ const {
     ADMIN_LINK_WRITE_PROFILE,
     ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
 } = require('./operations/writePipeline/operations/admin/profile');
-const { IMPORT_WRITE_PROFILE } = require('./operations/writePipeline/operations/import/profile');
+const {
+    IMPORT_WRITE_PROFILE,
+    IMPORT_TASK_WRITE_PROFILE
+} = require('./operations/writePipeline/operations/import/profile');
+const { SuppliedExistingLoader } = require('./operations/writePipeline/steps/load/suppliedExistingLoader');
 const { MergeResponder } = require('./operations/writePipeline/operations/merge/responder');
 const { MergeStream } = require('./operations/writePipeline/operations/merge/mergeStream');
 const { CreateResponder } = require('./operations/writePipeline/operations/create/responder');
@@ -218,6 +222,7 @@ const { PatchResponder } = require('./operations/writePipeline/operations/patch/
 const { AdminResponder } = require('./operations/writePipeline/operations/admin/responder');
 const { ImportResponder } = require('./operations/writePipeline/operations/import/responder');
 const { ImportBatchWriter } = require('./operations/writePipeline/operations/import/importBatchWriter');
+const { ImportTaskWriter } = require('./operations/writePipeline/operations/import/importTaskWriter');
 const { ResourceStructureChecker } = require('./operations/writePipeline/resourceStructureChecker');
 const { GroupMemberPatchStrategy } = require('./operations/patch/strategies/groupMemberPatchStrategy');
 const { WriteAuditor } = require('./operations/writePipeline/writeAuditor');
@@ -667,24 +672,7 @@ const createContainer = function () {
             r4SearchQueryCreator: c.r4SearchQueryCreator
         }));
 
-    container.register('mergeManager', (c) => new MergeManager(
-            {
-                databaseQueryFactory: c.databaseQueryFactory,
-                auditLogger: c.auditLogger,
-                databaseBulkInserter: c.fastDatabaseBulkInserter,
-                databaseBulkLoader: c.databaseBulkLoader,
-                resourceMerger: c.resourceMerger,
-                resourceValidator: c.resourceValidator,
-                preSaveManager: c.preSaveManager,
-                configManager: c.configManager,
-                databaseAttachmentManager: c.databaseAttachmentManager,
-                base64DataManager: c.base64DataManager,
-                postRequestProcessor: c.postRequestProcessor,
-                groupMemberMerger: c.groupMemberMerger,
-                patientDataViewControlExclusion: c.patientDataViewControlExclusion
-            }
-        )
-    );
+    container.register('mergeManager', () => new MergeManager());
 
     container.register('writeAllowedByScopesValidator', (c) => new WriteAllowedByScopesValidator({
         scopesValidator: c.scopesValidator,
@@ -892,7 +880,8 @@ const createContainer = function () {
                     operation: VIEW_CONTROL_WRITE_OPERATION.MERGE,
                     idFromItem: true
                 }),
-                adminTargets: new FindExistingStep({ existingResourceLoader: c.adminTargetLoader })
+                adminTargets: new FindExistingStep({ existingResourceLoader: c.adminTargetLoader }),
+                supplied: new FindExistingStep({ existingResourceLoader: new SuppliedExistingLoader() })
             },
             identify: {
                 url: new IdentifyStep({
@@ -994,7 +983,8 @@ const createContainer = function () {
             PATCH_WRITE_PROFILE,
             ADMIN_LINK_WRITE_PROFILE,
             ADMIN_PATIENT_REFERENCE_WRITE_PROFILE,
-            IMPORT_WRITE_PROFILE
+            IMPORT_WRITE_PROFILE,
+            IMPORT_TASK_WRITE_PROFILE
         ],
         databaseBulkInserter: c.fastDatabaseBulkInserter,
         writeAuditor: c.writeAuditor,
@@ -1680,10 +1670,17 @@ const createContainer = function () {
         configManager: c.configManager
     }));
 
+    container.register('importTaskWriter', (c) => new ImportTaskWriter({
+        writePipeline: c.writePipeline,
+        importResponder: c.importResponder,
+        writeAuditor: c.writeAuditor,
+        postRequestProcessor: c.postRequestProcessor,
+        requestSpecificCache: c.requestSpecificCache
+    }));
+
     container.register('bulkImportTaskStateMachine', (c) => new BulkImportTaskStateMachine({
         databaseQueryFactory: c.databaseQueryFactory,
-        fastDatabaseBulkInserter: c.fastDatabaseBulkInserter,
-        mergeManager: c.mergeManager
+        importTaskWriter: c.importTaskWriter
     }));
 
     // Handles every message type for the bulk-import async job (TaskCreated on the
@@ -1740,9 +1737,9 @@ const createContainer = function () {
         auditLogger: c.auditLogger,
         configManager: c.configManager,
         securityTagManager: c.securityTagManager,
-        databaseUpdateFactory: c.databaseUpdateFactory,
         databaseQueryFactory: c.databaseQueryFactory,
-        postSaveProcessor: c.postSaveProcessor,
+        importTaskWriter: c.importTaskWriter,
+        bulkImportTaskStateMachine: c.bulkImportTaskStateMachine,
         kafkaClientV2: c.kafkaClientV2
     }));
 
