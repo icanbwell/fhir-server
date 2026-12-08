@@ -176,7 +176,6 @@ class MergeManager {
         smartMerge=true
     }) {
         assertTypeEquals(requestInfo, FhirRequestInfo);
-        const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
 
         /**
          * @type {string}
@@ -186,7 +185,7 @@ class MergeManager {
 
         // found an existing resource
         currentResource = await this.preSaveManager.preSaveAsync({
-            resource: currentResource, options: preSaveOptions
+            resource: currentResource, options: PreSaveOptions.forStoredCopy(requestInfo)
         });
         // Members the Group already stores more than once are merged before the sent Group is
         // merged in: a sent member matched by id is merged into the stored entry in place, so a

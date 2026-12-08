@@ -125,9 +125,8 @@ class SmartMergeBuilder {
     async buildFromStoredAsync ({ item, context }) {
         const { requestInfo, smartMerge } = context;
         const incoming = item.incoming;
-        const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
         item.stored = await this.preSaveManager.preSaveAsync({
-            resource: item.stored, options: preSaveOptions
+            resource: item.stored, options: PreSaveOptions.forStoredCopy(requestInfo)
         });
         item.stored = this.groupMemberMerger.mergeMembers({
             resource: item.stored,

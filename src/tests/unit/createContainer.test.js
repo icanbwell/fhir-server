@@ -58,6 +58,7 @@ process.env.PERSON_MATCHING_SERVICE_TOKEN_URL = process.env.PERSON_MATCHING_SERV
 const { createContainer } = require('../../createContainer');
 const { SimpleContainer } = require('../../utils/simpleContainer');
 const { ConfigManager } = require('../../utils/configManager');
+const { WorkerLoadReporter } = require('../../utils/cluster/workerLoadReporter');
 const { DummyKafkaClient } = require('../../utils/dummyKafkaClient');
 const { DummyKafkaClientV2 } = require('../../utils/dummyKafkaClientV2');
 const { FhirRouter } = require('../../middleware/fhir/router');
@@ -73,6 +74,7 @@ const { ReferenceGlobalIdHandler } = require('../../preSaveHandlers/handlers/ref
 const { OperationAccessManager } = require('../../utils/operationAccessManager');
 const { CMSManager } = require('../../utils/cmsManager');
 const { DelegatedAccessManager } = require('../../utils/delegatedAccessManager');
+const { DelegatedAccessCheckStep } = require('../../operations/writePipeline/steps/delegatedAccessCheckStep');
 const { ResourceOperationAccessProvider } = require('../../utils/resourceOperationAccessProvider');
 const { EnrichmentManager } = require('../../enrich/enrich');
 const { IdentifierEnrichmentProvider } = require('../../enrich/providers/identifierEnrichmentProvider');
@@ -141,6 +143,26 @@ describe('createContainer', () => {
         const descriptor = Object.getOwnPropertyDescriptor(container, 'configManager');
         expect(descriptor.configurable).toBe(true);
         expect(descriptor.enumerable).toBe(true);
+    });
+
+    test('workerLoadReporter reports over this process\'s IPC channel at the configured interval, without attaching', () => {
+        const original = process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS;
+        process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS = '40';
+        const listenersBefore = process.listenerCount('message');
+        try {
+            const reporter = createContainer().workerLoadReporter;
+
+            expect(reporter).toBeInstanceOf(WorkerLoadReporter);
+            expect(reporter.channel).toBe(process);
+            expect(reporter.intervalMs).toBe(40);
+            expect(process.listenerCount('message')).toBe(listenersBefore);
+        } finally {
+            if (original === undefined) {
+                delete process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS;
+            } else {
+                process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS = original;
+            }
+        }
     });
 
     test('configManager resolves to a real ConfigManager instance', () => {
@@ -317,6 +339,14 @@ describe('createContainer', () => {
         expect(operation.patchResponder).toBeInstanceOf(PatchResponder);
         expect(operation.patchResponder).toBe(container.patchResponder);
         expect(container.writePipeline.registeredProfiles.has(PATCH_WRITE_PROFILE)).toBe(true);
+    });
+
+    test('writePipeline wires the delegated access check step to the shared rules manager and scopes validator', () => {
+        const container = createContainer();
+        const step = container.writePipeline.delegatedAccessCheckStep;
+        expect(step).toBeInstanceOf(DelegatedAccessCheckStep);
+        expect(step.delegatedAccessRulesManager).toBe(container.delegatedAccessRulesManager);
+        expect(step.scopesValidator).toBe(container.scopesValidator);
     });
 
     test('writePipeline still resolves the $merge and create profiles to their steps', () => {

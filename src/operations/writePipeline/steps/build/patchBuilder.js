@@ -228,15 +228,17 @@ class PatchBuilder {
             currentResource: deepcopy(hydrated),
             patchContent: deepcopy(effectivePatch)
         });
+        const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
         if (hydrated.meta) {
             this.resourceMerger.overWriteNonWritableFields({
                 currentResource: hydrated,
-                resourceToMerge: resource
+                resourceToMerge: resource,
+                preSaveOptions
             });
         }
         resource = await this.preSaveManager.preSaveAsync({
             resource,
-            options: PreSaveOptions.fromRequestInfo(requestInfo)
+            options: preSaveOptions
         });
         return this.groupMemberMerger.mergeMembers({
             resource,

@@ -1882,6 +1882,44 @@ class ConfigManager {
     }
 
     /**
+     * Lets a RelatedPerson delegated token create, update, patch and merge resources, bounded by
+     * the delegate's scopes and the grantor's data-sharing Consent. Ignored (false) while
+     * ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS is off, because there would be no per-resource
+     * Consent rules to check against. Default off: delegated tokens stay read-only.
+     * @return {boolean}
+     */
+    get enableDelegatedAccessWrites() {
+        return isTrue(env.ENABLE_DELEGATED_ACCESS_WRITES) && this.enableDelegatedConsentResourcePermissions;
+    }
+
+    /**
+     * Applies the read permissions of the grantor's data-sharing Consent to what a RelatedPerson
+     * delegated token may read. Ignored (false) while
+     * ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS is off. Default off.
+     * @return {boolean}
+     */
+    get enableDelegatedReadConsentResourcePermissions() {
+        return (
+            isTrue(env.ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS) &&
+            this.enableDelegatedConsentResourcePermissions
+        );
+    }
+
+    /**
+     * The names of the delegated flags that are turned on in the environment but ignored because
+     * ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS is off. Empty when that flag is on.
+     * @return {string[]}
+     */
+    get delegatedFlagsIgnoredWithoutConsentResourcePermissions() {
+        if (this.enableDelegatedConsentResourcePermissions) {
+            return [];
+        }
+        return ['ENABLE_DELEGATED_ACCESS_WRITES', 'ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS'].filter(
+            (name) => isTrue(env[name])
+        );
+    }
+
+    /**
      * A RelatedPerson delegated token is evaluated on its SMART v2 letter scopes only. Needs
      * ENABLE_SMART_V2_CRUDS_SCOPES on too: with that flag off the letters do not parse, so the
      * delegate is denied. Default off.

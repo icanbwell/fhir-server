@@ -1,0 +1,39 @@
+{
+    "resourceType": "Condition",
+    "id": "synthetic-condition-1",
+    "meta": {
+        "source": "/patients",
+        "security": [
+            {
+                "system": "https://www.icanbwell.com/owner",
+                "code": "healthsystem1"
+            },
+            {
+                "system": "https://www.icanbwell.com/access",
+                "code": "healthsystem1"
+            },
+            {
+                "system": "https://www.icanbwell.com/vendor",
+                "code": "B"
+            },
+            {
+                "system": "https://www.icanbwell.com/access",
+                "code": "B"
+            }
+        ]
+    },
+    "clinicalStatus": {
+        "coding": [
+            {
+                "system": "http://terminology.hl7.org/CodeSystem/condition-clinical",
+                "code": "active"
+            }
+        ]
+    },
+    "code": {
+        "text": "synthetic condition"
+    },
+    "subject": {
+        "reference": "Patient/patient1"
+    }
+}

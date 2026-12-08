@@ -29,6 +29,9 @@ const {ControllerUtils} = require('./middleware/fhir/controller.utils');
 const {CustomOperationsController} = require('./middleware/fhir/4_0_0/controllers/operations.controller');
 const {GenericController} = require('./middleware/fhir/4_0_0/controllers/generic.controller');
 const {FhirOperationsManager} = require('./operations/fhirOperationsManager');
+const { WorkerLoadReporter, createIpcSender } = require('./utils/cluster/workerLoadReporter');
+const { readClusterSchedulingConfig } = require('./utils/cluster/clusterSchedulingConfig');
+const { logError } = require('./operations/common/logging');
 const {SearchBundleOperation} = require('./operations/search/searchBundle');
 const {SearchStreamingOperation} = require('./operations/search/searchStreaming');
 const {CreateOperation} = require('./operations/create/create');
@@ -182,6 +185,7 @@ const { AccessFilteredFinder } = require('./operations/writePipeline/steps/load/
 const { AdminTargetLoader } = require('./operations/writePipeline/steps/load/adminTargetLoader');
 const { PrepareBodyStep } = require('./operations/writePipeline/steps/prepareBodyStep');
 const { ValidateIncomingStep } = require('./operations/writePipeline/steps/validateIncomingStep');
+const { DelegatedAccessCheckStep } = require('./operations/writePipeline/steps/delegatedAccessCheckStep');
 const { AccessCheckStep } = require('./operations/writePipeline/steps/accessCheckStep');
 const { IncomingAndStoredAccessChecker } = require('./operations/writePipeline/steps/access/incomingAndStoredAccessChecker');
 const { AccessTagChangeChecker } = require('./operations/writePipeline/steps/access/accessTagChangeChecker');
@@ -355,7 +359,8 @@ const createContainer = function () {
         customTracer: c.customTracer
     }));
     container.register('delegatedAccessScopeManager', (c) => new DelegatedAccessScopeManager({
-        delegatedAccessRulesManager: c.delegatedAccessRulesManager
+        delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+        configManager: c.configManager
     }));
     container.register('scopesValidator', (c) => new ScopesValidator({
         scopesManager: c.scopesManager,
@@ -438,7 +443,8 @@ const createContainer = function () {
         configManager: c.configManager
     }));
     container.register('delegatedAccessManager', (c) => new DelegatedAccessManager({
-        configManager: c.configManager
+        configManager: c.configManager,
+        writePipelineSwitch: c.writePipelineSwitch
     }));
     container.register('resourceOperationAccessProvider', () => new ResourceOperationAccessProvider());
     container.register('accessManager', (c) => new OperationAccessManager({
@@ -837,6 +843,10 @@ const createContainer = function () {
         }),
         validateNewResourceStep: new ValidateNewResourceStep({
             resourceValidator: c.resourceValidator
+        }),
+        delegatedAccessCheckStep: new DelegatedAccessCheckStep({
+            delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+            scopesValidator: c.scopesValidator
         }),
         accessCheckStep: new AccessCheckStep({
             accessChecker: new IncomingAndStoredAccessChecker({
@@ -1949,6 +1959,14 @@ const createContainer = function () {
     }));
     container.register('redisManager', (c) => new RedisManager({
         redisClient: c.redisClient
+    }));
+
+    // Read only by a cluster worker whose primary dispatches connections (src/index.js decides).
+    // Building it attaches nothing; WorkerLoadReporter.attach does.
+    container.register('workerLoadReporter', () => new WorkerLoadReporter({
+        channel: process,
+        send: createIpcSender({ channel: process, logError }),
+        intervalMs: readClusterSchedulingConfig(process.env).reportIntervalMs
     }));
 
     return container;

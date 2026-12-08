@@ -8,7 +8,8 @@ jest.mock('@opentelemetry/api', () => ({
         getMeter: () => ({
             createCounter: () => ({ add: () => {} }),
             createHistogram: () => ({ record: () => {} }),
-            createUpDownCounter: () => ({ add: () => {} })
+            createUpDownCounter: () => ({ add: () => {} }),
+            ...require('../fixtures/otelObservableStubs').observableStubs()
         })
     }
 }));

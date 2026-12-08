@@ -6,6 +6,8 @@ jest.mock('../../../../operations/common/logging', () => ({
     logError: jest.fn()
 }));
 
+const fs = require('fs');
+const path = require('path');
 const httpContext = require('express-http-context');
 const { logInfo, logError } = require('../../../../operations/common/logging');
 const { ACCESS_LOGS_ENTRY_DATA } = require('../../../../constants');
@@ -32,6 +34,7 @@ const { PrepareBodyStep } = require('../../../../operations/writePipeline/steps/
 const { ValidateIncomingStep } = require('../../../../operations/writePipeline/steps/validateIncomingStep');
 const { FindExistingStep } = require('../../../../operations/writePipeline/steps/findExistingStep');
 const { ValidateNewResourceStep } = require('../../../../operations/writePipeline/steps/validateNewResourceStep');
+const { DelegatedAccessCheckStep } = require('../../../../operations/writePipeline/steps/delegatedAccessCheckStep');
 const { AccessCheckStep } = require('../../../../operations/writePipeline/steps/accessCheckStep');
 const { ValidateAgainstStoredStep } = require('../../../../operations/writePipeline/steps/validateAgainstStoredStep');
 const { BuildDocumentStep } = require('../../../../operations/writePipeline/steps/buildDocumentStep');
@@ -55,6 +58,7 @@ const STEP_DEFINITIONS = Object.freeze([
     { name: 'validateIncoming', key: 'validateIncomingStep', type: ValidateIncomingStep },
     { name: 'findExisting', key: 'findExistingStep', type: FindExistingStep },
     { name: 'validateNewResource', key: 'validateNewResourceStep', type: ValidateNewResourceStep },
+    { name: 'delegatedAccessCheck', key: 'delegatedAccessCheckStep', type: DelegatedAccessCheckStep },
     { name: 'accessBeforeBuild', key: 'accessCheckStep', type: AccessCheckStep },
     { name: 'validateAgainstStored', key: 'validateAgainstStoredStep', type: ValidateAgainstStoredStep },
     { name: 'buildDocument', key: 'buildDocumentStep', type: BuildDocumentStep },
@@ -274,7 +278,7 @@ describe('WritePipeline', () => {
             profile: MERGE_WRITE_PROFILE,
             stepsOff: ['validateAgainstStored', 'accessOnResult']
         }
-    ])('processAsync runs the fourteen steps in WRITE_STEP_NAMES order, less the steps off, for $name', async ({
+    ])('processAsync runs the fifteen steps in WRITE_STEP_NAMES order, less the steps off, for $name', async ({
         profile,
         stepsOff
     }) => {
@@ -289,6 +293,7 @@ describe('WritePipeline', () => {
             'validateIncoming',
             'findExisting',
             'validateNewResource',
+            'delegatedAccessCheck',
             'accessBeforeBuild',
             'validateAgainstStored',
             'buildDocument',
@@ -300,6 +305,19 @@ describe('WritePipeline', () => {
         ]);
         expect(Object.isFrozen(WRITE_STEP_NAMES)).toBe(true);
         expect(calls).toStrictEqual(WRITE_STEP_NAMES.filter((name) => !stepsOff.includes(name)));
+    });
+
+    test('no registered write profile turns the delegatedAccessCheck step off', () => {
+        const operationsDirectory = path.join(__dirname, '../../../../operations/writePipeline/operations');
+        const profiles = fs.readdirSync(operationsDirectory)
+            .map((directory) => path.join(operationsDirectory, directory, 'profile.js'))
+            .filter((profilePath) => fs.existsSync(profilePath))
+            .flatMap((profilePath) => Object.values(require(profilePath)));
+
+        expect(profiles.length).toBeGreaterThanOrEqual(7);
+        for (const profile of profiles) {
+            expect(profile.off ?? []).not.toContain('delegatedAccessCheck');
+        }
     });
 
     test.each([
@@ -575,7 +593,7 @@ describe('WritePipeline', () => {
         expect(Object.keys(pipeline.stepVariants.buildDocument)).toStrictEqual(['copy']);
     });
 
-    test.each(WRITE_STEP_NAMES.map((name) => ({ name })))(
+    test.each(WRITE_STEP_NAMES.filter((name) => name !== 'delegatedAccessCheck').map((name) => ({ name })))(
         'does not run $name when the profile turns it off',
         async ({ name }) => {
             const profile = buildProfile({ off: [name] });
@@ -701,11 +719,22 @@ describe('WritePipeline', () => {
             name: 'an itemErrorsFailItem setting that is not a boolean',
             profile: buildProfile({ itemErrorsFailItem: 'yes' }),
             message: 'Write profile "fake" setting "itemErrorsFailItem" must be a boolean'
+        },
+        {
+            name: 'the delegatedAccessCheck step in off',
+            profile: buildProfile({ off: ['validateIncoming', 'delegatedAccessCheck'] }),
+            message: 'Write profile "fake" cannot turn off the delegatedAccessCheck step'
         }
     ];
 
     test.each(invalidProfiles)('throws when constructed with a profile that has $name', ({ profile, message }) => {
         expect(() => buildPipeline({ profiles: [profile] })).toThrow(new Error(message));
+    });
+
+    test('accepts a profile that turns off other steps but not delegatedAccessCheck', () => {
+        const profile = buildProfile({ off: ['validateIncoming', 'accessOnResult'] });
+
+        expect(() => buildPipeline({ profiles: [profile] })).not.toThrow();
     });
 
     test('throws when constructed with profiles that are not an array', () => {
