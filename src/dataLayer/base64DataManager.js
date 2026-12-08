@@ -933,7 +933,12 @@ class Base64DataManager {
             const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
             this._processPathsSync(resource, dataSegments, [], ({ parent, indices }) => {
                 const blobMeta = parent[blobMetaLeaf];
-                const lastUpdated = (blobMeta && blobMeta.lastUpdated) || fallback;
+                let lastUpdated = (blobMeta && blobMeta.lastUpdated) || fallback;
+                // A write that only removes an array element starts no cleanup, so the removed
+                // attachment's object can be newer than every pointer left: take the later bound.
+                if (dataSegments.includes('[]') && this._toEpochMs(fallback) > this._toEpochMs(lastUpdated)) {
+                    lastUpdated = fallback;
+                }
                 if (lastUpdated) {
                     refs.set(this._substituteIndices(dataSegments, indices), lastUpdated);
                 }

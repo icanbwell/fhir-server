@@ -109,19 +109,33 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         ctx.mgr.resourcePaths = { ...ctx.mgr.resourcePaths, DocRefFake: NESTED_CONFIG };
     });
 
-    test('getLiveObjectRefsOrResourceLastUpdated falls back to resource.meta.lastUpdated for a leaf with no _blobMeta, but keeps the sidecar timestamp where one exists', () => {
+    test('getLiveObjectRefsOrResourceLastUpdated (array path) falls back to resource.meta.lastUpdated for a leaf with no _blobMeta, and takes the later of the two where a sidecar exists', () => {
         const metaLu = new Date('2026-07-10T00:00:10.000Z');
-        const blobLu = new Date('2026-07-10T00:00:01.000Z');
+        const olderBlobLu = new Date('2026-07-10T00:00:01.000Z');
+        const newerBlobLu = new Date('2026-07-10T00:00:10.001Z');
         const resource = {
             resourceType: 'DocRefFake', id: 'd1', _uuid: 'uuid-fallback', meta: { lastUpdated: metaLu },
             content: [
-                { attachment: { _blobMeta: { hash: 'h', rawSize: 1, lastUpdated: blobLu } } },
-                { attachment: {} }
+                { attachment: { _blobMeta: { hash: 'h', rawSize: 1, lastUpdated: olderBlobLu } } },
+                { attachment: {} },
+                { attachment: { _blobMeta: { hash: 'h', rawSize: 1, lastUpdated: newerBlobLu } } }
             ]
         };
         const refs = ctx.mgr.getLiveObjectRefsOrResourceLastUpdated(resource);
-        expect(refs.get('content/0/attachment/data').getTime()).toBe(blobLu.getTime());
+        expect(refs.get('content/0/attachment/data').getTime()).toBe(metaLu.getTime());
         expect(refs.get('content/1/attachment/data').getTime()).toBe(metaLu.getTime());
+        expect(refs.get('content/2/attachment/data').getTime()).toBe(newerBlobLu.getTime());
+    });
+
+    test('getLiveObjectRefsOrResourceLastUpdated (Binary) keeps the sidecar timestamp', () => {
+        const metaLu = new Date('2026-07-10T00:00:10.000Z');
+        const blobLu = new Date('2026-07-10T00:00:01.000Z');
+        const resource = {
+            resourceType: 'Binary', id: 'b1', _uuid: 'uuid-binary-fallback', meta: { lastUpdated: metaLu },
+            _blobMeta: { hash: 'h', rawSize: 1, lastUpdated: blobLu }
+        };
+        const refs = ctx.mgr.getLiveObjectRefsOrResourceLastUpdated(resource);
+        expect(refs.get('data').getTime()).toBe(blobLu.getTime());
     });
 
     test('getLiveObjectRefsOrResourceLastUpdated returns nothing for a leaf when both _blobMeta and resource.meta.lastUpdated are missing', () => {

@@ -191,4 +191,84 @@ describe('DocumentReference live objects after a write: the current and the prev
 
         expect(liveKeysOf(stored._uuid)).toEqual([]);
     });
+
+    const withIds = (id, entries, extension) => ({
+        ...buildDocumentReference({ id, datas: [], extension }),
+        content: entries.map(([contentId, data]) => ({ id: contentId, ...attachmentOf(data) }))
+    });
+
+    const writeBody = async (request, verb, id, body) => {
+        newRequestId();
+        const target = verb === 'MERGE'
+            ? request.post('/4_0_0/DocumentReference/$merge')
+            : request.put(`/4_0_0/DocumentReference/${id}`);
+        const resp = await target.send(body).set(getHeaders());
+        expect(resp.status).toBeLessThan(300);
+        expect([resp.body].flat().map((result) => result.issue)).toEqual([undefined]);
+        await drainPostRequest(requestId);
+    };
+
+    // A write that only removes an attachment starts no cleanup, so the removed attachment's
+    // object can be newer than every pointer the document still holds when it is deleted.
+    test.each([
+        {
+            name: '$merge adds one, then removes it by id',
+            steps: (id) => [
+                { verb: 'PUT', body: withIds(id, [['a', DATA_A]]) },
+                { verb: 'MERGE', body: withIds(id, [['a', DATA_A], ['b', DATA_B]]) },
+                { verb: 'MERGE', body: { ...buildDocumentReference({ id, datas: [] }), content: [{ id: 'b-delete' }] } }
+            ]
+        },
+        {
+            name: 'PUT adds one, then PUT without it',
+            steps: (id) => [
+                { verb: 'PUT', body: withIds(id, [['a', DATA_A]]) },
+                { verb: 'PUT', body: withIds(id, [['a', DATA_A], ['b', DATA_B]]) },
+                { verb: 'PUT', body: withIds(id, [['a', DATA_A]]) }
+            ]
+        },
+        {
+            name: 'PATCH adds one, then PATCH removes it',
+            steps: (id) => [
+                { verb: 'PUT', body: withIds(id, [['a', DATA_A]]) },
+                { verb: 'PATCH', patch: [{ op: 'add', path: '/content/-', value: { id: 'b', ...attachmentOf(DATA_B) } }] },
+                { verb: 'PATCH', patch: [{ op: 'remove', path: '/content/1' }] }
+            ]
+        },
+        {
+            name: 'the second of two with the same data removed by PUT',
+            steps: (id) => [
+                { verb: 'PUT', body: withIds(id, [['a', DATA_A], ['b', DATA_A]]) },
+                { verb: 'PUT', body: withIds(id, [['a', DATA_A]]) }
+            ]
+        },
+        {
+            name: 'PUT adds a root extension, then PUT without it',
+            steps: (id) => [
+                { verb: 'PUT', body: withIds(id, [['a', DATA_A]]) },
+                { verb: 'PUT', body: withIds(id, [['a', DATA_A]], [DATA_B]) },
+                { verb: 'PUT', body: withIds(id, [['a', DATA_A]]) }
+            ]
+        }
+    ])('deleting the resource also deletes the object of an attachment removed earlier: $name', async ({ steps }) => {
+        const request = await createTestRequest(registerMockClients);
+        const id = `cleanup-delete-removed-${sequence + 1}`;
+        for (const step of steps(id)) {
+            if (step.verb === 'PATCH') {
+                await write(request, 'PATCH', id, step);
+            } else {
+                await writeBody(request, step.verb, id, step.body);
+            }
+        }
+        const resource = await read(request, id);
+        expect(contentLabels(resource)).toEqual([labelOf(DATA_A)]);
+        const stored = await readDocumentReferenceFromMongo(id);
+        expect(liveKeysOf(stored._uuid).length).toBeGreaterThan(referencedKeys(stored).length);
+
+        newRequestId();
+        await request.delete(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(204);
+        await drainPostRequest(requestId);
+
+        expect(liveKeysOf(stored._uuid)).toEqual([]);
+    });
 });
