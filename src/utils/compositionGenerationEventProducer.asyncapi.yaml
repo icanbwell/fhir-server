@@ -8,6 +8,8 @@ info:
     ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS is on. CloudEvents 1.0 in Kafka binary mode
     (ce_-prefixed headers); the message value is the JSON payload. This replaces the earlier
     PatientPersonManuallyLinked and PatientPersonManuallyUnlinked events, which are no longer sent.
+    Published to the V2 MSK cluster (KAFKA_V2_URLS, IAM auth), the cluster the composition generator
+    consumes from, and only when ENABLE_EVENTS_KAFKA_V2 is on; with it off the V2 client drops the message.
 operations:
   CompositionGenerateRequested:
     channel:

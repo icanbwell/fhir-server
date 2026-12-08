@@ -260,6 +260,26 @@ describe('ConfigManager', () => {
         });
 
         test.each([
+            ['authAllTenantAccessAllowedIssuers', 'AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS', 'a, b ,c', ['a', 'b', 'c']],
+            ['authAllTenantAccessAllowedClients', 'AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS', 'i1|c1, i2|c2 ,', ['i1|c1', 'i2|c2']]
+        ])('%s parses a trimmed comma list and defaults to empty', (getter, envName, value, expected) => {
+            process.env[envName] = value;
+            expect(new ConfigManager()[getter]).toEqual(expected);
+            process.env[envName] = '   ';
+            expect(new ConfigManager()[getter]).toEqual([]);
+            delete process.env[envName];
+            expect(new ConfigManager()[getter]).toEqual([]);
+        });
+
+        test.each([['no-separator'], ['|clientOnly'], ['issuerOnly|'], ['i1|c1,broken']])(
+            'authAllTenantAccessAllowedClients throws for the malformed entry %s',
+            (value) => {
+                process.env.AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS = value;
+                expect(() => new ConfigManager().authAllTenantAccessAllowedClients).toThrow(/issuer\|clientId/);
+            }
+        );
+
+        test.each([
             ['splits on comma', 'iss1,iss2', ['iss1', 'iss2']],
             ['trims whitespace around entries', 'iss1, iss2 ,iss3', ['iss1', 'iss2', 'iss3']],
             ['returns empty array when empty', '', []],

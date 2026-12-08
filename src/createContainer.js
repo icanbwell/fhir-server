@@ -415,7 +415,7 @@ const createContainer = function () {
     container.register('compositionGenerationEventProducer', (c) => new CompositionGenerationEventProducer({
        configManager: c.configManager,
        compositionGenerateTopic: process.env.KAFKA_COMPOSITION_GENERATE_TOPIC || 'composition.generate',
-       kafkaClient: c.kafkaClient
+       kafkaClientV2: c.kafkaClientV2
     }));
 
     container.register('searchQueryBuilder', (c) => new SearchQueryBuilder({

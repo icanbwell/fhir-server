@@ -194,6 +194,36 @@ describe('createContainer', () => {
         }
     });
 
+    test.each([
+        ['enabled', '1', DummyKafkaClientV2, false],
+        ['disabled', undefined, DummyKafkaClientV2, true]
+    ])('compositionGenerationEventProducer is wired to the registered kafkaClientV2 (V2 flag %s)', (_label, flag, _type, isDummy) => {
+        const original = process.env.ENABLE_EVENTS_KAFKA_V2;
+        const originalUrls = process.env.KAFKA_V2_URLS;
+        if (flag === undefined) {
+            delete process.env.ENABLE_EVENTS_KAFKA_V2;
+        } else {
+            process.env.ENABLE_EVENTS_KAFKA_V2 = flag;
+            process.env.KAFKA_V2_URLS = 'kafka-v2.example.test:9098';
+        }
+        try {
+            const container = createContainer();
+            expect(container.compositionGenerationEventProducer.kafkaClientV2).toBe(container.kafkaClientV2);
+            expect(container.compositionGenerationEventProducer.kafkaClientV2 instanceof DummyKafkaClientV2).toBe(isDummy);
+        } finally {
+            if (original === undefined) {
+                delete process.env.ENABLE_EVENTS_KAFKA_V2;
+            } else {
+                process.env.ENABLE_EVENTS_KAFKA_V2 = original;
+            }
+            if (originalUrls === undefined) {
+                delete process.env.KAFKA_V2_URLS;
+            } else {
+                process.env.KAFKA_V2_URLS = originalUrls;
+            }
+        }
+    });
+
     test('clickHouseClientManager resolves to null when ClickHouse is disabled (ENABLE_CLICKHOUSE=0)', () => {
         expect(process.env.ENABLE_CLICKHOUSE).toBe('0');
         const container = createContainer();

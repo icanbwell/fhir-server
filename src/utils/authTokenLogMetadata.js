@@ -1,4 +1,5 @@
 const MAX_VALUE_LENGTH = 256;
+const MAX_AUDIENCES = 10;
 const KNOWN_SCHEMES = new Set(['bearer', 'basic']);
 
 /**
@@ -58,7 +59,7 @@ function getAuthTokenLogMetadata(authorizationHeader) {
         return metadata;
     }
     const aud = Array.isArray(payload.aud)
-        ? payload.aud.map(clamp).filter((a) => a !== undefined)
+        ? payload.aud.slice(0, MAX_AUDIENCES).map(clamp).filter((a) => a !== undefined)
         : clamp(payload.aud);
     return Object.fromEntries(
         Object.entries({

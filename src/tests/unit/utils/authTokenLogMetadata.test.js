@@ -62,6 +62,12 @@ describe('getAuthTokenLogMetadata', () => {
         expect(result).toEqual({ scheme: 'Bearer', exp: 'x' });
     });
 
+    test('caps the number of audiences logged', () => {
+        const aud = Array.from({ length: 500 }, (_, i) => `aud-${i}`);
+        const result = getAuthTokenLogMetadata(`Bearer ${makeToken({ kid: 'k' }, { aud })}`);
+        expect(result.aud).toEqual(aud.slice(0, 10));
+    });
+
     test('truncates oversized claim values', () => {
         const result = getAuthTokenLogMetadata(
             `Bearer ${makeToken({ kid: 'k' }, { iss: 'x'.repeat(5000) })}`

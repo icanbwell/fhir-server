@@ -808,6 +808,19 @@ describe('ConfigManager — env var matrix (set / unset / empty / malformed)', (
             expect(cm.kafkaV2Brokers).toEqual(['v1:9092']);
         });
 
+        test.each([
+            [undefined, true],
+            ['1', true],
+            ['', true],
+            ['true', true],
+            ['0', false],
+            ['false', false],
+            ['yes', false]
+        ])('kafkaV2AllowAutoTopicCreation is %s -> %s (on when unset or empty, off for any other non-true value)', (value, expected) => {
+            setEnv('KAFKA_V2_ALLOW_AUTO_TOPIC_CREATION', value);
+            expect(new ConfigManager().kafkaV2AllowAutoTopicCreation).toBe(expected);
+        });
+
         test('kafka v2 defaults: client id fhir-server, scram-sha-512 mechanism, us-east-1 region, null credentials, auth type ""', () => {
             for (const key of [
                 'KAFKA_V2_CLIENT_ID', 'KAFKA_V2_SASL_MECHANISM', 'KAFKA_V2_AWS_REGION',
