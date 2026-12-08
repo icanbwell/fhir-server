@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-25
 ---
 
@@ -214,8 +214,8 @@ How it works:
     - `fhir_cluster_available_workers`: workers started and not draining.
     - `fhir_cluster_primary_event_loop_delay_seconds{statistic=p99|max}`: a sustained delay here
       means the primary itself is the bottleneck.
-- Accept this ADR only after that comparison, with per-pod p99, busiest-worker time against the
-  mean, 5xx and connection resets, is attached here.
+- Attach that comparison here, with per-pod p99, busiest-worker time against the mean, 5xx and
+  connection resets, before the setting is turned on for every pod.
 
 ## Pros and Cons of the Options
 

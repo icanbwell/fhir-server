@@ -517,11 +517,11 @@ const clusterConnectionsDroppedCounter = meter.createCounter('fhir_cluster_conne
 });
 
 const clusterConnectionsRetriedCounter = meter.createCounter('fhir_cluster_connections_retried_total', {
-    description: 'Connections the cluster primary handed to another worker after a hand-off failed, by reason (send_failed or worker_exited, as in fhir_cluster_connections_dropped_total). docs/adr/0008-least-busy-connection-dispatch-in-cluster-primary.md (proposed) explains why a retried request is never seen twice.'
+    description: 'Connections the cluster primary handed to another worker after a hand-off failed, by reason (send_failed or worker_exited, as in fhir_cluster_connections_dropped_total). docs/adr/0008-least-busy-connection-dispatch-in-cluster-primary.md explains why a retried request is never seen twice.'
 });
 
 const clusterConnectionsUnconfirmedCounter = meter.createCounter('fhir_cluster_connections_unconfirmed_total', {
-    description: 'Connections the cluster primary had written to a worker that exited before its load reports showed it received them. They may be lost, and are not retried. A crash is the usual cause; a worker that exits cleanly right after taking connections can also add a few. See docs/adr/0008-least-busy-connection-dispatch-in-cluster-primary.md (proposed).'
+    description: 'Connections the cluster primary had written to a worker that exited before its load reports showed it received them. They may be lost, and are not retried. A crash is the usual cause; a worker that exits cleanly right after taking connections can also add a few. See docs/adr/0008-least-busy-connection-dispatch-in-cluster-primary.md.'
 });
 
 const clusterDispatchWorkerScoreHistogram = meter.createHistogram('fhir_cluster_dispatch_worker_score', {
