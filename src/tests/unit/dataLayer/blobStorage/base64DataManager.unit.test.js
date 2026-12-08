@@ -520,6 +520,38 @@ describe('Base64DataManager — hasExternalizedLeaf', () => {
     });
 });
 
+describe('Base64DataManager — hasPointerInArray', () => {
+    const pointer = { hash: 'h', rawSize: 1, lastUpdated: new Date() };
+    const documentReference = (attachment, extensionAttachment) => ({
+        resourceType: 'DocumentReference', id: 'p1', _uuid: 'uuid-p1', meta: {},
+        content: [{ attachment: { contentType: 'application/pdf' } }, { attachment }],
+        ...(extensionAttachment ? { extension: [{ url: 'https://example.com/x', valueAttachment: extensionAttachment }] } : {})
+    });
+
+    test.each([
+        { name: 'a content attachment with a pointer', resource: documentReference({ _blobMeta: pointer }), expected: true },
+        {
+            name: 'a root extension attachment with a pointer',
+            resource: documentReference({ data: 'QQ==' }, { _blobMeta: pointer }),
+            expected: true
+        },
+        { name: 'the same with the global flag off', resource: documentReference({ _blobMeta: pointer }), globalOff: true, expected: true },
+        { name: 'attachments without a pointer (inline or GridFS)', resource: documentReference({ _file_id: 'f1' }, { data: 'QQ==' }), expected: false },
+        {
+            name: 'Binary with a pointer (no array path)',
+            resource: { resourceType: 'Binary', id: 'p2', _uuid: 'uuid-p2', meta: {}, _blobMeta: pointer },
+            expected: false
+        },
+        { name: 'an unconfigured resource type', resource: { resourceType: 'Patient', id: 'p3', _uuid: 'uuid-p3', meta: {} }, expected: false }
+    ])('$name: $expected', ({ resource, globalOff, expected }) => {
+        const ctx = makeManager();
+        if (globalOff) {
+            ctx.mgr.enableBase64FieldCloudStorage = false;
+        }
+        expect(ctx.mgr.hasPointerInArray(resource)).toBe(expected);
+    });
+});
+
 describe('Base64DataManager — excludeExternalizedLeaves', () => {
     let ctx;
     beforeEach(() => { ctx = makeManager(); });

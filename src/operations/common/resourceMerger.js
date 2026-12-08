@@ -462,7 +462,7 @@ class ResourceMerger {
         mergedObject = await dateColumnHandler.preSaveAsync({ resource: mergedObject });
 
         let mergedForLeaves = resourceToMerge;
-        if (base64DataManager) {
+        if (base64DataManager && base64DataManager.hasPointerInArray(currentResource)) {
             // reconcileLeavesAsync reads each leaf's value from here, and the `_blobMeta` that a
             // stored element keeps through the merge, so taken before the internal fields are removed
             mergedForLeaves = deepcopy(mergedObject);

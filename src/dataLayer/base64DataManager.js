@@ -238,6 +238,32 @@ class Base64DataManager {
     }
 
     /**
+     * True if `resource` has a `_blobMeta` pointer on a configured path inside an array, whatever
+     * the flags: only then does `reconcileLeavesAsync` read the merged document instead of the
+     * incoming one, to let each pointer follow its element.
+     * @param {Object} resource
+     * @returns {boolean}
+     */
+    hasPointerInArray (resource) {
+        for (const entry of (resource && this.resourcePaths[resource.resourceType]) || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            if (!dataSegments.includes('[]')) {
+                continue;
+            }
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            let found = false;
+            this._processPathsSync(resource, dataSegments, [], ({ parent }) => {
+                found = found || Boolean(parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash);
+            });
+            if (found) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Mutates `view` — a plain-object diff snapshot (e.g. a `.toJSON()` copy), NEVER
      * `currentResource` itself — deleting each configured leaf key wherever `currentResource` has
      * it externalized (`_blobMeta` present). Lets the generic diff run without ever seeing the leaf,
