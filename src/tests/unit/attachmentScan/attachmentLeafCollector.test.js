@@ -1,4 +1,4 @@
-const { describe, test, expect } = require('@jest/globals');
+const { describe, test, expect, jest } = require('@jest/globals');
 const crypto = require('crypto');
 const { collectLeavesAsync, listLeaves, decodeLeaf } = require('../../../attachmentScan/attachmentLeafCollector');
 const { computeContentHashAsync } = require('../../../utils/contentHash');
@@ -237,6 +237,23 @@ describe('collectLeavesAsync', () => {
 
         expect(calls).toHaveLength(1);
         expect(leaves.map((leaf) => leaf.path)).toEqual(['/content/1/attachment/data']);
+    });
+
+    test('a stored version that is too large to read back (null) makes every leaf scanned, with one attempt', async () => {
+        const resource = {
+            resourceType: 'DocumentReference',
+            content: [{ attachment: { data: B64 } }, { attachment: { data: B64 } }]
+        };
+        const storedResource = {
+            resourceType: 'DocumentReference',
+            content: [{ attachment: { _file_id: 'a' } }, { attachment: { _file_id: 'b' } }]
+        };
+        const hydrateStoredAsync = jest.fn(async () => null);
+
+        const leaves = await collectLeavesAsync({ resource, storedResource, hydrateStoredAsync });
+
+        expect(hydrateStoredAsync).toHaveBeenCalledTimes(1);
+        expect(leaves.map((leaf) => leaf.path)).toEqual(['/content/0/attachment/data', '/content/1/attachment/data']);
     });
 
     test('a leaf that cannot be compared with the stored value is scanned', async () => {

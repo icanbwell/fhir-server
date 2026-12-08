@@ -76,7 +76,9 @@ Memory: one scan holds up to about four times the decoded size of its largest at
 base64 text, a whitespace-stripped copy, a padded copy and the decoded buffer). Size the pod for
 `ATTACHMENT_SCAN_MAX_CONCURRENT` x `ATTACHMENT_SCAN_MAX_RESOURCE_BYTES` x 4; the startup log line
 `Attachment scanning configured` reports this as `worstCaseScanMemoryBytes`. Reading a stored attachment back from
-GridFS (to skip unchanged bytes) goes through a gate of the same concurrency and queue size, and a read that cannot
+GridFS (to skip unchanged bytes) is bounded first: the stored files' total size is read from GridFS metadata, and a
+stored version over `ATTACHMENT_SCAN_MAX_RESOURCE_BYTES` is not read back at all (its incoming bytes are scanned
+instead, which costs a scan, never a skip). A read within that cap goes through a gate of the same concurrency and queue size, and a read that cannot
 get a place in time fails closed with 503 `SCANNER_UNAVAILABLE`.
 
 Roll out `shadow` first. The effective mode, scope and scanner host are logged at startup and

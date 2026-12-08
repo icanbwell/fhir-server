@@ -318,6 +318,35 @@ class DatabaseAttachmentManager {
     }
 
     /**
+     * The total size in bytes of the GridFS files a resource points to (every `_file_id` in it), read
+     * from the file metadata only: nothing is downloaded. Used to bound a read before it is made.
+     * @param {Object} resource
+     * @returns {Promise<number>}
+     */
+    async getStoredAttachmentBytesAsync (resource) {
+        const ids = [];
+        const collect = (node) => {
+            if (Array.isArray(node)) {
+                node.forEach(collect);
+            } else if (node !== null && typeof node === 'object') {
+                if (node._file_id !== undefined) {
+                    ids.push(new ObjectId(node._file_id));
+                }
+                Object.values(node).forEach(collect);
+            }
+        };
+        collect(resource);
+        if (ids.length === 0) {
+            return 0;
+        }
+        const db = await this.mongoDatabaseManager.getClientDbAsync();
+        const files = await db.collection('fs.files')
+            .find({ _id: { $in: ids } }, { projection: { length: 1 } })
+            .toArray();
+        return files.reduce((sum, file) => sum + (file.length ?? 0), 0);
+    }
+
+    /**
      * does a soft delete for the file present in attachment
      * @param {Resource} resource
      * @param {Object} metadata

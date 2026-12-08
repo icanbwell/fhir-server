@@ -188,11 +188,21 @@ class AttachmentScanManager {
             maxBytes: this.config.maxBytes,
             maxLeaves: this.config.maxLeaves,
             hydrateStoredAsync: this.databaseAttachmentManager
-                ? async (stored) => await this.hydrationLimiter.run(
-                    async () => await this.databaseAttachmentManager.transformAttachments(deepcopy(stored), RETRIEVE),
-                    undefined,
-                    this.config.timeoutMs
-                )
+                ? async (stored) => {
+                    // the stored files' sizes come from GridFS metadata: bound the read before any download
+                    const storedBytes = await this.databaseAttachmentManager.getStoredAttachmentBytesAsync(stored);
+                    if (storedBytes > this.config.maxResourceBytes) {
+                        logWarn('Stored attachments are too large to read back for comparison; scanning the incoming bytes', {
+                            storedBytes, maxResourceBytes: this.config.maxResourceBytes
+                        });
+                        return null;
+                    }
+                    return await this.hydrationLimiter.run(
+                        async () => await this.databaseAttachmentManager.transformAttachments(deepcopy(stored), RETRIEVE),
+                        undefined,
+                        this.config.timeoutMs
+                    );
+                }
                 : undefined
         });
         metrics.recordAttachmentScanStage({ stage: 'collect', durationMs: Date.now() - started });

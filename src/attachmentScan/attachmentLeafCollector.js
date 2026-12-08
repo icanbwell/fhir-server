@@ -136,9 +136,10 @@ function listLeaves (resource) {
  *        (so a resource that is changed afterwards is not read again); by default read from `resource` now
  * @param {number} [params.maxBytes] a leaf whose decoded size is over this is never compared with a stored read
  * @param {number} [params.maxLeaves] once this many leaves are kept, no stored read is made
- * @param {function(Object): Promise<Object>} [params.hydrateStoredAsync] returns a copy of the stored
+ * @param {function(Object): Promise<Object|null>} [params.hydrateStoredAsync] returns a copy of the stored
  *        resource with its attachment bytes read back in; called at most once, and only when an
- *        incoming leaf could not otherwise be compared (the stored attachment keeps only a file id)
+ *        incoming leaf could not otherwise be compared (the stored attachment keeps only a file id). It resolves
+ *        to null when the stored bytes are too large to read back: those leaves are then scanned, not skipped
  * @returns {Promise<Array<{path: string, base64: string}>>}
  */
 async function collectLeavesAsync ({
@@ -149,6 +150,8 @@ async function collectLeavesAsync ({
     }
     const leaves = [];
     let comparedWith = storedResource;
+    // set when the stored version could not be read back (too large): its leaves are scanned, not skipped
+    let storedNotComparable = false;
     {
         for (const { path, base64 } of candidates ?? listLeaves(resource)) {
             if (typeof base64 !== 'string' || base64.length === 0) {
@@ -158,15 +161,20 @@ async function collectLeavesAsync ({
                 continue;
             }
             if (
-                hydrateStoredAsync && comparedWith === storedResource &&
+                hydrateStoredAsync && !storedNotComparable && comparedWith === storedResource &&
                 // a leaf or resource over the limits is rejected anyway: do not read GridFS for it
                 leaves.length < maxLeaves && Math.floor((base64.length * 3) / 4) <= maxBytes &&
                 hasStoredFileAt({ storedResource, path })
             ) {
                 // the stored bytes are in GridFS: read them once and compare with those
-                comparedWith = await hydrateStoredAsync(storedResource);
-                if (await isUnchangedAsync({ base64, path, resource, storedResource: comparedWith })) {
-                    continue;
+                const hydrated = await hydrateStoredAsync(storedResource);
+                if (hydrated === null || hydrated === undefined) {
+                    storedNotComparable = true;
+                } else {
+                    comparedWith = hydrated;
+                    if (await isUnchangedAsync({ base64, path, resource, storedResource: comparedWith })) {
+                        continue;
+                    }
                 }
             }
             leaves.push({ path, base64 });

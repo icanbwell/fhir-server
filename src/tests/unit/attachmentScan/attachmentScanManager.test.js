@@ -306,11 +306,28 @@ describe('AttachmentScanManager', () => {
         expect(manager.pendingShadowScans).toBe(0);
     });
 
+    test.each([
+        ['over the resource cap', 60 * 1024 * 1024, false],
+        ['within the resource cap', 1024, true]
+    ])('stored attachments %s: the read-back %s', async (_name, storedBytes, reads) => {
+        const { manager, scanner } = build();
+        const transformAttachments = jest.fn(async () => ({ resourceType: 'Binary', data: 'other' }));
+        manager.databaseAttachmentManager = { getStoredAttachmentBytesAsync: async () => storedBytes, transformAttachments };
+        const stored = { resourceType: 'Binary', _file_id: 'f1' };
+
+        await manager.scanAsync({ resource: binary(), storedResource: stored, requestInfo: requestInfo() });
+
+        // either way the incoming bytes are scanned; only a read within the cap downloads the stored bytes
+        expect(transformAttachments).toHaveBeenCalledTimes(reads ? 1 : 0);
+        expect(scanner.requests).toHaveLength(1);
+    });
+
     test('a failure reading the stored version in enforce mode fails closed with 503 and keeps the body out of the access log', async () => {
         const set = jest.spyOn(httpContext, 'set');
         const rejected = jest.spyOn(metrics.attachmentScanRejectedCounter, 'add');
         const { manager, scanner } = build();
         manager.databaseAttachmentManager = {
+            getStoredAttachmentBytesAsync: async () => 1,
             transformAttachments: async () => {
                 throw new Error('GridFS file is missing');
             }
@@ -362,6 +379,7 @@ describe('AttachmentScanManager', () => {
         const { manager, scanner } = build({ env: { ATTACHMENT_SCAN_MAX_CONCURRENT: '1', ATTACHMENT_SCAN_MAX_QUEUED: '1' } });
         let release;
         manager.databaseAttachmentManager = {
+            getStoredAttachmentBytesAsync: async () => 1,
             transformAttachments: () => new Promise((resolve) => {
                 release = () => resolve({ resourceType: 'Binary', data: 'other' });
             })
