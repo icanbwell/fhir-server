@@ -203,7 +203,8 @@ How it works:
     - `fhir_cluster_connections_retried_total{reason}`: failed hand-offs served by another worker;
       `worker_exited` follows a worker crash.
     - `fhir_cluster_connections_unconfirmed_total`: connections written to a worker that exited
-      before reporting them; any increase follows a worker crash.
+      before reporting them. A crash is the usual cause; a worker that exits cleanly right after
+      taking connections can also add a few, since its last load report can miss them.
     - `fhir_cluster_dispatch_worker_score`: the score of the worker picked. A rising value means
       every worker in the pod is busy.
     - `fhir_cluster_worker_score{worker_slot}`: every available worker's score at export time;
