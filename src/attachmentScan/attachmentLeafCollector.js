@@ -59,9 +59,7 @@ function * walk (node, fhirPath, path = '') {
     }
     // A resource nested in another element (`Bundle.entry.resource`, `Parameters.parameter.resource`) is
     // typed by its own resource type, not by the path to it
-    if (typeof node.resourceType === 'string' && node.resourceType !== fhirPath) {
-        fhirPath = node.resourceType;
-    }
+    const elementPath = typeof node.resourceType === 'string' ? node.resourceType : fhirPath;
     for (const key of Object.keys(node)) {
         const value = node[key];
         if (key === 'contained' && Array.isArray(value)) {
@@ -73,7 +71,7 @@ function * walk (node, fhirPath, path = '') {
             }
             continue;
         }
-        const childPath = `${fhirPath}.${key}`;
+        const childPath = `${elementPath}.${key}`;
         const { isAttachment, isBase64 } = typeOfElement(childPath, key);
         if (isBase64 && typeof value === 'string') {
             yield { path: `${path}/${key}`, parent: node, key };
