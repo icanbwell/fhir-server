@@ -1031,10 +1031,12 @@ class Base64DataManager {
      * @param {(currentResource: any) => any} forceWriteFactory - builds a version-bumped copy of
      *        `currentResource` for the null-diff case. Injected because the meta bump differs per
      *        manager (updateMeta vs fastUpdateMeta), keeping this class merger-agnostic.
+     * @param {Object} [ownResource] - the document this request wrote, whose array positions key
+     *        the stash. With it, a path inside an array follows its elements (`_followOwnElements`).
      * @returns {Promise<Object|null>} the resource
      *        to persist, or null.
      */
-    async resolveWriteForExternalizedDataChange (mergeResult, currentResource, requestInfo, forceWriteFactory) {
+    async resolveWriteForExternalizedDataChange (mergeResult, currentResource, requestInfo, forceWriteFactory, ownResource) {
         if (!this.enableBase64FieldCloudStorage) {
             return mergeResult;
         }
@@ -1042,19 +1044,46 @@ class Base64DataManager {
         if (!entries) {
             return mergeResult;
         }
+        const inArray = (entry) => !!ownResource && this._parseJsonPointer(entry.dataPath).includes('[]');
         // Leaves where this request's data diverges (by hash) from the current version must win.
-        const diverged = this._collectDivergedLeaves(entries, currentResource, requestInfo);
+        const diverged = this._collectDivergedLeaves(entries.filter((entry) => !inArray(entry)), currentResource, requestInfo);
+        const followed = entries.filter(inArray);
+        const result = mergeResult || (followed.length > 0 ? forceWriteFactory(currentResource) : null);
+        let moved = false;
+        for (const entry of followed) {
+            const own = this._followOwnElements(result, ownResource, currentResource, entry, requestInfo);
+            moved = moved || own.moved;
+            diverged.push(...own.diverged);
+        }
 
         if (!mergeResult) {
-            if (diverged.length === 0) {
+            if (diverged.length === 0 && !moved) {
                 return null; // no field diff and data matches the current version → true no-op
             }
-            mergeResult = forceWriteFactory(currentResource); // force this request's write through
+            mergeResult = result || forceWriteFactory(currentResource); // force this request's write through
         }
         for (const leaf of diverged) {
             await this._reconcileDivergedLeafAsync(mergeResult, leaf, requestInfo);
         }
         return mergeResult;
+    }
+
+    /**
+     * A copy of the document this request wrote, for `resolveWriteForExternalizedDataChange` on a
+     * retry: the merge appends elements of `resourceToMerge` as they are and then removes their
+     * `_blobMeta`. Null when no configured path of the type is inside an array.
+     * @param {Object} resource
+     * @returns {Object|null}
+     */
+    snapshotOwnDocument (resource) {
+        if (!resource || !this.enableBase64FieldCloudStorage) {
+            return null;
+        }
+        const entries = this.resourcePaths[resource.resourceType] || [];
+        if (!entries.some((entry) => this._parseJsonPointer(entry.dataPath).includes('[]'))) {
+            return null;
+        }
+        return deepcopy(resource);
     }
 
     /**
@@ -1094,6 +1123,95 @@ class Base64DataManager {
     }
 
     /**
+     * For `resolveWriteForExternalizedDataChange` inside an array: the merge diff never sees
+     * `_blobMeta`, so each position of `result` keeps the pointer the re-read version has at that
+     * position, and the stash is keyed by the positions of `ownResource`. An element of `result`
+     * that equals an element of `ownResource` apart from this leaf's `data` and `_blobMeta` gets
+     * that element's pointer and stash; else one of `currentResource` equal to it gives its
+     * pointer; else it gets none. Each element is matched once.
+     * @param {Object} result - mutated in place.
+     * @param {Object} ownResource - the document this request wrote.
+     * @param {Object} currentResource - the version being written over.
+     * @param {{dataPath: string, blobMetaPath: string}} entry
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @returns {{moved: boolean, diverged: Object[]}} `moved`: a pointer of `result` changed;
+     *        `diverged`: leaves whose pointer `currentResource` does not hold, as `_collectDivergedLeaves` returns them.
+     * @private
+     */
+    _followOwnElements (result, ownResource, currentResource, entry, requestInfo) {
+        const dataSegments = this._parseJsonPointer(entry.dataPath);
+        const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+        const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+        const leafKey = dataSegments[dataSegments.length - 1];
+        const lastArray = dataSegments.lastIndexOf('[]');
+        // `_parentAt` stops one segment short, so these reach the array element itself
+        const elementSegments = dataSegments.slice(0, lastArray + 2);
+        const leafInElement = dataSegments.slice(lastArray + 1);
+        const uuid = ownResource._uuid;
+        const samePointer = (a, b) => (!a && !b) || (!!a && !!b && a.hash === b.hash &&
+            this._toEpochMs(a.lastUpdated) === this._toEpochMs(b.lastUpdated));
+        const elementsOf = (resource) => {
+            const elements = [];
+            this._processPathsSync(resource, dataSegments, [], ({ parent, indices }) => {
+                const element = deepcopy(this._parentAt(resource, elementSegments, indices));
+                const leafParent = this._parentAt(element, leafInElement, []);
+                this._clearField(leafParent, blobMetaLeaf);
+                this._clearField(leafParent, leafKey);
+                const blobMeta = parent[blobMetaLeaf] && parent[blobMetaLeaf].hash ? parent[blobMetaLeaf] : undefined;
+                elements.push({ element, blobMeta, indices });
+            });
+            return elements;
+        };
+        const takeEqual = (candidates, element) => {
+            const index = candidates.findIndex((candidate) => deepEqual(candidate.element, element));
+            return index < 0 ? undefined : candidates.splice(index, 1)[0];
+        };
+        const own = elementsOf(ownResource).map((element) => ({
+            ...element,
+            originalData: this._readStashedOriginalData(requestInfo, uuid, dataSegments, element.indices),
+            currentData: this._readCurrentData(requestInfo, uuid, dataSegments, element.indices)
+        }));
+        for (const { indices } of own) {
+            this._stashOriginalData(requestInfo, uuid, dataSegments, indices, undefined);
+            this._stashCurrentData(requestInfo, uuid, dataSegments, indices, undefined);
+        }
+        const stored = elementsOf(currentResource);
+        const storedPointers = stored.map(({ blobMeta }) => blobMeta).filter(Boolean);
+        let moved = false;
+        const diverged = [];
+        for (const { element, indices } of elementsOf(result)) {
+            const mine = takeEqual(own, element);
+            const match = mine || takeEqual(stored, element);
+            const blobMeta = match ? match.blobMeta : undefined;
+            const parent = this._parentAt(result, dataSegments, indices);
+            moved = moved || !samePointer(blobMeta, parent[blobMetaLeaf]);
+            if (blobMeta) {
+                parent[blobMetaLeaf] = { ...blobMeta };
+            } else {
+                this._clearField(parent, blobMetaLeaf);
+            }
+            if (!mine) {
+                continue;
+            }
+            const stashed = mine.originalData;
+            this._stashOriginalData(requestInfo, uuid, dataSegments, indices, stashed || undefined);
+            this._stashCurrentData(requestInfo, uuid, dataSegments, indices, mine.currentData || undefined);
+            if (stashed && stashed.hash && !storedPointers.some((pointer) => samePointer(pointer, blobMeta))) {
+                const ownPointer = blobMeta && blobMeta.hash === stashed.hash ? blobMeta : {};
+                diverged.push({
+                    dataSegments, blobMetaLeaf, indices,
+                    incomingHash: stashed.hash,
+                    incomingLastUpdated: stashed.lastUpdated || ownPointer.lastUpdated,
+                    incomingRawSize: stashed.rawSize || ownPointer.rawSize,
+                    previousBlobMeta: undefined,
+                    initialLastUpdated: stashed.previousLastUpdated || (stashed.changed ? undefined : stashed.lastUpdated)
+                });
+            }
+        }
+        return { moved, diverged };
+    }
+
+    /**
      * Point one diverged leaf at a live object holding THIS request's bytes: reuse its own live
      * object if it still exists, else re-upload the bytes from the stash. Sets the sidecar, strips
      * inline `data`, and re-stashes {bytes, key, superseded key} for the history write and cleanup.
@@ -1109,13 +1227,6 @@ class Base64DataManager {
         // Bytes (for the re-upload and the history write) come from the stash — originalData for a
         // changed leaf, else the currentData captured at RETRIEVE.
         const bytes = this._readRequestContent(requestInfo, docToWrite._uuid, dataSegments, indices);
-        if (!bytes) {
-            throw new RethrownError({
-                message: `Cannot reconcile externalized data for ${docToWrite.resourceType}/${docToWrite.id}: bytes unavailable to re-upload`,
-                error: new Error('MissingBase64Bytes'), source: 'Base64DataManager',
-                args: { resourceType: docToWrite.resourceType, resourceId: docToWrite.id }
-            });
-        }
 
         // Reuse this request's own live object if it still exists; a hash-skip reused a prior
         // version's key that a concurrent supersede may have deleted.
@@ -1134,6 +1245,13 @@ class Base64DataManager {
             }
         }
         if (lastUpdatedMs === undefined) {
+            if (!bytes) {
+                throw new RethrownError({
+                    message: `Cannot reconcile externalized data for ${docToWrite.resourceType}/${docToWrite.id}: bytes unavailable to re-upload`,
+                    error: new Error('MissingBase64Bytes'), source: 'Base64DataManager',
+                    args: { resourceType: docToWrite.resourceType, resourceId: docToWrite.id }
+                });
+            }
             lastUpdatedMs = await this._uploadFreshLiveObjectAsync(
                 docToWrite, bytes, this._substituteIndices(dataSegments, indices), keyHash
             );
@@ -1144,8 +1262,9 @@ class Base64DataManager {
         targetParent[blobMetaLeaf] = { hash: incomingHash, rawSize, lastUpdated: new Date(lastUpdatedMs) };
         this._clearField(targetParent, dataSegments[dataSegments.length - 1]);
         // Re-stash: bytes for the history write, the new key, and the superseded key for cleanup.
+        // Without bytes the reused object is this request's unchanged one: the history copy is refreshed.
         this._stashOriginalData(requestInfo, docToWrite._uuid, dataSegments, indices, {
-            hash: incomingHash, content: bytes, changed: true,
+            hash: incomingHash, content: bytes || undefined, changed: !!bytes,
             lastUpdated: new Date(lastUpdatedMs), rawSize, previousLastUpdated
         });
     }

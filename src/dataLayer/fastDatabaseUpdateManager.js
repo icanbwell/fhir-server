@@ -205,6 +205,7 @@ class FastDatabaseUpdateManager {
                 return { savedResource: await this.insertOneAsync({ doc, requestInfo }) };
             }
             assertIfMatchSatisfied(resourceInDatabase);
+            let ownResource = this.base64DataManager.snapshotOwnDocument(doc);
             /**
              * @type {Object|null}
              */
@@ -215,7 +216,7 @@ class FastDatabaseUpdateManager {
                 smartMerge
             });
             updatedResource = await this.base64DataManager.resolveWriteForExternalizedDataChange(
-                updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write
+                updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource
             );
             if (!updatedResource) {
                 return { savedResource: null };
@@ -272,6 +273,7 @@ class FastDatabaseUpdateManager {
                         throw new Error(`Unable to read resource ${doc.resourceType}/${doc._uuid} from database`);
                     } else {
                         assertIfMatchSatisfied(resourceInDatabase);
+                        ownResource = this.base64DataManager.snapshotOwnDocument(doc);
                         // merge with our resource
                         ({ updatedResource } = await this.resourceMerger.fastMergeResourceAsync({
                             requestInfo,
@@ -280,7 +282,7 @@ class FastDatabaseUpdateManager {
                             smartMerge
                         }));
                         updatedResource = await this.base64DataManager.resolveWriteForExternalizedDataChange(
-                            updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write
+                            updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource
                         );
                         if (updatedResource) {
                             doc = updatedResource;
