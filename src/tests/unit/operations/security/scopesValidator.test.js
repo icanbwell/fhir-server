@@ -1,4 +1,4 @@
-const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
+const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
 const { ScopesValidator } = require('../../../../operations/security/scopesValidator');
 const { ScopesManager } = require('../../../../operations/security/scopesManager');
 const { FhirLoggingManager } = require('../../../../operations/common/fhirLoggingManager');
@@ -6,10 +6,15 @@ const { ConfigManager } = require('../../../../utils/configManager');
 const { PatientScopeManager } = require('../../../../operations/security/patientScopeManager');
 const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../../../../preSaveHandlers/preSaveOptions');
+const { AccessColumnHandler } = require('../../../../preSaveHandlers/handlers/accessColumnHandler');
+const {
+    UnclassifiedSensitivityTagHandler
+} = require('../../../../preSaveHandlers/handlers/unclassifiedSensitivityTagHandler');
 const { DelegatedAccessScopeManager } = require('../../../../operations/security/delegatedAccessScopeManager');
-const { ForbiddenError } = require('../../../../utils/httpErrors');
+const { ForbiddenError, BadRequestError } = require('../../../../utils/httpErrors');
 const { ServerError } = require('../../../../middleware/fhir/utils/server.error');
 const { RESOURCE_RESTRICTION_TAG, AUTH_USER_TYPES } = require('../../../../constants');
+const metrics = require('../../../../utils/metrics');
 
 function createMockInstance(ClassType) {
     return Object.create(ClassType.prototype);
@@ -49,7 +54,7 @@ describe('ScopesValidator', () => {
         mockPreSaveManager.preSaveAsync = jest.fn().mockImplementation(({ resource }) => Promise.resolve(resource));
 
         mockDelegatedAccessScopeManager = createMockInstance(DelegatedAccessScopeManager);
-        mockDelegatedAccessScopeManager.isAccessAllowedAsync = jest.fn().mockResolvedValue(true);
+        mockDelegatedAccessScopeManager.decideAccessAsync = jest.fn().mockResolvedValue({ allowed: true, reason: null });
 
         scopesValidator = new ScopesValidator({
             scopesManager: mockScopesManager,
@@ -81,7 +86,7 @@ describe('ScopesValidator', () => {
                 get: () => true,
                 configurable: true
             });
-            mockDelegatedAccessScopeManager.isAccessAllowedAsync.mockResolvedValue(false);
+            mockDelegatedAccessScopeManager.decideAccessAsync.mockResolvedValue({ allowed: false, reason: 'no_consent' });
 
             const requestInfo = {
                 userType: AUTH_USER_TYPES.delegatedUser,
@@ -107,7 +112,7 @@ describe('ScopesValidator', () => {
                 get: () => true,
                 configurable: true
             });
-            mockDelegatedAccessScopeManager.isAccessAllowedAsync.mockResolvedValue(true);
+            mockDelegatedAccessScopeManager.decideAccessAsync.mockResolvedValue({ allowed: true, reason: null });
 
             const requestInfo = {
                 userType: AUTH_USER_TYPES.delegatedUser,
@@ -125,6 +130,184 @@ describe('ScopesValidator', () => {
 
             // Should return undefined (success) since user scopes pass and access codes exist
             expect(result).toBeUndefined();
+        });
+
+        describe('delegated access decision recording', () => {
+            let addSpy;
+
+            const delegatedRequestInfo = (scope = 'user/Patient.read access/client.*') => ({
+                userType: AUTH_USER_TYPES.delegatedUser,
+                actor: { reference: 'RelatedPerson/synthetic-1' },
+                personIdFromJwtToken: 'person1',
+                user: 'testUser',
+                scope
+            });
+
+            beforeEach(() => {
+                Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', {
+                    get: () => true,
+                    configurable: true
+                });
+                addSpy = jest.spyOn(metrics.delegatedAccessDecisionCounter, 'add');
+            });
+
+            afterEach(() => {
+                addSpy.mockRestore();
+            });
+
+            test.each([
+                ['no_consent', 'read'],
+                ['resource_type_not_permitted', 'read'],
+                ['resource_type_not_permitted', 'write']
+            ])('a %s refusal for %s is returned as the delegated access error and recorded once', async (reason, accessRequested) => {
+                mockDelegatedAccessScopeManager.decideAccessAsync.mockResolvedValue({ allowed: false, reason });
+
+                const result = await scopesValidator.isScopesValidAsync({
+                    requestInfo: delegatedRequestInfo(),
+                    resourceType: 'Patient',
+                    accessRequested
+                });
+
+                expect(result.statusCode).toBe(403);
+                expect(result.message).toBe('User does not have valid permission for delegated access');
+                expect(addSpy).toHaveBeenCalledTimes(1);
+                expect(addSpy).toHaveBeenCalledWith(1, {
+                    decision: 'refuse',
+                    reason,
+                    resource_type: 'Patient',
+                    operation: accessRequested
+                });
+            });
+
+            test('an ambiguous Consent refusal thrown by the decision is recorded once as no_consent and rethrown unchanged', async () => {
+                const ambiguousConsentError = new ForbiddenError('ambiguous permissions found for the actor RelatedPerson/synthetic-1');
+                mockDelegatedAccessScopeManager.decideAccessAsync.mockRejectedValue(ambiguousConsentError);
+
+                await expect(
+                    scopesValidator.isScopesValidAsync({
+                        requestInfo: delegatedRequestInfo(),
+                        resourceType: 'Patient',
+                        accessRequested: 'read'
+                    })
+                ).rejects.toBe(ambiguousConsentError);
+
+                expect(addSpy).toHaveBeenCalledTimes(1);
+                expect(addSpy).toHaveBeenCalledWith(1, {
+                    decision: 'refuse',
+                    reason: 'no_consent',
+                    resource_type: 'Patient',
+                    operation: 'read'
+                });
+            });
+
+            test.each([
+                ['a transient lookup failure', Object.assign(new Error('mongo timed out'), { isTransient: true, statusCode: 503 })],
+                ['a generic error', new Error('boom')],
+                ['a bad request error', new BadRequestError({ message: 'bad' })]
+            ])('%s thrown by the decision is rethrown and not recorded', async (_label, thrown) => {
+                mockDelegatedAccessScopeManager.decideAccessAsync.mockRejectedValue(thrown);
+
+                await expect(
+                    scopesValidator.isScopesValidAsync({
+                        requestInfo: delegatedRequestInfo(),
+                        resourceType: 'Patient',
+                        accessRequested: 'read'
+                    })
+                ).rejects.toBe(thrown);
+
+                expect(addSpy).not.toHaveBeenCalled();
+            });
+
+            test('passes the resource type and access requested to the decision', async () => {
+                await scopesValidator.isScopesValidAsync({
+                    requestInfo: delegatedRequestInfo(),
+                    resourceType: 'Patient',
+                    accessRequested: 'read',
+                    base_version: '4_0_0'
+                });
+
+                expect(mockDelegatedAccessScopeManager.decideAccessAsync).toHaveBeenCalledWith({
+                    actor: { reference: 'RelatedPerson/synthetic-1' },
+                    personIdFromJwtToken: 'person1',
+                    base_version: '4_0_0',
+                    resourceType: 'Patient',
+                    accessRequested: 'read'
+                });
+            });
+
+            test.each([['read'], ['r'], ['s']])('an allowed %s that passes the scopes is recorded as one allow', async (accessRequested) => {
+                const result = await scopesValidator.isScopesValidAsync({
+                    requestInfo: delegatedRequestInfo(),
+                    resourceType: 'Patient',
+                    accessRequested
+                });
+
+                expect(result).toBeUndefined();
+                expect(addSpy).toHaveBeenCalledTimes(1);
+                expect(addSpy).toHaveBeenCalledWith(1, {
+                    decision: 'allow',
+                    reason: 'none',
+                    resource_type: 'Patient',
+                    operation: 'read'
+                });
+            });
+
+            test('an allowed write that passes the scopes records nothing: the pipeline records it', async () => {
+                mockScopesManager.getResourceTypeScopes.mockReturnValue(['user/Patient.write']);
+                const result = await scopesValidator.isScopesValidAsync({
+                    requestInfo: delegatedRequestInfo(),
+                    resourceType: 'Patient',
+                    accessRequested: 'write'
+                });
+
+                expect(result).toBeUndefined();
+                expect(addSpy).not.toHaveBeenCalled();
+            });
+
+            test.each([['read'], ['write']])('an allowed %s whose scope check then fails is recorded once as scope_missing', async (accessRequested) => {
+                mockScopesManager.getResourceTypeScopes.mockReturnValue(['user/Condition.read']);
+                const result = await scopesValidator.isScopesValidAsync({
+                    requestInfo: delegatedRequestInfo('user/Condition.read access/client.*'),
+                    resourceType: 'Patient',
+                    accessRequested
+                });
+
+                expect(result.statusCode).toBe(403);
+                expect(addSpy).toHaveBeenCalledTimes(1);
+                expect(addSpy).toHaveBeenCalledWith(1, {
+                    decision: 'refuse',
+                    reason: 'scope_missing',
+                    resource_type: 'Patient',
+                    operation: accessRequested
+                });
+            });
+
+            test('a request with no scope is recorded once as scope_missing', async () => {
+                const result = await scopesValidator.isScopesValidAsync({
+                    requestInfo: { ...delegatedRequestInfo(), scope: undefined },
+                    resourceType: 'Patient',
+                    accessRequested: 'read'
+                });
+
+                expect(result.statusCode).toBe(403);
+                expect(addSpy).toHaveBeenCalledTimes(1);
+                expect(addSpy.mock.calls[0][1].reason).toBe('scope_missing');
+            });
+
+            test('a non-delegated request records nothing', async () => {
+                const result = await scopesValidator.isScopesValidAsync({
+                    requestInfo: {
+                        userType: 'user',
+                        user: 'testUser',
+                        scope: 'user/Patient.read access/client.*'
+                    },
+                    resourceType: 'Patient',
+                    accessRequested: 'read'
+                });
+
+                expect(result).toBeUndefined();
+                expect(addSpy).not.toHaveBeenCalled();
+            });
         });
 
         test('should return ForbiddenError when no scope is present', async () => {
@@ -242,7 +425,7 @@ describe('ScopesValidator', () => {
             });
 
             // Should not call delegated access check
-            expect(mockDelegatedAccessScopeManager.isAccessAllowedAsync).not.toHaveBeenCalled();
+            expect(mockDelegatedAccessScopeManager.decideAccessAsync).not.toHaveBeenCalled();
         });
     });
 
@@ -788,6 +971,32 @@ describe('ScopesValidator', () => {
             });
 
             expect(mockPreSaveManager.preSaveAsync).toHaveBeenCalled();
+        });
+
+        test('runs every other preSave handler but leaves the sensitivity labels of the checked resource', async () => {
+            scopesValidator.preSaveManager = new PreSaveManager({
+                preSaveHandlers: [
+                    new AccessColumnHandler(),
+                    new UnclassifiedSensitivityTagHandler({
+                        configManager: { resourceTypesForUnclassifiedTagging: new Set(['Observation']) }
+                    })
+                ]
+            });
+            const security = [
+                { system: 'https://www.icanbwell.com/access', code: 'client' },
+                { system: 'https://www.icanbwell.com/sensitivity-category', code: 'HL-SENS-HIVST' }
+            ];
+            const resource = { resourceType: 'Observation', id: '123', meta: { security: [...security] } };
+
+            await scopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes({
+                requestInfo: { user: 'testUser', scope: 'access/client.*', isUser: false, headers: {} },
+                resource,
+                base_version: '4_0_0',
+                accessRequested: 'write'
+            });
+
+            expect(resource.meta.security).toEqual(security);
+            expect(resource._access).toEqual({ client: 1 });
         });
 
         test('should throw when access scope check fails', async () => {

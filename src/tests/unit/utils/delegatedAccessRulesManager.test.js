@@ -1231,4 +1231,179 @@ describe('DelegatedAccessRulesManager', () => {
             });
         });
     });
+    describe('decideResourceAccess', () => {
+        const rulesWith = (entries) => ({ resourcePermissions: new Map(entries) });
+        const observationRs = rulesWith([['Observation', ['r', 's']]]);
+
+        it.each([
+            ['r', true, null],
+            ['s', true, null],
+            ['rs', true, null],
+            ['read', true, null],
+            ['u', false, 'resource_type_not_permitted'],
+            ['ru', false, 'resource_type_not_permitted'],
+            ['write', false, 'resource_type_not_permitted'],
+            ['c', false, 'resource_type_not_permitted']
+        ])('accessRequested %s for a type with letters r and s: allowed %s', (accessRequested, allowed, reason) => {
+            const decision = manager.decideResourceAccess({
+                filteringRules: observationRs,
+                resourceType: 'Observation',
+                accessRequested
+            });
+
+            expect(decision).toEqual({ allowed, reason });
+        });
+
+        it.each([
+            ['write maps to c and u', 'write', ['c', 'u'], true],
+            ['write needs u too', 'write', ['c'], false],
+            ['read maps to r and s', 'read', ['r', 's'], true],
+            ['read needs s too', 'read', ['r'], false],
+            ['d needs d', 'd', ['c', 'r', 'u', 's'], false]
+        ])('legacy and combined letters: %s', (_label, accessRequested, letters, allowed) => {
+            const decision = manager.decideResourceAccess({
+                filteringRules: rulesWith([['Observation', letters]]),
+                resourceType: 'Observation',
+                accessRequested
+            });
+
+            expect(decision.allowed).toBe(allowed);
+        });
+
+        it.each([
+            ['the type has no entry', rulesWith([['Condition', ['r', 's']]])],
+            ['the map is empty', rulesWith([])],
+            ['resourcePermissions is undefined', {}],
+            ['the rules are missing', null]
+        ])('refuses with resource_type_not_permitted when %s', (_label, filteringRules) => {
+            const decision = manager.decideResourceAccess({
+                filteringRules,
+                resourceType: 'Observation',
+                accessRequested: 'r'
+            });
+
+            expect(decision).toEqual({ allowed: false, reason: 'resource_type_not_permitted' });
+        });
+
+        it('does not read the entry of a type by prototype name', () => {
+            const decision = manager.decideResourceAccess({
+                filteringRules: observationRs,
+                resourceType: 'constructor',
+                accessRequested: 'r'
+            });
+
+            expect(decision.allowed).toBe(false);
+        });
+    });
+
+    describe('decideStoredLabels', () => {
+        const SYSTEM = 'https://www.icanbwell.com/sensitivity-category';
+        const buildRules = ({ denied, permitted }) => {
+            const rules = { consentId: 'consent-1' };
+            Object.defineProperty(rules, 'deniedSensitiveCategories', { value: denied, enumerable: false });
+            if (permitted !== undefined) {
+                Object.defineProperty(rules, 'permittedSensitiveCategories', {
+                    value: permitted,
+                    enumerable: false
+                });
+            }
+            return rules;
+        };
+        const wikiRules = buildRules({
+            denied: ['HL-SENS-HIVST', 'HL-SENS-MHSM'],
+            permitted: ['BWELL-SENS-MAMMO', 'HL-SENS-GD', 'HL-SENS-STI']
+        });
+        const storedWith = (...codes) => ({
+            resourceType: 'Observation',
+            meta: { security: codes.map((code) => ({ system: SYSTEM, code })) }
+        });
+
+        beforeEach(() => {
+            Object.defineProperty(mockConfigManager, 'resourceTypesForUnclassifiedTagging', {
+                get: () => new Set(['Observation']),
+                configurable: true
+            });
+        });
+
+        it.each([
+            ['a tagged type with no label', 'Observation', [], true, null],
+            ['a tagged type with a permitted label', 'Observation', ['BWELL-SENS-MAMMO'], true, null],
+            ['an untagged type with no label', 'DiagnosticReport', [], true, null],
+            ['an untagged type with a permitted label', 'DiagnosticReport', ['BWELL-SENS-MAMMO'], true, null],
+            ['an untagged type with two permitted labels', 'DiagnosticReport', ['BWELL-SENS-MAMMO', 'HL-SENS-STI'], true, null],
+            ['an untagged type with a denied label', 'DiagnosticReport', ['HL-SENS-HIVST'], false, 'sensitive_label_denied'],
+            ['an untagged type with a label that is not permitted', 'DiagnosticReport', ['HL-SENS-UNLISTED'], false, 'sensitive_label_not_permitted'],
+            ['an untagged type with the unclassified label', 'DiagnosticReport', ['unclassified'], false, 'unclassified_stored'],
+            ['a stored resource without a resource type and a permitted label', undefined, ['BWELL-SENS-MAMMO'], true, null]
+        ])('decides %s', (_label, resourceType, codes, allowed, reason) => {
+            const storedResource = { ...storedWith(...codes), resourceType };
+
+            const decision = manager.decideStoredLabels({ filteringRules: wikiRules, storedResource });
+
+            expect(decision).toEqual({ allowed, reason });
+        });
+
+        it.each([
+            ['no labels', [], true, null],
+            ['a permitted label', ['BWELL-SENS-MAMMO'], true, null],
+            ['another permitted label', ['HL-SENS-STI'], true, null],
+            ['a denied label', ['HL-SENS-HIVST'], false, 'sensitive_label_denied'],
+            ['a denied and a permitted label', ['HL-SENS-HIVST', 'BWELL-SENS-MAMMO'], false, 'sensitive_label_denied'],
+            ['a permitted then a denied label', ['BWELL-SENS-MAMMO', 'HL-SENS-MHSM'], false, 'sensitive_label_denied'],
+            ['a label that is neither permitted nor denied', ['HL-SENS-UNLISTED'], false, 'sensitive_label_not_permitted'],
+            ['the unclassified label', ['unclassified'], false, 'unclassified_stored'],
+            ['unclassified and a permitted label', ['BWELL-SENS-MAMMO', 'unclassified'], false, 'unclassified_stored']
+        ])('with %s on the stored resource', (_label, codes, allowed, reason) => {
+            const decision = manager.decideStoredLabels({
+                filteringRules: wikiRules,
+                storedResource: storedWith(...codes)
+            });
+
+            expect(decision).toEqual({ allowed, reason });
+        });
+
+        it('treats a missing permitted list as empty so any label is refused', () => {
+            const decision = manager.decideStoredLabels({
+                filteringRules: buildRules({ denied: [] }),
+                storedResource: storedWith('BWELL-SENS-MAMMO')
+            });
+
+            expect(decision).toEqual({ allowed: false, reason: 'sensitive_label_not_permitted' });
+        });
+
+        it('compares the system case-insensitively', () => {
+            const decision = manager.decideStoredLabels({
+                filteringRules: wikiRules,
+                storedResource: {
+                    meta: { security: [{ system: SYSTEM.toUpperCase(), code: 'HL-SENS-HIVST' }] }
+                }
+            });
+
+            expect(decision.reason).toBe('sensitive_label_denied');
+        });
+
+        it.each([
+            ['no meta', {}],
+            ['meta without security', { meta: {} }],
+            ['security that is not an array', { meta: { security: 'x' } }],
+            [
+                'entries of other systems, null entries and a non-string system',
+                {
+                    meta: {
+                        security: [
+                            null,
+                            { system: 'https://www.icanbwell.com/owner', code: 'HL-SENS-HIVST' },
+                            { system: 42, code: 'HL-SENS-HIVST' },
+                            { code: 'HL-SENS-HIVST' },
+                            { system: SYSTEM }
+                        ]
+                    }
+                }
+            ]
+        ])('allows when the stored resource has no sensitivity label (%s)', (_label, storedResource) => {
+            const decision = manager.decideStoredLabels({ filteringRules: wikiRules, storedResource });
+
+            expect(decision).toEqual({ allowed: true, reason: null });
+        });
+    });
 });

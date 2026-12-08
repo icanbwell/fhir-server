@@ -73,6 +73,7 @@ const { ReferenceGlobalIdHandler } = require('../../preSaveHandlers/handlers/ref
 const { OperationAccessManager } = require('../../utils/operationAccessManager');
 const { CMSManager } = require('../../utils/cmsManager');
 const { DelegatedAccessManager } = require('../../utils/delegatedAccessManager');
+const { DelegatedAccessCheckStep } = require('../../operations/writePipeline/steps/delegatedAccessCheckStep');
 const { ResourceOperationAccessProvider } = require('../../utils/resourceOperationAccessProvider');
 const { EnrichmentManager } = require('../../enrich/enrich');
 const { IdentifierEnrichmentProvider } = require('../../enrich/providers/identifierEnrichmentProvider');
@@ -317,6 +318,14 @@ describe('createContainer', () => {
         expect(operation.patchResponder).toBeInstanceOf(PatchResponder);
         expect(operation.patchResponder).toBe(container.patchResponder);
         expect(container.writePipeline.registeredProfiles.has(PATCH_WRITE_PROFILE)).toBe(true);
+    });
+
+    test('writePipeline wires the delegated access check step to the shared rules manager and scopes validator', () => {
+        const container = createContainer();
+        const step = container.writePipeline.delegatedAccessCheckStep;
+        expect(step).toBeInstanceOf(DelegatedAccessCheckStep);
+        expect(step.delegatedAccessRulesManager).toBe(container.delegatedAccessRulesManager);
+        expect(step.scopesValidator).toBe(container.scopesValidator);
     });
 
     test('writePipeline still resolves the $merge and create profiles to their steps', () => {

@@ -1,0 +1,24 @@
+{
+    "resourceType": "DiagnosticReport",
+    "id": "d3000000-0000-4000-8000-000000000001",
+    "meta": {
+        "source": "https://www.icanbwell.com/synthetic",
+        "security": [
+            {
+                "system": "https://www.icanbwell.com/owner",
+                "code": "client"
+            },
+            {
+                "system": "https://www.icanbwell.com/access",
+                "code": "client"
+            }
+        ]
+    },
+    "status": "final",
+    "code": {
+        "text": "synthetic report"
+    },
+    "subject": {
+        "reference": "Patient/a2000000-0000-4000-8000-000000000001"
+    }
+}

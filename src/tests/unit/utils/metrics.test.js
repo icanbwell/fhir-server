@@ -82,7 +82,9 @@ const {
     VIEW_CONTROL_FAIL_REASON,
     recordEverythingCacheInvalidationFailed,
     everythingCacheInvalidationFailedCounter,
-    CACHE_INVALIDATION_FAILURE
+    CACHE_INVALIDATION_FAILURE,
+    recordDelegatedAccessDecisionCount,
+    delegatedAccessDecisionCounter
 } = require('../../../utils/metrics');
 
 describe('metrics.js', () => {
@@ -411,6 +413,27 @@ describe('metrics.js', () => {
             expect(validationFailureCounter.add).toHaveBeenCalledWith(1, expect.objectContaining({
                 [LABEL.PATH]: PATH.SAVE
             }));
+        });
+    });
+
+    describe('recordDelegatedAccessDecisionCount resource_type label', () => {
+        test.each([
+            ['a known FHIR resource type is kept', 'Observation', 'Observation'],
+            ['another known FHIR resource type is kept', 'Condition', 'Condition'],
+            ['an invented string collapses to unknown', 'NotAResourceType-1234', UNKNOWN],
+            ['a lowercase resource type collapses to unknown', 'observation', UNKNOWN],
+            ['an inherited object property name collapses to unknown', 'constructor', UNKNOWN],
+            ['undefined collapses to unknown', undefined, UNKNOWN],
+            ['an empty string collapses to unknown', '', UNKNOWN]
+        ])('%s', (_label, resourceType, expected) => {
+            recordDelegatedAccessDecisionCount('refuse', 'no_consent', resourceType, 'read');
+
+            expect(delegatedAccessDecisionCounter.add).toHaveBeenCalledWith(1, {
+                [LABEL.DECISION]: 'refuse',
+                [LABEL.REASON]: 'no_consent',
+                [LABEL.RESOURCE_TYPE]: expected,
+                [LABEL.OPERATION]: 'read'
+            });
         });
     });
 
