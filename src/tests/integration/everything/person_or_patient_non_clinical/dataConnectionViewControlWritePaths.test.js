@@ -304,6 +304,7 @@ describe('dataConnectionViewControl Consent on user PATCH and PUT', () => {
             expect(entry.created).toBe(false);
             expect(entry.updated).toBe(false);
             expect(JSON.stringify(entry)).toContain(`Access to CarePlan/${id} is forbidden`);
+            expect(entry.issue.code).toBe('forbidden');
             await expectHiddenUnchanged();
         });
 
