@@ -14,7 +14,7 @@ const {
 /** Synthetic history document; identifiers and timestamps only. */
 const historyDoc = (mongoId, uuid, lastUpdated) => ({
     _id: mongoId,
-    resource: { _uuid: uuid, meta: { lastUpdated: new Date(lastUpdated) } }
+    resource: { _uuid: uuid, meta: { lastUpdated: lastUpdated === null ? null : new Date(lastUpdated) } }
 });
 
 /**
