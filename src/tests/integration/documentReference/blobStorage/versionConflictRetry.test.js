@@ -260,6 +260,115 @@ describe('DocumentReference attachments when a write loses a version conflict an
         expect(liveObjects.map(([, bytes]) => labelOf(bytes)).sort()).toEqual(['Ax81920', 'Bx81920']);
     });
 
+    // a concurrent write adds attachments after b, so the retry moves this request's new attachment c to a later
+    // position than the pre-retry document has
+    test('a retry that fails on a live bucket error deletes its own upload that the retry moved to a later position', async () => {
+        const request = await createTestRequest(registerMockClients);
+        const id = `retry-${sequence}`;
+        await send(request.put(`/4_0_0/DocumentReference/${id}`).send(documentWith(id, [['a', 'A'], ['b', 'B']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        const added = ['d', 'e'].map((name) => ({ id: name, attachment: { contentType: 'application/pdf', title: name } }));
+        const concurrent = commitBeforeNextBulkWrite(id, {
+            content: [...v1.content, ...added], status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
+        });
+        const live = getTestContainer().base64FieldCloudStorageClient;
+        const existsAsync = live.existsAsync.bind(live);
+        let failed = false;
+        const exists = jest.spyOn(live, 'existsAsync').mockImplementation(async (key) => {
+            if (concurrent.committed() && !failed) {
+                failed = true;
+                throw new Error('live bucket unavailable');
+            }
+            return existsAsync(key);
+        });
+
+        let response;
+        try {
+            response = await send(request.post('/4_0_0/DocumentReference/$merge')
+                .send(documentWith(id, [['a', 'A'], ['b', 'B'], ['c', 'C']])).set(getHeaders()));
+        } finally {
+            concurrent.restore();
+            exists.mockRestore();
+        }
+
+        expect(failed).toBe(true);
+        expect(response.status).toBe(500);
+        const read = (await request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(contentView(read)).toEqual(['a:Ax81920', 'b:Bx81920', 'd:undefined', 'e:undefined']);
+        const liveObjects = Object.entries(live.uploadedData).filter(([key]) => key.includes(`/${v1._uuid}/`));
+        expect(liveObjects.map(([, bytes]) => labelOf(bytes)).sort()).toEqual(['Ax81920', 'Bx81920']);
+    });
+
+    // a streaming $merge writes in batches of 100: the same document in two batches is written twice in one request.
+    // The second write fails in its retry after Y added attachments; the rollback must keep the first write's upload
+    // of c, which the stored version still points at
+    test.each([
+        { name: 'the live bucket fails in the retry', fails: 'live' },
+        { name: 'the database fails after the retry merge', fails: 'database' }
+    ])('a streaming $merge writing a document in two batches keeps the upload of the first batch when $name', async ({ fails }) => {
+        const request = await createTestRequest(registerMockClients);
+        const id = `retry-stream-${sequence}`;
+        await send(request.put(`/4_0_0/DocumentReference/${id}`).send(documentWith(id, [['a', 'A'], ['b', 'B']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        const added = ['d', 'e'].map((name) => ({ id: name, attachment: { contentType: 'application/pdf', title: name } }));
+        // Y commits right before the first bulk write that finds c stored, i.e. the second batch
+        const original = Collection.prototype.bulkWrite;
+        let committed = false;
+        const bulkWrite = jest.spyOn(Collection.prototype, 'bulkWrite').mockImplementation(async function (...args) {
+            if (!committed && this.collectionName === 'DocumentReference_4_0_0') {
+                const stored = await this.findOne({ id });
+                if (stored && stored.content.length === 3) {
+                    committed = true;
+                    await this.updateOne({ id }, {
+                        $set: { content: [...stored.content, ...added], status: 'superseded', 'meta.versionId': String(Number(stored.meta.versionId) + 1) }
+                    });
+                }
+            }
+            return original.apply(this, args);
+        });
+        let failed = false;
+        const live = getTestContainer().base64FieldCloudStorageClient;
+        const existsAsync = live.existsAsync.bind(live);
+        const exists = jest.spyOn(live, 'existsAsync').mockImplementation(async (key) => {
+            if (fails === 'live' && committed && !failed) {
+                failed = true;
+                throw new Error('live bucket unavailable');
+            }
+            return existsAsync(key);
+        });
+        const replaceOne = Collection.prototype.replaceOne;
+        const replace = jest.spyOn(Collection.prototype, 'replaceOne').mockImplementation(async function (...args) {
+            if (fails === 'database' && committed && !failed && this.collectionName === 'DocumentReference_4_0_0') {
+                failed = true;
+                throw new Error('database unavailable');
+            }
+            return replaceOne.apply(this, args);
+        });
+        const fillers = Array.from({ length: 120 }, (_, i) => ({
+            ...documentWith(`${id}-filler-${i}`, []), content: [{ attachment: { contentType: 'application/pdf', title: 'filler' } }]
+        }));
+        const second = documentWith(id, [['a', 'D']]);
+        second.content.push({ id: 'c-delete' });
+        const lines = [documentWith(id, [['a', 'A'], ['b', 'B'], ['c', 'C']]), ...fillers, second];
+
+        try {
+            await send(request.post('/4_0_0/DocumentReference/$merge')
+                .send(lines.map((line) => JSON.stringify(line)).join('\n'))
+                .set({ ...getHeaders(), 'Content-Type': 'application/fhir+ndjson', Accept: 'application/fhir+ndjson' }));
+        } finally {
+            bulkWrite.mockRestore();
+            exists.mockRestore();
+            replace.mockRestore();
+        }
+
+        expect(committed).toBe(true);
+        expect(failed).toBe(true);
+        const read = (await request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(contentView(read)).toEqual(['a:Ax81920', 'b:Bx81920', 'c:Cx81920', 'd:undefined', 'e:undefined']);
+        const liveObjects = Object.entries(live.uploadedData).filter(([key]) => key.includes(`/${v1._uuid}/`));
+        expect(liveObjects.map(([, bytes]) => labelOf(bytes)).sort()).toEqual(['Ax81920', 'Bx81920', 'Cx81920']);
+    });
+
     // the global flag turned off after writing with it on: the retry has to keep each pointer on its attachment,
     // or turning the flag on again serves another attachment's bytes
     test.each([

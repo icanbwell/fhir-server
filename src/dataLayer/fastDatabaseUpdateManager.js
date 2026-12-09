@@ -154,6 +154,10 @@ class FastDatabaseUpdateManager {
          * @type {import('mongodb').FindOptions}
          */
         const findQueryOptions = { readPreference: ReadPreference.PRIMARY };
+        /**
+         * @type {Object|null}
+         */
+        let resourceInDatabase = null;
 
         try {
             /**
@@ -180,10 +184,7 @@ class FastDatabaseUpdateManager {
                     throw new PreconditionFailedError(`Version conflict: If-Match does not match current resource version. Older version: ${currentVersionId}, If-Match: ${ifMatchVersionIds.join(', ')}`);
                 }
             };
-            /**
-             * @type {Object|null}
-             */
-            let resourceInDatabase = await databaseQueryManager.fastFindOneAsync({
+            resourceInDatabase = await databaseQueryManager.fastFindOneAsync({
                 query: { _uuid: doc._uuid },
                 options: findQueryOptions
             });
@@ -326,7 +327,7 @@ class FastDatabaseUpdateManager {
             // Write failed after we may have uploaded fresh live keys. Delete only the keys THIS
             // request created — never committed, so nothing references them; unchanged leaves still
             // point at a committed prior version and must be left alone.
-            await this.base64DataManager.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo);
+            await this.base64DataManager.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo, resourceInDatabase);
             throw new RethrownError({
                 error: e
             });

@@ -1050,12 +1050,16 @@ class Base64DataManager {
      * `changed: true`), path-aware. Used on write failure to reclaim just-created orphans without
      * touching a leaf whose unchanged sidecar still points at a committed prior version. The key is
      * built from the stash, not from the pointer at that position: on a retry the stash follows the
-     * elements of the merge result, so `resource` may hold another attachment there. Never throws.
+     * elements of the merge result, so `resource` may hold another attachment there, or none. With
+     * `currentResource` every stash entry of the uuid is read, except a key `currentResource` points
+     * at: that one is committed (an earlier write of the same resource in this request, whose stash
+     * entry stays). Never throws.
      * @param {Object} resource
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {Object|null} [currentResource] - the version last read for this write.
      * @returns {Promise<void>}
      */
-    async deleteOwnUploadedLiveObjectsAsync (resource, requestInfo) {
+    async deleteOwnUploadedLiveObjectsAsync (resource, requestInfo, currentResource) {
         if (!resource || !this.enableBase64FieldCloudStorage) {
             return;
         }
@@ -1063,17 +1067,47 @@ class Base64DataManager {
         if (!entries) {
             return;
         }
+        const held = new Set();
         for (const entry of entries) {
-            const dataSegments = this._parseJsonPointer(entry.dataPath);
-            await this._processPaths(resource, dataSegments, [], async ({ indices }) => {
-                const stashed = this._readStashedOriginalData(requestInfo, resource._uuid, dataSegments, indices);
-                if (stashed && stashed.changed && stashed.lastUpdated) {
-                    await this._deleteExactLiveObjectAsync(
-                        resource.resourceType, resource._uuid, stashed.lastUpdated,
-                        this._liveKeyHash(dataSegments, stashed.hash)
-                    );
+            this._processPathsSync(currentResource, this._parseJsonPointer(entry.blobMetaPath), [], ({ value }) => {
+                if (value && value.hash) {
+                    held.add(`${value.hash}|${this._toEpochMs(value.lastUpdated)}`);
                 }
             });
+        }
+        const deleteIfOwn = async (dataSegments, stashed) => {
+            if (stashed && stashed.changed && stashed.lastUpdated &&
+                !held.has(`${stashed.hash}|${this._toEpochMs(stashed.lastUpdated)}`)) {
+                await this._deleteExactLiveObjectAsync(
+                    resource.resourceType, resource._uuid, stashed.lastUpdated,
+                    this._liveKeyHash(dataSegments, stashed.hash)
+                );
+            }
+        };
+        const segmentsList = entries.map((entry) => this._parseJsonPointer(entry.dataPath));
+        if (!currentResource || !requestInfo || !requestInfo.requestId) {
+            for (const dataSegments of segmentsList) {
+                await this._processPaths(resource, dataSegments, [], async ({ indices }) => {
+                    await deleteIfOwn(dataSegments, this._readStashedOriginalData(requestInfo, resource._uuid, dataSegments, indices));
+                });
+            }
+            return;
+        }
+        const prefix = `${resource._uuid}|`;
+        const map = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: ORIGINAL_DATA_CACHE_NAME
+        });
+        for (const [key, stashed] of [...map]) {
+            if (!key.startsWith(prefix)) {
+                continue;
+            }
+            const path = key.slice(prefix.length).split('/');
+            const dataSegments = segmentsList.find((segments) => segments.length === path.length &&
+                segments.every((segment, i) => (segment === '[]' ? /^\d+$/.test(path[i]) : segment === path[i])));
+            if (dataSegments) {
+                await deleteIfOwn(dataSegments, stashed);
+            }
         }
     }
 
