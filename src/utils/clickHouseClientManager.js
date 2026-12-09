@@ -445,19 +445,6 @@ class ClickHouseClientManager {
     }
 
     /**
-     * Gets connection info for debugging
-     * @returns {Object}
-     */
-    getConnectionInfo() {
-        return {
-            host: this.configManager.clickHouseHost,
-            port: this.configManager.clickHousePort,
-            database: this.configManager.clickHouseDatabase,
-            isConnected: this.isConnected
-        };
-    }
-
-    /**
      * Checks if a table exists
      * @param {string} tableName
      * @param {string} [database] - Database name (defaults to configured database)

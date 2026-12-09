@@ -305,13 +305,6 @@ describe('ConfigManager — env var matrix (set / unset / empty / malformed)', (
             expect(new ConfigManager().useEnvironmentValueForK8sNamespace).toBe(true);
         });
 
-        test('logUpdatedMergeValidations uses isTrueWithFallback with a TRUE fallback', () => {
-            setEnv('LOG_UPDATED_MERGE_VALIDATION_ERRORS', undefined);
-            expect(new ConfigManager().logUpdatedMergeValidations).toBe(true);
-            setEnv('LOG_UPDATED_MERGE_VALIDATION_ERRORS', '0');
-            expect(new ConfigManager().logUpdatedMergeValidations).toBe(false);
-        });
-
         test('supportLegacyIds / rewritePatientReference / enableHistoryToCloudStorageMigration all default TRUE and flip on "0"', () => {
             setEnv('SUPPORT_LEGACY_IDS', undefined);
             setEnv('REWRITE_PATIENT_REFERENCE', undefined);
