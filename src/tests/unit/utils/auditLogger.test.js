@@ -34,6 +34,7 @@ jestGlobal.mock('../../../dataLayer/bulkWriteRequestContext', () => ({
 const { AuditLogger, sanitizeOutcomeDesc } = require('../../../utils/auditLogger');
 const { PostRequestProcessor } = require('../../../utils/postRequestProcessor');
 const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../fhir/writeEnrichments');
 const { ConfigManager } = require('../../../utils/configManager');
 const { logError } = require('../../../operations/common/logging');
 const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
@@ -361,7 +362,7 @@ describe('AuditLogger', () => {
             expect(FhirResourceWriteSerializer.serialize).toHaveBeenCalledTimes(1);
             expect(FhirResourceWriteSerializer.serialize).toHaveBeenCalledWith({
                 obj: expect.any(Object),
-                context: { enrichReferences: true }
+                context: { enrich: ALL_WRITE_ENRICHMENTS }
             });
         });
 
@@ -536,7 +537,7 @@ describe('AuditLogger', () => {
             expect(FhirResourceWriteSerializer.serialize).toHaveBeenCalledTimes(1);
             expect(FhirResourceWriteSerializer.serialize).toHaveBeenCalledWith({
                 obj: expect.any(Object),
-                context: { enrichReferences: true }
+                context: { enrich: ALL_WRITE_ENRICHMENTS }
             });
         });
     });

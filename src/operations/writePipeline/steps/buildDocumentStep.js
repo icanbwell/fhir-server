@@ -1,5 +1,6 @@
 const { assertIsValid, assertTypeEquals } = require('../../../utils/assertType');
 const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../fhir/writeEnrichments');
 const { ConfigManager } = require('../../../utils/configManager');
 const { runInChunks } = require('../runInChunks');
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../writeFailure');
@@ -61,7 +62,7 @@ class BuildDocumentStep {
             if (!failure && item.candidate && item.writeMode === 'update') {
                 item.candidate = FhirResourceWriteSerializer.serialize({
                     obj: item.candidate,
-                    context: { enrichReferences: true }
+                    context: { enrich: ALL_WRITE_ENRICHMENTS }
                 });
             }
         } catch (error) {

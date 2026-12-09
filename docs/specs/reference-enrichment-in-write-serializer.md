@@ -88,12 +88,17 @@ taking the `Reference` object and the resource's source assigning authority, and
 
 ### Serializer
 
-- The caller opts in with `context.enrichReferences = true`. With it off, nothing is enriched, so
-  the read, export and history callers of `serialize` are unchanged.
-- `serialize` and `serializeByResourceType`, for a resource with the flag on, read the resource's
+- The caller chooses what the serializer adds with `context.enrich`, a list of the names in
+  `src/fhir/writeEnrichments.js` (`references`, `codingIds`). With no list the serializer adds the
+  coding ids and nothing else, so the read, export and history callers of `serialize` are
+  unchanged. A caller that is writing a resource passes every enrichment
+  (`ALL_WRITE_ENRICHMENTS`). A caller that needs only the references of a document that is not
+  being written yet passes `[WRITE_ENRICHMENT.REFERENCES]`, so nothing else in the document
+  changes. Another enrichment that moves into the serializer later is one more name in that list.
+- `serialize` and `serializeByResourceType`, for a resource with the references enrichment on, read the resource's
   `_sourceAssigningAuthority`, assert it is set, and put it in the context for the descendants. The
   context is already copied to every level, `contained` and Bundle entries included.
-- `ReferenceSerializer.writeSerialize` runs the base serialization, then, when the flag is on, calls
+- `ReferenceSerializer.writeSerialize` runs the base serialization, then, when the references enrichment is on, calls
   the enrichment function with the context's authority. The `Reference` override comes from the
   generator (`generatorScripts/serializers/`, the `custom_serializers` templates; the builder
   confirms which generator emits `src/fhir/writeSerializers/`).
@@ -111,7 +116,7 @@ pipeline spec. Nothing reads those fields on `education`.
 ### Pipeline
 
 - A new step, **Serialize**, between step 6 ("Validate new resource") and step 7 ("Access before
-  build"): `item.incoming` becomes its write-serialized form with `enrichReferences` on. It goes
+  build"): `item.incoming` becomes its write-serialized form with every enrichment on. It goes
   after step 6 because the enrichment asserts a missing source assigning authority, and the meta
   check in step 6 has to produce its per-resource error first. Steps 5 and 6 keep seeing the raw
   body.
@@ -127,10 +132,20 @@ pipeline spec. Nothing reads those fields on `education`.
 - **Update candidates are serialized again after the build.** The merge and the patch apply only
   the FHIR fields of the body to the stored document, so a reference they add has no `_uuid` and
   one they change keeps the old one. `BuildDocumentStep` therefore write-serializes the candidate
-  of any build that leaves `writeMode` `'update'` with a candidate, with `enrichReferences` on.
+  of any build that leaves `writeMode` `'update'` with a candidate, with every enrichment on.
   This covers smart merge, replace, PATCH and the admin builders. An insert is serialized once, and
   a no-op writes nothing. `PatchWriter` no longer serializes the candidate.
-- **Admin** builders serialize the documents they build with `enrichReferences`. The new-Person
+- **Two builders need the references of a document before the build ends**, and serialize it with
+  only the references enrichment, so nothing else in the document changes and the diff against the
+  stored document stays what the patch or the body changed:
+  - `PatchBuilder` serializes the patched document after the schema check (the serializer drops a
+    field FHIR does not define, which the check has to see) and before the Group member merge,
+    which matches entries by the reference's `_uuid`, so a reference the patch changed has the
+    `_uuid` of its new value.
+  - `SmartMergeBuilder` serializes the stored document before the merge, so a stored reference
+    that carries only the legacy extensions, or no `_uuid`, equals the same reference in the
+    enriched body and the merge does not append it again.
+- **Admin** builders serialize the documents they build with every enrichment. The new-Person
   path keeps its order: serialize without enrichment, run the meta check (its 400 comes first),
   then give the Person its authority from the owner and authority handlers and serialize again
   with enrichment.
@@ -138,10 +153,10 @@ pipeline spec. Nothing reads those fields on `education`.
 ### Other callers of the bulk inserter
 
 `auditLogger` (two sites) and `mongoGroupMemberRepository` (the GroupMember row) serialize with
-`enrichReferences`: they serialize, then queue the document. The others do not need it:
+every enrichment: they serialize, then queue the document. The others do not need it:
 - `adminResourceWriter`: its callers write stored Persons while removing links, so every reference
   is already enriched. A caller that adds references through it must serialize with
-  `enrichReferences`.
+  every enrichment.
 - `databaseExportManager` (ExportStatus), `import.js` (the Task) and `resourceValidator` (the
   profile StructureDefinition): their documents carry no references.
 - `mongoBulkWriteExecutor` replays documents that were enriched upstream.
@@ -151,18 +166,19 @@ resource) are unchanged.
 ### Stored documents
 
 `smartMergeBuilder` runs preSave on the stored doc, which used to also enrich any stored reference
-that lacks the fields. Stored docs went through the bulk inserter's preSave when written, so they
-have them. Checked: every path that writes a resource document goes through the bulk inserter or
-the update manager (which ran preSave), replays an enriched document, copies a stored one, or sets
-blob fields only. An update's candidate is serialized with enrichment after the build, which also
-enriches any stored reference that lacked the fields.
+that lacks the fields. Documents written by the bulk inserter have them, but a document written
+before the fields existed, or inserted directly, can have a reference with only the legacy
+extensions and no `_uuid`. Merged as it is, such a reference differs from the enriched body's and
+the merge would append the body's again. So `smartMergeBuilder` serializes the stored document with
+only the references enrichment before the merge (see "Pipeline"). An update's candidate is then
+serialized with every enrichment after the build.
 
 ## Testing
 
 - Parameterized unit test of the enrichment function: bare id, `Type/id`, UUID id, `id|authority`,
   a reference with its own `_sourceAssigningAuthority`, a reference with the three extension urls,
   no `reference` string.
-- Serializer unit tests with `enrichReferences` on and off: a reference in a backbone element, in
+- Serializer unit tests with the references enrichment on and off, and with each combination of the enrichments: a reference in a backbone element, in
   an array, in an extension `valueReference`; a resource with no source assigning authority fails
   with the handler's message; `Immunization.education` is not enriched.
 - Equivalence run before the handler is deleted, not committed: for every resource fixture under

@@ -9,6 +9,7 @@ const {
     SourceAssigningAuthorityColumnHandler
 } = require('../../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
 const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../fhir/writeEnrichments');
 const { BadRequestError } = require('../../../../utils/httpErrors');
 const { generateUUID } = require('../../../../utils/uid.util');
 const { GRIDFS: { RETRIEVE }, BLOB_OP } = require('../../../../constants');
@@ -179,7 +180,7 @@ class AdminBuilder {
         await this._deriveSourceAssigningAuthorityAsync({ document });
         item.incoming = FhirResourceWriteSerializer.serialize({
             obj: document,
-            context: { enrichReferences: true }
+            context: { enrich: ALL_WRITE_ENRICHMENTS }
         });
         this._setRequestMethod({ context, method: 'PATCH' });
         return await this.smartMergeBuilder.buildAsync({ item, context });
@@ -226,7 +227,7 @@ class AdminBuilder {
         await this.sourceAssigningAuthorityColumnHandler.preSaveAsync({ resource: item.incoming });
         item.incoming = FhirResourceWriteSerializer.serialize({
             obj: item.incoming,
-            context: { enrichReferences: true }
+            context: { enrich: ALL_WRITE_ENRICHMENTS }
         });
         this._setRequestMethod({ context, method: 'POST' });
         return await this.insertBuilder.buildAsync({ item, context });
@@ -288,7 +289,7 @@ class AdminBuilder {
         await this._deriveSourceAssigningAuthorityAsync({ document });
         item.incoming = FhirResourceWriteSerializer.serialize({
             obj: document,
-            context: { enrichReferences: true }
+            context: { enrich: ALL_WRITE_ENRICHMENTS }
         });
         this._setRequestMethod({ context, method: 'PATCH' });
         return await this.replaceBuilder.buildAsync({ item, context });
@@ -317,7 +318,7 @@ class AdminBuilder {
         await this._deriveSourceAssigningAuthorityAsync({ document });
         item.incoming = FhirResourceWriteSerializer.serialize({
             obj: document,
-            context: { enrichReferences: true }
+            context: { enrich: ALL_WRITE_ENRICHMENTS }
         });
         this._setRequestMethod({ context, method: 'PATCH' });
         return await this.replaceBuilder.buildAsync({ item, context });

@@ -2,6 +2,7 @@
 
 {% block additional_imports %}
 const { generateUUIDv5 } = require('../../../../utils/uid.util');
+const { WRITE_ENRICHMENT, isWriteEnrichmentOn } = require('../../../writeEnrichments');
 {% endblock %}
 
 {% block additional_methods %}
@@ -19,9 +20,10 @@ const { generateUUIDv5 } = require('../../../../utils/uid.util');
             throw new Error('resourceType is required in context for CodingWriteSerializer');
         }
 
-        // Generate id if system and code exist but id doesn't
+        // Generate id if system and code exist but id doesn't, unless the caller left it out of `context.enrich`
         const configManager = BaseSerializer.configManager;
         if (
+            isWriteEnrichmentOn(context, WRITE_ENRICHMENT.CODING_IDS) &&
             configManager.preSaveCodingIdUpdateResources.some((e) => e === context.resourceType || e === 'Resource') &&
             obj.system &&
             obj.code &&

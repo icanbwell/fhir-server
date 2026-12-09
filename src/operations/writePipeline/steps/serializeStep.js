@@ -1,4 +1,5 @@
 const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../fhir/writeEnrichments');
 const { assertTypeEquals } = require('../../../utils/assertType');
 const { OwnerColumnHandler } = require('../../../preSaveHandlers/handlers/ownerColumnHandler');
 const {
@@ -68,7 +69,7 @@ class SerializeStep {
                 await this.deriveSourceAssigningAuthorityAsync({ item });
                 item.incoming = FhirResourceWriteSerializer.serialize({
                     obj: item.incoming,
-                    context: { enrichReferences: true }
+                    context: { enrich: ALL_WRITE_ENRICHMENTS }
                 });
             } catch (error) {
                 if (profile?.itemErrorsFailItem !== true) {

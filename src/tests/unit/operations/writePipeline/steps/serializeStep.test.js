@@ -6,6 +6,7 @@ const { WriteItem, WRITE_ITEM_STATUS } = require('../../../../../operations/writ
 const { WriteContext } = require('../../../../../operations/writePipeline/writeContext');
 const { WRITE_FAILURE_STAGE } = require('../../../../../operations/writePipeline/writeFailure');
 const { generateUUIDv5 } = require('../../../../../utils/uid.util');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../../fhir/writeEnrichments');
 const { ConfigManager } = require('../../../../../utils/configManager');
 const { OwnerColumnHandler } = require('../../../../../preSaveHandlers/handlers/ownerColumnHandler');
 const {
@@ -125,7 +126,7 @@ describe('SerializeStep', () => {
         });
     });
 
-    test('serializes with enrichReferences on', async () => {
+    test('serializes with every write enrichment on', async () => {
         const spy = jest.spyOn(FhirResourceWriteSerializer, 'serialize');
 
         await buildStep().runAsync({
@@ -134,7 +135,7 @@ describe('SerializeStep', () => {
             profile: {}
         });
 
-        expect(spy).toHaveBeenCalledWith(expect.objectContaining({ context: { enrichReferences: true } }));
+        expect(spy).toHaveBeenCalledWith(expect.objectContaining({ context: { enrich: ALL_WRITE_ENRICHMENTS } }));
     });
 
     test.each([

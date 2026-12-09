@@ -4,7 +4,7 @@
 
 **Goal:** `FhirResourceWriteSerializer` adds `_uuid`, `_sourceId` and `_sourceAssigningAuthority` to every `Reference`, and `ReferenceGlobalIdHandler` is deleted, so one serializer pass is the only reference walk on a write.
 
-**Architecture:** A synchronous `enrichReference` function in `src/utils/referenceEnricher.js` does the handler's per-reference work. `ReferenceSerializer.writeSerialize` (generated from a new custom template) calls it when `context.enrichReferences` is true; the serializer entry points read the resource's `_sourceAssigningAuthority` into the context. A new `serialize` pipeline step between "validate new resource" and "access before build" serializes `item.incoming` with the flag on. PATCH, admin and every other serialize-then-write caller opt in.
+**Architecture:** A synchronous `enrichReference` function in `src/utils/referenceEnricher.js` does the handler's per-reference work. `ReferenceSerializer.writeSerialize` (generated from a new custom template) calls it when `context.enrich` lists the references enrichment; the serializer entry points read the resource's `_sourceAssigningAuthority` into the context. A new `serialize` pipeline step between "validate new resource" and "access before build" serializes `item.incoming` with every enrichment on. PATCH, admin and every other serialize-then-write caller opt in, and `PatchBuilder` and `SmartMergeBuilder` serialize the patched and the stored document with only the references enrichment.
 
 **Tech Stack:** Node.js (CommonJS), Jest, Python/Jinja2 serializer generator (`make serializers`, runs in Docker).
 
@@ -75,7 +75,7 @@
 
 **Interfaces:**
 - Consumes: `enrichReference` (Task 1).
-- Produces: `FhirResourceWriteSerializer.serialize({ obj, context: { enrichReferences: true } })` and `serializeByResourceType({ obj, resourceType, context: { enrichReferences: true } })` enrich every `Reference` of the resource. Flag off or absent: output identical to today.
+- Produces: `FhirResourceWriteSerializer.serialize({ obj, context: { enrich: ALL_WRITE_ENRICHMENTS } })` and `serializeByResourceType({ obj, resourceType, context: { enrich: ALL_WRITE_ENRICHMENTS } })` enrich every `Reference` of the resource. Flag off or absent: output identical to today.
 
 - [ ] **Step 1: Write the failing test** with `test.each` for flag on, each asserting the three `_` fields on the reference: a reference in a resource field (`Observation.subject`), in an array (`Observation.performer`), in a backbone element (`Patient.link[].other`), in an extension `valueReference`, and in `Bundle.entry[].resource` content. Then single tests:
   - flag off: no `_uuid` on the same references
@@ -83,8 +83,8 @@
   - `Immunization.education[0] = { reference: 'http://example.org/leaflet' }`: output has no `_uuid`, `_sourceId` or `_sourceAssigningAuthority` on it, with the flag on
   - the same resource serialized twice with the flag on gives deep-equal output
 - [ ] **Step 2:** Run the file; expect FAIL.
-- [ ] **Step 3:** In `baseFhirResourceSerializer.js`, in the two resource-level entry points, when `context.enrichReferences === true` and `context.sourceAssigningAuthority` is not already set: `assertIsValid(obj._sourceAssigningAuthority, 'sourceAssigningAuthority is null for ' + obj.resourceType + '/' + obj.id)` and add `sourceAssigningAuthority: obj._sourceAssigningAuthority` to the context passed down.
-- [ ] **Step 4:** Add `reference.jinja2` extending `template.javascript.serializer.jinja2` as `coding.jinja2` does: an `additional_imports` block requiring `enrichReference` and an `additional_methods` block with `writeSerialize(obj, context = {})` that calls `super.writeSerialize(obj, context)` and, when the result is non-null and `context.enrichReferences === true`, calls `enrichReference({ reference: result, sourceAssigningAuthority: context.sourceAssigningAuthority })`, then returns the result. Register `"Reference": "custom_serializers/reference.jinja2"` in `CUSTOM_SERIALIZERS_CONFIG`.
+- [ ] **Step 3:** In `baseFhirResourceSerializer.js`, in the two resource-level entry points, when `context.enrich` lists the references enrichment and `context.sourceAssigningAuthority` is not already set: `assertIsValid(obj._sourceAssigningAuthority, 'sourceAssigningAuthority is null for ' + obj.resourceType + '/' + obj.id)` and add `sourceAssigningAuthority: obj._sourceAssigningAuthority` to the context passed down.
+- [ ] **Step 4:** Add `reference.jinja2` extending `template.javascript.serializer.jinja2` as `coding.jinja2` does: an `additional_imports` block requiring `enrichReference` and an `additional_methods` block with `writeSerialize(obj, context = {})` that calls `super.writeSerialize(obj, context)` and, when the result is non-null and `context.enrich` lists the references enrichment, calls `enrichReference({ reference: result, sourceAssigningAuthority: context.sourceAssigningAuthority })`, then returns the result. Register `"Reference": "custom_serializers/reference.jinja2"` in `CUSTOM_SERIALIZERS_CONFIG`.
 - [ ] **Step 5:** Run `make serializers`. Check `git status` shows only `complexTypes/reference.js` changed under `src/fhir/writeSerializers/`; if other files changed, report why before going on.
 - [ ] **Step 6:** Run the test file; expect PASS. Also run `src/tests/integration/create/create_fast_serializer/create_fast_serializer.test.js`; expect PASS.
 - [ ] **Step 7:** Stage the changed and created files by path.
@@ -97,7 +97,7 @@
 - Test: `src/tests/unit/operations/writePipeline/steps/serializeStep.test.js`, `src/tests/unit/operations/writePipeline/writePipeline.test.js`, plus the existing write integration tests named below.
 
 **Interfaces:**
-- Consumes: `FhirResourceWriteSerializer.serialize({ obj, context: { enrichReferences: true } })` (Task 2).
+- Consumes: `FhirResourceWriteSerializer.serialize({ obj, context: { enrich: ALL_WRITE_ENRICHMENTS } })` (Task 2).
 - Produces: `SerializeStep` with `runAsync({ items, context, profile }): Promise<void>`; step name `'serialize'`, placed after `'validateNewResource'` and before `'accessBeforeBuild'` in `WRITE_STEP_NAMES` and in the run order of `WritePipeline`. `BuildDocumentStep` no longer serializes `item.incoming`.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -105,10 +105,10 @@
   - `writePipeline.test.js`: update the step-order expectations so `serialize` sits between `validateNewResource` and `accessBeforeBuild`, and add a profile with `off: ['serialize']` that skips it.
   - Integration, in `src/tests/integration/writePipeline/referenceEnrichment/referenceEnrichment.test.js` (follow the layout of `src/tests/integration/patch/patch_fast_serializer/patch_fast_serializer.test.js`): POST, PUT and `$merge` of a resource with a bare `subject` reference, then read the stored document from Mongo and assert the three `_` fields; PATCH that `add`s a `subject` reference; a `$merge` batch of two resources where one is rejected by the access check (a resource the token's scopes do not cover) and the other is written; tenant isolation: two resources of different owners each get their own owner's authority on the same bare reference id, and `id|authority` in a reference overrides it.
 - [ ] **Step 2:** Run these files; expect FAIL.
-- [ ] **Step 3:** Implement `SerializeStep` in `serializeStep.js`: for each active item, `item.incoming = FhirResourceWriteSerializer.serialize({ obj: item.incoming, context: { enrichReferences: true } })`, with the failure handling of `BuildDocumentStep.buildOneAsync` (a thrown error becomes a `WriteFailure` at `WRITE_FAILURE_STAGE.BUILD` when `profile.itemErrorsFailItem === true`, otherwise it is rethrown).
+- [ ] **Step 3:** Implement `SerializeStep` in `serializeStep.js`: for each active item, `item.incoming = FhirResourceWriteSerializer.serialize({ obj: item.incoming, context: { enrich: ALL_WRITE_ENRICHMENTS } })`, with the failure handling of `BuildDocumentStep.buildOneAsync` (a thrown error becomes a `WriteFailure` at `WRITE_FAILURE_STAGE.BUILD` when `profile.itemErrorsFailItem === true`, otherwise it is rethrown).
 - [ ] **Step 4:** Wire it: add `'serialize'` to `WRITE_STEP_NAMES`, take `serializeStep` in the `WritePipeline` constructor, and add `await this._runStepAsync({ run, name: 'serialize', step: this.serializeStep });` between the `validateNewResource` and `accessBeforeBuild` lines. Register `serializeStep` in `createContainer.js` and pass it to `WritePipeline`. Add `'serialize'` to the `off` lists of the PATCH profile and of `ADMIN_STEPS_OFF`.
 - [ ] **Step 5:** In `BuildDocumentStep`, remove the serialization of `item.incoming` in `runAsync` and `buildOneAsync` (and the `serializesEachItem` branching it needs). Keep the builder call and its error handling.
-- [ ] **Step 6:** In `patchBuilder.buildAsync`, where `item.candidate = resource` is set (after `fastUpdateMeta`), assign the serialized document with `enrichReferences` on, and in `PatchWriter.queueUpdateAsync` remove its own `FhirResourceWriteSerializer.serialize` of `item.candidate`. In `adminBuilder`, add `context: { enrichReferences: true }` to its four `FhirResourceWriteSerializer.serialize` calls. If a PATCH test shows a no-op patch now writing a new version or the reverse, stop and report; do not change the no-op step.
+- [ ] **Step 6:** In `patchBuilder.buildAsync`, where `item.candidate = resource` is set (after `fastUpdateMeta`), assign the serialized document with every enrichment on, and in `PatchWriter.queueUpdateAsync` remove its own `FhirResourceWriteSerializer.serialize` of `item.candidate`. In `adminBuilder`, add `context: { enrich: ALL_WRITE_ENRICHMENTS }` to its four `FhirResourceWriteSerializer.serialize` calls. If a PATCH test shows a no-op patch now writing a new version or the reverse, stop and report; do not change the no-op step.
 - [ ] **Step 7:** Run the Step 1 files and these existing files; expect PASS: `src/tests/integration/patch/patch_fast_serializer/patch_fast_serializer.test.js`, `src/tests/integration/create/create_fast_serializer/create_fast_serializer.test.js`, and the admin write integration tests (find them under `src/tests/integration/admin` by searching for `adminBuilder`/`createPersonToPatientLink`).
 - [ ] **Step 8:** Stage the changed and created files by path.
 
@@ -119,12 +119,12 @@
 - Test: `src/tests/integration/writePipeline/referenceEnrichment/referenceEnrichment.test.js` (extend)
 
 **Interfaces:**
-- Consumes: the `enrichReferences` context flag (Task 2).
+- Consumes: the `context.enrich` option (Task 2).
 
 - [ ] **Step 1:** List every place that passes a serialized document to `FastDatabaseBulkInserter` (`insertOneAsync`, `replaceOneAsync`, `mergeOneAsync`) or `FastDatabaseUpdateManager`, by searching `src` for those calls and for `FhirResourceWriteSerializer.serialize`/`serializeByResourceType`. Sites that only read or export are not on the list.
 - [ ] **Step 2: Write the failing tests** in the integration file: an audit write (a read request creates an AuditEvent with an `agent.who` reference, and the stored AuditEvent has the three fields), a Group member write (the stored `GroupMember` entity reference has them), an admin write, and an `$import` line. Plus the idempotence case: PUT the same body twice and `$merge` the same body twice; the second write leaves `meta.versionId` unchanged.
 - [ ] **Step 3:** Run the file; expect the new cases to FAIL for the sites not yet changed.
-- [ ] **Step 4:** At each listed site add `context: { enrichReferences: true }` to the serialize call. At each, confirm `_sourceAssigningAuthority` is set on the document when it is serialized; where it is not, serialize after the preSave call that sets it, or report the site if neither works.
+- [ ] **Step 4:** At each listed site add `context: { enrich: ALL_WRITE_ENRICHMENTS }` to the serialize call. At each, confirm `_sourceAssigningAuthority` is set on the document when it is serialized; where it is not, serialize after the preSave call that sets it, or report the site if neither works.
 - [ ] **Step 5:** Run the file; expect PASS.
 - [ ] **Step 6:** Stage the changed files by path.
 
@@ -134,7 +134,7 @@
 - Modify: `src/createContainer.js` (the `ReferenceGlobalIdHandler` require and the chain entry), tests and comments that name the handler
 - Delete: `src/preSaveHandlers/handlers/referenceGlobalIdHandler.js`, `src/tests/unit/preSaveHandlers/referenceGlobalIdHandler.test.js`
 
-- [ ] **Step 1: Equivalence run, not committed.** In the scratchpad directory, write a script that loads every `*.json` under `src/tests` that has a `resourceType` (and every resource inside a Bundle or `{ entry: [...] }`), runs a copy through `FhirResourceWriteSerializer.serialize` and then the old handler, and a second copy through `FhirResourceWriteSerializer.serialize` with `enrichReferences` on, then deep-compares. Skip resources without `_sourceAssigningAuthority` and resources the serializer rejects. Run it before deleting the handler. The only expected differences are `Immunization.education` entries. Show the user any other difference and stop.
+- [ ] **Step 1: Equivalence run, not committed.** In the scratchpad directory, write a script that loads every `*.json` under `src/tests` that has a `resourceType` (and every resource inside a Bundle or `{ entry: [...] }`), runs a copy through `FhirResourceWriteSerializer.serialize` and then the old handler, and a second copy through `FhirResourceWriteSerializer.serialize` with every enrichment on, then deep-compares. Skip resources without `_sourceAssigningAuthority` and resources the serializer rejects. Run it before deleting the handler. The only expected differences are `Immunization.education` entries. Show the user any other difference and stop.
 - [ ] **Step 2:** Remove `new ReferenceGlobalIdHandler()` and its comment from the `preSaveManager` chain in `createContainer.js`, and the require. Delete the handler file and its unit test (its cases are covered by Task 1 and Task 2).
 - [ ] **Step 3:** Search `src` for `ReferenceGlobalIdHandler` and `referenceGlobalIdHandler`. Update each remaining mention that is now false: the error text in `src/dataLayer/builders/groupMemberEventBuilder.js`, and the docstrings and comments in `src/utils/groupPromotion.js`, `src/operations/patch/strategies/groupMemberPatchStrategy.js`, `src/operations/common/resourceValidator.js`, `src/operations/common/groupMemberDedupe.js` and `src/utils/referenceEnricher.js`, so they name the write serializer's enrichment. Update the tests that assert on the old text or construct the handler (`src/tests/unit/createContainer.test.js`, `src/tests/unit/dataLayer/builders/groupMemberEventBuilder.test.js`, `src/tests/unit/operations/common/groupMemberDedupe.test.js`, `src/tests/unit/operations/search/proaConsentVulnerabilities.test.js`, `src/tests/integration/security/matrix/matrixFixtures.js`, and the three integration tests under `everything/` and `group/` that mention it).
 - [ ] **Step 4:** Update fixtures that contain `Immunization.education` with a `reference` and `_uuid`: change the expected output to the new one (no `_` fields on `education`). Find them by running only the tests that load fixtures from the search in `src/tests` for `"education"` (the graphql immunization fixtures, `graphql_embeddables/immunization`, and the `search_by_multiple_codes` Task fixtures); do not run folders.
@@ -155,4 +155,4 @@
 ## Self-review
 
 - Spec coverage: enrichment function (Task 1), serializer and generator (Task 2), new step, `BuildDocumentStep`, PATCH, admin (Task 3), other callers (Task 4), handler removal, equivalence run and `Immunization.education` fix (Task 5), stored-doc check (Task 0), spec updates (Task 6), tenant isolation (Task 1 authority cases, Task 2 resource-authority test).
-- Names: `enrichReference`, `enrichReferences`, `SerializeStep` / `'serialize'` are the same in every task.
+- Names: `enrichReference`, `context.enrich`, `SerializeStep` / `'serialize'` are the same in every task.

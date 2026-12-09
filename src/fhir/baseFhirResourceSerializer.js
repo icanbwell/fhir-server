@@ -2,6 +2,7 @@ const { VERSIONS } = require('../middleware/fhir/utils/constants');
 const { RethrownError } = require('../utils/rethrownError');
 const { BadRequestError } = require('../utils/httpErrors');
 const { assertIsValid } = require('../utils/assertType');
+const { WRITE_ENRICHMENT, isWriteEnrichmentOn } = require('./writeEnrichments');
 
 // Lazy-load serializers to avoid circular dependency
 let serializerR4B;
@@ -30,8 +31,8 @@ const getSerializer = (version = '4_0_0', schema = '') => {
 };
 
 /**
- * When the caller asked for references to be populated, returns the context with the resource's
- * `_sourceAssigningAuthority` added as `sourceAssigningAuthority`, which the Reference serializer
+ * When the caller asked for references to be populated (`context.enrich` lists them), returns the
+ * context with the resource's `_sourceAssigningAuthority` added as `sourceAssigningAuthority`, which the Reference serializer
  * uses for every reference below the resource. A context that already has one (a resource nested
  * in the one being serialized) is returned as it is. Throws when the resource has no source
  * assigning authority.
@@ -41,7 +42,7 @@ const getSerializer = (version = '4_0_0', schema = '') => {
  * @returns {Object}
  */
 function withSourceAssigningAuthority({ obj, resourceType, context }) {
-    if (context.enrichReferences !== true || context.sourceAssigningAuthority || !resourceType) {
+    if (!isWriteEnrichmentOn(context, WRITE_ENRICHMENT.REFERENCES) || context.sourceAssigningAuthority || !resourceType) {
         return context;
     }
     assertIsValid(

@@ -51,7 +51,10 @@ describe('AuditLogger', () => {
         mockDatabaseBulkInserter.executeAsync = jest.fn().mockResolvedValue([]);
 
         mockPreSaveManager = Object.create(PreSaveManager.prototype);
-        mockPreSaveManager.preSaveAsync = jest.fn().mockResolvedValue(undefined);
+        mockPreSaveManager.preSaveAsync = jest.fn().mockImplementation(async ({ resource }) => {
+            resource._sourceAssigningAuthority = 'test-authority';
+            return resource;
+        });
 
         mockConfigManager = Object.create(ConfigManager.prototype);
         Object.defineProperty(mockConfigManager, 'enableAccessAuditEvent', { get: () => true });

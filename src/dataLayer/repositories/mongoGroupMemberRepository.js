@@ -3,6 +3,7 @@ const { DatabaseQueryFactory } = require('../databaseQueryFactory');
 const { FastDatabaseBulkInserter } = require('../fastDatabaseBulkInserter');
 const { RemoveHelper } = require('../../operations/remove/removeHelper');
 const { FhirResourceWriteSerializer } = require('../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../fhir/writeEnrichments');
 const { ResourceLocatorFactory } = require('../../operations/common/resourceLocatorFactory');
 const { generateUUIDv5 } = require('../../utils/uid.util');
 const { GROUP_MEMBER_RESOURCE_TYPE, GROUP_MEMBER_COLLECTION_NAME } = require('../../constants');
@@ -314,7 +315,7 @@ class MongoGroupMemberRepository {
                     groupUuid,
                     member
                 },
-                context: { enrichReferences: true }
+                context: { enrich: ALL_WRITE_ENRICHMENTS }
             });
 
             if (writeType === 'delete') {

@@ -10,6 +10,7 @@ const { logInfo } = require('../../../../operations/common/logging');
 const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
 const BaseSerializer = require('../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 const { generateUUIDv5 } = require('../../../../utils/uid.util');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../fhir/writeEnrichments');
 const { groupMemberMergeEntriesCounter } = require('../../../../utils/metrics');
 
 BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
@@ -33,7 +34,7 @@ function storedEntry(reference, uuid, owner = SAA) {
 /** The entries as the write serializer's reference enrichment stamps them */
 async function savedEntries(references) {
     const group = { resourceType: 'Group', id: 'group-1', _sourceAssigningAuthority: SAA, member: references.map((reference) => member(reference)) };
-    return FhirResourceWriteSerializer.serialize({ obj: group, context: { enrichReferences: true } }).member;
+    return FhirResourceWriteSerializer.serialize({ obj: group, context: { enrich: ALL_WRITE_ENRICHMENTS } }).member;
 }
 
 function references(members) {

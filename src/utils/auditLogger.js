@@ -10,6 +10,7 @@ const { Mutex } = require('async-mutex');
 const { PreSaveManager } = require('../preSaveHandlers/preSave');
 const { ConfigManager } = require('./configManager');
 const { FhirResourceWriteSerializer } = require('../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../fhir/writeEnrichments');
 const { buildBulkWriteRequestContext } = require('../dataLayer/bulkWriteRequestContext');
 const { PERSON_PROXY_PREFIX, AUTH_USER_TYPES, PURPOSE_OF_USE_SYSTEM, ID_EXCLUSION_ARG_KEYS } = require('../constants');
 const { STATUS_CODES } = require('http');
@@ -291,7 +292,7 @@ class AuditLogger {
             await this.preSaveManager.preSaveAsync({ resource: doc });
             const serialized = FhirResourceWriteSerializer.serialize({
                 obj: doc,
-                context: { enrichReferences: true }
+                context: { enrich: ALL_WRITE_ENRICHMENTS }
             });
             this.queue.push({ doc: serialized, requestInfo: queueContext });
         }
@@ -422,7 +423,7 @@ class AuditLogger {
         await this.preSaveManager.preSaveAsync({ resource: doc });
         const serialized = FhirResourceWriteSerializer.serialize({
             obj: doc,
-            context: { enrichReferences: true }
+            context: { enrich: ALL_WRITE_ENRICHMENTS }
         });
         this.queue.push({
             doc: serialized,

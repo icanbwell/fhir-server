@@ -2,21 +2,23 @@
 
 {% block additional_imports %}
 const { enrichReference } = require('../../../../utils/referenceEnricher');
+const { WRITE_ENRICHMENT, isWriteEnrichmentOn } = require('../../../writeEnrichments');
 {% endblock %}
 
 {% block additional_methods %}
 
     /**
-     * Serializes the Reference object to be written to database. When `context.enrichReferences`
-     * is true, adds `_uuid`, `_sourceId` and `_sourceAssigningAuthority` using the source assigning
-     * authority of the resource that holds the reference (`context.sourceAssigningAuthority`).
+     * Serializes the Reference object to be written to database. When `context.enrich` lists the
+     * references enrichment, adds `_uuid`, `_sourceId` and `_sourceAssigningAuthority` using the
+     * source assigning authority of the resource that holds the reference
+     * (`context.sourceAssigningAuthority`).
      * @param {Object} obj
      * @param {Object} context
      * @returns {Object} Cleaned object
      */
     writeSerialize(obj, context = {}) {
         const serialized = super.writeSerialize(obj, context);
-        if (serialized && context.enrichReferences === true) {
+        if (serialized && isWriteEnrichmentOn(context, WRITE_ENRICHMENT.REFERENCES)) {
             enrichReference({
                 reference: serialized,
                 sourceAssigningAuthority: context.sourceAssigningAuthority
