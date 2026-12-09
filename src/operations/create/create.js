@@ -14,6 +14,7 @@ const { getCircularReplacer } = require('../../utils/getCircularReplacer');
 const { ParsedArgs } = require('../query/parsedArgs');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
+const { AttachmentScanManager } = require('../../attachmentScan/attachmentScanManager');
 const { ACCESS_LOGS_ENTRY_DATA, BLOB_OP } = require('../../constants');
 const { buildContextDataForHybridStorage } = require('../../utils/contextDataBuilder');
 const { IdentifierEnrichmentProvider } = require('../../enrich/providers/identifierEnrichmentProvider');
@@ -40,6 +41,7 @@ class CreateOperation {
      * @param {FastDatabaseBulkInserter} fastDatabaseBulkInserter
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
+     * @param {AttachmentScanManager} attachmentScanManager
      * @param {IdentifierEnrichmentProvider} identifierEnrichmentProvider
      * @param {WritePipelineSwitch} writePipelineSwitch
      * @param {WritePipeline} writePipeline
@@ -56,6 +58,7 @@ class CreateOperation {
             fastDatabaseBulkInserter,
             databaseAttachmentManager,
             base64DataManager,
+            attachmentScanManager,
             identifierEnrichmentProvider,
             writePipelineSwitch,
             writePipeline,
@@ -107,6 +110,11 @@ class CreateOperation {
          */
         this.base64DataManager = base64DataManager;
         assertTypeEquals(base64DataManager, Base64DataManager);
+        /**
+         * @type {AttachmentScanManager}
+         */
+        this.attachmentScanManager = attachmentScanManager;
+        assertTypeEquals(attachmentScanManager, AttachmentScanManager);
 
         /**
          * @type {IdentifierEnrichmentProvider}
@@ -289,7 +297,8 @@ class CreateOperation {
                 requestInfo, currentResource: null, updatedResource: resource, accessRequested: 'c'
             });
             // Only now that the caller is known to be allowed to create this resource may its
-            // attachment bytes be written to GridFS or cloud storage.
+            // attachment bytes be scanned and then written to GridFS or cloud storage.
+            await this.attachmentScanManager.scanAsync({ resource, requestInfo });
             resource = await this.databaseAttachmentManager.transformAttachments(resource);
             resource = await this.base64DataManager.transformAsync(resource, BLOB_OP.INSERT, requestInfo);
             /**

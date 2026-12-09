@@ -66,6 +66,35 @@ describe('DatabaseAttachmentManager', () => {
         });
     });
 
+    describe('getStoredAttachmentBytesAsync', () => {
+        const ID_ONE = '507f1f77bcf86cd799439011';
+        const ID_TWO = '507f1f77bcf86cd799439012';
+
+        test('sums the lengths of every file the resource points to from file metadata only', async () => {
+            const toArray = jest.fn().mockResolvedValue([{ length: 10 }, { length: 25 }]);
+            const find = jest.fn().mockReturnValue({ toArray });
+            mockMongoDatabaseManager.getClientDbAsync.mockResolvedValue({ collection: jest.fn().mockReturnValue({ find }) });
+            const resource = {
+                resourceType: 'DocumentReference',
+                content: [{ attachment: { _file_id: ID_ONE } }, { attachment: { _file_id: ID_TWO } }]
+            };
+
+            const total = await manager.getStoredAttachmentBytesAsync(resource);
+
+            expect(total).toBe(35);
+            expect(find.mock.calls[0][0]._id.$in.map(String)).toEqual([ID_ONE, ID_TWO]);
+            expect(find.mock.calls[0][1]).toEqual({ projection: { length: 1 } });
+            expect(mockMongoDatabaseManager.getGridFsBucket).not.toHaveBeenCalled();
+        });
+
+        test('is zero, with no database call, when the resource has no stored files', async () => {
+            const total = await manager.getStoredAttachmentBytesAsync({ resourceType: 'DocumentReference', content: [] });
+
+            expect(total).toBe(0);
+            expect(mockMongoDatabaseManager.getClientDbAsync).not.toHaveBeenCalled();
+        });
+    });
+
     describe('getMetadata', () => {
         test('returns resource_uuid and resource_sourceId for INSERT operation', () => {
             const resource = { _uuid: 'uuid-123', _sourceId: 'source-456' };

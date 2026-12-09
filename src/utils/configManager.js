@@ -9,6 +9,20 @@ const { DEFAULT_ASSURANCE_MINIMUM_LEVEL } = require('./personLinkAssuranceLevel'
 
 const env = process.env;
 
+/** Largest value each ATTACHMENT_SCAN_* number may take, so a typo cannot disable a limit. */
+const ATTACHMENT_SCAN_UPPER_BOUNDS = Object.freeze({
+    timeoutMs: 120000,
+    maxBytes: 104857600,
+    maxLeaves: 100,
+    maxResourceBytes: 209715200,
+    maxConcurrent: 64,
+    maxConcurrentPerUser: 64,
+    maxQueued: 1000,
+    maxQueuedPerUser: 1000,
+    breakerFailures: 1000,
+    breakerOpenMs: 3600000
+});
+
 class ConfigManager {
     /**
      * Helper method to parse comma-separated environment variables
@@ -1564,6 +1578,169 @@ class ConfigManager {
      */
     get groupMemberMaxEntriesPerMember() {
         return parseInt(env.GROUP_MEMBER_MAX_ENTRIES_PER_MEMBER || '100', 10);
+    }
+
+    /**
+     * Attachment malware scanning: off, shadow (scan in the background, never reject) or
+     * enforce (reject anything the scanner does not clear). ATTACHMENT_SCAN_MODE, default off.
+     * @returns {'off'|'shadow'|'enforce'}
+     */
+    get attachmentScanMode() {
+        // an invalid value is returned as is; attachmentScanConfig rejects it by name
+        return (env.ATTACHMENT_SCAN_MODE || 'off').trim().toLowerCase();
+    }
+
+    /**
+     * Whose writes are scanned: patient (patient-token writes) or all. ATTACHMENT_SCAN_SCOPE, default patient.
+     * @returns {'patient'|'all'}
+     */
+    get attachmentScanScope() {
+        return (env.ATTACHMENT_SCAN_SCOPE || 'patient').trim().toLowerCase();
+    }
+
+    /**
+     * Base URL of document-scanner. ATTACHMENT_SCAN_URL.
+     * @returns {string|undefined}
+     */
+    get attachmentScanUrl() {
+        return env.ATTACHMENT_SCAN_URL ? env.ATTACHMENT_SCAN_URL.trim() : undefined;
+    }
+
+    /** @returns {number} ATTACHMENT_SCAN_TIMEOUT_MS, default 25000 */
+    get attachmentScanTimeoutMs() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_TIMEOUT_MS', 25000);
+    }
+
+    /** @returns {number} ATTACHMENT_SCAN_MAX_BYTES (decoded, per attachment), default 25 MiB */
+    get attachmentScanMaxBytes() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_BYTES', 26214400);
+    }
+
+    /** @returns {number} ATTACHMENT_SCAN_MAX_LEAVES (attachments per resource), default 20 */
+    get attachmentScanMaxLeaves() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_LEAVES', 20);
+    }
+
+    /** @returns {number} ATTACHMENT_SCAN_MAX_RESOURCE_BYTES (decoded, per resource), default 50 MiB */
+    get attachmentScanMaxResourceBytes() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_RESOURCE_BYTES', 52428800);
+    }
+
+    /** @returns {number} ATTACHMENT_SCAN_MAX_CONCURRENT (scans in flight per process), default 4 */
+    get attachmentScanMaxConcurrent() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_CONCURRENT', 4);
+    }
+
+    /** @returns {number} ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER (scans in flight per user per process), default 2 */
+    get attachmentScanMaxConcurrentPerUser() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER', 2);
+    }
+
+    /** @returns {number} ATTACHMENT_SCAN_MAX_QUEUED (scans that may wait for a slot per process), default 100 */
+    get attachmentScanMaxQueued() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_QUEUED', 100);
+    }
+
+    /** @returns {number} ATTACHMENT_SCAN_MAX_QUEUED_PER_USER (scans one user may have waiting per process), default 20 */
+    get attachmentScanMaxQueuedPerUser() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_QUEUED_PER_USER', 20);
+    }
+
+    /** @returns {number} ATTACHMENT_SCAN_BREAKER_FAILURES, default 5 */
+    get attachmentScanBreakerFailures() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_BREAKER_FAILURES', 5);
+    }
+
+    /** @returns {number} ATTACHMENT_SCAN_BREAKER_OPEN_MS, default 30000 */
+    get attachmentScanBreakerOpenMs() {
+        return this._attachmentScanNumber('ATTACHMENT_SCAN_BREAKER_OPEN_MS', 30000);
+    }
+
+    /**
+     * Reads a positive integer from the environment, or returns NaN for an invalid value so
+     * attachmentScanConfig can name the variable.
+     * @param {string} name
+     * @param {number} fallback
+     * @returns {number}
+     */
+    _attachmentScanNumber(name, fallback) {
+        const raw = env[name];
+        if (raw === undefined || raw === '') {
+            return fallback;
+        }
+        return /^[1-9][0-9]*$/.test(String(raw).trim()) ? parseInt(raw, 10) : Number.NaN;
+    }
+
+    /**
+     * All attachment scan settings, validated. Throws an Error that names the offending
+     * variable (never its value) when a setting is invalid, or when the mode is not off and the
+     * scanner URL is missing, not a URL, or not https (http is allowed only for localhost and
+     * loopback addresses).
+     * @returns {Readonly<{mode: string, scope: string, url: string|undefined, timeoutMs: number,
+     *     maxBytes: number, maxLeaves: number, maxResourceBytes: number, maxConcurrent: number,
+     *     maxConcurrentPerUser: number, maxQueued: number, maxQueuedPerUser: number,
+     *     breakerFailures: number, breakerOpenMs: number}>}
+     */
+    get attachmentScanConfig() {
+        const mode = this.attachmentScanMode;
+        if (!['off', 'shadow', 'enforce'].includes(mode)) {
+            throw new Error('ATTACHMENT_SCAN_MODE must be off, shadow or enforce');
+        }
+        const scope = this.attachmentScanScope;
+        if (!['patient', 'all'].includes(scope)) {
+            throw new Error('ATTACHMENT_SCAN_SCOPE must be patient or all');
+        }
+        const numbers = {
+            timeoutMs: ['ATTACHMENT_SCAN_TIMEOUT_MS', this.attachmentScanTimeoutMs],
+            maxBytes: ['ATTACHMENT_SCAN_MAX_BYTES', this.attachmentScanMaxBytes],
+            maxLeaves: ['ATTACHMENT_SCAN_MAX_LEAVES', this.attachmentScanMaxLeaves],
+            maxResourceBytes: ['ATTACHMENT_SCAN_MAX_RESOURCE_BYTES', this.attachmentScanMaxResourceBytes],
+            maxConcurrent: ['ATTACHMENT_SCAN_MAX_CONCURRENT', this.attachmentScanMaxConcurrent],
+            maxConcurrentPerUser: [
+                'ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER', this.attachmentScanMaxConcurrentPerUser
+            ],
+            maxQueued: ['ATTACHMENT_SCAN_MAX_QUEUED', this.attachmentScanMaxQueued],
+            maxQueuedPerUser: ['ATTACHMENT_SCAN_MAX_QUEUED_PER_USER', this.attachmentScanMaxQueuedPerUser],
+            breakerFailures: ['ATTACHMENT_SCAN_BREAKER_FAILURES', this.attachmentScanBreakerFailures],
+            breakerOpenMs: ['ATTACHMENT_SCAN_BREAKER_OPEN_MS', this.attachmentScanBreakerOpenMs]
+        };
+        const values = {};
+        for (const [key, [name, value]] of Object.entries(numbers)) {
+            if (!Number.isInteger(value) || value <= 0) {
+                throw new Error(`${name} must be a positive integer`);
+            }
+            if (value > ATTACHMENT_SCAN_UPPER_BOUNDS[key]) {
+                throw new Error(`${name} must not be more than ${ATTACHMENT_SCAN_UPPER_BOUNDS[key]}`);
+            }
+            values[key] = value;
+        }
+        let url;
+        if (mode !== 'off') {
+            url = this._validatedAttachmentScanUrl();
+        }
+        return Object.freeze({ mode, scope, url, ...values });
+    }
+
+    /**
+     * @returns {string} the scanner URL without a trailing slash
+     */
+    _validatedAttachmentScanUrl() {
+        const raw = this.attachmentScanUrl;
+        let parsed;
+        try {
+            parsed = new URL(raw);
+        } catch {
+            throw new Error('ATTACHMENT_SCAN_URL must be set to the document scanner URL');
+        }
+        if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+            throw new Error('ATTACHMENT_SCAN_URL must not contain credentials, a query or a fragment');
+        }
+        const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+        const allowed = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && loopback);
+        if (!allowed) {
+            throw new Error('ATTACHMENT_SCAN_URL must use https (http only for localhost)');
+        }
+        return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
     }
 
     /**

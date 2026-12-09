@@ -114,6 +114,7 @@ describe('MergeManager', () => {
         mergeManager.configManager = mockConfigManager;
         mergeManager.databaseAttachmentManager = mockDatabaseAttachmentManager;
         mergeManager.base64DataManager = mockBase64DataManager;
+        mergeManager.attachmentScanManager = { scanAsync: jest.fn().mockResolvedValue(undefined) };
         mergeManager.postRequestProcessor = mockPostRequestProcessor;
         mergeManager.groupMemberMerger = { mergeMembers: jest.fn(({ resource }) => resource) };
         mockAssertNotHiddenAsync = jest.fn().mockResolvedValue(undefined);

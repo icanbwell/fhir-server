@@ -4,6 +4,7 @@ const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../../../preSaveHandlers/preSaveOptions');
 const { DatabaseAttachmentManager } = require('../../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../../dataLayer/base64DataManager');
+const { AttachmentScanManager } = require('../../../attachmentScan/attachmentScanManager');
 const { RethrownError } = require('../../../utils/rethrownError');
 const { BLOB_OP } = require('../../../constants');
 const { buildContextDataForHybridStorage } = require('../../../utils/contextDataBuilder');
@@ -30,6 +31,7 @@ class AttachmentsStep {
      * @param {PreSaveManager} preSaveManager
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
+     * @param {AttachmentScanManager} attachmentScanManager
      * @param {ConfigManager} configManager
      * @param {boolean} [alwaysCreateNewBase64] when true, the base64 insert is called with
      *        `{ alwaysCreateNew: true }`; when false (the default), it is called without options
@@ -38,6 +40,7 @@ class AttachmentsStep {
         preSaveManager,
         databaseAttachmentManager,
         base64DataManager,
+        attachmentScanManager,
         configManager,
         alwaysCreateNewBase64 = false
     }) {
@@ -56,6 +59,11 @@ class AttachmentsStep {
          */
         this.base64DataManager = base64DataManager;
         assertTypeEquals(base64DataManager, Base64DataManager);
+        /**
+         * @type {AttachmentScanManager}
+         */
+        this.attachmentScanManager = attachmentScanManager;
+        assertTypeEquals(attachmentScanManager, AttachmentScanManager);
         /**
          * @type {ConfigManager}
          */
@@ -117,6 +125,13 @@ class AttachmentsStep {
         try {
             const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
             doc = await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions });
+            if (!item.attachmentsScanned) {
+                await this.attachmentScanManager.scanAsync({
+                    resource: doc,
+                    storedResource: item.scanBaseline ?? item.stored ?? undefined,
+                    requestInfo
+                });
+            }
             doc = await this.databaseAttachmentManager.transformAttachments(doc);
             doc = this.alwaysCreateNewBase64
                 ? await this.base64DataManager.transformAsync(doc, BLOB_OP.INSERT, requestInfo, {

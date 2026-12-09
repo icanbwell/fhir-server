@@ -17,6 +17,7 @@ const { fhirContentTypes } = require('../../utils/contentTypes');
 const { ParsedArgs } = require('../query/parsedArgs');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
+const { AttachmentScanManager } = require('../../attachmentScan/attachmentScanManager');
 const { ConfigManager } = require('../../utils/configManager');
 const { isTrue } = require('../../utils/isTrue');
 const { SecurityTagSystem } = require('../../utils/securityTagSystem');
@@ -59,6 +60,7 @@ class PatchOperation {
      * @param {FastDatabaseBulkInserter} fastDatabaseBulkInserter
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
+     * @param {AttachmentScanManager} attachmentScanManager
      * @param {ConfigManager} configManager
      * @param {SearchManager} searchManager
      * @param {ResourceMerger} resourceMerger
@@ -84,6 +86,7 @@ class PatchOperation {
             fastDatabaseBulkInserter,
             databaseAttachmentManager,
             base64DataManager,
+            attachmentScanManager,
             configManager,
             searchManager,
             resourceMerger,
@@ -141,6 +144,11 @@ class PatchOperation {
          */
         this.base64DataManager = base64DataManager;
         assertTypeEquals(base64DataManager, Base64DataManager);
+        /**
+         * @type {AttachmentScanManager}
+         */
+        this.attachmentScanManager = attachmentScanManager;
+        assertTypeEquals(attachmentScanManager, AttachmentScanManager);
 
         /**
          * @type {ConfigManager}
@@ -629,6 +637,12 @@ class PatchOperation {
                     currentResource: foundResource,
                     original_source: foundResource.meta?.source,
                     incrementVersion: true
+                });
+
+                // Scan the patched attachment bytes before anything is removed or stored; the
+                // hydrated stored resource tells which bytes are unchanged.
+                await this.attachmentScanManager.scanAsync({
+                    resource, storedResource: foundResource, requestInfo
                 });
 
                 // removing the files that are patched

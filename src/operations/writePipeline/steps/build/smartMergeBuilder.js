@@ -7,6 +7,7 @@ const { ResourceMerger } = require('../../../common/resourceMerger');
 const { GroupMemberMerger } = require('../../../common/groupMemberMerger');
 const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../../../dataLayer/base64DataManager');
+const { AttachmentScanManager } = require('../../../../attachmentScan/attachmentScanManager');
 const { BadRequestError } = require('../../../../utils/httpErrors');
 const { buildOperationOutcomeFromIssues } = require('../../../../utils/operationOutcomeBuilder');
 const { getExtendedGroupMemberWriteError } = require('../../../../utils/mongoGroupExtendedTag');
@@ -33,6 +34,7 @@ class SmartMergeBuilder {
      * @param {ConfigManager} configManager
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
+     * @param {AttachmentScanManager} attachmentScanManager
      * @param {GroupMemberMerger} groupMemberMerger
      */
     constructor ({
@@ -41,6 +43,7 @@ class SmartMergeBuilder {
         configManager,
         databaseAttachmentManager,
         base64DataManager,
+        attachmentScanManager,
         groupMemberMerger
     }) {
         /**
@@ -68,6 +71,11 @@ class SmartMergeBuilder {
          */
         this.base64DataManager = base64DataManager;
         assertTypeEquals(base64DataManager, Base64DataManager);
+        /**
+         * @type {AttachmentScanManager}
+         */
+        this.attachmentScanManager = attachmentScanManager;
+        assertTypeEquals(attachmentScanManager, AttachmentScanManager);
         /**
          * @type {GroupMemberMerger}
          */
@@ -138,6 +146,12 @@ class SmartMergeBuilder {
             });
         }
 
+        // Scan before the merge: it deactivates the stored files the body replaces, which a rejected
+        // write must not do.
+        await this.attachmentScanManager.scanAsync({
+            resource: incoming, storedResource: item.stored, requestInfo
+        });
+        item.attachmentsScanned = true;
         const { updatedResource } = await this.resourceMerger.fastMergeResourceAsync({
             requestInfo,
             currentResource: item.stored,

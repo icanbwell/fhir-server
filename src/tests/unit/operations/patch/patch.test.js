@@ -64,6 +64,7 @@ const { WritePipeline } = require('../../../../operations/writePipeline/writePip
 const { PatchResponder } = require('../../../../operations/writePipeline/operations/patch/responder');
 const { PatientDataViewControlExclusion } = require('../../../../utils/patientDataViewControlExclusion');
 const { PATCH_WRITE_PROFILE } = require('../../../../operations/writePipeline/operations/patch/profile');
+const { buildDisabledAttachmentScanManager } = require('../../attachmentScan/disabledAttachmentScanManager');
 
 BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
 
@@ -86,6 +87,7 @@ describe('PatchOperation', () => {
             fastDatabaseBulkInserter: createMockInstance(FastDatabaseBulkInserter),
             databaseAttachmentManager: createMockInstance(DatabaseAttachmentManager),
             base64DataManager: createMockInstance(Base64DataManager),
+            attachmentScanManager: buildDisabledAttachmentScanManager(),
             configManager: createMockInstance(ConfigManager),
             searchManager: createMockInstance(SearchManager),
             resourceMerger: createMockInstance(ResourceMerger),

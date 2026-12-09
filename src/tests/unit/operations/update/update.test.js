@@ -54,6 +54,7 @@ const { UpdateResponder } = require('../../../../operations/writePipeline/operat
 const { PatientDataViewControlExclusion } = require('../../../../utils/patientDataViewControlExclusion');
 const { UPDATE_WRITE_PROFILE } = require('../../../../operations/writePipeline/operations/update/profile');
 const { GroupMemberMerger } = require('../../../../operations/common/groupMemberMerger');
+const { buildDisabledAttachmentScanManager } = require('../../attachmentScan/disabledAttachmentScanManager');
 
 BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
 
@@ -81,6 +82,7 @@ describe('UpdateOperation', () => {
             configManager: createMockInstance(ConfigManager),
             databaseAttachmentManager: createMockInstance(DatabaseAttachmentManager),
             base64DataManager: createMockInstance(Base64DataManager),
+            attachmentScanManager: buildDisabledAttachmentScanManager(),
             postSaveHandlerFactory: createMockInstance(
                 require('../../../../dataLayer/postSaveHandlers/postSaveHandlerFactory').PostSaveHandlerFactory
             ),

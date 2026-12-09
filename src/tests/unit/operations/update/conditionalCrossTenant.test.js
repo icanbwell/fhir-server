@@ -95,6 +95,7 @@ const { RemoveHelper } = require('../../../../operations/remove/removeHelper');
 const { MongoGroupMemberRepository } = require('../../../../dataLayer/repositories/mongoGroupMemberRepository');
 const BaseSerializer = require('../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 const { GroupMemberMerger } = require('../../../../operations/common/groupMemberMerger');
+const { buildDisabledAttachmentScanManager } = require('../../attachmentScan/disabledAttachmentScanManager');
 
 BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
 
@@ -155,6 +156,7 @@ describe('Conditional Update — Cross-Tenant Security', () => {
             configManager: createMockInstance(ConfigManager),
             databaseAttachmentManager: createMockInstance(DatabaseAttachmentManager),
             base64DataManager: createMockInstance(Base64DataManager),
+            attachmentScanManager: buildDisabledAttachmentScanManager(),
             postSaveHandlerFactory: createMockInstance(
                 require('../../../../dataLayer/postSaveHandlers/postSaveHandlerFactory').PostSaveHandlerFactory
             ),

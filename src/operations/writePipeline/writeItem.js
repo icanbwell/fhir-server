@@ -69,6 +69,18 @@ class WriteItem {
          */
         this.candidate = null;
         /**
+         * True once a builder has had the incoming attachment bytes scanned, so the attachments step
+         * does not scan them again.
+         * @type {boolean}
+         */
+        this.attachmentsScanned = false;
+        /**
+         * The stored document with its attachment bytes read back in, when the builder has one; the
+         * scan compares the candidate's bytes with it so unchanged bytes are not scanned again.
+         * @type {Object|null}
+         */
+        this.scanBaseline = null;
+        /**
          * @type {'insert'|'update'|null}
          */
         this.writeMode = null;
