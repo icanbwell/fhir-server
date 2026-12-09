@@ -16,6 +16,7 @@ const { historyCloudStoragePrefix } = require('../../operations/history/historyC
 const LAST_UPDATED_FIELD = 'resource.meta.lastUpdated';
 const LAST_UPDATED_INDEX_NAME = 'history_resource_lastUpdated';
 const QUERY_MAX_TIME_MS = 60000;
+const RESOURCE_TYPE_PATTERN = /^[A-Z][A-Za-z]+$/;
 const OLDEST_FIRST = 1;
 const NEWEST_FIRST = -1;
 const PROJECTION = Object.freeze({ _id: 1, 'resource._uuid': 1, [LAST_UPDATED_FIELD]: 1 });
@@ -51,12 +52,16 @@ Options:
  * Splits a comma-separated list of resource types, trimming blanks and dropping duplicates.
  * @param {string} raw
  * @returns {string[]}
- * @throws {Error} when the list has an empty entry
+ * @throws {Error} when the list has an empty entry or an entry that is not a resource type name
  */
-function parseResourceTypes (raw) {
+function parseResourceTypes(raw) {
     const types = raw.split(',').map((type) => type.trim());
     if (types.some((type) => type === '')) {
         throw new Error(`--resource-type has an empty entry: ${raw}`);
+    }
+    const invalid = types.find((type) => !RESOURCE_TYPE_PATTERN.test(type));
+    if (invalid) {
+        throw new Error(`--resource-type is not a resource type: ${invalid}`);
     }
     return [...new Set(types)];
 }
@@ -67,7 +72,7 @@ function parseResourceTypes (raw) {
  * @returns {ParsedOptions}
  * @throws {Error} on an unknown flag or a missing value or resource type
  */
-function parseArgs (argv) {
+function parseArgs(argv) {
     const options = { help: false };
     for (let i = 0; i < argv.length; i++) {
         const flag = argv[i];
@@ -80,6 +85,11 @@ function parseArgs (argv) {
                 const value = argv[++i];
                 if (!value || value.startsWith('--')) {
                     throw new Error('--resource-type requires a value');
+                }
+                if (options.resourceTypes) {
+                    throw new Error(
+                        '--resource-type may only be given once; use a comma-separated list'
+                    );
                 }
                 options.resourceTypes = parseResourceTypes(value);
                 break;
@@ -99,7 +109,7 @@ function parseArgs (argv) {
  * @param {Object|null} doc
  * @returns {BoundSummary|null}
  */
-function toBoundSummary (doc) {
+function toBoundSummary(doc) {
     if (!doc) {
         return null;
     }
@@ -117,7 +127,7 @@ function toBoundSummary (doc) {
  * @param {1|-1} direction 1 for the oldest record, -1 for the newest
  * @returns {Promise<BoundSummary|null>}
  */
-async function findBoundAsync (collection, direction) {
+async function findBoundAsync(collection, direction) {
     // Only date values count: entries with a missing or null lastUpdated sort first on an ascending read
     // and would otherwise be returned as the "oldest" record ($exists would still match a null value).
     const docs = await collection
@@ -135,7 +145,7 @@ async function findBoundAsync (collection, direction) {
  * @param {import('mongodb').Collection} collection
  * @returns {Promise<{oldest: BoundSummary|null, newest: BoundSummary|null}>}
  */
-async function findHistoryBoundsAsync (collection) {
+async function findHistoryBoundsAsync(collection) {
     const [oldest, newest] = await Promise.all([
         findBoundAsync(collection, OLDEST_FIRST),
         findBoundAsync(collection, NEWEST_FIRST)
@@ -150,7 +160,7 @@ async function findHistoryBoundsAsync (collection) {
  * @param {string} collectionName
  * @returns {Promise<boolean>}
  */
-async function collectionExistsAsync (db, collectionName) {
+async function collectionExistsAsync(db, collectionName) {
     return db.listCollections({ name: collectionName }, { nameOnly: true }).hasNext();
 }
 
@@ -160,21 +170,42 @@ async function collectionExistsAsync (db, collectionName) {
  * @param {string[]} resourceTypes
  * @returns {Promise<number>} 0 when every type was read, 1 when any type failed or has no collection
  */
-async function reportHistoryBoundsAsync (historyDb, resourceTypes) {
+async function reportHistoryBoundsAsync(historyDb, resourceTypes) {
     let exitCode = 0;
     for (const resourceType of resourceTypes) {
+        // the history-bucket prefix of a type is equal to the name of its MongoDB history collection
         const collection = historyCloudStoragePrefix(resourceType);
         try {
             if (!(await collectionExistsAsync(historyDb, collection))) {
-                logError('History collection not found, check the resource type', { resourceType, collection });
+                logError('History collection not found, check the resource type', {
+                    resourceType,
+                    collection
+                });
                 exitCode = 1;
                 continue;
             }
-            const { oldest, newest } = await findHistoryBoundsAsync(historyDb.collection(collection));
-            logInfo('History bounds', { resourceType, collection, oldest, newest });
+            const { oldest, newest } = await findHistoryBoundsAsync(
+                historyDb.collection(collection)
+            );
+            // Documents without a date lastUpdated are never reported as a bound; the estimated total
+            // (collection metadata, no scan) shows when documents remain that the bounds do not cover.
+            const estimatedDocuments = await historyDb
+                .collection(collection)
+                .estimatedDocumentCount();
+            logInfo('History bounds', {
+                resourceType,
+                collection,
+                estimatedDocuments,
+                oldest,
+                newest
+            });
         } catch (error) {
             // keep going: one failing type must not hide the others
-            logError('Failed to read history bounds', { resourceType, collection, error: error.message });
+            logError('Failed to read history bounds', {
+                resourceType,
+                collection,
+                error: error.message
+            });
             exitCode = 1;
         }
     }
@@ -184,7 +215,7 @@ async function reportHistoryBoundsAsync (historyDb, resourceTypes) {
 /**
  * @returns {Promise<number>} exit code: 0 on success, 1 on bad arguments or a failed read
  */
-async function main () {
+async function main() {
     let options;
     try {
         options = parseArgs(process.argv.slice(2));
