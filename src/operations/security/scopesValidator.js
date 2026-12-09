@@ -1,4 +1,5 @@
 const {ForbiddenError} = require('../../utils/httpErrors');
+const {ServerError} = require('../../middleware/fhir/utils/server.error');
 const {assertTypeEquals} = require('../../utils/assertType');
 const {ScopesManager} = require('./scopesManager');
 const {FhirLoggingManager} = require('../common/fhirLoggingManager');
@@ -9,6 +10,13 @@ const {PreSaveOptions} = require('../../preSaveHandlers/preSaveOptions');
 const {RESOURCE_RESTRICTION_TAG, AUTH_USER_TYPES} = require('../../constants');
 const {DelegatedAccessScopeManager} = require('./delegatedAccessScopeManager');
 const {logInfo} = require('../common/logging');
+const {
+    refuseDecision,
+    allowDecision,
+    delegatedOperationKind,
+    DELEGATED_ACCESS_REASON
+} = require('../../utils/delegatedAccessDecision');
+const {recordDelegatedAccessDecision} = require('../../utils/delegatedAccessDecisionRecorder');
 const {
     parseScopeToken,
     getRequiredCrudsForAccessRequested,
@@ -119,13 +127,35 @@ class ScopesValidator {
     async isScopesValidAsync({requestInfo, resourceType, accessRequested, action, base_version}) {
         // eslint-disable-next-line no-useless-catch
         try {
-            if (this.configManager.enableDelegatedAccessDetection && requestInfo.userType === AUTH_USER_TYPES.delegatedUser) {
-                const isAllowed = await this.delegatedAccessScopeManager.isAccessAllowedAsync({
-                    actor: requestInfo.actor,
-                    personIdFromJwtToken: requestInfo.personIdFromJwtToken,
-                    base_version
-                });
-                if (!isAllowed) {
+            const isDelegatedRequest = !!(
+                this.configManager.enableDelegatedAccessDetection &&
+                requestInfo.userType === AUTH_USER_TYPES.delegatedUser
+            );
+            if (isDelegatedRequest) {
+                let decision;
+                try {
+                    decision = await this.delegatedAccessScopeManager.decideAccessAsync({
+                        actor: requestInfo.actor,
+                        personIdFromJwtToken: requestInfo.personIdFromJwtToken,
+                        base_version,
+                        resourceType,
+                        accessRequested
+                    });
+                } catch (error) {
+                    if (error instanceof ServerError && error.statusCode === 403) {
+                        recordDelegatedAccessDecision({
+                            decision: refuseDecision(DELEGATED_ACCESS_REASON.NO_CONSENT),
+                            resourceType,
+                            accessRequested,
+                            actor: requestInfo.actor
+                        });
+                    }
+                    throw error;
+                }
+                if (!decision.allowed) {
+                    recordDelegatedAccessDecision({
+                        decision, resourceType, accessRequested, actor: requestInfo.actor
+                    });
                     return new ForbiddenError(
                         'User does not have valid permission for delegated access'
                     );
@@ -177,6 +207,26 @@ class ScopesValidator {
                     const accessCodes = this.scopesManager.getAccessCodesFromScopes(accessRequested, user, scope);
                     // check if atleast one access code with requested access is present or patient scope is present
                     if (accessCodes.length > 0 || accessViaPatientScopes) {
+                        if (isDelegatedRequest && delegatedOperationKind(accessRequested) === 'read') {
+                            recordDelegatedAccessDecision({
+                                decision: allowDecision(), resourceType, accessRequested, actor: requestInfo.actor
+                            });
+                        }
+                        if (
+                            !accessViaPatientScopes &&
+                            this.configManager.logPatientScopeNonPatientResourceReads &&
+                            this.scopesManager.hasPatientScope({scope})
+                        ) {
+                            // no user identifier or scope string: this line is for counting only
+                            logInfo('Patient scoped token read a resource type with no patient filter', {
+                                resourceType,
+                                accessRequested,
+                                action,
+                                userType: requestInfo.userType,
+                                hasWildcardAccess: accessCodes.includes('*'),
+                                hasPersonId: Boolean(requestInfo.personIdFromJwtToken)
+                            });
+                        }
                         return;
                     }
                 }
@@ -196,6 +246,14 @@ class ScopesValidator {
                 forbiddenError = new ForbiddenError(errorMessage);
             }
 
+            if (isDelegatedRequest) {
+                recordDelegatedAccessDecision({
+                    decision: refuseDecision(DELEGATED_ACCESS_REASON.SCOPE_MISSING),
+                    resourceType,
+                    accessRequested,
+                    actor: requestInfo.actor
+                });
+            }
             return forbiddenError;
         } catch (err) {
             throw err;
@@ -418,7 +476,7 @@ class ScopesValidator {
         // eslint-disable-next-line no-useless-catch
         try {
             // Run preSave to generate _uuid values for references and resource
-            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
+            const preSaveOptions = PreSaveOptions.forStoredCopy(requestInfo);
             resource = await this.preSaveManager.preSaveAsync({resource, options: preSaveOptions});
             // validate access scopes for resource
             this.isAccessToResourceAllowedByAccessScopes({requestInfo, resource, accessRequested});

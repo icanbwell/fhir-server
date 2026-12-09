@@ -58,6 +58,7 @@ process.env.PERSON_MATCHING_SERVICE_TOKEN_URL = process.env.PERSON_MATCHING_SERV
 const { createContainer } = require('../../createContainer');
 const { SimpleContainer } = require('../../utils/simpleContainer');
 const { ConfigManager } = require('../../utils/configManager');
+const { WorkerLoadReporter } = require('../../utils/cluster/workerLoadReporter');
 const { DummyKafkaClient } = require('../../utils/dummyKafkaClient');
 const { DummyKafkaClientV2 } = require('../../utils/dummyKafkaClientV2');
 const { FhirRouter } = require('../../middleware/fhir/router');
@@ -73,6 +74,7 @@ const { ReferenceGlobalIdHandler } = require('../../preSaveHandlers/handlers/ref
 const { OperationAccessManager } = require('../../utils/operationAccessManager');
 const { CMSManager } = require('../../utils/cmsManager');
 const { DelegatedAccessManager } = require('../../utils/delegatedAccessManager');
+const { DelegatedAccessCheckStep } = require('../../operations/writePipeline/steps/delegatedAccessCheckStep');
 const { ResourceOperationAccessProvider } = require('../../utils/resourceOperationAccessProvider');
 const { EnrichmentManager } = require('../../enrich/enrich');
 const { IdentifierEnrichmentProvider } = require('../../enrich/providers/identifierEnrichmentProvider');
@@ -99,6 +101,8 @@ const { UpdateResponder } = require('../../operations/writePipeline/operations/u
 const { PATCH_WRITE_PROFILE } = require('../../operations/writePipeline/operations/patch/profile');
 const { PatchResponder } = require('../../operations/writePipeline/operations/patch/responder');
 const { FindExistingStep } = require('../../operations/writePipeline/steps/findExistingStep');
+const { ViewControlGuardedLoader } = require('../../operations/writePipeline/steps/load/viewControlGuardedLoader');
+const { BulkPreloadLoader } = require('../../operations/writePipeline/steps/load/bulkPreloadLoader');
 const { AccessCheckStep } = require('../../operations/writePipeline/steps/accessCheckStep');
 const { AttachmentsStep } = require('../../operations/writePipeline/steps/attachmentsStep');
 const { SearchExistingLoader } = require('../../operations/writePipeline/steps/load/searchExistingLoader');
@@ -141,6 +145,26 @@ describe('createContainer', () => {
         const descriptor = Object.getOwnPropertyDescriptor(container, 'configManager');
         expect(descriptor.configurable).toBe(true);
         expect(descriptor.enumerable).toBe(true);
+    });
+
+    test('workerLoadReporter reports over this process\'s IPC channel at the configured interval, without attaching', () => {
+        const original = process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS;
+        process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS = '40';
+        const listenersBefore = process.listenerCount('message');
+        try {
+            const reporter = createContainer().workerLoadReporter;
+
+            expect(reporter).toBeInstanceOf(WorkerLoadReporter);
+            expect(reporter.channel).toBe(process);
+            expect(reporter.intervalMs).toBe(40);
+            expect(process.listenerCount('message')).toBe(listenersBefore);
+        } finally {
+            if (original === undefined) {
+                delete process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS;
+            } else {
+                process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS = original;
+            }
+        }
     });
 
     test('configManager resolves to a real ConfigManager instance', () => {
@@ -189,6 +213,36 @@ describe('createContainer', () => {
         } finally {
             if (original !== undefined) {
                 process.env.ENABLE_EVENTS_KAFKA_V2 = original;
+            }
+        }
+    });
+
+    test.each([
+        ['enabled', '1', DummyKafkaClientV2, false],
+        ['disabled', undefined, DummyKafkaClientV2, true]
+    ])('compositionGenerationEventProducer is wired to the registered kafkaClientV2 (V2 flag %s)', (_label, flag, _type, isDummy) => {
+        const original = process.env.ENABLE_EVENTS_KAFKA_V2;
+        const originalUrls = process.env.KAFKA_V2_URLS;
+        if (flag === undefined) {
+            delete process.env.ENABLE_EVENTS_KAFKA_V2;
+        } else {
+            process.env.ENABLE_EVENTS_KAFKA_V2 = flag;
+            process.env.KAFKA_V2_URLS = 'kafka-v2.example.test:9098';
+        }
+        try {
+            const container = createContainer();
+            expect(container.compositionGenerationEventProducer.kafkaClientV2).toBe(container.kafkaClientV2);
+            expect(container.compositionGenerationEventProducer.kafkaClientV2 instanceof DummyKafkaClientV2).toBe(isDummy);
+        } finally {
+            if (original === undefined) {
+                delete process.env.ENABLE_EVENTS_KAFKA_V2;
+            } else {
+                process.env.ENABLE_EVENTS_KAFKA_V2 = original;
+            }
+            if (originalUrls === undefined) {
+                delete process.env.KAFKA_V2_URLS;
+            } else {
+                process.env.KAFKA_V2_URLS = originalUrls;
             }
         }
     });
@@ -266,6 +320,9 @@ describe('createContainer', () => {
             container.writePipeline.stepVariants;
         expect(findExisting.search).toBeInstanceOf(FindExistingStep);
         expect(findExisting.search.existingResourceLoader).toBeInstanceOf(SearchExistingLoader);
+        expect(findExisting.search.existingResourceLoader.patientDataViewControlExclusion)
+            .toBe(container.patientDataViewControlExclusion);
+        expect(findExisting.search.existingResourceLoader.operation).toBe('patch');
         expect(accessBeforeBuild.stored).toBeInstanceOf(AccessCheckStep);
         expect(accessBeforeBuild.stored.accessChecker).toBeInstanceOf(StoredAccessChecker);
         expect(buildDocument.patch).toBeInstanceOf(BuildDocumentStep);
@@ -279,6 +336,20 @@ describe('createContainer', () => {
         expect(write.patch.writer.groupMemberPatchStrategy).toBe(buildDocument.patch.builder.groupMemberPatchStrategy);
     });
 
+    test('writePipeline guards the stored loader of the update and $merge profiles, each under its own operation label', () => {
+        const pipeline = createContainer().writePipeline;
+        const { bulkViewControl, bulkViewControlMerge } = pipeline.stepVariants.findExisting;
+        expect(UPDATE_WRITE_PROFILE.variants.findExisting).toBe('bulkViewControl');
+        expect(MERGE_WRITE_PROFILE.variants.findExisting).toBe('bulkViewControlMerge');
+        expect([bulkViewControl, bulkViewControlMerge].map((step) => step.existingResourceLoader.operation))
+            .toStrictEqual(['update', 'merge']);
+        for (const step of [bulkViewControl, bulkViewControlMerge]) {
+            expect(step.existingResourceLoader).toBeInstanceOf(ViewControlGuardedLoader);
+            expect(step.existingResourceLoader.existingResourceLoader).toBeInstanceOf(BulkPreloadLoader);
+        }
+        expect(pipeline.findExistingStep.existingResourceLoader).toBeInstanceOf(BulkPreloadLoader);
+    });
+
     test('patchOperation is wired to the write pipeline, its switch and the patch responder', () => {
         const container = createContainer();
         const operation = container.patchOperation;
@@ -289,9 +360,16 @@ describe('createContainer', () => {
         expect(container.writePipeline.registeredProfiles.has(PATCH_WRITE_PROFILE)).toBe(true);
     });
 
+    test('writePipeline wires the delegated access check step to the shared rules manager and scopes validator', () => {
+        const container = createContainer();
+        const step = container.writePipeline.delegatedAccessCheckStep;
+        expect(step).toBeInstanceOf(DelegatedAccessCheckStep);
+        expect(step.delegatedAccessRulesManager).toBe(container.delegatedAccessRulesManager);
+        expect(step.scopesValidator).toBe(container.scopesValidator);
+    });
+
     test('writePipeline still resolves the $merge and create profiles to their steps', () => {
         const pipeline = createContainer().writePipeline;
-        expect(MERGE_WRITE_PROFILE.variants).toBeUndefined();
         expect(pipeline.identifyStep.identityResolver).toBeInstanceOf(SourceIdentityResolver);
         expect(pipeline.buildDocumentStep.builder).toBeInstanceOf(SmartMergeBuilder);
         expect(pipeline.writeStep.writer).toBeInstanceOf(VersionedWriter);

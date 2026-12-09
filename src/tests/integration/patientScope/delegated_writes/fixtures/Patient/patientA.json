@@ -1,0 +1,19 @@
+{
+    "resourceType": "Patient",
+    "id": "a2000000-0000-4000-8000-000000000001",
+    "meta": {
+        "source": "https://www.icanbwell.com/synthetic",
+        "security": [
+            {
+                "system": "https://www.icanbwell.com/owner",
+                "code": "client"
+            },
+            {
+                "system": "https://www.icanbwell.com/access",
+                "code": "client"
+            }
+        ]
+    },
+    "gender": "unknown",
+    "birthDate": "1970-01-01"
+}

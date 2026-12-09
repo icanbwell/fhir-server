@@ -14,6 +14,10 @@ const {assertTypeEquals} = require("../utils/assertType");
 const {ConfigManager} = require("../utils/configManager");
 const {DelegatedAccessRulesManager} = require('../utils/delegatedAccessRulesManager');
 const {ReferenceParser} = require('../utils/referenceParser');
+const {filterToV2LetterScopes} = require('../operations/security/smartScopeParser');
+
+/** Scope prefix of an all-tenant access scope, as in `access/*.*` or `access/*.read`. */
+const ALL_TENANT_ACCESS_SCOPE_PREFIX = 'access/*.';
 
 /**
  * @typedef {Object} UserInfo
@@ -109,6 +113,24 @@ class AuthService {
          * @type {string[]}
          */
         this.audienceWhitelist = this.configManager.authAudienceWhitelist;
+
+        /**
+         * Issuers, and `issuer|clientId` pairs, allowed to hold an all-tenant access scope. When both are
+         * empty the restriction is off (backwards-compatible default); when either is set, a token
+         * carrying an all-tenant access scope must match one of them.
+         * @type {string[]}
+         */
+        this.allTenantAccessAllowedIssuers = this.configManager.authAllTenantAccessAllowedIssuers || [];
+
+        /**
+         * @type {string[]}
+         */
+        this.allTenantAccessAllowedClients = this.configManager.authAllTenantAccessAllowedClients || [];
+
+        /**
+         * @type {string[]}
+         */
+        this.issuerWhitelist = this.configManager.authIssuerWhitelist || [];
 
         /**
          * @type {string[]}
@@ -298,6 +320,16 @@ class AuthService {
             done(null, false, {reason: 'no_scope'});
             return;
         }
+        if (this.hasAllTenantAccessScope(scope) && !this.isAllowedToHoldAllTenantAccess({jwt_payload, client_id})) {
+            logWarn('Auth rejected', {
+                reason: 'all_tenant_access_not_allowed',
+                issuer: jwt_payload.iss,
+                clientId: client_id,
+                subject
+            });
+            done(null, false, { reason: 'all_tenant_access_not_allowed' });
+            return;
+        }
         const context = {};
         if (username) {
             context.username = username;
@@ -349,6 +381,19 @@ class AuthService {
                 } else if (result.actor) {
                     context.actor = result.actor;
                     context.userType = AUTH_USER_TYPES.delegatedUser;
+
+                    if (this.configManager.enableDelegatedV2ScopesOnly && !context.actor.isOrganizationActor) {
+                        scope = filterToV2LetterScopes(scope);
+                        if (!this.hasPatientScope(scope)) {
+                            logWarn('Auth rejected', {
+                                reason: 'delegated_actor_no_v2_scope',
+                                username,
+                                subject
+                            });
+                            done(null, false, { reason: 'delegated_actor_no_v2_scope' });
+                            return;
+                        }
+                    }
 
                     if (Array.isArray(jwt_payload.entitlements)) {
                         context.purposeOfUse = jwt_payload.entitlements;
@@ -558,6 +603,43 @@ class AuthService {
     }
 
     /**
+     * Whether a space-separated scope string holds a patient/ scope. The match is case-insensitive
+     * and the string is split on a single space, the same rule getFieldsFromToken uses for isUser.
+     * @param {string} scope
+     * @returns {boolean}
+     */
+    hasPatientScope(scope) {
+        return scope.split(' ').some((token) => token.toLowerCase().startsWith('patient/'));
+    }
+
+    /**
+     * Whether a space-separated scope string holds an all-tenant access scope (`access/*.<cruds>`).
+     * Tenant-scoped access codes such as `access/client.*` are not all-tenant. This must flag at least
+     * every scope that ScopesManager.getAccessCodesFromScopes turns into the '*' code (it may flag a
+     * malformed `access/*.<junk>` too, which fails closed); a unit test pins the two together.
+     * @param {string} scope
+     * @returns {boolean}
+     */
+    hasAllTenantAccessScope(scope) {
+        return scope.split(' ').some((token) => token.startsWith(ALL_TENANT_ACCESS_SCOPE_PREFIX));
+    }
+
+    /**
+     * Whether the token may hold an all-tenant access scope. Always true while the restriction is
+     * off; otherwise the token's issuer or client id must be on the allowlist.
+     * @param {Object} jwt_payload
+     * @param {string|undefined} client_id
+     * @returns {boolean}
+     */
+    isAllowedToHoldAllTenantAccess({jwt_payload, client_id}) {
+        if (this.allTenantAccessAllowedIssuers.length === 0 && this.allTenantAccessAllowedClients.length === 0) {
+            return true;
+        }
+        return this.allTenantAccessAllowedIssuers.includes(jwt_payload.iss) ||
+            this.allTenantAccessAllowedClients.includes(`${jwt_payload.iss}|${client_id}`);
+    }
+
+    /**
      * Extracts delegated actor information from the JWT act claim.
      * @param {Object} params
      * @param {Object} params.jwt_payload
@@ -615,6 +697,16 @@ class AuthService {
     verify({request, jwt_payload, token, done}) {
         if (jwt_payload) {
             request.jwtPayload = jwt_payload;
+            // Signature verification only proves the token was signed by a trusted key. When an
+            // issuer allowlist is configured, also require the token's iss to be on it.
+            if (this.issuerWhitelist.length > 0 && !this.issuerWhitelist.includes(jwt_payload.iss)) {
+                logInfo('Issuer is not allowed', {
+                    reason: 'issuer_not_allowed',
+                    issuer: jwt_payload.iss,
+                    userClaim: jwt_payload.sub
+                });
+                return done(null, false, { reason: 'issuer_not_allowed' });
+            }
             if (this.audienceBlacklist.length > 0) {
                 const tokenAudiences = Array.isArray(jwt_payload.aud) ? jwt_payload.aud : [jwt_payload.aud];
                 if (tokenAudiences.some((aud) => this.audienceBlacklist.includes(aud))) {

@@ -23,6 +23,8 @@ jest.mock('../../../../utils/contextDataBuilder', () => ({
 }));
 jest.mock('deepcopy', () => jest.fn().mockImplementation(x => JSON.parse(JSON.stringify(x))));
 
+const { ViewControlLookupFailedError } = require('../../../../operations/merge/mergeManager');
+
 describe('MergeManager', () => {
     let mergeManager;
     let mockDatabaseQueryFactory;
@@ -38,6 +40,7 @@ describe('MergeManager', () => {
     let mockDatabaseAttachmentManager;
     let mockBase64DataManager;
     let mockPostRequestProcessor;
+    let mockAssertNotHiddenAsync;
 
     beforeEach(() => {
         jest.clearAllMocks();
@@ -113,6 +116,8 @@ describe('MergeManager', () => {
         mergeManager.base64DataManager = mockBase64DataManager;
         mergeManager.postRequestProcessor = mockPostRequestProcessor;
         mergeManager.groupMemberMerger = { mergeMembers: jest.fn(({ resource }) => resource) };
+        mockAssertNotHiddenAsync = jest.fn().mockResolvedValue(undefined);
+        mergeManager.patientDataViewControlExclusion = { assertNotHiddenAsync: mockAssertNotHiddenAsync };
     });
 
     describe('mergeDuplicateResourceEntries', () => {
@@ -290,6 +295,88 @@ describe('MergeManager', () => {
 
             expect(result).toBeNull();
             expect(mergeManager.mergeInsertAsync).toHaveBeenCalled();
+        });
+
+        describe('a stored resource the data view control hides', () => {
+            const buildRequestInfo = () => {
+                const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
+                const requestInfo = Object.create(FhirRequestInfo.prototype);
+                requestInfo.user = 'testUser';
+                requestInfo.requestId = 'req-1';
+                requestInfo.path = '/Patient';
+                requestInfo.headers = {};
+                return requestInfo;
+            };
+            const mergeOne = () => mergeManager.mergeResourceAsync({
+                resourceToMerge: {
+                    id: 'p1', _uuid: 'uuid-p1', resourceType: 'Patient',
+                    meta: { source: 'test', lastUpdated: '2024-01-01' }
+                },
+                resourceType: 'Patient',
+                base_version: '4_0_0',
+                requestInfo: buildRequestInfo(),
+                smartMerge: true
+            });
+            const arrange = () => {
+                const { assertTypeEquals } = require('../../../../utils/assertType');
+                assertTypeEquals.mockImplementation(() => {});
+                const stored = { id: 'p1', _uuid: 'uuid-p1', resourceType: 'Patient', meta: { versionId: '1' } };
+                mockDatabaseBulkLoader.getResourceFromExistingList.mockReturnValue(stored);
+                mergeManager.mergeExistingAsync = jest.fn().mockResolvedValue(null);
+                mergeManager.mergeInsertAsync = jest.fn().mockResolvedValue(null);
+                return stored;
+            };
+
+            test('is checked against the stored document and the merge is skipped when hidden', async () => {
+                const stored = arrange();
+                const hidden = Object.assign(new Error('Resource not found: Patient/p1'), { statusCode: 404 });
+                mockAssertNotHiddenAsync.mockRejectedValue(hidden);
+
+                const result = await mergeOne();
+
+                expect(mockAssertNotHiddenAsync).toHaveBeenCalledWith(expect.objectContaining({
+                    resourceType: 'Patient', resource: stored, id: 'p1', operation: 'merge'
+                }));
+                expect(result.created).toBe(false);
+                expect(result.updated).toBe(false);
+                expect(result.issue.diagnostics).toBe('Resource not found: Patient/p1');
+                expect(mergeManager.mergeExistingAsync).not.toHaveBeenCalled();
+                expect(mergeManager.mergeInsertAsync).not.toHaveBeenCalled();
+            });
+
+            test('merges as before when the stored document is visible', async () => {
+                arrange();
+
+                const result = await mergeOne();
+
+                expect(result).toBeNull();
+                expect(mergeManager.mergeExistingAsync).toHaveBeenCalledTimes(1);
+            });
+
+            test('fails the request and merges nothing when the check cannot be made (fail closed)', async () => {
+                arrange();
+                const lookupError = Object.assign(new Error('consent store unavailable'), { statusCode: 503 });
+                mockAssertNotHiddenAsync.mockRejectedValue(lookupError);
+
+                const error = await mergeOne().catch((e) => e);
+
+                expect(error).toBeInstanceOf(ViewControlLookupFailedError);
+                expect(error.message).toBe('consent store unavailable');
+                expect(error.statusCode).toBe(503);
+                expect(error.nested).toBe(lookupError);
+                expect(mergeManager.mergeExistingAsync).not.toHaveBeenCalled();
+                expect(mergeManager.mergeInsertAsync).not.toHaveBeenCalled();
+            });
+
+            test('is not checked when no stored resource exists (a create)', async () => {
+                arrange();
+                mockDatabaseBulkLoader.getResourceFromExistingList.mockReturnValue(null);
+
+                await mergeOne();
+
+                expect(mockAssertNotHiddenAsync).not.toHaveBeenCalled();
+                expect(mergeManager.mergeInsertAsync).toHaveBeenCalledTimes(1);
+            });
         });
 
         test('does not query DB directly when resourceType was loaded but resource not found', async () => {
@@ -511,6 +598,19 @@ describe('MergeManager', () => {
             });
             expect(result.resource).toBe(resource);
             expect(result.mergeError).toBeNull();
+        });
+
+        test('rethrows a failed data view control lookup instead of turning it into an error entry', async () => {
+            const lookupError = new ViewControlLookupFailedError({ error: new Error('consent store unavailable') });
+            mergeManager.mergeResourceAsync = jest.fn().mockRejectedValue(lookupError);
+
+            await expect(mergeManager.mergeResourceWithRetryAsync({
+                resourceToMerge: { id: 'p1', _uuid: 'u1', resourceType: 'Patient' },
+                resourceType: 'Patient',
+                base_version: '4_0_0',
+                requestInfo: {},
+                smartMerge: true
+            })).rejects.toBe(lookupError);
         });
 
         test('returns null resource and mergeError on exception', async () => {

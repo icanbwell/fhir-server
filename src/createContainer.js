@@ -24,6 +24,9 @@ const {ControllerUtils} = require('./middleware/fhir/controller.utils');
 const {CustomOperationsController} = require('./middleware/fhir/4_0_0/controllers/operations.controller');
 const {GenericController} = require('./middleware/fhir/4_0_0/controllers/generic.controller');
 const {FhirOperationsManager} = require('./operations/fhirOperationsManager');
+const { WorkerLoadReporter, createIpcSender } = require('./utils/cluster/workerLoadReporter');
+const { readClusterSchedulingConfig } = require('./utils/cluster/clusterSchedulingConfig');
+const { logError } = require('./operations/common/logging');
 const {SearchBundleOperation} = require('./operations/search/searchBundle');
 const {SearchStreamingOperation} = require('./operations/search/searchStreaming');
 const {CreateOperation} = require('./operations/create/create');
@@ -152,7 +155,7 @@ const { PatientDataViewControlManager } = require('./utils/patientDataViewContro
 const { PatientDataViewControlExclusion } = require('./utils/patientDataViewControlExclusion');
 const { RemoveHelper } = require('./operations/remove/removeHelper');
 const { FhirOperationUsageEventProducer } = require('./utils/fhirOperationUsageEventProducer');
-const { PatientPersonManualLinkingEventProducer } = require('./utils/patientPersonManualLinkingEventProducer');
+const { CompositionGenerationEventProducer } = require('./utils/compositionGenerationEventProducer');
 const { CronTasksProcessor } = require('./utils/cronTasksProcessor');
 const { PatientPersonDataChangeEventProducer } = require('./utils/patientPersonDataChangeEventProducer');
 const { RedisClient } = require('./utils/redisClient');
@@ -173,10 +176,13 @@ const { SourceIdentityResolver } = require('./operations/writePipeline/steps/ide
 const { UrlIdentityResolver } = require('./operations/writePipeline/steps/identify/urlIdentityResolver');
 const { BulkPreloadLoader } = require('./operations/writePipeline/steps/load/bulkPreloadLoader');
 const { SearchExistingLoader } = require('./operations/writePipeline/steps/load/searchExistingLoader');
+const { ViewControlGuardedLoader } = require('./operations/writePipeline/steps/load/viewControlGuardedLoader');
+const { VIEW_CONTROL_WRITE_OPERATION } = require('./utils/metrics');
 const { AccessFilteredFinder } = require('./operations/writePipeline/steps/load/accessFilteredFinder');
 const { AdminTargetLoader } = require('./operations/writePipeline/steps/load/adminTargetLoader');
 const { PrepareBodyStep } = require('./operations/writePipeline/steps/prepareBodyStep');
 const { ValidateIncomingStep } = require('./operations/writePipeline/steps/validateIncomingStep');
+const { DelegatedAccessCheckStep } = require('./operations/writePipeline/steps/delegatedAccessCheckStep');
 const { AccessCheckStep } = require('./operations/writePipeline/steps/accessCheckStep');
 const { IncomingAndStoredAccessChecker } = require('./operations/writePipeline/steps/access/incomingAndStoredAccessChecker');
 const { AccessTagChangeChecker } = require('./operations/writePipeline/steps/access/accessTagChangeChecker');
@@ -232,6 +238,28 @@ const { HistoryReadRouter } = require('./operations/history/historyReadRouter');
 const { AccessHistoryOperation } = require('./operations/accessHistory/accessHistory');
 const { BaseSerializer } = require('./fhir/writeSerializers/4_0_0/customSerializers');
 const deepcopy = require('deepcopy');
+
+/**
+ * Builds a write pipeline step that loads the stored document in bulk and hides what the
+ * user's view control Consent hides, counted under the given operation label
+ * @param {SimpleContainer} c
+ * @param {{operation: string, prepareResponse?: boolean, idFromItem?: boolean}} options
+ * @return {FindExistingStep}
+ */
+function buildBulkViewControlStep (c, { operation, prepareResponse, idFromItem }) {
+    return new FindExistingStep({
+        existingResourceLoader: new ViewControlGuardedLoader({
+            existingResourceLoader: new BulkPreloadLoader({
+                databaseBulkLoader: c.databaseBulkLoader,
+                databaseQueryFactory: c.databaseQueryFactory
+            }),
+            patientDataViewControlExclusion: c.patientDataViewControlExclusion,
+            operation,
+            prepareResponse,
+            idFromItem
+        })
+    });
+}
 
 /**
  * Creates a container and sets up all the services
@@ -350,7 +378,8 @@ const createContainer = function () {
         customTracer: c.customTracer
     }));
     container.register('delegatedAccessScopeManager', (c) => new DelegatedAccessScopeManager({
-        delegatedAccessRulesManager: c.delegatedAccessRulesManager
+        delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+        configManager: c.configManager
     }));
     container.register('scopesValidator', (c) => new ScopesValidator({
         scopesManager: c.scopesManager,
@@ -410,10 +439,10 @@ const createContainer = function () {
        fhirOperationAccessEventTopic: process.env.KAFKA_FHIR_OPERATION_USAGE_EVENT_TOPIC || 'fhir.operation.usage.events',
        kafkaClient: c.kafkaClient
     }));
-    container.register('patientPersonManualLinkingEventProducer', (c) => new PatientPersonManualLinkingEventProducer({
+    container.register('compositionGenerationEventProducer', (c) => new CompositionGenerationEventProducer({
        configManager: c.configManager,
-       patientPersonLinkEventTopic: process.env.KAFKA_PATIENT_PERSON_LINK_EVENT_TOPIC || 'fhir.manual.person.linking.events',
-       kafkaClient: c.kafkaClient
+       compositionGenerateTopic: process.env.KAFKA_COMPOSITION_GENERATE_TOPIC || 'composition.generate',
+       kafkaClientV2: c.kafkaClientV2
     }));
 
     container.register('searchQueryBuilder', (c) => new SearchQueryBuilder({
@@ -433,7 +462,8 @@ const createContainer = function () {
         configManager: c.configManager
     }));
     container.register('delegatedAccessManager', (c) => new DelegatedAccessManager({
-        configManager: c.configManager
+        configManager: c.configManager,
+        writePipelineSwitch: c.writePipelineSwitch
     }));
     container.register('resourceOperationAccessProvider', () => new ResourceOperationAccessProvider());
     container.register('accessManager', (c) => new OperationAccessManager({
@@ -656,7 +686,8 @@ const createContainer = function () {
                 databaseAttachmentManager: c.databaseAttachmentManager,
                 base64DataManager: c.base64DataManager,
                 postRequestProcessor: c.postRequestProcessor,
-                groupMemberMerger: c.groupMemberMerger
+                groupMemberMerger: c.groupMemberMerger,
+                patientDataViewControlExclusion: c.patientDataViewControlExclusion
             }
         )
     );
@@ -830,6 +861,10 @@ const createContainer = function () {
         validateNewResourceStep: new ValidateNewResourceStep({
             resourceValidator: c.resourceValidator
         }),
+        delegatedAccessCheckStep: new DelegatedAccessCheckStep({
+            delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+            scopesValidator: c.scopesValidator
+        }),
         accessCheckStep: new AccessCheckStep({
             accessChecker: new IncomingAndStoredAccessChecker({
                 writeAllowedByScopesValidator: c.writeAllowedByScopesValidator
@@ -874,8 +909,20 @@ const createContainer = function () {
                     existingResourceLoader: new SearchExistingLoader({
                         searchManager: c.searchManager,
                         databaseQueryFactory: c.databaseQueryFactory,
-                        configManager: c.configManager
+                        configManager: c.configManager,
+                        patientDataViewControlExclusion: c.patientDataViewControlExclusion,
+                        operation: VIEW_CONTROL_WRITE_OPERATION.PATCH
                     })
+                }),
+                // PUT's stored-document loader with the view control guard
+                bulkViewControl: buildBulkViewControlStep(c, {
+                    operation: VIEW_CONTROL_WRITE_OPERATION.UPDATE,
+                    prepareResponse: true
+                }),
+                // `$merge`'s stored-document loader: the same guard, counted under its own operation label
+                bulkViewControlMerge: buildBulkViewControlStep(c, {
+                    operation: VIEW_CONTROL_WRITE_OPERATION.MERGE,
+                    idFromItem: true
                 }),
                 adminTargets: new FindExistingStep({ existingResourceLoader: c.adminTargetLoader })
             },
@@ -1013,14 +1060,16 @@ const createContainer = function () {
         base64DataManager: c.base64DataManager,
         databaseAttachmentManager: c.databaseAttachmentManager,
         identifierEnrichmentProvider: c.identifierEnrichmentProvider,
-        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider
+        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider,
+        patientDataViewControlExclusion: c.patientDataViewControlExclusion
     }));
 
     container.register('patchResponder', (c) => new PatchResponder({
         base64DataManager: c.base64DataManager,
         databaseAttachmentManager: c.databaseAttachmentManager,
         identifierEnrichmentProvider: c.identifierEnrichmentProvider,
-        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider
+        groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider,
+        patientDataViewControlExclusion: c.patientDataViewControlExclusion
     }));
 
     container.register('adminResponder', () => new AdminResponder());
@@ -1236,7 +1285,8 @@ const createContainer = function () {
                 writePipelineSwitch: c.writePipelineSwitch,
                 writePipeline: c.writePipeline,
                 updateResponder: c.updateResponder,
-                groupMemberMerger: c.groupMemberMerger
+                groupMemberMerger: c.groupMemberMerger,
+                patientDataViewControlExclusion: c.patientDataViewControlExclusion
             }
         )
     );
@@ -1385,7 +1435,8 @@ const createContainer = function () {
             groupMemberMerger: c.groupMemberMerger,
             writePipelineSwitch: c.writePipelineSwitch,
             writePipeline: c.writePipeline,
-            patchResponder: c.patchResponder
+            patchResponder: c.patchResponder,
+            patientDataViewControlExclusion: c.patientDataViewControlExclusion
         }
     ));
     container.register('validateOperation', (c) => new ValidateOperation(
@@ -1584,7 +1635,7 @@ const createContainer = function () {
         postSaveProcessor: c.postSaveProcessor,
         patientFilterManager: c.patientFilterManager,
         removeHelper: c.removeHelper,
-        patientPersonManualLinkingEventProducer: c.patientPersonManualLinkingEventProducer,
+        compositionGenerationEventProducer: c.compositionGenerationEventProducer,
         writePipelineSwitch: c.writePipelineSwitch,
         adminWriteRunner: c.adminWriteRunner
     }));
@@ -1907,6 +1958,14 @@ const createContainer = function () {
     }));
     container.register('redisManager', (c) => new RedisManager({
         redisClient: c.redisClient
+    }));
+
+    // Read only by a cluster worker whose primary dispatches connections (src/index.js decides).
+    // Building it attaches nothing; WorkerLoadReporter.attach does.
+    container.register('workerLoadReporter', () => new WorkerLoadReporter({
+        channel: process,
+        send: createIpcSender({ channel: process, logError }),
+        intervalMs: readClusterSchedulingConfig(process.env).reportIntervalMs
     }));
 
     return container;

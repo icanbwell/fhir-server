@@ -45,6 +45,8 @@ const { WritePipelineSwitch } = require('../writePipeline/writePipelineSwitch');
 const { WritePipeline } = require('../writePipeline/writePipeline');
 const { PatchResponder } = require('../writePipeline/operations/patch/responder');
 const { PATCH_WRITE_PROFILE } = require('../writePipeline/operations/patch/profile');
+const { PatientDataViewControlExclusion } = require('../../utils/patientDataViewControlExclusion');
+const { VIEW_CONTROL_WRITE_OPERATION } = require('../../utils/metrics');
 
 class PatchOperation {
     /**
@@ -70,6 +72,7 @@ class PatchOperation {
      * @param {WritePipelineSwitch} writePipelineSwitch
      * @param {WritePipeline} writePipeline
      * @param {PatchResponder} patchResponder
+     * @param {PatientDataViewControlExclusion} patientDataViewControlExclusion
      */
     constructor (
         {
@@ -93,7 +96,8 @@ class PatchOperation {
             groupMemberMerger,
             writePipelineSwitch,
             writePipeline,
-            patchResponder
+            patchResponder,
+            patientDataViewControlExclusion
         }
     ) {
         /**
@@ -237,6 +241,12 @@ class PatchOperation {
          */
         this.patchResponder = patchResponder;
         assertTypeEquals(patchResponder, PatchResponder);
+
+        /**
+         * @type {PatientDataViewControlExclusion}
+         */
+        this.patientDataViewControlExclusion = patientDataViewControlExclusion;
+        assertTypeEquals(patientDataViewControlExclusion, PatientDataViewControlExclusion);
     }
 
     /**
@@ -384,7 +394,16 @@ class PatchOperation {
             /**
              * @type {[Resource] | null}
              */
-            const resources = (await cursor.toArrayAsync()).map((r) => FhirResourceWriteSerializer.serialize({ obj: r }));
+            const matches = (await cursor.toArrayAsync()).map((r) => FhirResourceWriteSerializer.serialize({ obj: r }));
+            // a match the user's Consent hides is dropped before the count, so the "multiple found"
+            // error can't name it and a hidden-only match is a 404 as on read
+            const resources = await this.patientDataViewControlExclusion.excludeHiddenAsync({
+                requestInfo,
+                base_version,
+                resourceType,
+                resources: matches,
+                operation: VIEW_CONTROL_WRITE_OPERATION.PATCH
+            });
 
             if (resources.length > 1) {
                 const sourceAssigningAuthorities = resources.flatMap(
@@ -412,12 +431,12 @@ class PatchOperation {
             // ============ EXECUTE GROUP MEMBER OPERATIONS (AFTER VALIDATION) ============
             // Now that we've validated the resource exists and user has access, determine which
             // group member type (if any) should handle the member ops. A plain embedded Group
-            // determines to 'embedded' and falls through to the standard patch flow below, which
-            // applies its ops as ordinary JSON Patch and then keeps one entry per member (see
-            // groupMemberMerger below). 'extended' and 'externalStorage' are two entirely
-            // separate branches below, each calling its own dedicated strategy
-            // method -- they don't share a commit path, so a change to one type's write
-            // semantics can't silently affect the other.
+            // determines to 'embedded': its remove-by-entity ops are rewritten into index removes,
+            // then it falls through to the standard patch flow below, which applies its ops as
+            // ordinary JSON Patch and then keeps one entry per member (see groupMemberMerger below).
+            // 'extended' and 'externalStorage' are two entirely separate branches below, each
+            // calling its own dedicated strategy method -- they don't share a commit path, so a
+            // change to one type's write semantics can't silently affect the other.
             const groupMemberType = memberOpsResult
                 ? this.groupMemberPatchStrategy.determineGroupMemberType({ requestInfo, foundResource })
                 : null;
@@ -464,6 +483,11 @@ class PatchOperation {
                 // Always continue with the non-member flow below -- it now handles member-only
                 // (effectivePatchContent empty, forced to bump via hasPendingMemberWrites) and
                 // mixed patches identically.
+            } else if (groupMemberType === 'embedded') {
+                // Remove-by-entity ops become index removes, so the standard flow below applies
+                // the whole patch as ordinary JSON Patch.
+                effectivePatchContent = this.groupMemberPatchStrategy
+                    .resolveEmbeddedRemoveByEntityOps({ patchContent, foundResource });
             }
             // ====================================================================
 
@@ -503,13 +527,13 @@ class PatchOperation {
             // side (e.g. a deployment with REQUIRE_META_SOURCE_TAGS=false) able to have those fields
             // freely rewritten via PATCH -- a naming-convention-only blocklist elsewhere isn't enough
             // since none of those fields start with '_'.
+            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
             if (foundResource?.meta) {
                 this.resourceMerger.overWriteNonWritableFields({
-                    currentResource: foundResource, resourceToMerge: resource
+                    currentResource: foundResource, resourceToMerge: resource, preSaveOptions
                 });
             }
 
-            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
             resource = await this.preSaveManager.preSaveAsync({ resource, options: preSaveOptions });
             // Every PATCH of an embedded Group merges its repeated members, stored ones included. The
             // entries the PATCH left as stored are the olderEntries, so an entry it added or edited
@@ -717,6 +741,9 @@ class PatchOperation {
             // enrich resource
             this.identifierEnrichmentProvider.enrichIdentifierList(resource);
             [resource] = await this.groupExtendedTagEnrichmentProvider.enrichAsync({ resources: [resource] });
+            await this.patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync({
+                requestInfo, base_version, resource
+            });
             resource = FhirResourceSerializer.serialize(resource);
 
             return {

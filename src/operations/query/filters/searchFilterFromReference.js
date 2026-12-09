@@ -31,6 +31,9 @@ class SearchFilterFromReference {
    *   ]
    * }]
    * ```
+   * A branch is added only for a kind of reference that is present, so there is no `_uuid` or
+   * `_sourceId` filter with an empty `$in`. With no references at all, a single `_uuid` filter with
+   * an empty `$in` is returned, which matches nothing.
    * @param {IReferences} references Array of references
    * @param {string|undefined|null} property Related property name to make query on. Query will be based on property._uuid or property._sourceId
    * @returns {{[field: string]: { ['$in']: string[]}}} Array of filter queries generated using property name and idToRefMap
@@ -76,18 +79,22 @@ class SearchFilterFromReference {
     );
 
     // add uuid filter
-    filters.push({
-      [`${prop}_uuid`]: {
-        $in: uuidOrItsRefs
-      }
-    });
+    if (uuidOrItsRefs.length > 0) {
+      filters.push({
+        [`${prop}_uuid`]: {
+          $in: uuidOrItsRefs
+        }
+      });
+    }
 
     // add sourceId filter
-    filters.push({
-      [`${prop}_sourceId`]: {
-        $in: sourceIdOrItsRefs
-      }
-    });
+    if (sourceIdOrItsRefs.length > 0) {
+      filters.push({
+        [`${prop}_sourceId`]: {
+          $in: sourceIdOrItsRefs
+        }
+      });
+    }
 
     // sourceId + sourceAssigning Authority
     Object.entries(groupOfIdOrItsRefsWithSourceAssigningAuthority)
@@ -108,6 +115,16 @@ class SearchFilterFromReference {
           }
         );
       });
+
+    // no references: keep one branch that matches nothing, so a caller's $or is never empty and
+    // still matches nothing instead of being dropped and matching everything
+    if (filters.length === 0) {
+      filters.push({
+        [`${prop}_uuid`]: {
+          $in: []
+        }
+      });
+    }
     return filters;
   }
 }

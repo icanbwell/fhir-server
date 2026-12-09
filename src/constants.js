@@ -411,6 +411,11 @@ module.exports = {
             'graph'
         ],
         /**
+         * Operations a delegated access user may perform as writes when delegated writes are
+         * enabled. Each is still bounded by the delegate's scopes and the grantor's Consent.
+         */
+        WRITE_OPERATIONS: ['create', 'update', 'patch', 'merge'],
+        /**
          * Resource types a JWT `act` claim's `reference` may name as the delegated actor.
          * - RelatedPerson: a human delegate acting on a grantor's behalf (Health Circle / AoR flow).
          * - Organization: a backend/service-integration client acting on a Person it has itself

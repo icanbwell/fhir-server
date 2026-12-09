@@ -161,6 +161,72 @@ describe('ConfigManager — env var matrix (set / unset / empty / malformed)', (
             expect(new ConfigManager().enableDelegatedConsentResourcePermissions).toBe(true);
         });
 
+        test.each([
+            ['enableDelegatedAccessWrites', 'ENABLE_DELEGATED_ACCESS_WRITES'],
+            [
+                'enableDelegatedReadConsentResourcePermissions',
+                'ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS'
+            ]
+        ])('%s defaults to FALSE when unset, "0" or "false" and is TRUE for "1" and "true"', (getter, envName) => {
+            setEnv('ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS', 'true');
+            setEnv(envName, undefined);
+            expect(new ConfigManager()[getter]).toBe(false);
+            setEnv(envName, '0');
+            expect(new ConfigManager()[getter]).toBe(false);
+            setEnv(envName, 'false');
+            expect(new ConfigManager()[getter]).toBe(false);
+            setEnv(envName, '1');
+            expect(new ConfigManager()[getter]).toBe(true);
+            setEnv(envName, 'true');
+            expect(new ConfigManager()[getter]).toBe(true);
+        });
+
+        test.each([
+            ['enableDelegatedAccessWrites', 'ENABLE_DELEGATED_ACCESS_WRITES'],
+            [
+                'enableDelegatedReadConsentResourcePermissions',
+                'ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS'
+            ]
+        ])('%s is FALSE when turned on but ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS is off', (getter, envName) => {
+            setEnv(envName, 'true');
+            setEnv('ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS', undefined);
+            expect(new ConfigManager()[getter]).toBe(false);
+            setEnv('ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS', 'false');
+            expect(new ConfigManager()[getter]).toBe(false);
+        });
+
+        test.each([
+            ['both flags on', 'true', 'true', 'false', [
+                'ENABLE_DELEGATED_ACCESS_WRITES',
+                'ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS'
+            ]],
+            ['only writes on', 'true', 'false', 'false', ['ENABLE_DELEGATED_ACCESS_WRITES']],
+            ['only read permissions on', 'false', 'true', 'false', [
+                'ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS'
+            ]],
+            ['both flags on with the extraction flag on', 'true', 'true', 'true', []],
+            ['all off', 'false', 'false', 'false', []]
+        ])(
+            'delegatedFlagsIgnoredWithoutConsentResourcePermissions lists the ignored flags: %s',
+            (description, writes, readPermissions, extraction, expected) => {
+                setEnv('ENABLE_DELEGATED_ACCESS_WRITES', writes);
+                setEnv('ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS', readPermissions);
+                setEnv('ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS', extraction);
+                expect(new ConfigManager().delegatedFlagsIgnoredWithoutConsentResourcePermissions).toEqual(
+                    expected
+                );
+            }
+        );
+
+        test('enableDelegatedV2ScopesOnly defaults to FALSE when unset and for "false"', () => {
+            setEnv('ENABLE_DELEGATED_V2_SCOPES_ONLY', undefined);
+            expect(new ConfigManager().enableDelegatedV2ScopesOnly).toBe(false);
+            setEnv('ENABLE_DELEGATED_V2_SCOPES_ONLY', 'false');
+            expect(new ConfigManager().enableDelegatedV2ScopesOnly).toBe(false);
+            setEnv('ENABLE_DELEGATED_V2_SCOPES_ONLY', 'true');
+            expect(new ConfigManager().enableDelegatedV2ScopesOnly).toBe(true);
+        });
+
         test('documented, intentional: enforcePersonLinkAssuranceMinimum defaults to FALSE and logPersonLinkAssuranceBelowMinimum defaults to FALSE', () => {
             setEnv('ENFORCE_PERSON_LINK_ASSURANCE_MINIMUM', undefined);
             setEnv('LOG_PERSON_LINK_ASSURANCE_BELOW_MINIMUM', undefined);
@@ -740,6 +806,19 @@ describe('ConfigManager — env var matrix (set / unset / empty / malformed)', (
             cm = new ConfigManager();
             expect(cm.kafkaBrokers).toEqual(['b1:9092', 'b2:9092']);
             expect(cm.kafkaV2Brokers).toEqual(['v1:9092']);
+        });
+
+        test.each([
+            [undefined, true],
+            ['1', true],
+            ['', true],
+            ['true', true],
+            ['0', false],
+            ['false', false],
+            ['yes', false]
+        ])('kafkaV2AllowAutoTopicCreation is %s -> %s (on when unset or empty, off for any other non-true value)', (value, expected) => {
+            setEnv('KAFKA_V2_ALLOW_AUTO_TOPIC_CREATION', value);
+            expect(new ConfigManager().kafkaV2AllowAutoTopicCreation).toBe(expected);
         });
 
         test('kafka v2 defaults: client id fhir-server, scram-sha-512 mechanism, us-east-1 region, null credentials, auth type ""', () => {

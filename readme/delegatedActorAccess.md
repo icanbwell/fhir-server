@@ -20,6 +20,7 @@ When we access the patient data using a delegated access token, it will look up 
 - Add restrictions to accessing data
 - Hiding sensitive tagged resources
 - Generate audit logs for the delegated actor
+- With `ENABLE_DELEGATED_ACCESS_WRITES` on, allow the delegate to write, as far as the Consent allows (see "Delegated writes")
 
 Given below is the detailed process that will happen once a delegated token is detected.
 
@@ -101,7 +102,7 @@ In particular, it walks **nested provisions** under `Consent.provision.provision
 
 ### Per-resource permissions
 
-When `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS` is on, the same walk reads two more values into the filtering rules. Like `deniedSensitiveCategories`, both are non-enumerable, so they stay out of logs. Nothing in the request path acts on them yet. When the flag is off the rules are exactly what they were before.
+When `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS` is on, the same walk reads two more values into the filtering rules. Like `deniedSensitiveCategories`, both are non-enumerable, so they stay out of logs. With `ENABLE_DELEGATED_ACCESS_WRITES` on, a delegated write is checked against them; with `ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS` on, so is a delegated read (see "Delegated writes"). With neither on, nothing in the request path acts on them. When the extraction flag is off the rules are exactly what they were before.
 
 - `permittedSensitiveCategories`: the sensitive category codes of `permit` provisions that carry `securityLabel` entries (the counterpart of the denied list).
 - `resourcePermissions`: a `Map` from resource type to the CRUDS letters the Consent permits for it, in `c`, `r`, `u`, `d`, `s` order.
@@ -219,21 +220,31 @@ Connection-type filtering applies to **`Organization` actors only**. When `Deleg
 
 ## Operation Access Control
 
-Delegated users are restricted to **read-only** operations. Access is enforced by `OperationAccessManager` which delegates to `DelegatedAccessManager`.
+By default a delegated user can only read. Access is enforced by `OperationAccessManager` which delegates to `DelegatedAccessManager.verifyAccess`, at the top of the operation handler, before the request is parsed. With `ENABLE_DELEGATED_ACCESS_WRITES` on (see "Delegated writes" below), a `RelatedPerson` delegate can also create, update, patch and `$merge`.
 
-| Allowed | Denied |
-|---------|--------|
-| `search` | `create` |
-| `searchById` | `update` |
-| `everything` | `merge` |
-| `graph` | `patch` |
-| `graphql v1 queries` | `remove` |
-| `graphql v2 queries`| `history` |
-| | `historyById` |
-| | `searchByVersionId` |
-| | `graphql mutation` |
+| Allowed | Allowed only for a delegated write (see below) | Denied |
+|---------|--------|--------|
+| `search` | `create` | `remove` |
+| `searchById` | `update` | `remove_by_query` |
+| `everything` | `patch` | `history` |
+| `graph` | `merge` | `historyById` |
+| `graphql v1 queries` | | `searchByVersionId` |
+| `graphql v2 queries`| | `graphql mutation` |
+| | | any request with the `DELETE` method (including `DELETE ...$graph`) |
 
-Any denied operation returns **403 Forbidden**. GraphQL mutations return an error in the GraphQL response body.
+Any denied operation returns **403 Forbidden**. GraphQL mutations return an error in the GraphQL response body. `$import` stays refused for a delegate.
+
+The gate refuses in this order, and the first match wins. Each refusal is a 403 and is logged and counted with the reason shown:
+
+| # | Refusal | Reason |
+|---|---------|--------|
+| 1 | The operation is neither a read operation nor one of `create`, `update`, `patch`, `merge` | `operation_not_allowed` |
+| 2 | The request method is `DELETE` | `delete_refused` |
+| 3 | A write, and `ENABLE_DELEGATED_ACCESS_WRITES` is off | `writes_disabled` |
+| 4 | A write, and the operation is not listed in `WRITE_PIPELINE_OPERATIONS` (it still runs on its old path, where the delegated checks are not wired in) | `pipeline_not_enabled` |
+| 5 | A write, and the actor is an `Organization` | `organization_actor_write` |
+
+An `Organization` actor is also limited to `DELEGATED_ORGANIZATION_ACTOR_ALLOWED_OPERATIONS` (see below). That refusal is not recorded as a delegated access decision.
 
 ### Organization actors
 
@@ -246,9 +257,78 @@ The allowed list is set by `DELEGATED_ORGANIZATION_ACTOR_ALLOWED_OPERATIONS`: co
 DELEGATED_ORGANIZATION_ACTOR_ALLOWED_OPERATIONS=Person:everything,Observation:search
 ```
 
-- This list can only narrow the read-only operations above. A write such as `Person:create` is still rejected.
+- This list can only narrow the read operations above. A write such as `Person:create` is still rejected, whether or not delegated writes are on.
 - Connection-type filtering still applies to every allowed operation.
 - The GraphQL v1, GraphQL v2 and MCP routers reject `Organization` actors with 403 whatever this list says (`forbidForUserTypes` with `DELEGATED_ACCESS.ORGANIZATION_ACTOR_USER_TYPE` in `src/app.js`). `AuthService.processForDelegatedActor` sets `actor.isOrganizationActor` once at authentication, and every Organization-actor check reads that flag.
+
+## Delegated writes
+
+Delegated writes are behind `ENABLE_DELEGATED_ACCESS_WRITES` (default off). With it off, every delegated create, update, patch and `$merge` is a 403 `writes_disabled`, as before.
+
+### Flags that need the extraction flag
+
+When `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS` is off, `ENABLE_DELEGATED_ACCESS_WRITES` and `ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS` are ignored (both read as off), because there would be no per-resource Consent rules to check against. The server starts normally and logs a warning at startup that names the flags that are on but ignored. The effective values come from the `ConfigManager` getters, and the warning is `DelegatedAccessManager.logIgnoredConfiguration`, called from `src/app.js`.
+
+### Which operations can write
+
+Only `create`, `update`, `patch` and `merge`, and only when the operation is listed in `WRITE_PIPELINE_OPERATIONS`, so that it runs on the shared write pipeline (`docs/specs/unified-write-pipeline.md`). An operation still on its old path stays 403 for a delegate (`pipeline_not_enabled`). Delete (`remove`, `remove_by_query`, `DELETE ...$graph`), history, GraphQL mutations, `$import` and any write by an `Organization` actor stay refused.
+
+### Checks for a delegated write, in order
+
+1. **Operation gate** (above): `DelegatedAccessManager.verifyAccess`, before the operation runs.
+2. **Scope letter**: the token's SMART v2 scope must carry the letter for the operation on the resource type (`c` for create, `u` for update, patch and `$merge`). A miss is `scope_missing`. Inside `isScopesValidAsync` this evaluation runs after the Consent decision in step 3, so a request that fails both is labelled with the Consent reason.
+3. **Consent decision**: `ScopesValidator.isScopesValidAsync` finds the Consent, then calls `DelegatedAccessRulesManager.decideResourceAccess`. The Consent's letters for the resource type must contain every requested letter. A resource type with no entry is `resource_type_not_permitted`; no valid Consent (none found, inactive, outside its period, or ambiguous) is `no_consent`.
+4. **Stored-label check**: the `delegatedAccessCheck` step of the write pipeline (see below).
+5. **Sensitivity labels on the saved document** (not a refusal; see below).
+
+### The one decision function
+
+`DelegatedAccessRulesManager.decideResourceAccess({ filteringRules, resourceType, accessRequested })` returns `{ allowed, reason }`. It allows the access when the Consent's letters for the resource type contain every requested letter; a type with no entry, or rules without `resourcePermissions`, is refused. Reads and writes both reach it through `isScopesValidAsync`:
+
+| Requested letters | Applied when |
+|-------------------|--------------|
+| `c`, `u`, `d` (writes) | always, for a `RelatedPerson` delegate |
+| `r`, `s` (reads) | `ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS` is on |
+
+An `Organization` actor has no per-person Consent and is exempt from the letters check. With the read flag off, reads are exactly as before.
+
+### Stored-label check (`delegatedAccessCheck` step)
+
+The write pipeline has a step, `delegatedAccessCheck`, that runs once for the batch after `validateNewResource` and before `accessBeforeBuild`. It does nothing for a request that is not from a delegated user, and no profile can turn it off. For a delegated request, it refuses an update, patch or `$merge` item whose stored resource carries a label the Consent does not allow, failing that item at the access stage with a 403. A create has no stored resource and skips it; the step removes the sensitivity labels the delegate sent on it instead.
+
+For PUT and `$merge` the stored resource is looked up by `_uuid` without the caller's scopes (only PATCH uses the access-filtered search), so the step first runs the same access and patient scope check as `accessBeforeBuild` (`ScopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes`) on a deep copy of the stored resource. A stored resource the caller may not access is left to `accessBeforeBuild`, which refuses it with its normal access text, and no delegated decision is logged or counted for it. A refusal therefore never tells whether another grantor's resource exists or carries a sensitivity label. Because only accessible items are decided, the decision metric counts delegated decisions, not write outcomes: an item the step allows may still be refused later.
+
+For each `sensitivity-category` label on the stored resource, in order of the labels, the first that refuses decides:
+
+| Stored label | Reason |
+|--------------|--------|
+| `unclassified` | `unclassified_stored` |
+| a code the Consent denies | `sensitive_label_denied` |
+| a code the Consent neither permits nor denies | `sensitive_label_not_permitted` |
+
+The resource type does not matter: when every label passes, the update is allowed, and on a type that is not tagged `unclassified` on write (not in `UNCLASSIFIED_TAGGING_RESOURCES`) it keeps the stored labels (see below).
+
+A stored resource with no sensitivity label is allowed. A delegate with no Consent has every item it may access refused with `no_consent`. A refused `$merge` entry is reported in that entry's `operationOutcome` and the request stays 200.
+
+### Sensitivity labels on what is saved
+
+A delegate cannot choose the sensitivity labels of what it saves.
+
+- **Tagged types** (`UNCLASSIFIED_TAGGING_RESOURCES`). The saved document carries exactly one sensitivity label, `unclassified`, as for every caller whose suppress header is not honoured (a delegate's never is): `UnclassifiedSensitivityTagHandler` replaces every sensitivity-category entry with it. This runs on the document the pipeline builds, so it covers create, update, patch and `$merge` (including a smart merge, which would otherwise keep the stored labels), and a label the delegate read and sends back is dropped like any other. See [unclassifiedDataTagging.md](unclassifiedDataTagging.md).
+- **Other types, update.** An update, patch or `$merge` onto a stored resource keeps the stored resource's sensitivity labels: `ResourceMerger.overWriteNonWritableFields` replaces every sensitivity-category entry of the update with the stored ones, so a label the delegate adds, changes or drops is not saved, and no `unclassified` is added. One delegate's edit therefore never drops a label that hides the resource from another delegate of the same grantor.
+- **Other types, create.** The `delegatedAccessCheck` step removes the sensitivity labels the delegate sent, so the new resource is saved with none.
+
+### `x-suppress-unclassified-tag`
+
+`PreSaveOptions.fromRequestInfo` is the one place the header is read. It is honoured only when the token is not a user token, is not delegated, and has `access/*.*` or its v2 form `access/*.cruds` in its scopes. For every other caller, including a patient token, the header is ignored: the write goes ahead, a tagged type is saved with only `unclassified` and there is no 403. This narrows the header for all callers, not only delegates.
+
+### Audit, logs and metric
+
+- **Audit.** Every delegated write attempt, allowed or refused, produces an AuditEvent with the two agents (the patient with `requestor: false`, the actor with `requestor: true`). On an allowed write, and on a refusal after the Consent lookup, `agent.policy` is the looked-up `Consent/<id>?version=<n>`: the lookup overwrites the reference taken from the token's `entitlements`. A refusal at the gate, before any lookup, audits the bare `Consent/<id>` from the token, or no policy when the token has none. A refusal that throws (the gate, or a refused create, update or patch) reaches the route's error audit, which writes a Security Alert AuditEvent. A refused `$merge` entry does not throw, so `WriteAuditor` writes one error AuditEvent (403) for each entry refused, next to the 400 and 413 entries, so a refused entry can be found by its id.
+- **Log.** One structured line per decision, `Delegated access decision`, with `decision` (`allow` or `refuse`), `reason`, `resourceType`, `operation` (`read` or `write`), `accessRequested`, `actorReference` and `consentPolicy` (the Consent id and version). A refusal is logged at `info`, an allow at `debug`. It never carries a token, scope list, Consent content or resource content.
+- **Metric.** `fhir_delegated_access_decision_total`, a counter with the labels `decision` (`allow`, `refuse`), `reason` (`none` for an allow), `resource_type` and `operation` (`read`, `write`). The actor and the Consent id are never labels. Both come from one helper, `recordDelegatedAccessDecision` (`src/utils/delegatedAccessDecisionRecorder.js`), so no call site builds its own log or label set.
+- **Reasons.** `writes_disabled`, `pipeline_not_enabled`, `operation_not_allowed`, `delete_refused`, `organization_actor_write`, `no_consent`, `scope_missing`, `resource_type_not_permitted`, `sensitive_label_denied`, `sensitive_label_not_permitted`, `unclassified_stored`. The vocabulary also has `consent_not_active`, but it is not emitted yet: the Consent query cannot tell an inactive or expired Consent from none, so every no-match, and an ambiguous Consent, is recorded as `no_consent`.
+- **Where a decision is recorded.** Gate refusals in `DelegatedAccessManager.verifyAccess`; Consent and scope refusals, and the allow of a read, in `isScopesValidAsync`; the stored-label decision, and the allow of a write, in the `delegatedAccessCheck` step. A write's allow is recorded only by the step, so a write is never counted twice.
 
 ## Redis Caching
 
@@ -389,5 +469,8 @@ Filtering happens at the **enrichment level** via `EnrichmentManager`, across al
 ## Config
 
 - `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS`: true/false, default `false`. When `true`, the delegated filtering rules also carry `permittedSensitiveCategories` and `resourcePermissions`, read from the Consent (see "Per-resource permissions"). Only applies while `ENABLE_DELEGATED_ACCESS_DETECTION` is on.
+- `ENABLE_DELEGATED_ACCESS_WRITES`: true/false, default `false`. When `true`, a `RelatedPerson` delegated token can create, update, patch and `$merge`, for an operation listed in `WRITE_PIPELINE_OPERATIONS`, bounded by the token's v2 letter scopes and the Consent's per-resource letters. When `false`, every delegated write is a 403. Ignored (read as off) while `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS` is off. See "Delegated writes".
+- `ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS`: true/false, default `false`. When `true`, a `RelatedPerson` delegated read (`r`, `s`) also needs the Consent's letters for the resource type, through the same decision function as a write. When `false`, reads are not restricted by the Consent's letters. Ignored (read as off) while `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS` is off.
+- `ENABLE_DELEGATED_V2_SCOPES_ONLY`: true/false, default `false`. When `true`, a `RelatedPerson` delegated token keeps only SMART v2 letter scopes (for example `patient/Observation.rs`); v1 `.read`, `.write` and `.*` scopes on `patient/`, `user/`, `access/`, `system/` and `admin/` are dropped. A token left with no `patient/` scope is refused with 401. `Organization` actors and tokens without a delegated actor are unchanged. Turn it on together with `ENABLE_SMART_V2_CRUDS_SCOPES`. If that flag is off, the delegate passes login but every request is 403. Only applies while `ENABLE_DELEGATED_ACCESS_DETECTION` is on.
 - `DELEGATED_ORGANIZATION_ACTOR_ALLOWED_OPERATIONS`: `<ResourceType>:<operation>` pairs an `Organization` actor may call (default `Person:everything`). See "Organization actors" above.
 - `ENABLE_DELEGATED_ACCESS_DETECTION`: true/false — **gates the entire delegated access flow**, including Composition section filtering. When `false`, the `act` claim in the JWT is completely ignored. When `true`, the server parses the `act` claim, validates it, detects the delegated actor, performs consent lookups, applies filtering rules (including Composition section filtering), copies any JWT `entitlements` into `context.purposeOfUse` (recorded as `purposeOfEvent` on the audit event), and generates two-agent audit events. Invalid `act` formats result in 401 Unauthorized.
