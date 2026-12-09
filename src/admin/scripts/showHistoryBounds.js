@@ -2,20 +2,22 @@
 /**
  * Show the oldest and the newest record of one resource type's MongoDB history collection, ordered by
  * `resource.meta.lastUpdated` (the indexed field of every `*_History` collection, so each lookup is a
- * single index read per shard, not a collection scan).
+ * single index read per shard, not a collection scan). The index is forced with a hint, so a collection
+ * that lacks it fails fast instead of scanning, and every query has a server-side time limit.
  *
  * For each of the two records it logs the MongoDB `_id`, `resource._uuid` and `resource.meta.lastUpdated`.
  * Read-only: nothing is written or deleted. Only identifiers and a timestamp are logged, never the resource body.
- *
- * Usage:
- *   node src/admin/scripts/showHistoryBounds.js --resource-type Encounter
- *   node src/admin/scripts/showHistoryBounds.js --resource-type Encounter,Coverage,Goal
+ * Run with --help for usage.
  */
 
 const { logInfo, logError } = require('../../operations/common/logging');
 const { historyCloudStoragePrefix } = require('../../operations/history/historyCloudStorageStubs');
 
 const LAST_UPDATED_FIELD = 'resource.meta.lastUpdated';
+const LAST_UPDATED_INDEX_NAME = 'history_resource_lastUpdated';
+const QUERY_MAX_TIME_MS = 60000;
+const OLDEST_FIRST = 1;
+const NEWEST_FIRST = -1;
 const PROJECTION = Object.freeze({ _id: 1, 'resource._uuid': 1, [LAST_UPDATED_FIELD]: 1 });
 
 const USAGE = `
@@ -23,6 +25,7 @@ Usage: node src/admin/scripts/showHistoryBounds.js --resource-type <type>[,<type
 
 Shows the oldest and the newest record of each resource type's MongoDB history collection by
 resource.meta.lastUpdated, with each record's MongoDB _id, resource._uuid and lastUpdated.
+Examples: --resource-type Encounter, --resource-type Encounter,Coverage,Goal
 MongoDB connection comes from the standard FHIR server environment.
 
 Options:
@@ -30,6 +33,13 @@ Options:
                           e.g. Encounter or Encounter,Coverage,Goal (required)
   --help, -h              Show this help
 `;
+
+/**
+ * @typedef {Object} BoundSummary
+ * @property {string} mongoId
+ * @property {string|undefined} uuid
+ * @property {string|undefined} lastUpdated
+ */
 
 /**
  * @typedef {Object} ParsedOptions
@@ -87,7 +97,7 @@ function parseArgs (argv) {
 /**
  * Reduces a history document to the three fields this script reports.
  * @param {Object|null} doc
- * @returns {{mongoId: string, uuid: (string|undefined), lastUpdated: (string|undefined)}|null}
+ * @returns {BoundSummary|null}
  */
 function toBoundSummary (doc) {
     if (!doc) {
@@ -105,12 +115,16 @@ function toBoundSummary (doc) {
  * Reads the first record of the collection in the given `lastUpdated` order.
  * @param {import('mongodb').Collection} collection
  * @param {1|-1} direction 1 for the oldest record, -1 for the newest
- * @returns {Promise<{mongoId: string, uuid: (string|undefined), lastUpdated: (string|undefined)}|null>}
+ * @returns {Promise<BoundSummary|null>}
  */
 async function findBoundAsync (collection, direction) {
+    // Only date values count: entries with a missing or null lastUpdated sort first on an ascending read
+    // and would otherwise be returned as the "oldest" record ($exists would still match a null value).
     const docs = await collection
-        .find({ [LAST_UPDATED_FIELD]: { $exists: true } }, { projection: PROJECTION })
+        .find({ [LAST_UPDATED_FIELD]: { $type: 'date' } }, { projection: PROJECTION })
         .sort({ [LAST_UPDATED_FIELD]: direction })
+        .hint(LAST_UPDATED_INDEX_NAME)
+        .maxTimeMS(QUERY_MAX_TIME_MS)
         .limit(1)
         .toArray();
     return toBoundSummary(docs[0] ?? null);
@@ -119,14 +133,52 @@ async function findBoundAsync (collection, direction) {
 /**
  * Finds the oldest and the newest record of a history collection.
  * @param {import('mongodb').Collection} collection
- * @returns {Promise<{oldest: Object|null, newest: Object|null}>}
+ * @returns {Promise<{oldest: BoundSummary|null, newest: BoundSummary|null}>}
  */
 async function findHistoryBoundsAsync (collection) {
     const [oldest, newest] = await Promise.all([
-        findBoundAsync(collection, 1),
-        findBoundAsync(collection, -1)
+        findBoundAsync(collection, OLDEST_FIRST),
+        findBoundAsync(collection, NEWEST_FIRST)
     ]);
     return { oldest, newest };
+}
+
+/**
+ * Whether the named collection exists, so a mistyped resource type is reported instead of looking
+ * like an empty history.
+ * @param {import('mongodb').Db} db
+ * @param {string} collectionName
+ * @returns {Promise<boolean>}
+ */
+async function collectionExistsAsync (db, collectionName) {
+    return db.listCollections({ name: collectionName }, { nameOnly: true }).hasNext();
+}
+
+/**
+ * Logs the history bounds of each resource type. One failing type does not stop the others.
+ * @param {import('mongodb').Db} historyDb
+ * @param {string[]} resourceTypes
+ * @returns {Promise<number>} 0 when every type was read, 1 when any type failed or has no collection
+ */
+async function reportHistoryBoundsAsync (historyDb, resourceTypes) {
+    let exitCode = 0;
+    for (const resourceType of resourceTypes) {
+        const collection = historyCloudStoragePrefix(resourceType);
+        try {
+            if (!(await collectionExistsAsync(historyDb, collection))) {
+                logError('History collection not found, check the resource type', { resourceType, collection });
+                exitCode = 1;
+                continue;
+            }
+            const { oldest, newest } = await findHistoryBoundsAsync(historyDb.collection(collection));
+            logInfo('History bounds', { resourceType, collection, oldest, newest });
+        } catch (error) {
+            // keep going: one failing type must not hide the others
+            logError('Failed to read history bounds', { resourceType, collection, error: error.message });
+            exitCode = 1;
+        }
+    }
+    return exitCode;
 }
 
 /**
@@ -150,23 +202,11 @@ async function main () {
     const { createContainer } = require('../../createContainer');
     const container = createContainer();
     const { mongoDatabaseManager } = container;
-    let exitCode = 0;
     try {
         const historyDb = await mongoDatabaseManager.getResourceHistoryDbAsync();
-        for (const resourceType of options.resourceTypes) {
-            const collectionName = historyCloudStoragePrefix(resourceType);
-            try {
-                const { oldest, newest } = await findHistoryBoundsAsync(historyDb.collection(collectionName));
-                logInfo('History bounds', { resourceType, collection: collectionName, oldest, newest });
-            } catch (error) {
-                // keep going: one failing type must not hide the others
-                logError('Failed to read history bounds', { resourceType, collection: collectionName, error: error.message });
-                exitCode = 1;
-            }
-        }
-        return exitCode;
+        return await reportHistoryBoundsAsync(historyDb, options.resourceTypes);
     } catch (error) {
-        logError('Failed to connect to the history database', { error: error.message });
+        logError('Failed to report history bounds', { error: error.message });
         return 1;
     } finally {
         await mongoDatabaseManager.disconnectAsync();
@@ -187,5 +227,6 @@ module.exports = {
     parseResourceTypes,
     toBoundSummary,
     findBoundAsync,
-    findHistoryBoundsAsync
+    findHistoryBoundsAsync,
+    reportHistoryBoundsAsync
 };

@@ -7,7 +7,8 @@ const {
     parseResourceTypes,
     toBoundSummary,
     findBoundAsync,
-    findHistoryBoundsAsync
+    findHistoryBoundsAsync,
+    reportHistoryBoundsAsync
 } = require('../../../../admin/scripts/showHistoryBounds');
 
 /** Synthetic history document; identifiers and timestamps only. */
@@ -30,6 +31,14 @@ const fakeCollection = (docs) => {
             const chain = {
                 sort (sort) {
                     call.sort = sort;
+                    return chain;
+                },
+                hint (name) {
+                    call.hint = name;
+                    return chain;
+                },
+                maxTimeMS (ms) {
+                    call.maxTimeMS = ms;
                     return chain;
                 },
                 limit (n) {
@@ -96,6 +105,16 @@ describe('showHistoryBounds', () => {
             });
         });
 
+        test.each([
+            ['a string', '2025-03-01T10:00:00.000Z', '2025-03-01T10:00:00.000Z'],
+            ['null', null, null],
+            ['missing', undefined, undefined]
+        ])('passes through a non-Date lastUpdated (%s)', (_label, stored, expected) => {
+            const id = new ObjectId();
+            const summary = toBoundSummary({ _id: id, resource: { _uuid: 'uuid-1', meta: { lastUpdated: stored } } });
+            expect(summary.lastUpdated).toBe(expected);
+        });
+
         test('tolerates a document with no resource', () => {
             const id = new ObjectId();
             expect(toBoundSummary({ _id: id })).toEqual({
@@ -116,6 +135,10 @@ describe('showHistoryBounds', () => {
             await findBoundAsync(collection, 1);
             const [call] = collection.calls;
             expect(call.limit).toBe(1);
+            expect(call.filter).toEqual({ 'resource.meta.lastUpdated': { $type: 'date' } });
+            expect(call.sort).toEqual({ 'resource.meta.lastUpdated': 1 });
+            expect(call.hint).toBe('history_resource_lastUpdated');
+            expect(call.maxTimeMS).toBeGreaterThan(0);
             expect(call.options.projection).toEqual({
                 _id: 1, 'resource._uuid': 1, 'resource.meta.lastUpdated': 1
             });
@@ -153,6 +176,40 @@ describe('showHistoryBounds', () => {
 
         test('returns null for both on an empty collection', async () => {
             expect(await findHistoryBoundsAsync(fakeCollection([]))).toEqual({ oldest: null, newest: null });
+        });
+    });
+
+    describe('reportHistoryBoundsAsync', () => {
+        /** Fake Db: `collections` maps collection name to a fake collection, or to an Error to throw on read. */
+        const fakeDb = (collections) => ({
+            listCollections: ({ name }) => ({ hasNext: async () => name in collections }),
+            collection (name) {
+                const entry = collections[name];
+                if (entry instanceof Error) {
+                    return { find: () => { throw entry; } };
+                }
+                return entry;
+            }
+        });
+        const seeded = () => fakeCollection([historyDoc(new ObjectId(), 'uuid-1', '2025-01-01T00:00:00.000Z')]);
+
+        test('returns 0 when every type is read', async () => {
+            const db = fakeDb({ Goal_4_0_0_History: seeded(), Coverage_4_0_0_History: seeded() });
+            expect(await reportHistoryBoundsAsync(db, ['Goal', 'Coverage'])).toBe(0);
+        });
+
+        test('returns 1 for a type with no collection and still reads the others', async () => {
+            const goal = seeded();
+            const db = fakeDb({ Goal_4_0_0_History: goal });
+            expect(await reportHistoryBoundsAsync(db, ['Goall', 'Goal'])).toBe(1);
+            expect(goal.calls).toHaveLength(2);
+        });
+
+        test('returns 1 when a read fails and still reads the others', async () => {
+            const goal = seeded();
+            const db = fakeDb({ Coverage_4_0_0_History: new Error('boom'), Goal_4_0_0_History: goal });
+            expect(await reportHistoryBoundsAsync(db, ['Coverage', 'Goal'])).toBe(1);
+            expect(goal.calls).toHaveLength(2);
         });
     });
 });
