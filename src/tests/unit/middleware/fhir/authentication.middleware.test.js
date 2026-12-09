@@ -12,6 +12,7 @@ jestObj.mock('../../noop.middleware.js', () => (req, res, next) => next(), { vir
 const passport = require('passport');
 const authenticationMiddleware = require('../../../../middleware/fhir/authentication.middleware');
 const { authenticateWithJsonFailure, sendUnauthorizedJson } = authenticationMiddleware;
+const { ForbiddenError } = require('../../../../utils/httpErrors');
 
 describe('authentication.middleware', () => {
     let req;
@@ -61,6 +62,55 @@ describe('authentication.middleware', () => {
 
             const middleware = authenticateWithJsonFailure('bearer');
             middleware(req, res, next);
+            expect(next).toHaveBeenCalledWith(passportError);
+        });
+
+        test.each([
+            [
+                'with a reason',
+                new ForbiddenError('No access', { reason: 'delegated_actor_consent_not_found' }),
+                'Forbidden: delegated_actor_consent_not_found'
+            ],
+            ['without a reason', new ForbiddenError('No access'), 'Forbidden']
+        ])('sends a 403 OperationOutcome for a login refused with 403 %s, and records it for the AuditEvent', (_label, passportError, expectedDetail) => {
+            passport.authenticate.mockImplementation((strategy, options, callback) => {
+                return () => callback(passportError, null, null);
+            });
+
+            authenticateWithJsonFailure('bearer')(req, res, next);
+
+            expect(req.authFailureDetail).toBe(expectedDetail);
+            expect(res.status).toHaveBeenCalledWith(403);
+            expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+                resourceType: 'OperationOutcome',
+                issue: [expect.objectContaining({ code: 'forbidden', diagnostics: 'No access' })]
+            }));
+            expect(next).not.toHaveBeenCalled();
+        });
+
+        test('forwards a login refused with 403 to the GraphQL error handler, and records it for the AuditEvent', () => {
+            req.isGraphQLRoute = true;
+            const passportError = new ForbiddenError('No access', { reason: 'delegated_actor_consent_not_found' });
+            passport.authenticate.mockImplementation((strategy, options, callback) => {
+                return () => callback(passportError, null, null);
+            });
+
+            authenticateWithJsonFailure('bearer')(req, res, next);
+
+            expect(req.authFailureDetail).toBe('Forbidden: delegated_actor_consent_not_found');
+            expect(next).toHaveBeenCalledWith(passportError);
+            expect(res.status).not.toHaveBeenCalled();
+        });
+
+        test('does not record an AuditEvent detail for a strategy error that is not a 403', () => {
+            const passportError = new Error('Strategy error');
+            passport.authenticate.mockImplementation((strategy, options, callback) => {
+                return () => callback(passportError, null, null);
+            });
+
+            authenticateWithJsonFailure('bearer')(req, res, next);
+
+            expect(req.authFailureDetail).toBeUndefined();
             expect(next).toHaveBeenCalledWith(passportError);
         });
 

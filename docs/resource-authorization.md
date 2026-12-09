@@ -430,8 +430,14 @@ sequenceDiagram
 
 1. **Detection** — gated by `configManager.enableDelegatedAccessDetection`. If the JWT carries an
    `act` claim, `AuthService.processForDelegatedActor` (`src/strategies/authService.js`) sets
-   `userType: delegatedUser` and `actor` on the request context; `entitlements`, if present, become
-   `purposeOfUse`.
+   `userType: delegatedUser` and `actor` on the request context. `AuthService.processUserInfo`
+   then resolves each `Consent/<id>` in `entitlements` at login, and `purposeOfUse` becomes the
+   Consent's `provision.purpose` codes plus the token's bare codes. A Consent that is not found is
+   refused there: 403 for a `RelatedPerson` actor, 401 for an `Organization` actor, logged as
+   `Auth rejected` with `reason: delegated_actor_consent_not_found`. A `RelatedPerson` actor also
+   keeps `entitlements` on `actor.entitlements`, and its Consent is read at login only when
+   `entitlements` holds exactly one `Consent/<uuid>`; any other shape is not read, and its bare
+   codes become `purposeOfUse` (step 3 refuses it).
 2. **Operation restriction** — checked before anything else below: `OperationAccessManager` →
    `DelegatedAccessManager.verifyAccess` (`src/utils/delegatedAccessManager.js`) runs at the top of
    the operation handler in `fhirOperationsManager.js`, before request args are even parsed
@@ -446,11 +452,15 @@ sequenceDiagram
    `organization_actor_write`. A refused request never reaches the consent/query logic below.
 3. **Pre-query consent gate** (alongside the §3 scope check) — `ScopesValidator.isScopesValidAsync`
    calls `DelegatedAccessScopeManager.decideAccessAsync` →
-   `DelegatedAccessRulesManager.hasValidConsentAsync`. No active Consent tying the grantor Person
-   to the actor → `ForbiddenError` before any query is built. When the Consent's resource
-   permissions are read, the Consent's letters for the resource type must also contain the
-   requested letters (write letters always, read letters only with the delegated read Consent
-   flag on); an Organization actor is exempt. Both come from one function,
+   `DelegatedAccessRulesManager.hasValidConsentAsync` → `getFilteringRulesAsync`. It reads the
+   single Consent named in `actor.entitlements` by `_uuid` and checks it against the token (active,
+   permit, data-sharing category, within its period, `patient` = the grantor's proxy patient,
+   `provision.actor` includes `act.reference`). No `Consent/<id>` entry or more than one, an id that
+   is not a uuid or carries an authority, a Consent removed after login, or any failed check → 403
+   `ForbiddenError` before any query is built. A transient read error → 503 with a generic message.
+   When the Consent's resource permissions are read, the Consent's letters for the resource type
+   must also contain the requested letters (write letters always, read letters only with the
+   delegated read Consent flag on); an Organization actor is exempt. Both come from one function,
    `DelegatedAccessRulesManager.decideResourceAccess`, so a read and a write cannot drift apart. A
    resource type the Consent does not list is `resource_type_not_permitted`.
 4. **Query path** — because the actor holds a `patient/` scope, `SearchManager.constructQueryAsync`
@@ -461,11 +471,10 @@ sequenceDiagram
    `SearchManager.constructQueryAsync` additionally calls
    `DataSharingManager.updateQueryForDelegatedAccessSensitiveData`
    (`src/operations/search/dataSharingManager.js`), which:
-   - looks up the grantor→actor Consent via `DelegatedAccessRulesManager.getFilteringRulesAsync`
-     (cached on the request-scoped `actor` object, so it's fetched once per request);
-   - returns an impossible query (`_uuid: '__invalid__'`) if no active Consent is found, and throws
-     `ForbiddenError` if more than one is found — ambiguous permissions fail closed rather than
-     guessing;
+   - takes the filtering rules from `DelegatedAccessRulesManager.getFilteringRulesAsync` (cached
+     on the request-scoped `actor` object by the step 3 gate, so the Consent is read once per
+     request);
+   - returns an impossible query (`_uuid: '__invalid__'`) if there are no filtering rules;
    - otherwise parses `consent.provision.provision[]` entries with `type: 'deny'` and a
      `sensitivity-category` `securityLabel` into a denied-code list, and ANDs a
      `meta.security` `$not`/`$elemMatch` exclusion for those codes **plus** the hardcoded

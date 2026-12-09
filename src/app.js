@@ -177,7 +177,9 @@ function createApp({fnGetContainer}) {
                 });
             }
 
-            if (res.statusCode === 401 && configManager.enableAccessAuditEvent) {
+            // A login refused with 403 sets authFailureDetail, as a 401 does, and is audited the same way.
+            const isLoginForbidden = res.statusCode === 403 && Boolean(req.authFailureDetail);
+            if ((res.statusCode === 401 || isLoginForbidden) && configManager.enableAccessAuditEvent) {
                 try {
                     const auditLogger = container.auditLogger;
                     const resourceType = (reqPath.split('/')[2])?.split('?')[0];
@@ -188,13 +190,13 @@ function createApp({fnGetContainer}) {
                     auditLogger.logErrorAuditEntryAsync({
                         requestInfo,
                         resourceType,
-                        errorCode: 401,
+                        errorCode: res.statusCode,
                         errorMessage
                     }).catch((e) => {
-                        logError('Error logging 401 audit event', { error: e.message });
+                        logError(`Error logging ${res.statusCode} audit event`, { error: e.message });
                     });
                 } catch (e) {
-                    logError('Error building 401 audit event', { error: e.message });
+                    logError(`Error building ${res.statusCode} audit event`, { error: e.message });
                 }
             }
 

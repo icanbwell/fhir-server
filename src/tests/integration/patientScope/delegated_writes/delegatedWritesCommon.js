@@ -100,8 +100,31 @@ function delegatedPayload(overrides = {}) {
         bwellFhirPatientId: PATIENT_A_ID,
         token_use: 'access',
         act: { reference: ACTOR_REFERENCE, sub: 'synthetic-delegate-sub' },
+        entitlements: consentEntitlements(CONSENTS.write),
         ...overrides
     };
+}
+
+/**
+ * Returns the `entitlements` claim that names the given Consent. A RelatedPerson delegate's
+ * requests are checked against that one Consent only.
+ * @param {Object} consent
+ * @returns {string[]}
+ */
+function consentEntitlements(consent) {
+    return [`Consent/${consent.id}`];
+}
+
+/**
+ * Returns the headers of a delegated token whose `entitlements` name the given Consent: JSON Patch
+ * headers for `patch`, JSON headers otherwise.
+ * @param {Object} consent
+ * @param {string} operation
+ * @returns {Object<string, string>}
+ */
+function consentHeaders(consent, operation) {
+    const overrides = { entitlements: consentEntitlements(consent) };
+    return operation === 'patch' ? delegatedPatchHeaders(overrides) : delegatedHeaders(overrides);
 }
 
 /**
@@ -130,6 +153,7 @@ function delegatedPatchHeaders(overrides = {}) {
 function organizationActorHeaders(overrides = {}) {
     return delegatedHeaders({
         act: { reference: ORGANIZATION_ACTOR_REFERENCE, sub: 'synthetic-organization-sub' },
+        entitlements: undefined,
         ...overrides
     });
 }
@@ -142,7 +166,7 @@ function organizationActorHeaders(overrides = {}) {
  */
 function patientHeaders(withAccessScope = true) {
     const scope = withAccessScope ? 'patient/*.* user/*.* access/*.*' : 'patient/*.* user/*.*';
-    return delegatedHeaders({ scope, act: undefined });
+    return delegatedHeaders({ scope, act: undefined, entitlements: undefined });
 }
 
 /**
@@ -382,6 +406,8 @@ module.exports = {
     LABEL,
     DelegatedWritesConfigManager,
     delegatedPayload,
+    consentEntitlements,
+    consentHeaders,
     delegatedHeaders,
     delegatedPatchHeaders,
     organizationActorHeaders,
