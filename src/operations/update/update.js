@@ -37,6 +37,8 @@ const { WritePipelineSwitch } = require('../writePipeline/writePipelineSwitch');
 const { WritePipeline } = require('../writePipeline/writePipeline');
 const { UpdateResponder } = require('../writePipeline/operations/update/responder');
 const { UPDATE_WRITE_PROFILE } = require('../writePipeline/operations/update/profile');
+const { PatientDataViewControlExclusion } = require('../../utils/patientDataViewControlExclusion');
+const { VIEW_CONTROL_WRITE_OPERATION } = require('../../utils/metrics');
 
 /**
  * Update Operation
@@ -64,6 +66,7 @@ class UpdateOperation {
      * @param {WritePipeline} writePipeline
      * @param {UpdateResponder} updateResponder
      * @param {GroupMemberMerger} groupMemberMerger
+     * @param {PatientDataViewControlExclusion} patientDataViewControlExclusion
      */
     constructor (
         {
@@ -86,7 +89,8 @@ class UpdateOperation {
             writePipelineSwitch,
             writePipeline,
             updateResponder,
-            groupMemberMerger
+            groupMemberMerger,
+            patientDataViewControlExclusion
         }
     ) {
         /**
@@ -202,6 +206,11 @@ class UpdateOperation {
          */
         this.groupMemberMerger = groupMemberMerger;
         assertTypeEquals(groupMemberMerger, GroupMemberMerger);
+        /**
+         * @type {PatientDataViewControlExclusion}
+         */
+        this.patientDataViewControlExclusion = patientDataViewControlExclusion;
+        assertTypeEquals(patientDataViewControlExclusion, PatientDataViewControlExclusion);
     }
 
     /**
@@ -372,6 +381,18 @@ class UpdateOperation {
              * @type {Resource | null}
              */
             const data = resources[0];
+            if (data) {
+                // a resource the user's Consent hides is a 404 here as on read: checked on whatever
+                // was found, so it never reaches the create-via-PUT branch below
+                await this.patientDataViewControlExclusion.assertNotHiddenAsync({
+                    requestInfo,
+                    base_version,
+                    resourceType,
+                    resource: data,
+                    id: rawId,
+                    operation: VIEW_CONTROL_WRITE_OPERATION.UPDATE
+                });
+            }
             if (data && data.meta) {
                 await this.scopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes({
                     requestInfo, resource: data, base_version, accessRequested: 'u'
@@ -507,6 +528,11 @@ class UpdateOperation {
                 doc = resource_incoming;
             }
             if (doc) {
+                // the response drops what the user's Consent hides, so a failed Consent lookup must fail
+                // the request here, before the write, not after the document is stored
+                await this.patientDataViewControlExclusion.prepareWriteResponseAsync({
+                    requestInfo, base_version, resource: doc
+                });
                 // Validating resource meta tags
                 this.throwIfMetaNotValid(doc, this.resourceValidator.validateResourceMetaSync(doc));
                 if (data && data.meta) {
@@ -629,6 +655,9 @@ class UpdateOperation {
                 // enrich resource
                 this.identifierEnrichmentProvider.enrichIdentifierList(result.resource);
                 [result.resource] = await this.groupExtendedTagEnrichmentProvider.enrichAsync({ resources: [result.resource] });
+                await this.patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync({
+                    requestInfo, base_version, resource: result.resource
+                });
                 result.resource = FhirResourceSerializer.serialize(result.resource);
 
                 return result;
@@ -666,6 +695,9 @@ class UpdateOperation {
                 // enrich resource
                 this.identifierEnrichmentProvider.enrichIdentifierList(result.resource);
                 [result.resource] = await this.groupExtendedTagEnrichmentProvider.enrichAsync({ resources: [result.resource] });
+                await this.patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync({
+                    requestInfo, base_version, resource: result.resource
+                });
                 result.resource = FhirResourceSerializer.serialize(result.resource);
 
                 return result;

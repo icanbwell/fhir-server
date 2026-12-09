@@ -87,6 +87,7 @@ const { GroupExtendedTagEnrichmentProvider } = require('../../../../enrich/provi
 const { WritePipelineSwitch } = require('../../../../operations/writePipeline/writePipelineSwitch');
 const { WritePipeline } = require('../../../../operations/writePipeline/writePipeline');
 const { UpdateResponder } = require('../../../../operations/writePipeline/operations/update/responder');
+const { PatientDataViewControlExclusion } = require('../../../../utils/patientDataViewControlExclusion');
 const { SecurityTagSystem } = require('../../../../utils/securityTagSystem');
 const { generateUUIDv5 } = require('../../../../utils/uid.util');
 const { QueryRewriterManager } = require('../../../../queryRewriters/queryRewriterManager');
@@ -164,8 +165,11 @@ describe('Conditional Update — Cross-Tenant Security', () => {
             writePipelineSwitch: createMockInstance(WritePipelineSwitch),
             writePipeline: createMockInstance(WritePipeline),
             updateResponder: createMockInstance(UpdateResponder),
-            groupMemberMerger: createMockInstance(GroupMemberMerger)
+            groupMemberMerger: createMockInstance(GroupMemberMerger),
+            patientDataViewControlExclusion: createMockInstance(PatientDataViewControlExclusion)
         };
+        mocks.patientDataViewControlExclusion.assertNotHiddenAsync = jestGlobal.fn().mockResolvedValue(undefined);
+        mocks.patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync = jestGlobal.fn().mockResolvedValue(undefined);
 
         // Basic mocks
         mocks.scopesValidator.verifyHasValidScopesAsync = jestGlobal.fn().mockResolvedValue(undefined);

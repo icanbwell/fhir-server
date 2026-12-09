@@ -51,6 +51,7 @@ const BaseSerializer = require('../../../../fhir/writeSerializers/4_0_0/customSe
 const { WritePipelineSwitch } = require('../../../../operations/writePipeline/writePipelineSwitch');
 const { WritePipeline } = require('../../../../operations/writePipeline/writePipeline');
 const { UpdateResponder } = require('../../../../operations/writePipeline/operations/update/responder');
+const { PatientDataViewControlExclusion } = require('../../../../utils/patientDataViewControlExclusion');
 const { UPDATE_WRITE_PROFILE } = require('../../../../operations/writePipeline/operations/update/profile');
 const { GroupMemberMerger } = require('../../../../operations/common/groupMemberMerger');
 const { buildDisabledAttachmentScanManager } = require('../../attachmentScan/disabledAttachmentScanManager');
@@ -90,8 +91,11 @@ describe('UpdateOperation', () => {
             writePipelineSwitch: createMockInstance(WritePipelineSwitch),
             writePipeline: createMockInstance(WritePipeline),
             updateResponder: createMockInstance(UpdateResponder),
-            groupMemberMerger: createMockInstance(GroupMemberMerger)
+            groupMemberMerger: createMockInstance(GroupMemberMerger),
+            patientDataViewControlExclusion: createMockInstance(PatientDataViewControlExclusion)
         };
+        mocks.patientDataViewControlExclusion.assertNotHiddenAsync = jest.fn().mockResolvedValue(undefined);
+        mocks.patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync = jest.fn().mockResolvedValue(undefined);
 
         // Setup mocks
         mocks.scopesValidator.verifyHasValidScopesAsync = jest.fn().mockResolvedValue(undefined);
