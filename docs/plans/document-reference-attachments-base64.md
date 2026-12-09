@@ -67,8 +67,12 @@ datastore (the live and history buckets already serve Binary).
   takes this request's side; if that cannot be told, it gets no pointer. Before a retry merge, an
   element with the same hash and metadata as a stored one takes the stored pointer, so an
   attachment that a concurrent PATCH or PUT uploaded again under a new key is not appended twice.
-  With the DocumentReference flag off the retry keeps the GridFS file this request wrote (the diff
-  skips `_file_id`, so it is carried over). Binary keeps the old retry path.
+  This retry path runs only when the stored or the written document has a pointer inside an
+  array; a DocumentReference only on GridFS retries as before. There each element keeps the GridFS
+  file of the merged element when the current version holds it, else the current file of the
+  element with the same `id`, else the merged file (this request's own upload); next to a pointer
+  only a file the current version holds. With the global flag off no leaf is reconciled, so the
+  retry never calls the live bucket. Binary keeps the old retry path.
 - **Rollback of a failed write** deletes only this request's own uploads, by the key in its stash
   entry, never by the pointer at a position, so a retry that moved elements never deletes another
   attachment's object.
