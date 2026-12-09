@@ -15,6 +15,7 @@ const {ConfigManager} = require("../utils/configManager");
 const {DelegatedAccessRulesManager} = require('../utils/delegatedAccessRulesManager');
 const {ReferenceParser} = require('../utils/referenceParser');
 const {filterToV2LetterScopes} = require('../operations/security/smartScopeParser');
+const {ForbiddenError} = require('../utils/httpErrors');
 
 /** Scope prefix of an all-tenant access scope, as in `access/*.*` or `access/*.read`. */
 const ALL_TENANT_ACCESS_SCOPE_PREFIX = 'access/*.';
@@ -396,26 +397,50 @@ class AuthService {
                     }
 
                     if (Array.isArray(jwt_payload.entitlements)) {
+                        if (!result.actor.isOrganizationActor) {
+                            // RelatedPerson: DelegatedAccessRulesManager.getFilteringRulesAsync reads
+                            // the Consent named here and checks it on each request.
+                            context.actor.entitlements = jwt_payload.entitlements;
+                        }
                         context.purposeOfUse = jwt_payload.entitlements;
                         // Only take the async Consent-dereference path when entitlements
                         // actually names one -- bare codes stay fully synchronous.
                         const consentReferences = jwt_payload.entitlements.filter(
-                            (entitlement) => ReferenceParser.parseReference(entitlement).resourceType === 'Consent'
+                            (entitlement) => DelegatedAccessRulesManager.isConsentReference(entitlement)
                         );
-                        if (consentReferences.length > 0) {
+                        // RelatedPerson: read only the one reference the per-request check reads (a
+                        // single uuid, no authority). It refuses every other shape without a read, so
+                        // login skips the read too and records the token's bare codes and its reference.
+                        const isReadSkipped = consentReferences.length > 0 && !result.actor.isOrganizationActor &&
+                            DelegatedAccessRulesManager.getRelatedPersonConsentReference(jwt_payload.entitlements)
+                                .refusalReason !== null;
+                        if (isReadSkipped) {
+                            context.purposeOfUse = jwt_payload.entitlements.filter(
+                                (entitlement) => !DelegatedAccessRulesManager.isConsentReference(entitlement)
+                            );
+                            context.actor.consentPolicy = consentReferences[0];
+                        } else if (consentReferences.length > 0) {
                             const resolvedPurposeOfUse = await this.delegatedAccessRulesManager.resolvePurposeOfEventCodesAsync({
                                 entitlements: jwt_payload.entitlements,
                                 actor: context.actor
                             });
-                            // null = Consent genuinely unresolvable -> fail closed (401). A
-                            // transient lookup error rejects instead (503 via verify()'s catch).
+                            // null = Consent genuinely unresolvable -> fail closed. A transient
+                            // lookup error rejects instead (503 via verify()'s catch).
                             if (resolvedPurposeOfUse === null) {
                                 logWarn('Auth rejected', {
                                     reason: 'delegated_actor_consent_not_found',
                                     username,
                                     subject
                                 });
-                                done(null, false, { reason: 'delegated_actor_consent_not_found' });
+                                if (result.actor.isOrganizationActor) {
+                                    done(null, false, { reason: 'delegated_actor_consent_not_found' });
+                                } else {
+                                    // RelatedPerson: 403, never 401.
+                                    // The reason is kept for the AuditEvent and never sent to the caller.
+                                    done(new ForbiddenError('User does not have valid permission for delegated access', {
+                                        reason: 'delegated_actor_consent_not_found'
+                                    }));
+                                }
                                 return;
                             }
                             context.purposeOfUse = resolvedPurposeOfUse;

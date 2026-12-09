@@ -863,12 +863,110 @@ describe('AuthService', () => {
                 expect.any(Object),
                 expect.objectContaining({
                     context: expect.objectContaining({
-                        actor: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub', isOrganizationActor: false },
+                        actor: {
+                            reference: 'RelatedPerson/rp-1',
+                            sub: 'delegate-sub',
+                            isOrganizationActor: false,
+                            entitlements: ['purpose-of-use-1']
+                        },
                         userType: 'delegatedUser',
                         purposeOfUse: ['purpose-of-use-1']
                     })
                 })
             );
+        });
+
+        test.each([
+            ['a Consent and a purpose code', ['Consent/6db13a4f-fee5-485a-b245-18881c0232ac', 'FAMRQT'], ['TREAT', 'FAMRQT']],
+            ['a Consent alone', ['Consent/6db13a4f-fee5-485a-b245-18881c0232ac'], ['TREAT']]
+        ])('a RelatedPerson token holding %s resolves the Consent at login for purposeOfUse and the policy', async (_label, entitlements, resolvedCodes) => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync.mockResolvedValue(resolvedCodes);
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            await authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    entitlements
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            expect(mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync).toHaveBeenCalledWith({
+                entitlements,
+                actor: expect.any(Object)
+            });
+            const [error, , info] = done.mock.calls[0];
+            expect(error).toBeNull();
+            expect(info.context.purposeOfUse).toEqual(resolvedCodes);
+            expect(info.context.actor.entitlements).toEqual(entitlements);
+            expect(info.context.actor.consentPolicy).toBe('Consent/6db13a4f-fee5-485a-b245-18881c0232ac');
+        });
+
+        test('refuses a RelatedPerson token with 403, never 401, when its Consent/<id> entitlement cannot be resolved', async () => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            logWarn.mockClear();
+            mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync.mockResolvedValue(null);
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            await authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    entitlements: ['Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b', 'FAMRQT']
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            expect(done).toHaveBeenCalledTimes(1);
+            const [error, user] = done.mock.calls[0];
+            // httpErrors instances are plain ServerErrors (ServerError resets the prototype), so
+            // check the status and issue code the error handler renders, not the class.
+            expect(error).toMatchObject({
+                statusCode: 403,
+                message: 'User does not have valid permission for delegated access',
+                issue: [expect.objectContaining({ code: 'forbidden' })],
+                reason: 'delegated_actor_consent_not_found'
+            });
+            expect(user).toBeUndefined();
+            expect(logWarn).toHaveBeenCalledWith('Auth rejected', {
+                reason: 'delegated_actor_consent_not_found',
+                username: 'testuser',
+                subject: 'sub1'
+            });
         });
 
         describe('with enableDelegatedV2ScopesOnly', () => {
@@ -1000,7 +1098,7 @@ describe('AuthService', () => {
             });
         });
 
-        test('resolves a Consent/<id> entitlement to the Consent purpose codes', async () => {
+        test('resolves a Consent/<id> entitlement to the Consent purpose codes for an Organization actor', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
@@ -1022,7 +1120,7 @@ describe('AuthService', () => {
                     bwellFhirPersonId: 'bwell-person-1',
                     bwellFhirPatientId: 'bwell-patient-1',
                     sub: 'subject-1',
-                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    act: { reference: 'Organization/org-1', sub: 'delegate-sub' },
                     entitlements: ['Consent/consent-uuid-123']
                 },
                 done,
@@ -1048,7 +1146,7 @@ describe('AuthService', () => {
             );
         });
 
-        test('rejects auth (401-style) when a Consent/<id> entitlement cannot be resolved', async () => {
+        test('rejects auth (401-style) when an Organization actor\'s Consent/<id> entitlement cannot be resolved', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
@@ -1071,7 +1169,7 @@ describe('AuthService', () => {
                     bwellFhirPersonId: 'bwell-person-1',
                     bwellFhirPatientId: 'bwell-patient-1',
                     sub: 'subject-1',
-                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    act: { reference: 'Organization/org-1', sub: 'delegate-sub' },
                     entitlements: ['Consent/does-not-exist']
                 },
                 done,
@@ -1082,7 +1180,10 @@ describe('AuthService', () => {
             expect(done).toHaveBeenCalledWith(null, false, { reason: 'delegated_actor_consent_not_found' });
         });
 
-        test('propagates (does not swallow into done()) when Consent resolution rejects with a transient error', async () => {
+        test.each([
+            ['an Organization', 'Organization/org-1'],
+            ['a RelatedPerson', 'RelatedPerson/rp-1']
+        ])('propagates (does not swallow into done()) when %s actor\'s Consent resolution rejects with a transient error', async (_label, actorReference) => {
             // A transient DB/lookup failure must reject processUserInfo's own promise rather
             // than being treated as "consent not found" -- verify()'s existing .catch() chain
             // is what turns this into a 503, not a 401 via done(null,
@@ -1111,8 +1212,8 @@ describe('AuthService', () => {
                     bwellFhirPersonId: 'bwell-person-1',
                     bwellFhirPatientId: 'bwell-patient-1',
                     sub: 'subject-1',
-                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
-                    entitlements: ['Consent/consent-uuid-123']
+                    act: { reference: actorReference, sub: 'delegate-sub' },
+                    entitlements: ['Consent/2f8c1a4e-7b3d-4e9a-a6c5-0d1e2f3a4b5c']
                 },
                 done,
                 client_id: 'client1',
@@ -1164,6 +1265,110 @@ describe('AuthService', () => {
                     context: expect.objectContaining({ purposeOfUse: ['FAMRQT'] })
                 })
             );
+        });
+
+        test.each([
+            ['only a purpose code', ['FAMRQT'], ['FAMRQT']],
+            ['a purpose code and entries that are not strings', ['FAMRQT', 42, null], ['FAMRQT', 42, null]]
+        ])('keeps a RelatedPerson token\'s entitlements on the actor without reading a Consent when they hold %s', (_label, entitlements, purposeOfUse) => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            // Not awaited: a token that names no Consent never awaits. The per-request check refuses it.
+            authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    entitlements
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            expect(mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync).not.toHaveBeenCalled();
+            expect(done).toHaveBeenCalledWith(
+                null,
+                expect.any(Object),
+                expect.objectContaining({
+                    context: expect.objectContaining({
+                        userType: 'delegatedUser',
+                        purposeOfUse,
+                        actor: {
+                            reference: 'RelatedPerson/rp-1',
+                            sub: 'delegate-sub',
+                            isOrganizationActor: false,
+                            entitlements
+                        }
+                    })
+                })
+            );
+        });
+
+        // The per-request check refuses these shapes without a read, so login does not read them
+        // either: no Consent of any tenant is read by sourceId, and none of its codes are recorded.
+        test.each([
+            ['a Consent named by sourceId', ['Consent/consent-source-id', 'FAMRQT'], 'Consent/consent-source-id'],
+            [
+                'a Consent named with an authority',
+                ['Consent/6db13a4f-fee5-485a-b245-18881c0232ac|client', 'FAMRQT'],
+                'Consent/6db13a4f-fee5-485a-b245-18881c0232ac|client'
+            ],
+            [
+                'two Consents',
+                ['Consent/6db13a4f-fee5-485a-b245-18881c0232ac', 'Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b', 'FAMRQT'],
+                'Consent/6db13a4f-fee5-485a-b245-18881c0232ac'
+            ]
+        ])('does not read the Consent at login for a RelatedPerson token holding %s', (_label, entitlements, consentPolicy) => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            // Not awaited: login does not read the Consent, so it never awaits.
+            authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    entitlements
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            expect(mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync).not.toHaveBeenCalled();
+            const [error, , info] = done.mock.calls[0];
+            expect(error).toBeNull();
+            expect(info.context.purposeOfUse).toEqual(['FAMRQT']);
+            expect(info.context.actor.entitlements).toEqual(entitlements);
+            expect(info.context.actor.consentPolicy).toBe(consentPolicy);
         });
 
         test('rejects when delegated actor processing fails', () => {
