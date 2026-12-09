@@ -39,7 +39,6 @@ const EXPECTED_CALLER_FILES = [
     'operations/searchById/searchById.js',
     'operations/searchByVersionId/searchByVersionId.js',
     'operations/summary/summary.js',
-    'operations/update/update.js',
     'operations/validate/validate.js',
     'operations/writePipeline/steps/scopeCheckStep.js',
     'routeHandlers/admin.js'
@@ -75,7 +74,7 @@ const ENTRY_OPERATION_FILES = {
     graph: ['operations/graph/graph.js', 'operations/graph/graphHelpers.js'],
     summary: ['operations/summary/summary.js'],
     create: ['operations/writePipeline/steps/scopeCheckStep.js'],
-    update: ['operations/update/update.js'],
+    update: ['operations/writePipeline/steps/scopeCheckStep.js'],
     patch: ['operations/patch/patch.js'],
     merge: ['operations/merge/mergeManager.js', 'operations/writePipeline/steps/scopeCheckStep.js'],
     remove: ['operations/remove/remove.js']
