@@ -31,7 +31,6 @@ const EXPECTED_CALLER_FILES = [
     'operations/graph/graphHelpers.js',
     'operations/history/history.js',
     'operations/import/import.js',
-    'operations/patch/patch.js',
     'operations/remove/remove.js',
     'operations/search/searchBundle.js',
     'operations/search/searchStreaming.js',
@@ -75,7 +74,7 @@ const ENTRY_OPERATION_FILES = {
     summary: ['operations/summary/summary.js'],
     create: ['operations/writePipeline/steps/scopeCheckStep.js'],
     update: ['operations/writePipeline/steps/scopeCheckStep.js'],
-    patch: ['operations/patch/patch.js'],
+    patch: ['operations/writePipeline/steps/scopeCheckStep.js'],
     merge: ['operations/writePipeline/steps/scopeCheckStep.js'],
     remove: ['operations/remove/remove.js']
 };
