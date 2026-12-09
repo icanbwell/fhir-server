@@ -74,7 +74,8 @@ const sortedBySerialized = (values) =>
 /**
  * Runs one range through a new worker container and records what the range emits besides its
  * output files and documents, which `import.test.js` pins: every change event the bulk inserter
- * hands to the post-save processor (type, resource and context data per written document), the
+ * hands to the post-save processor for a resource other than the `$import` Task (type, resource and
+ * context data per written document), the
  * change-event messages sent to Kafka, and the import metrics, in call order.
  */
 const recordEmittedAsync = async ({ request, lines }) => {
@@ -95,13 +96,15 @@ const recordEmittedAsync = async ({ request, lines }) => {
             failed: Boolean(issue)
         })),
         changeEvents: sortedBySerialized(
-            postSaveSpy.mock.calls.map(([{ eventType, resourceType, doc, contextData }]) => ({
-                eventType,
-                resourceType,
-                id: doc.id,
-                uuid: doc._uuid,
-                contextData
-            }))
+            postSaveSpy.mock.calls
+                .filter(([{ resourceType }]) => resourceType !== 'Task')
+                .map(([{ eventType, resourceType, doc, contextData }]) => ({
+                    eventType,
+                    resourceType,
+                    id: doc.id,
+                    uuid: doc._uuid,
+                    contextData
+                }))
         ),
         kafkaMessages: sortedBySerialized(container.kafkaClient.getMessages().map(changeEventMessageOf)),
         metrics: [...mockImportMetricCalls]
