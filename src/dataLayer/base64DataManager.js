@@ -1365,9 +1365,10 @@ class Base64DataManager {
         // a file the current version holds next to the same pointer, and none next to this
         // request's own inline data: any other would shadow them on read.
         const readFileIds = (this._readFirstRead(requestInfo, uuid) || {}).fileIds;
+        const isOwnUpload = (fileId) => !!fileId && !storedFileIds.has(fileId) && !!readFileIds && !readFileIds.has(fileId);
         const fileIdOf = (mergedParent, element) => {
             const fileId = mergedParent ? mergedParent._file_id : undefined;
-            if (!fileId || storedFileIds.has(fileId) || (readFileIds && !readFileIds.has(fileId))) {
+            if (!fileId || storedFileIds.has(fileId) || isOwnUpload(fileId)) {
                 return fileId;
             }
             return (element.id !== undefined && storedFileIdById.get(element.id)) || fileId;
@@ -1377,11 +1378,11 @@ class Base64DataManager {
         this._processPathsSync(result, dataSegments, [], ({ parent, indices }) => {
             const mergedParent = mergedObject ? this._parentAt(mergedObject, dataSegments, indices) : undefined;
             let blobMeta = pointerOf(mergedParent);
-            if (blobMeta && mergedParent[leafKey] !== undefined) {
+            if (blobMeta && (mergedParent[leafKey] !== undefined || isOwnUpload(mergedParent._file_id))) {
                 const element = this._parentAt(mergedObject, elementSegments, indices) || {};
                 const sameId = element.id !== undefined ? own.find((candidate) => candidate.id === element.id) : undefined;
                 if (!sameId || !samePointer(sameId.blobMeta, blobMeta)) {
-                    blobMeta = undefined; // this request's inline data, or a side that cannot be told
+                    blobMeta = undefined; // this request's inline data or GridFS upload, or a side that cannot be told
                 }
             }
             moved = moved || !samePointer(blobMeta, pointerOf(parent));

@@ -653,6 +653,36 @@ describe('DocumentReference attachments when a write loses a version conflict an
         expect(contentView(read)).toEqual(['e:Dx81920', 'x:Bx81920']);
     });
 
+    // a and x in the live bucket; with the DocumentReference flag off X gives x new data, which goes to GridFS: the
+    // retry after a version conflict must keep this request's new file, not x's old pointer
+    test('DocumentReference flag off: a $merge of new data for an attachment in the live bucket retried after a version conflict keeps the new data', async () => {
+        const clients = createSharedMockClients();
+        const id = `retry-own-file-over-pointer-${sequence}`;
+        await send(createRequestWithFlag(true, clients).put(`/4_0_0/DocumentReference/${id}`)
+            .send(documentWith(id, [['a', 'A'], ['x', 'B']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        const off = createRequestWithFlag(false, clients);
+        const concurrent = commitBeforeNextBulkWrite(id, {
+            status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
+        });
+        let response;
+        try {
+            response = await send(off.post('/4_0_0/DocumentReference/$merge')
+                .send({ ...documentWith(id, [['x', 'D']]), description: 'written by X' }).set(getHeaders()));
+        } finally {
+            concurrent.restore();
+        }
+
+        expect(concurrent.committed()).toBe(true);
+        expect(response.status).toBe(200);
+        const read = (await createRequestWithFlag(true, clients).get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(read.description).toBe('written by X');
+        expect(contentView(read)).toEqual(['a:Ax81920', 'x:Dx81920']);
+        // as without a conflict, the old live object of x stays
+        const liveObjects = Object.entries(clients.live.uploadedData).filter(([key]) => key.includes(`/${v1._uuid}/`));
+        expect(liveObjects.map(([, bytes]) => labelOf(bytes)).sort()).toEqual(['Ax81920', 'Bx81920']);
+    });
+
     // e on GridFS, f in the live bucket; Y moves e to the live bucket, X changes only the description: X's retry
     // must not put e's old GridFS file next to Y's pointer
     test.each([
