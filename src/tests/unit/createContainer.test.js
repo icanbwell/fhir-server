@@ -438,7 +438,7 @@ describe('createContainer', () => {
         });
     });
 
-    test('the admin link cleanup profile is the admin link profile with the Person found in any tenant and both access checks off', () => {
+    test('the admin link cleanup profile is the admin link profile with the Person found in any tenant and both access checks and the result validation off', () => {
         expect(ADMIN_LINK_CLEANUP_WRITE_PROFILE).toStrictEqual({
             name: 'adminLinkCleanup',
             accessRequested: 'u',
@@ -451,6 +451,7 @@ describe('createContainer', () => {
                 'validateNewResource',
                 'validateAgainstStored',
                 'accessBeforeBuild',
+                'validateResult',
                 'accessOnResult'
             ],
             variants: {

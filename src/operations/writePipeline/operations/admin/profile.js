@@ -59,16 +59,18 @@ const ADMIN_PATIENT_REFERENCE_WRITE_PROFILE = Object.freeze({
  * The admin link cleanup profile, for the operation that removes the links to deleted resources
  * from the Persons that hold them: it is the admin Person link profile, except that it finds the
  * Person in any tenant (`findExisting: 'adminTargetsAnyTenant'`) and turns off both access checks
- * (`accessBeforeBuild`, `accessOnResult`). When a resource is deleted its links are removed from
- * every Person that has one, whatever tenant the Person is in and whatever access the admin who
- * deleted the resource has, so that no link points at something that is gone. The scope check is
- * off, as for every admin write, because the route checks the admin scope.
+ * (`accessBeforeBuild`, `accessOnResult`) and the result validation (`validateResult`), so that a
+ * stored Person that fails validation for data the cleanup does not change still loses its link.
+ * When a resource is deleted its links are removed from every Person that has one, whatever tenant
+ * the Person is in and whatever access the admin who deleted the resource has, so that no link
+ * points at something that is gone. The scope check is off, as for every admin write, because the
+ * route checks the admin scope.
  */
 const ADMIN_LINK_CLEANUP_WRITE_PROFILE = Object.freeze({
     name: 'adminLinkCleanup',
     accessRequested: 'u',
     action: 'admin',
-    off: Object.freeze([...ADMIN_STEPS_OFF, 'accessBeforeBuild', 'accessOnResult']),
+    off: Object.freeze([...ADMIN_STEPS_OFF, 'accessBeforeBuild', 'validateResult', 'accessOnResult']),
     variants: Object.freeze({
         findExisting: 'adminTargetsAnyTenant',
         buildDocument: 'admin'
