@@ -31,7 +31,6 @@ const EXPECTED_CALLER_FILES = [
     'operations/graph/graphHelpers.js',
     'operations/history/history.js',
     'operations/import/import.js',
-    'operations/merge/mergeManager.js',
     'operations/patch/patch.js',
     'operations/remove/remove.js',
     'operations/search/searchBundle.js',
@@ -54,6 +53,7 @@ const REVIEWED_NON_CALLERS = {
     'operations/search/dataSharingManager.js': 'adds the delegated sensitive-data filters to a query the calling search operation already validated',
     'operations/search/cmsConsentManager.js': 'looks up the grantor Consent to filter a search the calling operation already validated',
     'operations/search/proaConsentManager.js': 'looks up the grantor Consent to filter a search the calling operation already validated',
+    'operations/merge/mergeManager.js': 'merges the server own bulk import Task, which has no caller-controlled resource type; the merges a caller sends go through the write pipeline scope check',
     'operations/security/patientScopeManager.js': 'resolves the caller patient ids for patient-scope filtering; it is part of the scope check itself',
     'operations/common/resourceValidator.js': 'resolves a Person.link target during the write validation that runs after the write scope check',
     'operations/export/script/bulkDataExportRunner.js': 'runs the bulk export that adminExportManager validated before starting it',
@@ -76,7 +76,7 @@ const ENTRY_OPERATION_FILES = {
     create: ['operations/writePipeline/steps/scopeCheckStep.js'],
     update: ['operations/writePipeline/steps/scopeCheckStep.js'],
     patch: ['operations/patch/patch.js'],
-    merge: ['operations/merge/mergeManager.js', 'operations/writePipeline/steps/scopeCheckStep.js'],
+    merge: ['operations/writePipeline/steps/scopeCheckStep.js'],
     remove: ['operations/remove/remove.js']
 };
 
