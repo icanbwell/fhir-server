@@ -1,7 +1,7 @@
 # Composition `section` S3 Offload — Implementation Plan
 
-Spec: `docs/specs/composition-section-s3-offload.md`. Scope here is phase 1 (the Composition entry);
-the generic over-15 MiB fallback is phase 2 (last section).
+Spec: `docs/specs/composition-section-s3-offload.md`. Scope is the Composition resource and its whole
+`section` field only; no other type or field, and no generic fallback.
 
 Conventions: CommonJS, camelCase files, no ticket IDs in code or tests, new classes registered in
 `src/createContainer.js`. Run tests with
@@ -33,7 +33,7 @@ then restored unfiltered.
 ## Task 2 — Config and flags
 
 - `src/utils/configManager.js`: `resourceOffloadThresholdBytes` (`RESOURCE_OFFLOAD_THRESHOLD_BYTES`,
-  default 15728640), `largeResourceOffloadEnabled` (`LARGE_RESOURCE_OFFLOAD_ENABLED`, default off), and
+  default 15728640), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
   a per-request hydration byte budget.
 - Unit tests for defaults and parsing next to the existing configManager tests.
 - Extend `src/dataLayer/base64DataResources.json` loading to read the optional `encoding`, `mode` and
@@ -97,8 +97,8 @@ In `src/admin/scripts/` with a runner in `src/admin/runners/`, following
 
 Metrics in `src/utils/metrics.js`: `resource_offload_total{outcome}`, `resource_offload_bytes`,
 `resource_hydrate_duration_seconds`, `resource_hydrate_missing_total`,
-`resource_hydrate_budget_exceeded_total`, `resource_too_large_total`. Logs carry type, uuid and sizes
-only. Alert on `resource_hydrate_missing_total` and on any `resource_too_large_total`.
+`resource_hydrate_budget_exceeded_total`. Logs carry type, uuid and sizes
+only. Alert on `resource_hydrate_missing_total`.
 
 ## Task 8 — Rollout
 
@@ -108,14 +108,6 @@ only. Alert on `resource_hydrate_missing_total` and on any `resource_too_large_t
 3. Enable in production after EA approval; watch hydrate latency and memory on the reader pods.
 4. Tell the composition service team when writes over 16 MiB start succeeding (their 16 MB
    rejection handling then stops firing).
-
-## Phase 2 — Generic fallback (separate flag and PR)
-
-- Derive the protected field set from `src/searchParameters` and `src/indexes`; unit-test it per type.
-- Retry path in `mongoBulkWriteExecutor` at `isDocumentSizeError` (and a cheap large-payload
-  pre-check): offload largest eligible fields, multi-field `_blobMeta.fields[]`, retry once, else fail
-  with a clear entry issue and `resource_too_large_total`.
-- Needs its own read-path review, since sidecars become dynamic.
 
 ## Risks to watch
 

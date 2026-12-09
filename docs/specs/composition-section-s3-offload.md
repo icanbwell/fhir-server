@@ -1,19 +1,22 @@
-# Composition `section` and Oversized Resources in S3 — Design
+# Composition `section` in S3 — Design
 
 **Status:** Draft for review
 
 ## Goal
 
-A Composition (and, as a fallback, any resource) that would exceed MongoDB's 16 MiB document limit is
-stored with its large field held in S3, the same way `Binary.data` is today. Writes that are rejected
-today are saved, reads return the full resource, and nothing is truncated or dropped.
+A Composition that would exceed MongoDB's 16 MiB document limit is stored with its whole `section`
+field held in S3, the same way `Binary.data` is today. Writes that are rejected today are saved, reads
+return the full resource, and nothing is truncated or dropped.
+
+**Scope: the Composition resource and its whole `section` field only.** No other resource type and no
+other Composition field is offloaded, and there is no generic "any resource over 15 MiB" fallback.
 
 ## Resolved decisions
 
 1. **`Composition.section` is a configured externalized field**, onboarded the way `Binary.data` is
    (`src/dataLayer/base64DataResources.json` → `{ dataPath, blobMetaPath }`), reusing `Base64DataManager`.
-2. **Size trigger: 15 MiB.** When the document about to be written reaches 15 MiB (15,728,640 bytes),
-   its externalizable fields are moved to S3. 15 rather than 16 leaves room for the sidecar, the
+2. **Size trigger: 15 MiB.** When the Composition about to be written reaches 15 MiB (15,728,640 bytes),
+   its `section` is moved to S3. 15 rather than 16 leaves room for the sidecar, the
    history wrapper and BSON overhead.
 3. **Sticky.** Once a field is in S3 (`_blobMeta` present), every later write of that field goes to
    S3, even if the resource shrinks below 15 MiB. No flip-flopping between inline and S3.
@@ -30,6 +33,8 @@ today are saved, reads return the full resource, and nothing is truncated or dro
 - Raising fhir-server's request body limit (~100 MB). Offload fixes the MongoDB limit only; a
   Composition larger than the request limit is still rejected with 413.
 - Searching inside an offloaded `section` (see §6).
+- Offloading any other Composition field, or any other resource type (a future type needs its own
+  config entry, review and trade-off acceptance).
 - Changing the 200-with-per-entry-`issue` shape of `$merge` results.
 
 ## Constraints
@@ -95,7 +100,7 @@ today are saved, reads return the full resource, and nothing is truncated or dro
 New env vars (read in `configManager.js`, wired like the existing base64 settings):
 
 - `RESOURCE_OFFLOAD_THRESHOLD_BYTES`, default `15728640`.
-- `LARGE_RESOURCE_OFFLOAD_ENABLED`, default off. Sits under the existing
+- `COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off. Sits under the existing
   `BASE64_FIELD_CLOUD_STORAGE_ENABLED` (the clients and buckets are the same).
 
 A separate sidecar name (`_sectionBlobMeta`) keeps Composition's sidecar from colliding with any
@@ -190,31 +195,7 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
   `section.code` values only (small). `entry` references are what makes the section large, so they are
   not indexed.
 
-### 7. Generic fallback: any resource over 15 MiB
-
-For resource types with no configured entry, a write whose document reaches the threshold is handled
-in the executor, before the bulk write:
-
-1. Compute `BSON.calculateObjectSize`. Only done on the **retry path**: when `isDocumentSizeError`
-   fires for a type with no config, or when a cheap pre-check (incoming payload > threshold) says the
-   document is large. Computing it for every write of every type is not acceptable cost.
-2. Choose **eligible fields**: top-level fields not in the protected set (`id`, `resourceType`, `meta`,
-   `_uuid`, `_sourceId`, `_sourceAssigningAuthority`, `_access`, `identifier`, status/date/subject/
-   patient references and anything else referenced by a search parameter expression or a MongoDB
-   index in `src/indexes`). The search-parameter set is derived from the generated
-   `src/searchParameters` data, not hand-listed.
-3. Move eligible fields largest first, each as a `json` leaf with its own sidecar
-   (`_blobMeta.fields[]` naming the field), until the document is under the threshold.
-4. If it is still over the limit, or nothing is eligible, fail the write with a clear
-   `PayloadTooLarge`-style entry issue and a metric. It does not return success for a write that did
-   not happen.
-
-The fallback is conservative on purpose: it never offloads a searchable field, so it cannot break
-search. Types that need to offload a searchable field (Composition `section`) opt in explicitly via
-config, with the §6 trade-off accepted per type. Ship the Composition entry first; the generic fallback
-is a second phase, gated by its own flag, because dynamic sidecars touch every read path.
-
-### 8. Delete, orphans, migration
+### 7. Delete, orphans, migration
 
 - **Delete:** `removeHelper` already sweeps the live prefix for a removed resource and relies on
   history objects remaining for the history rows. Same for Composition.
@@ -235,7 +216,7 @@ is a second phase, gated by its own flag, because dynamic sidecars touch every r
 |---|---|
 | S3 upload fails | Write fails; Mongo is untouched (upload is before the commit). |
 | Mongo write fails after upload | Rollback deletes the object this request uploaded. |
-| Crash between upload and commit | Orphan object; removed by the §8 script. |
+| Crash between upload and commit | Orphan object; removed by the §7 script. |
 | Two writers race | Existing `If-None-Match` key claim plus version-conflict reconcile. |
 | Live object missing on read | `section` omitted, metric and error log, resource still returned. |
 | Hydrated size over the request budget | Resource returned without `section` plus a warning. |
@@ -245,8 +226,7 @@ is a second phase, gated by its own flag, because dynamic sidecars touch every r
 
 Metrics (tenant-free, low cardinality, per resource type): `resource_offload_total`
 (`outcome=uploaded|hash_skipped|failed`), `resource_offload_bytes`, `resource_hydrate_duration_seconds`,
-`resource_hydrate_missing_total`, `resource_hydrate_budget_exceeded_total`, and
-`resource_too_large_total` (the generic fallback giving up). Reuse the existing logging helpers and
+`resource_hydrate_missing_total`, `resource_hydrate_budget_exceeded_total`. Reuse the existing logging helpers and
 propagate trace context through the S3 calls as the Binary path already does. Spans for upload and
 hydrate carry size and key prefix, never content.
 
@@ -269,8 +249,6 @@ Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download
   bounded concurrency and byte budget.
 - Searching `entry` returns the warning entry. Cross-tenant: an offloaded Composition is not readable
   through another tenant's token (tenant filter runs on the Mongo read before any download).
-- Generic fallback (second phase): a large type with an eligible field is offloaded; one with none
-  fails with a clear issue; a searchable field is never offloaded.
 - Contract: serialized responses never contain `_sectionBlobMeta`.
 
 ## Open questions
@@ -283,5 +261,3 @@ Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download
 4. Does the existing resource bucket's retention, encryption and access policy satisfy the PHI
    requirements for Composition, and does the history bucket's no-expiry rule hold (the ClickHouse
    history work already depends on it)?
-5. Should the generic fallback ship at all in the first release, or only the Composition entry? The
-   recommendation is Composition only, then the fallback after its read-path impact is measured.
