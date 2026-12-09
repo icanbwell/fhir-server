@@ -34,7 +34,6 @@ const expectedStoredCreated = require('./fixtures/expected/storedCreated.json');
 const expectedUnchanged = require('./fixtures/expected/unchanged.json');
 const expectedUpdated = require('./fixtures/expected/updated.json');
 const expectedStoredUpdated = require('./fixtures/expected/storedUpdated.json');
-const expectedMixedFailures = require('./fixtures/expected/mixedFailures.json');
 const expectedAccessForbidden = require('./fixtures/expected/accessForbidden.json');
 const expectedNotStoredAccessForbidden = require('./fixtures/expected/notStoredAccessForbidden.json');
 const expectedUuidIdOtherTenantForbidden = require('./fixtures/expected/uuidIdOtherTenantForbidden.json');
@@ -47,14 +46,8 @@ const expectedMissingOwner = require('./fixtures/expected/missingOwner.json');
 const expectedNotStoredMissingOwner = require('./fixtures/expected/notStoredMissingOwner.json');
 const expectedDuplicates = require('./fixtures/expected/duplicates.json');
 const expectedStoredDuplicates = require('./fixtures/expected/storedDuplicates.json');
-const expectedBundle = require('./fixtures/expected/bundle.json');
 const expectedParametersEmpty = require('./fixtures/expected/parametersEmpty.json');
 const expectedBundleWithEmptyEntry = require('./fixtures/expected/bundleWithEmptyEntry.json');
-const expectedPreferOperationOutcome = require('./fixtures/expected/preferOperationOutcome.json');
-const expectedPipeInId = require('./fixtures/expected/pipeInId.json');
-const expectedPipeInIdWithUuid = require('./fixtures/expected/pipeInIdWithUuid.json');
-const expectedPipeInIdOwnerWithoutCode = require('./fixtures/expected/pipeInIdOwnerWithoutCode.json');
-const expectedAuditEventAtSizeLimit = require('./fixtures/expected/auditEventAtSizeLimit.json');
 const expectedDuplicatesOfExisting = require('./fixtures/expected/duplicatesOfExisting.json');
 const expectedStoredDuplicatesOfExisting = require('./fixtures/expected/storedDuplicatesOfExisting.json');
 const expectedDuplicateAccessForbidden = require('./fixtures/expected/duplicateAccessForbidden.json');
@@ -71,14 +64,14 @@ const expectedGroupOverLimitWithInvalidField = require(
 const expectedNotStoredGroupOverLimitWithInvalidField = require(
     './fixtures/expected/notStoredGroupOverLimitWithInvalidField.json'
 );
-const expectedNewMixedFailures = require('./fixtures/expected/newPath/mixedFailures.json');
-const expectedNewBundle = require('./fixtures/expected/newPath/bundle.json');
-const expectedNewPreferOperationOutcome = require('./fixtures/expected/newPath/preferOperationOutcome.json');
-const expectedNewPipeInId = require('./fixtures/expected/newPath/pipeInId.json');
-const expectedNewCreatedByIdAndUuid = require('./fixtures/expected/newPath/createdByIdAndUuid.json');
-const expectedNewPipeInIdWithUuid = require('./fixtures/expected/newPath/pipeInIdWithUuid.json');
-const expectedNewPipeInIdOwnerWithoutCode = require('./fixtures/expected/newPath/pipeInIdOwnerWithoutCode.json');
-const expectedNewAuditEventAtSizeLimit = require('./fixtures/expected/newPath/auditEventAtSizeLimit.json');
+const expectedMixedFailures = require('./fixtures/expected/newPath/mixedFailures.json');
+const expectedBundle = require('./fixtures/expected/newPath/bundle.json');
+const expectedPreferOperationOutcome = require('./fixtures/expected/newPath/preferOperationOutcome.json');
+const expectedPipeInId = require('./fixtures/expected/newPath/pipeInId.json');
+const expectedCreatedByIdAndUuid = require('./fixtures/expected/newPath/createdByIdAndUuid.json');
+const expectedPipeInIdWithUuid = require('./fixtures/expected/newPath/pipeInIdWithUuid.json');
+const expectedPipeInIdOwnerWithoutCode = require('./fixtures/expected/newPath/pipeInIdOwnerWithoutCode.json');
+const expectedAuditEventAtSizeLimit = require('./fixtures/expected/newPath/auditEventAtSizeLimit.json');
 
 const {
     commonBeforeEach,
@@ -87,14 +80,7 @@ const {
     getHeadersPreferOperationOutcome,
     createTestRequest
 } = require('../../../../common');
-const { WritePipeline } = require('../../../../../../operations/writePipeline/writePipeline');
-const { MERGE_WRITE_PROFILE } = require('../../../../../../operations/writePipeline/operations/merge/profile');
-const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
-
-/**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
+const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
 /**
  * The AuditEvent's size as sent, used as the size limit in the size case: the body as sent fits,
@@ -106,10 +92,9 @@ const AUDIT_EVENT_SIZE_AS_SENT = Buffer.byteLength(
 );
 
 /**
- * The environment variables a case or a path switch may change, restored after every test.
+ * The environment variables a case may change, restored after every test.
  */
 const ENVIRONMENT_KEYS = [
-    'WRITE_PIPELINE_OPERATIONS',
     'ENABLE_EXTENDED_GROUP',
     'GROUP_MEMBER_PROMOTION_LIMIT',
     'AUDIT_EVENT_MAX_SIZE_BYTES'
@@ -122,25 +107,12 @@ const mergeResources = (request, body, headers = getHeaders(), resourceType = 'P
     request.post(`/4_0_0/${resourceType}/$merge`).send(body).set(headers);
 
 /**
- * Sends `$merge` to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'merge' : '';
-};
-
-/**
- * Expands each case into one run per path: both paths, or only the paths in its `paths` list.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => (testCase.paths ?? PATHS).map((path) => ({ ...testCase, path })));
-
-/**
  * Returns the resource id of each entry in a Bundle, with null for an entry whose resource has no
  * id.
  */
 const entryIds = (bundle) => bundle.entry.map((entry) => entry.resource.id ?? null);
 
-describe('$merge parity between the old and the new write path', () => {
+describe('$merge', () => {
     const originalEnvironment = Object.fromEntries(
         ENVIRONMENT_KEYS.map((key) => [key, process.env[key]])
     );
@@ -157,7 +129,6 @@ describe('$merge parity between the old and the new write path', () => {
                 process.env[key] = value;
             }
         }
-        jest.restoreAllMocks();
         await commonAfterEach();
     });
 
@@ -194,8 +165,7 @@ describe('$merge parity between the old and the new write path', () => {
             body: [patientWithoutIdResource, observationResource, patientResource],
             headers: getHeaders('user/Patient.* access/client.*'),
             status: 200,
-            expected: expectedMixedFailures,
-            expectedNew: expectedNewMixedFailures
+            expected: expectedMixedFailures
         },
         {
             name: 'rejects a resource the caller cannot access',
@@ -327,12 +297,11 @@ describe('$merge parity between the old and the new write path', () => {
         },
         {
             name: 'merges a new resource sent by id and by uuid',
-            paths: ['new'],
             previous: [],
             body: [patientNewResource, patientNewByUuidResource],
             headers: getHeaders(),
             status: 200,
-            expected: expectedNewCreatedByIdAndUuid,
+            expected: expectedCreatedByIdAndUuid,
             stored: { id: 'parity-new', expected: expectedStoredCreatedByIdAndUuid }
         },
         {
@@ -357,8 +326,7 @@ describe('$merge parity between the old and the new write path', () => {
             body: bundleResource,
             headers: getHeaders(),
             status: 200,
-            expected: expectedBundle,
-            expectedNew: expectedNewBundle
+            expected: expectedBundle
         },
         {
             name: 'rejects Parameters without resources',
@@ -382,8 +350,7 @@ describe('$merge parity between the old and the new write path', () => {
             body: [patientResource, patientWithoutIdResource],
             headers: getHeadersPreferOperationOutcome(),
             status: 200,
-            expected: expectedPreferOperationOutcome,
-            expectedNew: expectedNewPreferOperationOutcome
+            expected: expectedPreferOperationOutcome
         },
         {
             name: 'reports an id with a pipe',
@@ -391,8 +358,7 @@ describe('$merge parity between the old and the new write path', () => {
             body: [patientResource, patientWithPipeInIdResource],
             headers: getHeaders(),
             status: 200,
-            expected: expectedPipeInId,
-            expectedNew: expectedNewPipeInId
+            expected: expectedPipeInId
         },
         {
             name: 'reports an id with a pipe sent with a _uuid and a _sourceAssigningAuthority',
@@ -400,8 +366,7 @@ describe('$merge parity between the old and the new write path', () => {
             body: patientWithPipeInIdAndUuidResource,
             headers: getHeaders(),
             status: 200,
-            expected: expectedPipeInIdWithUuid,
-            expectedNew: expectedNewPipeInIdWithUuid
+            expected: expectedPipeInIdWithUuid
         },
         {
             name: 'reports an id with a pipe whose owner tag has no code',
@@ -409,8 +374,7 @@ describe('$merge parity between the old and the new write path', () => {
             body: patientWithPipeInIdOwnerWithoutCodeResource,
             headers: getHeaders(),
             status: 200,
-            expected: expectedPipeInIdOwnerWithoutCode,
-            expectedNew: expectedNewPipeInIdOwnerWithoutCode
+            expected: expectedPipeInIdOwnerWithoutCode
         },
         {
             name: 'measures an AuditEvent with only an owner tag after identification adds its tag',
@@ -419,13 +383,11 @@ describe('$merge parity between the old and the new write path', () => {
             headers: getHeaders(),
             auditEventMaxSizeBytes: AUDIT_EVENT_SIZE_AS_SENT,
             status: 200,
-            expected: expectedAuditEventAtSizeLimit,
-            expectedNew: expectedNewAuditEventAtSizeLimit
+            expected: expectedAuditEventAtSizeLimit
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path', async ({
-        path,
+    test.each(cases)('$name', async ({
         resourceType = 'Patient',
         env = {},
         previous,
@@ -433,30 +395,26 @@ describe('$merge parity between the old and the new write path', () => {
         headers,
         status,
         expected,
-        expectedNew,
         stored,
         absent,
         auditEventMaxSizeBytes
     }) => {
         const request = await createTestRequest();
-        useWritePath('old');
         for (const resource of previous) {
             await mergeResources(request, resource).expect(200);
         }
         Object.assign(process.env, env);
-        useWritePath(path);
         if (auditEventMaxSizeBytes !== undefined) {
             process.env.AUDIT_EVENT_MAX_SIZE_BYTES = String(auditEventMaxSizeBytes);
         }
 
         const resp = await mergeResources(request, body, headers, resourceType);
 
-        const expectedResponse = path === 'new' && expectedNew ? expectedNew : expected;
         expect(resp.status).toBe(status);
-        if (expectedResponse.resourceType === 'Bundle') {
-            expect(entryIds(resp.body)).toStrictEqual(entryIds(expectedResponse));
+        if (expected.resourceType === 'Bundle') {
+            expect(entryIds(resp.body)).toStrictEqual(entryIds(expected));
         }
-        expect(resp).toHaveResponse(expectedResponse);
+        expect(resp).toHaveResponse(expected);
         if (stored) {
             const storedResp = await request
                 .get(`/4_0_0/${resourceType}/${stored.id}`)
@@ -470,35 +428,6 @@ describe('$merge parity between the old and the new write path', () => {
                 .set(absent.headers);
             expect(absentResp.status).toBe(404);
             expect(absentResp).toHaveResponse(absent.expected);
-        }
-    });
-
-    test('routes $merge to the new path when the switch is on', async () => {
-        const request = await createTestRequest();
-        const runSpy = jest.spyOn(WritePipeline.prototype, 'runAsync');
-        try {
-            useWritePath('new');
-
-            await mergeResources(request, patientResource).expect(200);
-
-            expect(runSpy).toHaveBeenCalledTimes(1);
-            expect(runSpy.mock.calls[0][0]).toHaveProperty('profile', MERGE_WRITE_PROFILE);
-        } finally {
-            runSpy.mockRestore();
-        }
-    });
-
-    test('keeps $merge on the old path when the switch is off', async () => {
-        const request = await createTestRequest();
-        const runSpy = jest.spyOn(WritePipeline.prototype, 'runAsync');
-        try {
-            useWritePath('old');
-
-            await mergeResources(request, patientResource).expect(200);
-
-            expect(runSpy).not.toHaveBeenCalled();
-        } finally {
-            runSpy.mockRestore();
         }
     });
 });

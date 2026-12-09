@@ -35,7 +35,6 @@ const {
 } = require('../../../utils/wellKnownConfiguration/wellKnownConfigurationManager');
 
 const { DelegatedAccessManager } = require('../../../utils/delegatedAccessManager');
-const { WritePipelineSwitch } = require('../../../operations/writePipeline/writePipelineSwitch');
 const {
     DelegatedAccessScopeManager
 } = require('../../../operations/security/delegatedAccessScopeManager');
@@ -391,10 +390,8 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
         let delegatedAccessManager;
 
         beforeEach(() => {
-            const configManager = new ConfigManager();
             delegatedAccessManager = new DelegatedAccessManager({
-                configManager,
-                writePipelineSwitch: new WritePipelineSwitch({ configManager })
+                configManager: new ConfigManager()
             });
         });
 

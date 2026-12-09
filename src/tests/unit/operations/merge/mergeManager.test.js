@@ -1,6 +1,5 @@
 /**
  * Unit tests for MergeManager
- * Top 3 largest methods: mergeResourceAsync, mergeResourceListAsync, performMergeDbUpdateAsync
  */
 const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
 
@@ -31,8 +30,6 @@ describe('MergeManager', () => {
     let mockAuditLogger;
     let mockDatabaseBulkInserter;
     let mockDatabaseBulkLoader;
-    let mockScopesManager;
-    let mockScopesValidator;
     let mockResourceMerger;
     let mockResourceValidator;
     let mockPreSaveManager;
@@ -61,13 +58,6 @@ describe('MergeManager', () => {
         mockDatabaseBulkLoader = {
             getResourceFromExistingList: jest.fn().mockReturnValue(null),
             isResourceTypeLoaded: jest.fn().mockReturnValue(true)
-        };
-        mockScopesManager = {
-            doesResourceHaveSourceAssigningAuthority: jest.fn().mockReturnValue(true),
-            doesResourceHaveOwnerTags: jest.fn().mockReturnValue(true)
-        };
-        mockScopesValidator = {
-            isScopesValidAsync: jest.fn().mockResolvedValue(null)
         };
         mockResourceMerger = {
             fastMergeResourceAsync: jest.fn().mockResolvedValue({
@@ -106,8 +96,6 @@ describe('MergeManager', () => {
         mergeManager.auditLogger = mockAuditLogger;
         mergeManager.databaseBulkInserter = mockDatabaseBulkInserter;
         mergeManager.databaseBulkLoader = mockDatabaseBulkLoader;
-        mergeManager.scopesManager = mockScopesManager;
-        mergeManager.scopesValidator = mockScopesValidator;
         mergeManager.resourceMerger = mockResourceMerger;
         mergeManager.resourceValidator = mockResourceValidator;
         mergeManager.preSaveManager = mockPreSaveManager;
@@ -508,229 +496,6 @@ describe('MergeManager', () => {
                     smartMerge: true
                 })
             ).rejects.toThrow();
-        });
-    });
-
-    describe('mergeResourceListAsync - loop boundaries', () => {
-        test('handles empty resources array', async () => {
-            const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
-            const { assertTypeEquals } = require('../../../../utils/assertType');
-            assertTypeEquals.mockImplementation(() => {});
-
-            const requestInfo = Object.create(FhirRequestInfo.prototype);
-            requestInfo.user = 'u';
-            requestInfo.requestId = 'req-1';
-
-            const result = await mergeManager.mergeResourceListAsync({
-                resources_incoming: [],
-                resourceType: 'Patient',
-                base_version: '4_0_0',
-                requestInfo,
-                smartMerge: true
-            });
-            expect(result).toEqual([]);
-        });
-
-        test('handles single resource', async () => {
-            const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
-            const { assertTypeEquals } = require('../../../../utils/assertType');
-            assertTypeEquals.mockImplementation(() => {});
-
-            mergeManager.mergeResourceWithRetryAsync = jest.fn().mockResolvedValue({
-                resource: { id: 'p1', _uuid: 'u1', resourceType: 'Patient' },
-                mergeError: null
-            });
-
-            const requestInfo = Object.create(FhirRequestInfo.prototype);
-            requestInfo.user = 'u';
-            requestInfo.requestId = 'req-1';
-
-            const result = await mergeManager.mergeResourceListAsync({
-                resources_incoming: [{ id: 'p1', _uuid: 'u1', resourceType: 'Patient' }],
-                resourceType: 'Patient',
-                base_version: '4_0_0',
-                requestInfo,
-                smartMerge: true
-            });
-            expect(result).toHaveLength(1);
-        });
-
-        test('handles >1 resources', async () => {
-            const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
-            const { assertTypeEquals } = require('../../../../utils/assertType');
-            assertTypeEquals.mockImplementation(() => {});
-
-            mergeManager.mergeResourceWithRetryAsync = jest.fn()
-                .mockResolvedValueOnce({ resource: { id: 'p1', _uuid: 'u1' }, mergeError: null })
-                .mockResolvedValueOnce({ resource: { id: 'p2', _uuid: 'u2' }, mergeError: null })
-                .mockResolvedValueOnce({ resource: { id: 'p3', _uuid: 'u3' }, mergeError: null });
-
-            const requestInfo = Object.create(FhirRequestInfo.prototype);
-            requestInfo.user = 'u';
-            requestInfo.requestId = 'req-1';
-
-            const result = await mergeManager.mergeResourceListAsync({
-                resources_incoming: [
-                    { id: 'p1', _uuid: 'u1', resourceType: 'Patient' },
-                    { id: 'p2', _uuid: 'u2', resourceType: 'Patient' },
-                    { id: 'p3', _uuid: 'u3', resourceType: 'Patient' }
-                ],
-                resourceType: 'Patient',
-                base_version: '4_0_0',
-                requestInfo,
-                smartMerge: true
-            });
-            expect(result).toHaveLength(3);
-        });
-    });
-
-    describe('mergeResourceWithRetryAsync', () => {
-        test('returns resource and null mergeError on success', async () => {
-            mergeManager.mergeResourceAsync = jest.fn().mockResolvedValue(null);
-            const resource = { id: 'p1', _uuid: 'u1', resourceType: 'Patient' };
-
-            const result = await mergeManager.mergeResourceWithRetryAsync({
-                resourceToMerge: resource,
-                resourceType: 'Patient',
-                base_version: '4_0_0',
-                requestInfo: {},
-                smartMerge: true
-            });
-            expect(result.resource).toBe(resource);
-            expect(result.mergeError).toBeNull();
-        });
-
-        test('rethrows a failed data view control lookup instead of turning it into an error entry', async () => {
-            const lookupError = new ViewControlLookupFailedError({ error: new Error('consent store unavailable') });
-            mergeManager.mergeResourceAsync = jest.fn().mockRejectedValue(lookupError);
-
-            await expect(mergeManager.mergeResourceWithRetryAsync({
-                resourceToMerge: { id: 'p1', _uuid: 'u1', resourceType: 'Patient' },
-                resourceType: 'Patient',
-                base_version: '4_0_0',
-                requestInfo: {},
-                smartMerge: true
-            })).rejects.toBe(lookupError);
-        });
-
-        test('returns null resource and mergeError on exception', async () => {
-            mergeManager.mergeResourceAsync = jest.fn().mockRejectedValue(
-                new Error('merge failed')
-            );
-            const resource = { id: 'p1', _uuid: 'u1', resourceType: 'Patient' };
-
-            const result = await mergeManager.mergeResourceWithRetryAsync({
-                resourceToMerge: resource,
-                resourceType: 'Patient',
-                base_version: '4_0_0',
-                requestInfo: {},
-                smartMerge: true
-            });
-            expect(result.resource).toBeNull();
-            expect(result.mergeError).toBeDefined();
-        });
-    });
-
-    describe('preMergeChecksAsync', () => {
-        test('returns error when resource has no id', async () => {
-            const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
-            const { assertTypeEquals } = require('../../../../utils/assertType');
-            assertTypeEquals.mockImplementation(() => {});
-
-            mergeManager.createMergeError = jest.fn().mockReturnValue({
-                id: undefined, created: false, updated: false
-            });
-
-            const requestInfo = Object.create(FhirRequestInfo.prototype);
-            requestInfo.requestId = 'req-1';
-
-            const result = await mergeManager.preMergeChecksAsync({
-                requestInfo,
-                resourceToMerge: { resourceType: 'Patient' }, // no id
-                resourceType: 'Patient'
-            });
-            expect(mergeManager.createMergeError).toHaveBeenCalledWith(
-                expect.anything(),
-                'Patient',
-                'resource is missing id',
-                'Patient'
-            );
-        });
-
-        test('returns error when resource has no resourceType', async () => {
-            const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
-            const { assertTypeEquals } = require('../../../../utils/assertType');
-            assertTypeEquals.mockImplementation(() => {});
-
-            mergeManager.createMergeError = jest.fn().mockReturnValue({
-                id: 'p1', created: false, updated: false
-            });
-
-            const requestInfo = Object.create(FhirRequestInfo.prototype);
-            requestInfo.requestId = 'req-1';
-
-            const result = await mergeManager.preMergeChecksAsync({
-                requestInfo,
-                resourceToMerge: { id: 'p1' }, // no resourceType
-                resourceType: 'Patient'
-            });
-            expect(mergeManager.createMergeError).toHaveBeenCalledWith(
-                expect.anything(),
-                'Patient',
-                'resource is missing resourceType',
-                'Patient/p1'
-            );
-        });
-
-        test('returns null for valid resource', async () => {
-            const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
-            const { assertTypeEquals } = require('../../../../utils/assertType');
-            assertTypeEquals.mockImplementation(() => {});
-
-            // Mock COLLECTION constant
-            jest.mock('../../../../constants', () => ({
-                COLLECTION: { PATIENT: 'Patient' },
-                BLOB_OP: { INSERT: 'insert' }
-            }));
-
-            const requestInfo = Object.create(FhirRequestInfo.prototype);
-            requestInfo.requestId = 'req-1';
-
-            mockScopesManager.doesResourceHaveSourceAssigningAuthority.mockReturnValue(true);
-
-            const result = await mergeManager.preMergeChecksAsync({
-                requestInfo,
-                resourceToMerge: { id: 'p1', _uuid: 'uuid-p1', resourceType: 'Patient' },
-                resourceType: 'Patient'
-            });
-            // Result depends on COLLECTION check - could be error or null
-            expect(result).toBeDefined();
-        });
-
-        test('calls isScopesValidAsync with the granular merge action and u accessRequested', async () => {
-            const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
-            const { assertTypeEquals } = require('../../../../utils/assertType');
-            assertTypeEquals.mockImplementation(() => {});
-
-            const requestInfo = Object.create(FhirRequestInfo.prototype);
-            requestInfo.requestId = 'req-1';
-
-            mockScopesManager.doesResourceHaveSourceAssigningAuthority.mockReturnValue(true);
-
-            await mergeManager.preMergeChecksAsync({
-                requestInfo,
-                resourceToMerge: { id: 'p1', _uuid: 'uuid-p1', resourceType: 'Patient' },
-                resourceType: 'Patient',
-                base_version: '4_0_0'
-            });
-
-            expect(mockScopesValidator.isScopesValidAsync).toHaveBeenCalledWith({
-                requestInfo,
-                resourceType: 'Patient',
-                accessRequested: 'u',
-                action: 'merge',
-                base_version: '4_0_0'
-            });
         });
     });
 

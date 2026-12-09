@@ -11,8 +11,6 @@ const {
     fixtureWithId,
     fixtureChanged,
     sizeOfFixture,
-    useWritePath,
-    withEachPath,
     expectedFileOf,
     writesExpectedFile,
     expectMatchesExpectedFile,
@@ -64,16 +62,14 @@ const errorByteOffsetsOf = (recorded) =>
             entry.issue.extension.find(({ url }) => url === SOURCE_BYTE_OFFSET_URL).valueInteger
     );
 
-describe('$import parity between the old and the new write path', () => {
+describe('$import', () => {
     registerImportTestHooks();
 
     /**
      * Each case has a stable `key`, which names its expected file, the resources to `previous`ly
      * store, the NDJSON `lines`, the `scope` of the caller (every resource by default), and the
      * `env` it needs. A case whose line has no id sets `randomUuid`, so the `_uuid` the reader
-     * generates for it is replaced in the output. A case that differs on the new path sets `expectedNew` to the row of the
-     * plan's differences from the old path that it shows, and reads
-     * `expected/newPath/<key>.json` on that path. A case that must give the output of another case
+     * generates for it is replaced in the output. A case that must give the output of another case
      * sets `sameAs` to that case's key: it reads that case's expected file and never writes it. A
      * case that sets `realByteOffsets` gives each line its byte offset in the file, and
      * `errorByteOffsets` are then the `source-byte-offset`s its error entries must have.
@@ -94,7 +90,6 @@ describe('$import parity between the old and the new write path', () => {
         {
             key: 'unchanged',
             name: 'reports an unchanged line',
-            expectedNew: 'difference 2: an unchanged line is skipped and gets no update audit',
             previous: [fixture('patient')],
             lines: [fixture('patient')]
         },
@@ -332,7 +327,6 @@ describe('$import parity between the old and the new write path', () => {
         {
             key: 'sameBatchRepeatNewResourceMeta',
             name: 'writes a same-batch repeat of a new resource whose meta would fail the new-resource check',
-            expectedNew: 'difference 7: a same-batch repeat of a new resource gets the new-resource meta check',
             previous: [],
             lines: [
                 fixture('patientPartOne'),
@@ -347,7 +341,6 @@ describe('$import parity between the old and the new write path', () => {
         {
             key: 'flushFailureReleasesIfNoneExist',
             name: 'reports a line the database rejects for its size and tries a later line with its ifNoneExist query',
-            expectedNew: 'difference 3: a line the flush rejects fails and frees its ifNoneExist key',
             env: { BULK_IMPORT_BATCH_SIZE: '1' },
             previous: [],
             lines: [
@@ -360,7 +353,6 @@ describe('$import parity between the old and the new write path', () => {
         {
             key: 'flushFailureSameBatchDuplicate',
             name: 'reports both lines of one resource in a batch when the database rejects the merged document for its size',
-            expectedNew: 'difference 3: both lines of the document the flush rejects are failed',
             previous: [],
             lines: [
                 fixture('patientPartOne'),
@@ -372,7 +364,6 @@ describe('$import parity between the old and the new write path', () => {
         {
             key: 'invalidPrimitiveOnUpdate',
             name: 'rejects an update line with a primitive of the wrong type',
-            expectedNew: 'difference 1: the error entry comes from the incoming schema check',
             previous: [fixture('patient')],
             lines: [
                 fixtureChanged('patientUpdated', (resource) => {
@@ -383,7 +374,6 @@ describe('$import parity between the old and the new write path', () => {
         {
             key: 'repeatAfterInvalidFirstLine',
             name: 'reports a valid repeat of a new resource after an invalid first line as created',
-            expectedNew: 'a valid repeat of a new resource after an invalid first line is created, not updated',
             previous: [],
             lines: [
                 fixtureChanged('patient', (resource) => {
@@ -494,11 +484,9 @@ describe('$import parity between the old and the new write path', () => {
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $writePath path', async ({
+    test.each(cases)('$name', async ({
         key,
         sameAs,
-        writePath,
-        expectedNew,
         previous,
         lines,
         scope = SCOPE_ALL,
@@ -510,15 +498,14 @@ describe('$import parity between the old and the new write path', () => {
         const request = await createTestRequest();
         await seedAsync(request, previous);
         Object.assign(process.env, env);
-        useWritePath(writePath);
 
         const recordedRun = await runImportAsync({ request, lines, scope, realByteOffsets });
         const recorded = randomUuid ? withRandomUuidsReplaced(recordedRun) : recordedRun;
 
         expectMatchesExpectedFile({
             recorded,
-            file: expectedFileOf({ key: sameAs ?? key, expectedNew, writePath }),
-            write: !sameAs && writesExpectedFile({ expectedNew, writePath })
+            file: expectedFileOf({ key: sameAs ?? key }),
+            write: !sameAs && writesExpectedFile()
         });
         if (errorByteOffsets) {
             expect(errorByteOffsetsOf(recorded)).toStrictEqual(errorByteOffsets);
@@ -534,9 +521,8 @@ describe('$import parity between the old and the new write path', () => {
         }
     });
 
-    test('the bulk inserter returns one flush result for two lines of one resource in a flush on the new path', async () => {
+    test('the bulk inserter returns one flush result for two lines of one resource in a flush', async () => {
         const request = await createTestRequest();
-        useWritePath('new');
         const executeSpy = jest.spyOn(WritePipeline.prototype, 'executeAsync');
 
         await runImportAsync({

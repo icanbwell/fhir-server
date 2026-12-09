@@ -226,12 +226,12 @@ describe('metrics merge boundary', () => {
         // recordMergeOutcomes([]) and lost the error signal entirely.
         //
         // The fix assembles mergeResults incrementally — pre-check errors are
-        // captured immediately after mergeValidator.validateAsync returns, so a
-        // throw from databaseBulkInserter.executeAsync still leaves them in
-        // scope when the finally fires.
+        // captured as soon as the request is checked, so a throw from
+        // databaseBulkInserter.executeAsync still leaves them in scope when
+        // the finally fires.
         //
         // Test design: send [valid Person, malformed Person with pipe in id].
-        // mergeResourceValidator generates a pre-check error for the pipe-id
+        // The pipe-in-id check generates a pre-check error for the pipe-id
         // Person (createFromError() returns a MergeResultEntry with
         // resourceType: 'Person' and an OperationOutcomeIssue). The valid
         // Person makes it into validResources and reaches the bulk insert,
@@ -249,9 +249,8 @@ describe('metrics merge boundary', () => {
         const insertSpy = jest.spyOn(container.fastDatabaseBulkInserter, 'executeAsync')
             .mockRejectedValueOnce(new Error('synthetic mid-flight failure'));
 
-        // person1 is valid. badPerson has a pipe in id which mergeResourceValidator
-        // catches as a pre-check error (see validators/mergeResourceValidator.js
-        // 'Pipe | is not allowed in id field').
+        // person1 is valid. badPerson has a pipe in id which the pipe-in-id check
+        // rejects as a pre-check error ('Pipe | is not allowed in id field').
         const badPerson = {
             ...person2,
             id: 'metrics-bad|pipe-id'

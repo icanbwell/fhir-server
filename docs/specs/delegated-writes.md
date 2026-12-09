@@ -15,9 +15,8 @@ refusal for any resource type.
 ## Goals
 
 - `ENABLE_DELEGATED_ACCESS_WRITES` (default off). Off: every delegated write stays 403, as today.
-- With it on, delegated `create`, `update`, `patch` and `merge` pass the operation gate, but only
-  for an operation that `WRITE_PIPELINE_OPERATIONS` lists. An operation still on its old path
-  stays 403 for a delegate.
+- With it on, delegated `create`, `update`, `patch` and `merge` pass the operation gate. Every
+  write runs on the write pipeline.
 - One function decides whether a delegate may do a requested access (`c`, `r`, `u`, `d`, `s`
   letters) on a resource type, from the Consent's per-resource permissions. Reads and writes both
   call it.

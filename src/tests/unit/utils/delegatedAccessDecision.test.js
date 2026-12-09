@@ -28,7 +28,6 @@ describe('delegatedAccessDecision', () => {
             expect(Object.values(DELEGATED_ACCESS_REASON).sort()).toStrictEqual(
                 [
                     'writes_disabled',
-                    'pipeline_not_enabled',
                     'operation_not_allowed',
                     'delete_refused',
                     'organization_actor_write',

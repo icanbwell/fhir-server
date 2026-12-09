@@ -1,22 +1,13 @@
 const httpContext = require('express-http-context');
-require('moment-timezone');
+
 const { assertTypeEquals, assertIsValid } = require('../../utils/assertType');
-const { MergeManager } = require('./mergeManager');
 const { NdjsonParser } = require('./ndJsonParser');
-const { FastDatabaseBulkInserter } = require('../../dataLayer/fastDatabaseBulkInserter');
 const { FhirLoggingManager } = require('../common/fhirLoggingManager');
-const { BundleManager } = require('../common/bundleManager');
-const { buildOperationOutcomeFromIssues } = require('../../utils/operationOutcomeBuilder');
-const { FhirResourceSerializer } = require('../../fhir/fhirResourceSerializer');
-const BundleSerializer = require('../../fhir/serializers/4_0_0/resources/bundle');
 const { ParsedArgs } = require('../query/parsedArgs');
 const { MergeResultEntry } = require('../common/mergeResultEntry');
-const { QueryItem } = require('../graph/queryItem');
 const { ConfigManager } = require('../../utils/configManager');
-const { MergeValidator } = require('./mergeValidator');
 const { logError } = require('../common/logging');
 const { ACCESS_LOGS_ENTRY_DATA } = require('../../constants');
-const { isTrue } = require('../../utils/isTrue');
 const { Transform } = require('stream'); // <- for Transform stream class
 const { pipeline } = require('stream/promises'); // <- for async pipeline
 const { getRequestDecompressor } = require('../../utils/requestDecompressor');
@@ -24,89 +15,44 @@ const { HttpResponseWriter } = require('../streaming/responseWriter');
 const { ObjectSerializedFhirResourceNdJsonWriter } = require('../streaming/resourceWriters/objectSerializedFhirResourceNdJsonWriter');
 const { fhirContentTypes } = require('../../utils/contentTypes');
 const { recordMergeOutcomes, recordInboundBundleSize, OPERATION } = require('../../utils/metrics');
-const { CustomTracer } = require('../../utils/customTracer');
-const { WritePipelineSwitch } = require('../writePipeline/writePipelineSwitch');
 const { WritePipeline } = require('../writePipeline/writePipeline');
 const { MergeResponder } = require('../writePipeline/operations/merge/responder');
 const { MergeStream } = require('../writePipeline/operations/merge/mergeStream');
 const { MERGE_WRITE_PROFILE } = require('../writePipeline/operations/merge/profile');
 
-
+/**
+ * Entry point of `$merge`, buffered and streaming (NDJSON). The buffered request runs through
+ * the write pipeline with the `$merge` profile and responder; the streaming request reads its
+ * lines here and hands each line, batch write and audit to `MergeStream`.
+ */
 class MergeOperation {
     /**
-     * @param {MergeManager} mergeManager
-     * @param {FastDatabaseBulkInserter} fastDatabaseBulkInserter
      * @param {FhirLoggingManager} fhirLoggingManager
-     * @param {BundleManager} bundleManager
      * @param {ConfigManager} configManager
-     * @param {MergeValidator} mergeValidator
-     * @param {CustomTracer} customTracer
-     * @param {WritePipelineSwitch} writePipelineSwitch
      * @param {WritePipeline} writePipeline
      * @param {MergeResponder} mergeResponder
      * @param {MergeStream} mergeStream
      */
     constructor (
         {
-            mergeManager,
-            fastDatabaseBulkInserter,
             fhirLoggingManager,
-            bundleManager,
             configManager,
-            mergeValidator,
-            customTracer,
-            writePipelineSwitch,
             writePipeline,
             mergeResponder,
             mergeStream
         }
     ) {
         /**
-         * @type {MergeManager}
-         */
-        this.mergeManager = mergeManager;
-        assertTypeEquals(mergeManager, MergeManager);
-
-        /**
-         * @type {FastDatabaseBulkInserter}
-         */
-        this.databaseBulkInserter = fastDatabaseBulkInserter;
-        assertTypeEquals(fastDatabaseBulkInserter, FastDatabaseBulkInserter);
-
-        /**
          * @type {FhirLoggingManager}
          */
         this.fhirLoggingManager = fhirLoggingManager;
         assertTypeEquals(fhirLoggingManager, FhirLoggingManager);
-        /**
-         * @type {BundleManager}
-         */
-        this.bundleManager = bundleManager;
-        assertTypeEquals(bundleManager, BundleManager);
 
         /**
          * @type {ConfigManager}
          */
         this.configManager = configManager;
         assertTypeEquals(configManager, ConfigManager);
-
-        /**
-         * @type {MergeValidator}
-         */
-        this.mergeValidator = mergeValidator;
-        assertTypeEquals(mergeValidator, MergeValidator);
-
-        /**
-         * @type {CustomTracer}
-        */
-        this.customTracer = customTracer;
-        assertTypeEquals(customTracer, CustomTracer);
-
-        /**
-         * @type {WritePipelineSwitch}
-         */
-        this.writePipelineSwitch = writePipelineSwitch;
-        assertTypeEquals(writePipelineSwitch, WritePipelineSwitch);
 
         /**
          * @type {WritePipeline}
@@ -128,42 +74,8 @@ class MergeOperation {
     }
 
     /**
-     * Add successful merges
-     * @param {Resource[]} resourcesIncomingArray
-     * @param {MergeResultEntry[]} currentMergeResults
-     * @return {MergeResultEntry[]}
-     */
-    addSuccessfulMergesToMergeResult (resourcesIncomingArray, currentMergeResults) {
-        /**
-         * @type {MergeResultEntry[]}
-         */
-        const mergeResults = [];
-        for (const resource of resourcesIncomingArray) {
-            // if this resourceType,id is not in the merge results then add it as an unchanged entry
-            if (currentMergeResults.filter(
-                i => i._uuid === resource._uuid && i.resourceType === resource.resourceType).length === 0) {
-                /**
-                 * @type {MergeResultEntry}
-                 */
-                const mergeResultItem = new MergeResultEntry({
-                        id: resource.id,
-                        uuid: resource._uuid,
-                        sourceAssigningAuthority: resource._sourceAssigningAuthority,
-                        resourceType: resource.resourceType,
-                        created: false,
-                        updated: false
-                    }
-                );
-                mergeResults.push(mergeResultItem);
-            }
-        }
-        return mergeResults;
-    }
-
-    /**
-     * does a FHIR Merge
-     * When the write pipeline switch is on for `merge`, the request goes to
-     * `WritePipeline.runAsync` with the `$merge` profile and responder.
+     * does a FHIR Merge: the request goes to `WritePipeline.runAsync` with the `$merge` profile
+     * and responder.
      * @param {FhirRequestInfo} requestInfo
      * @param {ParsedArgs} parsedArgs
      * @param {string} resourceType
@@ -173,262 +85,20 @@ class MergeOperation {
         assertIsValid(requestInfo !== undefined);
         assertIsValid(resourceType !== undefined);
         assertTypeEquals(parsedArgs, ParsedArgs);
-        if (this.writePipelineSwitch?.useNewPathFor('merge')) {
-            return await this.writePipeline.runAsync({
-                profile: MERGE_WRITE_PROFILE,
-                responder: this.mergeResponder,
-                requestInfo,
-                parsedArgs,
-                resourceType
-            });
-        }
-        const currentOperationName = 'merge';
-        /**
-         * @type {number}
-         */
-        const startTime = Date.now();
-        const {
-            /** @type {string | null} */
-            user,
-            /** @type {string | null} */
-            originalUrl: url,
-            /** @type {string | null} */
-            protocol,
-            /** @type {string | null} */
-            host,
-            /** @type {string} */
-            requestId,
-            /** @type {string} */
-            userRequestId,
-            /** @type {Object} */
-            headers,
-            /** @type {Object | Object[] | null} */
-            body
-        } = requestInfo;
-
-        // Hoisted so `finally` can read them on every exit path (success,
-        // catch+rethrow, mid-flight throw). recordMergeOutcomes fires on
-        // whatever made it into mergeResults before the exit;
-        // recordInboundBundleSize fires on the inbound size we observed.
-        // mergeResults is assembled INCREMENTALLY inside the try (pre-check
-        // errors → merge errors → bulk-insert outcomes → unchanged
-        // placeholders), so a throw at any step still leaves the finally
-        // with whatever made it through. wasIncomingAList is hoisted because
-        // the success branch returns based on it; defaults to false (single).
-        /** @type {MergeResultEntry[]} */
-        let mergeResults = [];
-        let inboundCount = 0;
-        let wasIncomingAList = false;
-
-        // noinspection JSCheckFunctionSignatures
-        try {
-            const {
-                /** @type {string} */ base_version,
-                /** @type {boolean|null|undefined} */ smartMerge
-            } = parsedArgs;
-
-            const effectiveSmartMerge = isTrue(smartMerge ?? true);
-
-            // read the incoming resource from request body
-            /**
-             * @type {Object|Object[]|undefined}
-             */
-            const incomingObjects = parsedArgs.resource ? parsedArgs.resource : body;
-            // Bundle wrapper has to be unwrapped *before* the truthy-fallback
-            // ternary, otherwise an N-entry Bundle saturates the histogram at 1.
-            // BundleResourceValidator.validate later flattens entry[].resource
-            // into N individual resources, so the histogram has to match.
-            // Order-dependent: Bundle is also a non-array Object — check first.
-            inboundCount = incomingObjects?.resourceType === 'Bundle'
-                ? (incomingObjects.entry?.length ?? 0)
-                : Array.isArray(incomingObjects)
-                    ? incomingObjects.length
-                    : (incomingObjects ? 1 : 0);
-
-            const {
-                /** @type {MergeResultEntry[]} */ mergePreCheckErrors,
-                /** @type {Resource[]} */ resourcesIncomingArray,
-                /** @type {boolean} */ wasIncomingAList: validatorWasIncomingAList
-            } = await this.customTracer.trace({
-                name: 'MergeOperation.validateAsync',
-                func: async () => await this.mergeValidator.validateAsync({
-                    base_version,
-                    incomingObjects,
-                    resourceType,
-                    requestInfo,
-                    effectiveSmartMerge
-                })
-            });
-            wasIncomingAList = validatorWasIncomingAList;
-            // Capture pre-check errors immediately so they survive a throw from
-            // mergeManager / databaseBulkInserter below. recordMergeOutcomes in
-            // the finally would otherwise see an empty array and lose signal.
-            mergeResults = mergeResults.concat(mergePreCheckErrors);
-
-            // merge the resources
-            /**
-             * @type {{resource: (Resource|null), mergeError: (MergeResultEntry|null)}[]}
-             */
-            const mergeResourceResults = await this.customTracer.trace({
-                name: 'MergeOperation.mergeResourceListAsync',
-                func: async () => await this.mergeManager.mergeResourceListAsync({
-                    resources_incoming: resourcesIncomingArray,
-                    resourceType:resourceType,
-                    base_version:base_version,
-                    requestInfo:requestInfo,
-                    smartMerge:effectiveSmartMerge
-                })
-            });
-
-            /**
-             * @type {{validResources: Object[], mergeErrors: MergeResultEntry[]}}
-             */
-            const { validResources, mergeErrors } = mergeResourceResults.reduce(
-                (acc, result) => {
-                    if (result.resource) acc.validResources.push(result.resource);
-                    if (result.mergeError) acc.mergeErrors.push(result.mergeError);
-                    return acc;
-                },
-                { validResources: [], mergeErrors: [] }
-            );
-            // Capture per-resource merge errors immediately for the same reason.
-            mergeResults = mergeResults.concat(mergeErrors);
-
-            const inserted = await this.customTracer.trace({
-                name: 'MergeOperation.executeAsync',
-                func: async () => await this.databaseBulkInserter.executeAsync({
-                    requestInfo,
-                    base_version
-                })
-            });
-            mergeResults = mergeResults.concat(inserted);
-
-            // addSuccessfulMergesToMergeResult must run AFTER the bulk insert —
-            // it skips UUIDs already present in mergeResults, including the
-            // ones that just inserted, so we don't duplicate placeholders.
-            mergeResults = mergeResults.concat(
-                this.addSuccessfulMergesToMergeResult(validResources, mergeResults)
-            );
-
-            mergeResults.sort((res1, res2) =>
-                res1._uuid ? res2._uuid ? res1._uuid.localeCompare(res2._uuid) : 1 : -1
-            );
-
-            await this.customTracer.trace({
-                name: 'MergeOperation.logAuditEntriesForMergeResults',
-                func: async () => await this.mergeManager.logAuditEntriesForMergeResults({
-                    requestInfo, requestId, base_version, parsedArgs, mergeResults
-                })
-            });
-
-            await this.fhirLoggingManager.logOperationSuccessAsync({
-                requestInfo,
-                args: parsedArgs.getRawArgs(),
-                resourceType,
-                startTime,
-                action: currentOperationName
-            });
-            httpContext.set(ACCESS_LOGS_ENTRY_DATA, {
-                operationResult: mergeResults
-            });
-
-            /**
-             * @type {number}
-             */
-            const stopTime = Date.now();
-            if (headers && headers.prefer && headers.prefer === 'return=OperationOutcome') {
-                // https://hl7.org/fhir/http.html#ops
-                // Client is requesting the result as OperationOutcome
-                // Create a bundle of OperationOutcomes
-                // create an OperationOutcome out of results
-                /**
-                 * @type {OperationOutcome[]}
-                 */
-                const operationOutcomes = mergeResults.map(m => {
-                        if (m.issue) {
-                            return buildOperationOutcomeFromIssues([m.issue], m.id);
-                        }
-                        return buildOperationOutcomeFromIssues([
-                            {
-                                severity: 'information',
-                                code: 'informational',
-                                details: {
-                                    coding: [
-                                        {
-                                            // https://hl7.org/fhir/http.html#update
-                                            // The server SHALL return either a 200 OK HTTP status code if the
-                                            // resource was updated, or a 201 Created status code if the
-                                            // resource was created
-                                            system: 'https://www.rfc-editor.org/rfc/rfc9110.html',
-                                            code: m.created ? '201' : m.updated ? '200' : '304',
-                                            display: m.created ? 'Created' : m.updated ? 'Updated' : 'Not Modified'
-                                        }
-                                    ]
-                                },
-                                expression: [
-                                    `${m.resourceType}/${m.id}`
-                                ]
-                            }
-                        ], m.id);
-                    }
-                );
-                /**
-                 * @type {Resource[]}
-                 */
-                const resources = operationOutcomes;
-                const bundle = this.bundleManager.createRawBundle(
-                    {
-                        type: 'batch-response',
-                        requestId: userRequestId,
-                        originalUrl: url,
-                        host,
-                        protocol,
-                        resources,
-                        base_version,
-                        total_count: operationOutcomes.length,
-                        originalQuery: new QueryItem(
-                            {
-                                query: null,
-                                resourceType,
-                                collectionName: null
-                            }
-                        ),
-                        originalOptions: {},
-                        stopTime,
-                        startTime,
-                        user,
-                        explanations: [],
-                        parsedArgs
-                    }
-                );
-                return FhirResourceSerializer.serialize(bundle, BundleSerializer);
-            } else {
-                return wasIncomingAList ? mergeResults : mergeResults[0];
-            }
-        } catch (e) {
-            await this.fhirLoggingManager.logOperationFailureAsync({
-                requestInfo,
-                args: parsedArgs.getRawArgs(),
-                resourceType,
-                startTime,
-                action: currentOperationName,
-                error: e
-            });
-            throw e;
-        } finally {
-            // Emit on every exit path. The catch above rethrows, so
-            // success-only emission would silently lose error-path signal.
-            recordMergeOutcomes(mergeResults);
-            recordInboundBundleSize(OPERATION.MERGE, inboundCount);
-        }
+        return await this.writePipeline.runAsync({
+            profile: MERGE_WRITE_PROFILE,
+            responder: this.mergeResponder,
+            requestInfo,
+            parsedArgs,
+            resourceType
+        });
     }
 
     /**
      * does a FHIR Streaming Merge
-     * Each line, batch write and audit goes through the request's stream handler: `MergeStream`'s
-     * when the write pipeline switch is on for `merge`, otherwise the old path's. Each result is
-     * audited once: the results streamed since the last audit are audited after each batch commit
-     * and when the request ends.
+     * Each line, batch write and audit goes through the request's stream handler from
+     * `MergeStream`. Each result is audited once: the results streamed since the last audit are
+     * audited after each batch commit and when the request ends.
      * @param requestInfo
      * @param parsedArgs
      * @param resourceType
@@ -468,9 +138,7 @@ class MergeOperation {
         const startTime = Date.now();
 
         const response = res ?? requestInfo.response;
-        const streamHandler = this.writePipelineSwitch?.useNewPathFor('merge')
-            ? this.mergeStream.createStreamHandler({ requestInfo, parsedArgs, resourceType })
-            : this.createStreamHandler({ requestInfo, parsedArgs, resourceType });
+        const streamHandler = this.mergeStream.createStreamHandler({ requestInfo, parsedArgs, resourceType });
 
         // Final merge outcomes (successes, errors, unchanged), streamed out
         const finalMergeResults = [];
@@ -685,101 +353,6 @@ class MergeOperation {
         if (newResults.length > 0) {
             await streamHandler.auditAsync({ results: newResults });
         }
-    }
-
-    /**
-     * Creates the old path's handler for one streaming `$merge` request. Each line goes through
-     * `mergeStreamLineAsync`, a batch commit flushes the bulk inserter, and the results it is given
-     * are audited by `MergeManager`.
-     * @param {FhirRequestInfo} requestInfo
-     * @param {ParsedArgs} parsedArgs
-     * @param {string} resourceType
-     * @returns {MergeStreamHandler}
-     */
-    createStreamHandler ({ requestInfo, parsedArgs, resourceType }) {
-        const base_version = parsedArgs.base_version;
-        const effectiveSmartMerge = isTrue(parsedArgs.smartMerge ?? true);
-        return {
-            mergeLineAsync: async ({ resource, push }) => await this.mergeStreamLineAsync({
-                requestInfo,
-                resourceType,
-                base_version,
-                effectiveSmartMerge,
-                resource,
-                push
-            }),
-            executeAsync: async () => await this.databaseBulkInserter.executeAsync({
-                requestInfo,
-                base_version
-            }),
-            auditAsync: async ({ results }) =>
-                await this.mergeManager.logAuditEntriesForMergeResults({
-                    requestInfo,
-                    requestId: requestInfo.requestId,
-                    base_version,
-                    parsedArgs,
-                    mergeResults: results
-                })
-        };
-    }
-
-    /**
-     * Merges one NDJSON line on the old path: validates it, pushes its pre-check errors, merges
-     * its resources and pushes their merge errors. Returns the merged resources, which wait for
-     * the next batch commit.
-     * @param {FhirRequestInfo} requestInfo
-     * @param {string} resourceType
-     * @param {string} base_version
-     * @param {boolean} effectiveSmartMerge
-     * @param {Object} resource
-     * @param {function(MergeResultEntry): void} push
-     * @returns {Promise<Resource[]>}
-     */
-    async mergeStreamLineAsync ({
-        requestInfo,
-        resourceType,
-        base_version,
-        effectiveSmartMerge,
-        resource,
-        push
-    }) {
-        const {
-            /** @type {MergeResultEntry[]} */ mergePreCheckErrors,
-            /** @type {Resource[]} */ resourcesIncomingArray
-        } = await this.mergeValidator.validateAsync({
-            base_version,
-            incomingObjects: resource,
-            resourceType,
-            requestInfo,
-            effectiveSmartMerge
-        });
-        for (const mergePreCheckError of mergePreCheckErrors ?? []) {
-            push(mergePreCheckError);
-        }
-        if (!resourcesIncomingArray) {
-            return [];
-        }
-        /**
-         * @type {{resource: (Resource|null), mergeError: (MergeResultEntry|null)}[]}
-         */
-        const mergeResourceResults = await this.mergeManager.mergeResourceListAsync({
-            resources_incoming: resourcesIncomingArray,
-            resourceType,
-            base_version,
-            requestInfo,
-            smartMerge: effectiveSmartMerge
-        });
-        const mergedResources = [];
-        for (const result of mergeResourceResults) {
-            if (result.mergeError) {
-                push(result.mergeError);
-                continue;
-            }
-            if (result.resource) {
-                mergedResources.push(result.resource);
-            }
-        }
-        return mergedResources;
     }
 }
 

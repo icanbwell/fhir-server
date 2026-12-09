@@ -6,7 +6,6 @@
  */
 const DELEGATED_ACCESS_REASON = Object.freeze({
     WRITES_DISABLED: 'writes_disabled',
-    PIPELINE_NOT_ENABLED: 'pipeline_not_enabled',
     OPERATION_NOT_ALLOWED: 'operation_not_allowed',
     DELETE_REFUSED: 'delete_refused',
     ORGANIZATION_ACTOR_WRITE: 'organization_actor_write',

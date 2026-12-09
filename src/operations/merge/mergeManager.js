@@ -21,8 +21,6 @@ const { PatientDataViewControlExclusion } = require('../../utils/patientDataView
 const { VIEW_CONTROL_WRITE_OPERATION } = require('../../utils/metrics');
 const { ResourceValidator } = require('../common/resourceValidator');
 const { RethrownError } = require('../../utils/rethrownError');
-const { ScopesManager } = require('../security/scopesManager');
-const { ScopesValidator } = require('../security/scopesValidator');
 const { assertTypeEquals, assertIsValid } = require('../../utils/assertType');
 const { logDebug, logError, logWarn, logInfo } = require('../common/logging');
 const { groupByLambda } = require('../../utils/list.util');
@@ -33,7 +31,6 @@ const { buildContextDataForHybridStorage } = require('../../utils/contextDataBui
 const deepcopy = require('deepcopy');
 const { FhirResourceWriteSerializer } = require('../../fhir/fhirResourceWriteSerializer');
 const { FhirResourceWriteNormalizeSerializer } = require('../../fhir/fhirResourceWriteNormalizeSerializer');
-const { COLLECTION } = require('../../constants');
 const { getExtendedGroupMemberWriteError } = require('../../utils/mongoGroupExtendedTag');
 
 /**
@@ -50,8 +47,6 @@ class MergeManager {
      * @param {AuditLogger} auditLogger
      * @param {FastDatabaseBulkInserter} databaseBulkInserter
      * @param {DatabaseBulkLoader} databaseBulkLoader
-     * @param {ScopesManager} scopesManager
-     * @param {ScopesValidator} scopesValidator
      * @param {ResourceMerger} resourceMerger
      * @param {ResourceValidator} resourceValidator
      * @param {PreSaveManager} preSaveManager
@@ -68,8 +63,6 @@ class MergeManager {
             auditLogger,
             databaseBulkInserter,
             databaseBulkLoader,
-            scopesManager,
-            scopesValidator,
             resourceMerger,
             resourceValidator,
             preSaveManager,
@@ -101,16 +94,6 @@ class MergeManager {
          */
         this.databaseBulkLoader = databaseBulkLoader;
         assertTypeEquals(databaseBulkLoader, DatabaseBulkLoader);
-        /**
-         * @type {ScopesManager}
-         */
-        this.scopesManager = scopesManager;
-        assertTypeEquals(scopesManager, ScopesManager);
-        /**
-         * @type {ScopesValidator}
-         */
-        this.scopesValidator = scopesValidator;
-        assertTypeEquals(scopesValidator, ScopesValidator);
 
         /**
          * @type {ResourceMerger}
@@ -555,108 +538,6 @@ class MergeManager {
     }
 
     /**
-     * merges a list of resources
-     * @param {Object[]} resources_incoming
-     * @param {string} resourceType
-     * @param {string} base_version
-     * @param {FhirRequestInfo} requestInfo
-     * @param {boolean} smartMerge
-     * @returns {Promise<{resource: (Object|null), mergeError: (MergeResultEntry|null)}[]>}
-     */
-    async mergeResourceListAsync (
-        {
-            resources_incoming,
-            resourceType,
-            base_version,
-            requestInfo,
-            smartMerge = true
-        }
-    ) {
-        assertTypeEquals(requestInfo, FhirRequestInfo);
-        try {
-            /**
-             * @type {string[]}
-             */
-            const uuidsOfResources = resources_incoming.map(r => r._uuid);
-            logDebug('Merge received array', {
-                user: requestInfo.user,
-                args: { length: resources_incoming.length, id: uuidsOfResources }
-            });
-
-            /**
-             * @type {number}
-             */
-            const chunkSize = this.configManager.mergeParallelChunkSize;
-            const mergeResourceFn = async (/** @type {Object} */ x) => this.mergeResourceWithRetryAsync({
-                resourceToMerge: x,
-                resourceType,
-                base_version,
-                requestInfo,
-                smartMerge
-            });
-
-            /**
-             * @type {{resource: (Object|null), mergeError: (MergeResultEntry|null)}[]}
-             */
-            const result = [];
-            for (let i = 0; i < resources_incoming.length; i += chunkSize) {
-                const chunk = resources_incoming.slice(i, i + chunkSize);
-                const chunkResults = await async.mapLimit(chunk, chunkSize, mergeResourceFn);
-                result.push(...chunkResults);
-                if (i + chunkSize < resources_incoming.length) {
-                    await new Promise(resolve => setImmediate(resolve));
-                }
-            }
-            return result.filter(r => (r.resource || r.mergeError));
-        } catch (e) {
-            throw new RethrownError({
-                error: e
-            });
-        }
-    }
-
-    /**
-     * Tries to merge and retries if there is an error to protect against race conditions where 2 calls are happening
-     *  in parallel for the same resource. Both of them see that the resource does not exist, one of them inserts it
-     *  and then the other ones tries to insert too
-     * @param {Object} resourceToMerge
-     * @param {string} resourceType
-     * @param {string} base_version
-     * @param {FhirRequestInfo} requestInfo
-     * @param {boolean} smartMerge
-     * @return {Promise<{resource: (Object|null), mergeError: (MergeResultEntry|null)}>}
-     */
-    async mergeResourceWithRetryAsync (
-        {
-            resourceToMerge,
-            resourceType,
-            base_version,
-            requestInfo,
-            smartMerge=true
-        }
-    ) {
-        try {
-            const mergeError = await this.mergeResourceAsync({
-                resourceToMerge,
-                resourceType,
-                base_version,
-                requestInfo,
-                smartMerge
-            });
-            return { resource: resourceToMerge, mergeError };
-        } catch (error) {
-            if (error instanceof ViewControlLookupFailedError) {
-                throw error;
-            }
-            return { resource: null,
-                mergeError: MergeResultEntry.createFromError({ error,
-                    resource: resourceToMerge
-                })
-            };
-        }
-    }
-
-    /**
      * performs the db update
      * @param {FhirRequestInfo} requestInfo
      * @param {Object} resourceToMerge
@@ -801,156 +682,6 @@ class MergeManager {
             operationOutcome,
             resourceType
         });
-    }
-
-    /**
-     * run any pre-checks before merge
-     * @param {Object} resourceToMerge
-     * @param {string} resourceType
-     * @param {FhirRequestInfo} requestInfo
-     * @param {string} [base_version] the FHIR version of the resource being merged
-     * @returns {Promise<MergeResultEntry|null>}
-     */
-    async preMergeChecksAsync ({
-        requestInfo,
-        resourceToMerge,
-        resourceType,
-        base_version
-    }) {
-        assertTypeEquals(requestInfo, FhirRequestInfo);
-        try {
-            const id = resourceToMerge.id;
-
-            if (!id) {
-                return this.createMergeError(resourceToMerge, resourceType, 'resource is missing id', resourceType);
-            }
-
-            if (!resourceToMerge.resourceType) {
-                return this.createMergeError(resourceToMerge, resourceType, 'resource is missing resourceType', `${resourceType}/${id}`);
-            }
-
-            if (COLLECTION[resourceToMerge.resourceType.toUpperCase()] !== resourceToMerge.resourceType) {
-                return this.createMergeError(resourceToMerge, resourceType, 'resourceType is not supported', `${resourceType}/${id}`);
-            }
-
-            if (
-                !isUuid(resourceToMerge.id) &&
-                !this.scopesManager.doesResourceHaveSourceAssigningAuthority(resourceToMerge) &&
-                !this.scopesManager.doesResourceHaveOwnerTags(resourceToMerge)
-            ) {
-                return this.createMergeError(
-                    resourceToMerge,
-                    resourceType,
-                    'Either id passed in resource should be uuid or meta.security tag with system: https://www.icanbwell.com/owner or https://www.icanbwell.com/sourceAssigningAuthority should be present',
-                    `${resourceType}/${id}`
-                );
-            }
-
-            const forbiddenError = await this.scopesValidator.isScopesValidAsync({
-                requestInfo,
-                resourceType: resourceToMerge.resourceType,
-                accessRequested: 'u',
-                action: 'merge',
-                base_version
-            });
-
-            if (forbiddenError) {
-                const operationOutcome = buildOperationOutcomeFromIssues(forbiddenError.issue);
-
-                return new MergeResultEntry({
-                    id,
-                    uuid: resourceToMerge._uuid,
-                    sourceAssigningAuthority: resourceToMerge._sourceAssigningAuthority,
-                    created: false,
-                    updated: false,
-                    issue: operationOutcome.issue?.[0] || null,
-                    operationOutcome,
-                    resourceType: resourceToMerge.resourceType
-                });
-            }
-
-            return null;
-        } catch (e) {
-            throw new RethrownError({
-                message: `Error pre merge checks: resource_uuid=${resourceToMerge._uuid}`,
-                error: e
-            });
-        }
-    }
-
-    /**
-     * run any pre-checks on multiple resources before merge
-     * @param {FhirRequestInfo} requestInfo
-     * @param {Object[]} resourcesToMerge
-     * @param {string} [base_version] the FHIR version of the resources being merged
-     * @returns {Promise<{mergePreCheckErrors: MergeResultEntry[], validResources: Object[]}>}
-     */
-    async preMergeChecksMultipleAsync (
-        {
-            requestInfo,
-            resourcesToMerge,
-            base_version
-        }) {
-        assertTypeEquals(requestInfo, FhirRequestInfo);
-        assertIsValid(Array.isArray(resourcesToMerge), 'resourcesToMerge should be an array');
-        try {
-            /**
-             * @type {MergeResultEntry[]}
-             */
-            const mergePreCheckErrors = [];
-            /**
-             * @type {Object[]}
-             */
-            const validResources = [];
-            for (const /** @type {Object} */ r of resourcesToMerge) {
-                /**
-                 * @type {MergeResultEntry|null}
-                 */
-                const mergeResult = await this.preMergeChecksAsync(
-                    {
-                        requestInfo,
-                        resourceToMerge: r,
-                        resourceType: r.resourceType,
-                        base_version
-                    }
-                );
-                if (mergeResult) {
-                    mergePreCheckErrors.push(mergeResult);
-                    continue;
-                }
-
-                // Reject oversized resources (currently only AuditEvent) as a per-resource merge
-                // error, after all other pre-checks have passed. This runs post-dedup -- so a
-                // resource formed by combining several same-id entries is measured at its true
-                // persisted size -- but before enrichment (_uuid / _sourceAssigningAuthority /
-                // reference rewriting), keeping parity with create.
-                const sizeOperationOutcome = this.resourceValidator.validateResourceSizeSync({
-                    resource: r,
-                    resourceType: r.resourceType
-                });
-                if (sizeOperationOutcome) {
-                    mergePreCheckErrors.push(new MergeResultEntry({
-                        id: r.id,
-                        uuid: r._uuid,
-                        sourceAssigningAuthority: r._sourceAssigningAuthority,
-                        created: false,
-                        updated: false,
-                        issue: sizeOperationOutcome.issue?.[0] || null,
-                        operationOutcome: sizeOperationOutcome,
-                        resourceType: r.resourceType
-                    }));
-                    continue;
-                }
-
-                validResources.push(r);
-            }
-            return { mergePreCheckErrors, validResources };
-        } catch (e) {
-            throw new RethrownError({
-                message: 'Error in MergeManager.preMergeChecksMultipleAsync()',
-                error: e
-            });
-        }
     }
 
     /**

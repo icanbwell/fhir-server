@@ -14,16 +14,6 @@ const { isUuid } = require('../../../../../../utils/uid.util');
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-
-/**
- * The environment variable the path switch changes, restored after every test.
- */
-const ENVIRONMENT_KEYS = ['WRITE_PIPELINE_OPERATIONS'];
-
-/**
  * The fewest rounds of waiting for post-request tasks and flushing the AuditEvent queue before the
  * audit database is read, so that an AuditEvent queued late is still found.
  */
@@ -50,19 +40,6 @@ const RESOURCE_UUID_PLACEHOLDER = '<resource-uuid>';
  */
 const createResource = (request, resourceType, body) =>
     request.post(`/4_0_0/${resourceType}/`).send(body).set(getHeaders());
-
-/**
- * Sends POST to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'create' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((path) => ({ ...testCase, path })));
 
 /**
  * Replaces the test container's mock audit logger with the real `AuditLogger`, so AuditEvents are
@@ -151,23 +128,12 @@ const storedUuidOf = async ({ type, id }) => {
     return document._uuid;
 };
 
-describe('POST AuditEvents on the old and the new write path', () => {
-    const originalEnvironment = Object.fromEntries(
-        ENVIRONMENT_KEYS.map((key) => [key, process.env[key]])
-    );
-
+describe('POST AuditEvents', () => {
     beforeEach(async () => {
         await commonBeforeEach();
     });
 
     afterEach(async () => {
-        for (const [key, value] of Object.entries(originalEnvironment)) {
-            if (value === undefined) {
-                delete process.env[key];
-            } else {
-                process.env[key] = value;
-            }
-        }
         jest.restoreAllMocks();
         await commonAfterEach();
     });
@@ -231,15 +197,13 @@ describe('POST AuditEvents on the old and the new write path', () => {
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path', async ({
-        path,
+    test.each(cases)('$name', async ({
         type,
         body,
         status,
         expectedEvents
     }) => {
         const request = await createTestRequest(registerRealAuditLogger);
-        useWritePath(path);
 
         const resp = await createResource(request, type, body);
 
