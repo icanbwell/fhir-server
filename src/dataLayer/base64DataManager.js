@@ -990,7 +990,9 @@ class Base64DataManager {
     /**
      * Delete only the live objects THIS request uploaded for `resource` (per-leaf stash
      * `changed: true`), path-aware. Used on write failure to reclaim just-created orphans without
-     * touching a leaf whose unchanged sidecar still points at a committed prior version. Never throws.
+     * touching a leaf whose unchanged sidecar still points at a committed prior version. The key is
+     * built from the stash, not from the pointer at that position: on a retry the stash follows the
+     * elements of the merge result, so `resource` may hold another attachment there. Never throws.
      * @param {Object} resource
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @returns {Promise<void>}
@@ -1005,15 +1007,12 @@ class Base64DataManager {
         }
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
-            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
-            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
-            await this._processPaths(resource, dataSegments, [], async ({ parent, indices }) => {
+            await this._processPaths(resource, dataSegments, [], async ({ indices }) => {
                 const stashed = this._readStashedOriginalData(requestInfo, resource._uuid, dataSegments, indices);
-                const blobMeta = parent[blobMetaLeaf];
-                if (stashed && stashed.changed && blobMeta && blobMeta.lastUpdated) {
+                if (stashed && stashed.changed && stashed.lastUpdated) {
                     await this._deleteExactLiveObjectAsync(
-                        resource.resourceType, resource._uuid, blobMeta.lastUpdated,
-                        this._liveKeyHash(dataSegments, blobMeta.hash)
+                        resource.resourceType, resource._uuid, stashed.lastUpdated,
+                        this._liveKeyHash(dataSegments, stashed.hash)
                     );
                 }
             });

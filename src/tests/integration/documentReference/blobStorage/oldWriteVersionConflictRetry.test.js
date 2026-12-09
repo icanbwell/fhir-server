@@ -198,4 +198,42 @@ describe('DocumentReference attachments when a write loses a version conflict an
             expect(labelOf(bytes)).toBe(labelOf(byHash.get(key.split('/').pop())));
         }
     });
+
+    test('a retry that fails on a live bucket error deletes only its own upload', async () => {
+        const request = await createTestRequest(registerMockClients);
+        const id = `retry-${sequence}`;
+        await send(request.put(`/4_0_0/DocumentReference/${id}`).send(documentWith(id, [['a', 'A'], ['b', 'B']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        const concurrent = commitBeforeNextBulkWrite(id, {
+            content: [v1.content[1]], status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
+        });
+        // after Y committed, the retry checks X's own live object for a, and the live bucket fails once
+        const live = getTestContainer().base64FieldCloudStorageClient;
+        const existsAsync = live.existsAsync.bind(live);
+        let failed = false;
+        const exists = jest.spyOn(live, 'existsAsync').mockImplementation(async (key) => {
+            if (concurrent.committed() && !failed) {
+                failed = true;
+                throw new Error('live bucket unavailable');
+            }
+            return existsAsync(key);
+        });
+
+        const body = { ...documentWith(id, [['a', 'D'], ['b', 'B']]), description: 'written by X' };
+        let response;
+        try {
+            response = await send(request.post('/4_0_0/DocumentReference/$merge').send(body).set(getHeaders()));
+        } finally {
+            concurrent.restore();
+            exists.mockRestore();
+        }
+
+        expect(failed).toBe(true);
+        expect(response.status).toBe(500);
+        const read = (await request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(read.description).toBeUndefined();
+        expect(contentView(read)).toEqual(['b:Bx81920']);
+        const liveObjects = Object.entries(live.uploadedData).filter(([key]) => key.includes(`/${v1._uuid}/`));
+        expect(liveObjects.map(([, bytes]) => labelOf(bytes)).sort()).toEqual(['Ax81920', 'Bx81920']);
+    });
 });

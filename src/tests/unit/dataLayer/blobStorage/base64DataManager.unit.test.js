@@ -193,12 +193,33 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         ctx.client.uploadedData[key0] = 'own0';
         ctx.client.uploadedData[key1] = 'committed-prior1';
         // Leaf 0 uploaded this request; leaf 1 unchanged (sidecar points at a committed prior object).
-        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { changed: true });
-        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [1], { changed: false });
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { changed: true, lastUpdated: lu0 });
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [1], { changed: false, lastUpdated: lu1 });
         const doc = makeDoc(uuid, { lastUpdated: lu0 }, { lastUpdated: lu1 });
         await ctx.mgr.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo);
         expect(ctx.client.uploadedData[key0]).toBeUndefined(); // this request's orphan → deleted
         expect(ctx.client.uploadedData[key1]).toBe('committed-prior1'); // committed prior → kept
+    });
+
+    test('deleteOwnUploadedLiveObjectsAsync deletes the key of the stash, not the pointer at that position', async () => {
+        // a retry moved this request's stash to the positions of the merge result: position 1 now holds the
+        // stash of this request's upload while the document passed in still has a committed attachment there
+        const requestInfo = { requestId: 'r-moved-stash' };
+        const uuid = 'uuid-moved';
+        const dataSegments = ['content', '[]', 'attachment', 'data'];
+        const committedLu = new Date('2026-07-10T00:00:00.000Z');
+        const ownLu = new Date('2026-07-10T00:00:05.000Z');
+        const committedKey = `DocRefFake_4_0_0/${uuid}/committed-hash/${committedLu.getTime()}`;
+        const ownKey = `DocRefFake_4_0_0/${uuid}/own-hash/${ownLu.getTime()}`;
+        ctx.client.uploadedData[committedKey] = 'committed';
+        ctx.client.uploadedData[ownKey] = 'own';
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { hash: 'committed-hash', changed: false, lastUpdated: committedLu });
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [1], { hash: 'own-hash', changed: true, lastUpdated: ownLu });
+        const doc = makeDoc(uuid, { hash: 'own-hash', lastUpdated: ownLu }, { hash: 'committed-hash', lastUpdated: committedLu });
+
+        await ctx.mgr.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo);
+
+        expect(ctx.client.uploadedData).toEqual({ [committedKey]: 'committed' });
     });
 
     test("deleteOwnUploadedLiveObjectsAsync must NOT sweep an older, still-committed live object under the same uuid prefix", async () => {
@@ -217,7 +238,7 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         ctx.client.uploadedData[ownUploadedKey] = 'this-failed-requests-own-upload';
         // Leaf 0 is what this failed request uploaded (changed:true); the doc's CURRENT sidecar
         // (as of the failed write attempt) points at the failed request's own key.
-        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { changed: true });
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { changed: true, lastUpdated: ownUploadedLu });
         const doc = makeDoc(uuid, { lastUpdated: ownUploadedLu }, undefined);
         await ctx.mgr.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo);
         expect(ctx.client.uploadedData[ownUploadedKey]).toBeUndefined(); // this request's own orphan → deleted
@@ -340,7 +361,9 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
             const requestInfo = { requestId: 'r-own-hash' };
             const ownKey = `DocRefFake_4_0_0/uuid-key/own-hash/${versionMs}`;
             ctx.client.uploadedData[ownKey] = DATA;
-            ctx.mgr._stashOriginalData(requestInfo, 'uuid-key', ['content', '[]', 'attachment', 'data'], [0], { changed: true });
+            ctx.mgr._stashOriginalData(requestInfo, 'uuid-key', ['content', '[]', 'attachment', 'data'], [0], {
+                hash: 'own-hash', changed: true, lastUpdated: new Date(versionMs)
+            });
             const resource = resourceWith('DocRefFake', {
                 content: [{ attachment: { _blobMeta: { hash: 'own-hash', rawSize: 1, lastUpdated: new Date(versionMs) } } }]
             });
