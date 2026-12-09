@@ -200,6 +200,7 @@ const { NoOpStep } = require('./operations/writePipeline/steps/noOpStep');
 const { WriteStep } = require('./operations/writePipeline/steps/writeStep');
 const { VersionedWriter } = require('./operations/writePipeline/steps/write/versionedWriter');
 const { HttpPreconditionWriter } = require('./operations/writePipeline/steps/write/httpPreconditionWriter');
+const { RejectIfExistsWriter } = require('./operations/writePipeline/steps/write/rejectIfExistsWriter');
 const { PatchWriter } = require('./operations/writePipeline/steps/write/patchWriter');
 const { MERGE_WRITE_PROFILE } = require('./operations/writePipeline/operations/merge/profile');
 const { CREATE_WRITE_PROFILE } = require('./operations/writePipeline/operations/create/profile');
@@ -958,6 +959,15 @@ const createContainer = function () {
                     writer: new HttpPreconditionWriter({
                         databaseBulkInserter: c.fastDatabaseBulkInserter,
                         configManager: c.configManager,
+                        versionedWriter: new VersionedWriter({
+                            databaseBulkInserter: c.fastDatabaseBulkInserter
+                        })
+                    }),
+                    configManager: c.configManager
+                }),
+                rejectIfExists: new WriteStep({
+                    writer: new RejectIfExistsWriter({
+                        databaseBulkInserter: c.fastDatabaseBulkInserter,
                         versionedWriter: new VersionedWriter({
                             databaseBulkInserter: c.fastDatabaseBulkInserter
                         })

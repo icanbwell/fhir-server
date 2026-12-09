@@ -22,9 +22,34 @@ const { getBulkImportTaskScope } = require('../asyncJobs/bulkImport/bulkImportTa
 const { BulkImportTaskStateMachine } = require('../asyncJobs/bulkImport/bulkImportTaskStateMachine');
 const { ImportTaskWriter } = require('../writePipeline/operations/import/importTaskWriter');
 const {
+    ImportTaskAlreadyExistsError
+} = require('../writePipeline/operations/import/importTaskAlreadyExistsError');
+const {
     ImportTaskFlushRejectedError
 } = require('../writePipeline/operations/import/importTaskFlushRejectedError');
 const { logInfo, logError } = require('../common/logging');
+const { WRITE_FAILURE_STAGE } = require('../writePipeline/writeFailure');
+
+const CLIENT_INPUT_FAILURE_STAGES = new Set([
+    WRITE_FAILURE_STAGE.STRUCTURE,
+    WRITE_FAILURE_STAGE.SIZE,
+    WRITE_FAILURE_STAGE.IDENTITY,
+    WRITE_FAILURE_STAGE.INCOMING_SCHEMA,
+    WRITE_FAILURE_STAGE.INCOMING_META
+]);
+
+/**
+ * Returns the reason a pipeline step rejected a Task: the diagnostics of its operation outcome
+ * issues, or the message of its error.
+ * @param {Object|null|undefined} failure
+ * @returns {string}
+ */
+const describeFailure = (failure) => {
+    const diagnostics = (failure?.operationOutcome?.issue ?? [])
+        .map((issue) => issue.diagnostics ?? issue.details?.text)
+        .filter(Boolean);
+    return diagnostics.length > 0 ? diagnostics.join('; ') : String(failure?.error?.message ?? '');
+};
 
 class ImportOperation {
     /**
@@ -105,6 +130,10 @@ class ImportOperation {
             throw new BadRequestError(new Error(
                 'Parameters.id is required and must be a non-empty string'
             ));
+        }
+
+        if (body.id.includes('|')) {
+            throw new BadRequestError(new Error('Parameters.id must not contain "|"'));
         }
 
         const inputParams = body.parameter.filter((p) => p.name === 'input');
@@ -249,13 +278,20 @@ class ImportOperation {
                 stored: null
             });
             if (!result.written) {
-                throw new Error(
-                    `The import Task was rejected by the write pipeline at the ${result.failure?.stage} stage`
-                );
+                const stage = result.failure?.stage;
+                if (CLIENT_INPUT_FAILURE_STAGES.has(stage)) {
+                    throw new BadRequestError(new Error(
+                        `The import Task was rejected at the ${stage} stage: ${describeFailure(result.failure)}`
+                    ));
+                }
+                throw new Error(`The import Task was rejected by the write pipeline at the ${stage} stage`);
             }
             return result.savedTask ?? taskResource;
         } catch (e) {
-            if (e instanceof ImportTaskFlushRejectedError && e.isDuplicateKey) {
+            if (
+                e instanceof ImportTaskAlreadyExistsError ||
+                (e instanceof ImportTaskFlushRejectedError && e.isDuplicateKey)
+            ) {
                 throw new BadRequestError(new Error(
                     `An import Task with id "${id}" already exists`
                 ));
@@ -286,11 +322,18 @@ class ImportOperation {
         updated.status = 'failed';
         updated.meta.lastUpdated = new Date(moment.utc().format('YYYY-MM-DDTHH:mm:ss.SSSZ'));
         updated.statusReason = { text: reason };
-        await this.importTaskWriter.writeWithStoredAsync({
+        const result = await this.importTaskWriter.writeWithStoredAsync({
             requestInfo: this.bulkImportTaskStateMachine.buildOrchestratorRequestInfo(task),
             task: updated,
             stored: task
         });
+        if (!result.written) {
+            logError('The failed status of the import Task was rejected by the write pipeline', {
+                taskId,
+                stage: result.failure?.stage,
+                error: describeFailure(result.failure)
+            });
+        }
     }
 
     /**

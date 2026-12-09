@@ -66,11 +66,11 @@ describe('IMPORT_WRITE_PROFILE', () => {
 });
 
 describe('IMPORT_TASK_WRITE_PROFILE', () => {
-    test('is the import profile under its own name, with the stored Task supplied by the caller instead of looked up', () => {
+    test('is the import profile under its own name, with the stored Task supplied by the caller and an insert that fails when the Task exists', () => {
         expect(IMPORT_TASK_WRITE_PROFILE).toStrictEqual({
             ...IMPORT_WRITE_PROFILE,
             name: 'importTask',
-            variants: { findExisting: 'supplied' }
+            variants: { findExisting: 'supplied', write: 'rejectIfExists' }
         });
     });
 
@@ -84,5 +84,6 @@ describe('IMPORT_TASK_WRITE_PROFILE', () => {
 
         expect(container.writePipeline.registeredProfiles.has(IMPORT_TASK_WRITE_PROFILE)).toBe(true);
         expect(container.writePipeline.stepVariants.findExisting.supplied).toBeDefined();
+        expect(container.writePipeline.stepVariants.write.rejectIfExists).toBeDefined();
     });
 });

@@ -7,6 +7,10 @@ const {
     IMPORT_WRITE_PROFILE,
     IMPORT_TASK_WRITE_PROFILE
 } = require('../../../../../../operations/writePipeline/operations/import/profile');
+const {
+    ImportTaskAlreadyExistsError
+} = require('../../../../../../operations/writePipeline/operations/import/importTaskAlreadyExistsError');
+const { PreconditionFailedError } = require('../../../../../../utils/httpErrors');
 const { ImportResponder } = require('../../../../../../operations/writePipeline/operations/import/responder');
 const { WritePipeline } = require('../../../../../../operations/writePipeline/writePipeline');
 const { WriteAuditor } = require('../../../../../../operations/writePipeline/writeAuditor');
@@ -210,6 +214,26 @@ describe('ImportTaskWriter', () => {
             expect(writeAuditor.auditAsync).toHaveBeenCalledTimes(1);
             expect(postRequestProcessor.executeAsync).toHaveBeenCalledWith({ requestId: 'request-1' });
             expect(requestSpecificCache.clearAsync).toHaveBeenCalledWith({ requestId: 'request-1' });
+        });
+
+        test('throws ImportTaskAlreadyExistsError when the insert is refused because the Task exists, and still clears the request cache', async () => {
+            writePipeline.executeAsync.mockRejectedValue(
+                new PreconditionFailedError('Version conflict: If-None-Match: * was provided but resource already exists.')
+            );
+
+            await expect(
+                writer.writeWithStoredAsync({ requestInfo: buildRequestInfo(), task: buildTask(), stored: null })
+            ).rejects.toBeInstanceOf(ImportTaskAlreadyExistsError);
+            expect(requestSpecificCache.clearAsync).toHaveBeenCalledWith({ requestId: 'request-1' });
+        });
+
+        test('rethrows any other error of the flush as it is', async () => {
+            const failure = new Error('synthetic flush failure');
+            writePipeline.executeAsync.mockRejectedValue(failure);
+
+            await expect(
+                writer.writeWithStoredAsync({ requestInfo: buildRequestInfo(), task: buildTask(), stored: null })
+            ).rejects.toBe(failure);
         });
 
         test('throws when the flush rejected the write', async () => {

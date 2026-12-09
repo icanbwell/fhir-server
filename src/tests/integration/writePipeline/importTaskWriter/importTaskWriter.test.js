@@ -3,6 +3,9 @@ const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/g
 const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
 const { BULK_IMPORT_TASK } = require('../../../../constants');
 const { WRITE_FAILURE_STAGE } = require('../../../../operations/writePipeline/writeFailure');
+const {
+    ImportTaskAlreadyExistsError
+} = require('../../../../operations/writePipeline/operations/import/importTaskAlreadyExistsError');
 const { getBulkImportTaskUuid } = require('../../../../operations/asyncJobs/bulkImport/bulkImportTaskUuid');
 const { getBulkImportTaskScope } = require('../../../../operations/asyncJobs/bulkImport/bulkImportTaskScope');
 
@@ -146,6 +149,20 @@ describe('ImportTaskWriter', () => {
         expect(updated).toMatchObject({ written: true, failure: null });
         expect(updated.savedTask.meta.versionId).toBe('2');
         expect(await storedStatus()).toBe('failed');
+    });
+
+    test('writeWithStoredAsync with a null stored Task rejects a Task that already exists and leaves the stored one unchanged', async () => {
+        await createTestRequest();
+        const writer = getTestContainer().importTaskWriter;
+        const requestInfo = requestInfoWithScope('user/Task.write access/*.*');
+        await writer.writeWithStoredAsync({ requestInfo, task: buildTask('requested'), stored: null });
+        await getTestContainer().postRequestProcessor.waitTillDoneAsync({ requestId, timeoutInSeconds: 20 });
+
+        await expect(
+            writer.writeWithStoredAsync({ requestInfo, task: buildTask('in-progress'), stored: null })
+        ).rejects.toBeInstanceOf(ImportTaskAlreadyExistsError);
+
+        expect(await storedStatus()).toBe('requested');
     });
 
     test.each([

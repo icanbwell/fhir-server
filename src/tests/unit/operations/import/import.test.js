@@ -11,6 +11,7 @@ jest.mock('../../../../operations/common/logging', () => {
     };
 });
 
+const { logError } = require('../../../../operations/common/logging');
 const { ImportOperation } = require('../../../../operations/import/import');
 const { ScopesManager } = require('../../../../operations/security/scopesManager');
 const { ScopesValidator } = require('../../../../operations/security/scopesValidator');
@@ -25,6 +26,10 @@ const { ImportTaskWriter } = require('../../../../operations/writePipeline/opera
 const {
     ImportTaskFlushRejectedError
 } = require('../../../../operations/writePipeline/operations/import/importTaskFlushRejectedError');
+const {
+    ImportTaskAlreadyExistsError
+} = require('../../../../operations/writePipeline/operations/import/importTaskAlreadyExistsError');
+const { BadRequestError } = require('../../../../utils/httpErrors');
 const { BulkImportTaskStateMachine } = require('../../../../operations/asyncJobs/bulkImport/bulkImportTaskStateMachine');
 const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
 const BaseSerializer = require('../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
@@ -276,6 +281,20 @@ describe('ImportOperation - null safety and error handling', () => {
         });
     });
 
+    describe('parseParametersResource - id the Task cannot carry', () => {
+        test('rejects an id that contains a pipe with a 400 before any Task is built', () => {
+            const body = {
+                resourceType: 'Parameters',
+                id: 'job|1',
+                parameter: [{ name: 'input', valueUri: 's3://my-bucket/a.ndjson' }]
+            };
+
+            expect(() => importOp.parseParametersResource(body)).toThrow(
+                expect.objectContaining({ statusCode: 400, message: 'Parameters.id must not contain "|"' })
+            );
+        });
+    });
+
     // ========== markTaskFailedAsync ==========
     describe('markTaskFailedAsync', () => {
         test('returns gracefully when the Task does not exist and writes nothing', async () => {
@@ -319,6 +338,25 @@ describe('ImportOperation - null safety and error handling', () => {
             expect(loaded.status).toBe('requested');
             expect(loaded.statusReason).toBeUndefined();
             expect(loaded.meta.lastUpdated).toBe(before);
+        });
+
+        test('logs the stage and the reason when the pipeline rejects the failed-status write, and does not throw', async () => {
+            const loaded = { resourceType: 'Task', id: 'job-1', status: 'requested', meta: {}, _uuid: 'uuid-1' };
+            mocks.databaseQueryFactory.createQuery = jest.fn().mockReturnValue({
+                fastFindOneAsync: jest.fn().mockResolvedValue(loaded)
+            });
+            mocks.importTaskWriter.writeWithStoredAsync.mockResolvedValue({
+                written: false,
+                failure: { stage: 'access', operationOutcome: { issue: [{ diagnostics: 'synthetic access refusal' }] } },
+                savedTask: null
+            });
+
+            await expect(importOp.markTaskFailedAsync('job-1', 'kafka down')).resolves.toBeUndefined();
+
+            expect(logError).toHaveBeenCalledWith(
+                'The failed status of the import Task was rejected by the write pipeline',
+                { taskId: 'job-1', stage: 'access', error: 'synthetic access refusal' }
+            );
         });
 
         test('writes with the scope built from the Task it read', async () => {
@@ -478,6 +516,40 @@ describe('ImportOperation - null safety and error handling', () => {
             await expect(importOp.importAsync({ requestInfo, args })).rejects.toThrow(
                 'The import Task was rejected by the write pipeline at the access stage'
             );
+        });
+
+        test.each([
+            {
+                name: 'an identity failure carrying an error',
+                failure: { stage: 'identity', error: new Error('Pipe | is not allowed in id field') },
+                message: 'Pipe | is not allowed in id field'
+            },
+            {
+                name: 'a schema failure carrying an operation outcome',
+                failure: {
+                    stage: 'incomingSchema',
+                    operationOutcome: { issue: [{ diagnostics: 'Task.input[0].valueUri must not contain whitespace' }] }
+                },
+                message: 'Task.input[0].valueUri must not contain whitespace'
+            }
+        ])('answers 400 with the reason when a pipeline step rejects the request input: $name', async ({ failure, message }) => {
+            mocks.importTaskWriter.writeWithStoredAsync.mockResolvedValue({ written: false, failure, savedTask: null });
+
+            await expect(importOp.importAsync({ requestInfo, args })).rejects.toMatchObject({
+                statusCode: 400,
+                message: expect.stringContaining(message)
+            });
+        });
+
+        test('answers 400 when the Task already exists, whichever way the database refused the duplicate', async () => {
+            mocks.importTaskWriter.writeWithStoredAsync.mockRejectedValue(
+                new ImportTaskAlreadyExistsError({ taskId: 'job-doc' })
+            );
+
+            await expect(importOp.importAsync({ requestInfo, args })).rejects.toMatchObject({
+                statusCode: 400,
+                message: 'An import Task with id "job-doc" already exists'
+            });
         });
     });
 

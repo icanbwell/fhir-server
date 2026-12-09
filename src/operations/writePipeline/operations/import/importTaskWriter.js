@@ -9,8 +9,10 @@ const { WriteItem, WRITE_ITEM_STATUS } = require('../../writeItem');
 const { IMPORT_WRITE_PROFILE, IMPORT_TASK_WRITE_PROFILE } = require('./profile');
 const { ImportResponder } = require('./responder');
 const { ImportTaskFlushRejectedError } = require('./importTaskFlushRejectedError');
+const { ImportTaskAlreadyExistsError } = require('./importTaskAlreadyExistsError');
 
 const BASE_VERSION = '4_0_0';
+const PRECONDITION_FAILED_STATUS_CODE = 412;
 
 /**
  * Writes one bulk-import Task on the shared write pipeline with the `import` profile, so the scope
@@ -20,7 +22,8 @@ const BASE_VERSION = '4_0_0';
  * and its request cache is cleared. It answers whether the Task reached the database: `false`
  * when a pipeline step rejected it (deterministic, not worth retrying), and it throws an
  * `ImportTaskFlushRejectedError` when the database flush rejected it (transient, the message is
- * retried; `isDuplicateKey` says another request created the same Task first).
+ * retried; `isDuplicateKey` says another request created the same Task first). A Task profile's
+ * insert that finds the Task already created throws an `ImportTaskAlreadyExistsError`.
  *
  * `writeAsync` looks the stored Task up the way every import write does. `writeWithStoredAsync`
  * takes the stored Task from its caller (null to insert) and looks nothing up, for a caller that
@@ -94,6 +97,28 @@ class ImportTaskWriter {
     }
 
     /**
+     * Flushes the queued write. Under the Task profile an insert refused because the Task exists
+     * is answered as an `ImportTaskAlreadyExistsError`.
+     * @param {Object} profile
+     * @param {WriteContext} context
+     * @param {string} taskId
+     * @returns {Promise<Object[]>}
+     */
+    async _executeAsync ({ profile, context, taskId }) {
+        try {
+            return await this.writePipeline.executeAsync({ context });
+        } catch (e) {
+            if (
+                profile === IMPORT_TASK_WRITE_PROFILE &&
+                e?.statusCode === PRECONDITION_FAILED_STATUS_CODE
+            ) {
+                throw new ImportTaskAlreadyExistsError({ taskId });
+            }
+            throw e;
+        }
+    }
+
+    /**
      * @param {Object} profile
      * @param {import('../../../../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @param {Object} task
@@ -119,7 +144,7 @@ class ImportTaskWriter {
             const rejectedByPipeline = item.status === WRITE_ITEM_STATUS.FAILED;
             const executedResults = rejectedByPipeline
                 ? []
-                : await this.writePipeline.executeAsync({ context });
+                : await this._executeAsync({ profile, context, taskId: task.id });
             const results = this.importResponder.results({ items: [item], executedResults });
             await this.writeAuditor.auditAsync({ context, results });
             await this.postRequestProcessor.executeAsync({ requestId });
