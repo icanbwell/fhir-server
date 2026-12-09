@@ -36,7 +36,7 @@ const cookieParser = require('cookie-parser');
 const {handleLivenessCheck} = require('./routeHandlers/probeChecker.js');
 const {handleAdminGet, handleAdminPost, handleAdminDelete, handleAdminPut} = require('./routeHandlers/admin');
 const {getImageVersion} = require('./utils/getImageVersion');
-const {ACCESS_LOGS_ENTRY_DATA, REQUEST_ID_TYPE, REQUEST_ID_HEADER, RESPONSE_NONCE, MCP_REQUEST_INFO_CONTEXT_KEY} = require('./constants');
+const {ACCESS_LOGS_ENTRY_DATA, SKIP_ACCESS_LOG_BODY, REQUEST_ID_TYPE, REQUEST_ID_HEADER, RESPONSE_NONCE, MCP_REQUEST_INFO_CONTEXT_KEY} = require('./constants');
 const {generateUUID} = require('./utils/uid.util');
 const {logInfo, logError} = require('./operations/common/logging');
 const {generateNonce} = require('./utils/nonce');
@@ -208,7 +208,8 @@ function createApp({fnGetContainer}) {
                     req,
                     statusCode: res.statusCode,
                     startTime,
-                    authorizationHeader: logAuthContextOn401 ? req.headers.authorization : undefined
+                    authorizationHeader: logAuthContextOn401 ? req.headers.authorization : undefined,
+                    skipBody: httpContext.get(SKIP_ACCESS_LOG_BODY) === true
                 }).catch((e) => {
                     logError('Error logging access log entry', { error: e.message });
                 });
