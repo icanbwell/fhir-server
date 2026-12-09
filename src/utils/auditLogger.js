@@ -289,7 +289,10 @@ class AuditLogger {
                 outcomeDesc
             });
             await this.preSaveManager.preSaveAsync({ resource: doc });
-            const serialized = FhirResourceWriteSerializer.serialize({ obj: doc });
+            const serialized = FhirResourceWriteSerializer.serialize({
+                obj: doc,
+                context: { enrichReferences: true }
+            });
             this.queue.push({ doc: serialized, requestInfo: queueContext });
         }
     }
@@ -417,7 +420,10 @@ class AuditLogger {
             extraParams
         });
         await this.preSaveManager.preSaveAsync({ resource: doc });
-        const serialized = FhirResourceWriteSerializer.serialize({ obj: doc });
+        const serialized = FhirResourceWriteSerializer.serialize({
+            obj: doc,
+            context: { enrichReferences: true }
+        });
         this.queue.push({
             doc: serialized,
             requestInfo: buildBulkWriteRequestContext(requestInfo)

@@ -1,6 +1,7 @@
-const { describe, test, expect, jest } = require('@jest/globals');
+const { describe, test, expect, jest, beforeAll, afterAll } = require('@jest/globals');
 const deepcopy = require('deepcopy');
 const { ConfigManager } = require('../../../../../../utils/configManager');
+const BaseSerializer = require('../../../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 const { PreSaveManager } = require('../../../../../../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../../../../../../preSaveHandlers/preSaveOptions');
 const { ResourceMerger } = require('../../../../../../operations/common/resourceMerger');
@@ -304,6 +305,45 @@ const memberOp = (op, reference, path = '/member/-', fields = {}) => ({
 const withoutMeta = ({ meta: _meta, ...rest }) => rest;
 
 describe('PatchBuilder', () => {
+    beforeAll(() => {
+        BaseSerializer.setConfigManager(new ConfigManager());
+    });
+
+    afterAll(() => {
+        BaseSerializer.setConfigManager(null);
+    });
+
+    test('through the build step, the candidate is write-serialized, so a field the serializer does not keep is dropped', async () => {
+        const item = await runBuildStep({
+            stored: storedPatient({ _extended: true }),
+            patch: [{ op: 'replace', path: '/gender', value: 'female' }]
+        });
+
+        expect(item.failure).toBeNull();
+        expect(item.candidate.gender).toBe('female');
+        expect(Object.keys(item.candidate)).not.toContain('_extended');
+    });
+
+    test('through the build step, a reference the patch adds is enriched with the document\'s source assigning authority', async () => {
+        const stored = storedPatient();
+        const item = await runBuildStep({
+            stored,
+            patch: [
+                { op: 'add', path: '/generalPractitioner', value: [{ reference: 'Practitioner/gp1' }] }
+            ]
+        });
+
+        expect(item.failure).toBeNull();
+        expect(item.candidate.generalPractitioner).toStrictEqual([
+            {
+                reference: 'Practitioner/gp1',
+                _uuid: `Practitioner/${generateUUIDv5(`gp1|${stored._sourceAssigningAuthority}`)}`,
+                _sourceId: 'Practitioner/gp1',
+                _sourceAssigningAuthority: stored._sourceAssigningAuthority
+            }
+        ]);
+    });
+
     test('applies an add, a replace and a remove in one patch and builds an update', async () => {
         const { item, failure } = await runBuild({
             stored: storedPatient({ birthDate: '1990-01-01' }),

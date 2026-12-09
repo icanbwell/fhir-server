@@ -79,7 +79,7 @@ class GroupMemberEventBuilder {
             entityReference
         );
 
-        // Read enriched reference fields set by referenceGlobalIdHandler pre-save.
+        // Read enriched reference fields set by the write serializer's reference enrichment.
         // _uuid and _sourceId already include the resource type prefix (e.g., "Patient/<uuid>")
         const entityReferenceUuid = member?.entity?._uuid || '';
         const entityReferenceSourceId = member?.entity?._sourceId || '';
@@ -87,13 +87,13 @@ class GroupMemberEventBuilder {
         if (!entityReferenceUuid) {
             throw new Error(
                 `Member reference missing _uuid for Group ${groupId}: ${entityReference}. ` +
-                    'Pre-save handler (referenceGlobalIdHandler) must run before event building.'
+                    'Reference enrichment (write serializer) must run before event building.'
             );
         }
         if (!entityReferenceSourceId) {
             throw new Error(
                 `Member reference missing _sourceId for Group ${groupId}: ${entityReference}. ` +
-                    'Pre-save handler (referenceGlobalIdHandler) must run before event building.'
+                    'Reference enrichment (write serializer) must run before event building.'
             );
         }
 

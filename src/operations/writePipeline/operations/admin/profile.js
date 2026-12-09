@@ -1,7 +1,8 @@
 /**
  * The steps an admin write turns off: the scope check (the route checks the admin scope), and the
- * steps that read or validate a request body or compare it with the stored document, because an
- * admin request carries ids, not a resource.
+ * steps that read, validate or serialize a request body or compare it with the stored document,
+ * because an admin request carries ids, not a resource; its builder serializes the documents it
+ * builds.
  */
 const ADMIN_STEPS_OFF = Object.freeze([
     'scopeCheck',
@@ -9,6 +10,7 @@ const ADMIN_STEPS_OFF = Object.freeze([
     'prepareBody',
     'validateIncoming',
     'validateNewResource',
+    'serialize',
     'validateAgainstStored'
 ]);
 

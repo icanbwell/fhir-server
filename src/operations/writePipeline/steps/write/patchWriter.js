@@ -8,7 +8,6 @@ const { GroupMemberPatchStrategy } = require('../../../patch/strategies/groupMem
 const { ConfigManager } = require('../../../../utils/configManager');
 const { promoteExistingGroupIfNeeded } = require('../../../../utils/groupPromotion');
 const { buildContextDataForHybridStorage } = require('../../../../utils/contextDataBuilder');
-const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
 const { GRIDFS: { DELETE } } = require('../../../../constants');
 const { WRITE_ITEM_STATUS, WriteItem } = require('../../writeItem');
 const { WriteContext } = require('../../writeContext');
@@ -64,10 +63,7 @@ class PatchWriter {
     }
 
     /**
-     * Write-serializes the candidate in place, as the old path does once the patched resource has
-     * passed validation, so a value the patch added is stored as a written resource stores it (an
-     * added security tag gets its id, an undefined field is dropped). Then marks inactive the
-     * stored GridFS files of the paths the patch removed or replaced, promotes
+     * Marks inactive the stored GridFS files of the paths the patch removed or replaced, promotes
      * the candidate if it is an embedded Group over `groupMemberPromotionLimit` and then rebuilds
      * its context data from the promoted document, as the old path builds it after promotion,
      * commits an extended Group's pending member rows with the candidate's version, sets
@@ -79,8 +75,7 @@ class PatchWriter {
      */
     async queueUpdateAsync ({ item, context }) {
         const { requestInfo, base_version } = context;
-        const doc = FhirResourceWriteSerializer.serialize({ obj: item.candidate });
-        item.candidate = doc;
+        const doc = item.candidate;
         await this.databaseAttachmentManager.transformAttachments(
             item.stored,
             DELETE,

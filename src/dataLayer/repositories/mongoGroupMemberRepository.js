@@ -313,7 +313,8 @@ class MongoGroupMemberRepository {
                     _sourceAssigningAuthority: sourceAssigningAuthority,
                     groupUuid,
                     member
-                }
+                },
+                context: { enrichReferences: true }
             });
 
             if (writeType === 'delete') {

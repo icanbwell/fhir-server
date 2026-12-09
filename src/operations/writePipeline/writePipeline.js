@@ -15,6 +15,7 @@ const { ValidateIncomingStep } = require('./steps/validateIncomingStep');
 const { FindExistingStep } = require('./steps/findExistingStep');
 const { ValidateNewResourceStep } = require('./steps/validateNewResourceStep');
 const { DelegatedAccessCheckStep } = require('./steps/delegatedAccessCheckStep');
+const { SerializeStep } = require('./steps/serializeStep');
 const { AccessCheckStep } = require('./steps/accessCheckStep');
 const { ValidateAgainstStoredStep } = require('./steps/validateAgainstStoredStep');
 const { BuildDocumentStep } = require('./steps/buildDocumentStep');
@@ -38,6 +39,7 @@ const WRITE_STEP_NAMES = Object.freeze([
     'findExisting',
     'validateNewResource',
     'delegatedAccessCheck',
+    'serialize',
     'accessBeforeBuild',
     'validateAgainstStored',
     'buildDocument',
@@ -141,6 +143,7 @@ class WritePipeline {
      * @param {FindExistingStep} findExistingStep
      * @param {ValidateNewResourceStep} validateNewResourceStep
      * @param {DelegatedAccessCheckStep} delegatedAccessCheckStep
+     * @param {SerializeStep} serializeStep
      * @param {AccessCheckStep} accessCheckStep
      * @param {ValidateAgainstStoredStep} validateAgainstStoredStep
      * @param {BuildDocumentStep} buildDocumentStep
@@ -164,6 +167,7 @@ class WritePipeline {
         findExistingStep,
         validateNewResourceStep,
         delegatedAccessCheckStep,
+        serializeStep,
         accessCheckStep,
         validateAgainstStoredStep,
         buildDocumentStep,
@@ -214,6 +218,11 @@ class WritePipeline {
          */
         this.delegatedAccessCheckStep = delegatedAccessCheckStep;
         assertTypeEquals(delegatedAccessCheckStep, DelegatedAccessCheckStep);
+        /**
+         * @type {SerializeStep}
+         */
+        this.serializeStep = serializeStep;
+        assertTypeEquals(serializeStep, SerializeStep);
         /**
          * @type {AccessCheckStep}
          */
@@ -421,6 +430,7 @@ class WritePipeline {
                 await this._runStepAsync({ run, name: 'findExisting', step: this.findExistingStep });
                 await this._runStepAsync({ run, name: 'validateNewResource', step: this.validateNewResourceStep });
                 await this._runStepAsync({ run, name: 'delegatedAccessCheck', step: this.delegatedAccessCheckStep });
+                await this._runStepAsync({ run, name: 'serialize', step: this.serializeStep });
                 await this._runStepAsync({ run, name: 'accessBeforeBuild', step: this.accessCheckStep });
                 await this._runStepAsync({ run, name: 'validateAgainstStored', step: this.validateAgainstStoredStep });
                 await this._runStepAsync({ run, name: 'buildDocument', step: this.buildDocumentStep });

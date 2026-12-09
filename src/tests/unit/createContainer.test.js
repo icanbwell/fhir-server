@@ -25,9 +25,9 @@
  *  - INV-G4: conditional registrations (kafkaClient, kafkaClientV2, clickHouseClientManager, ...)
  *    must resolve to the flag-appropriate implementation, not silently default to the "real" one
  *    when a feature is disabled (which would attempt real I/O in every environment).
- *  - INV-G5: preSaveHandlers documented ordering constraints (UuidColumnHandler after
- *    SourceAssigningAuthorityColumnHandler, ReferenceGlobalIdHandler after both) must hold, since
- *    getting this backwards silently corrupts every written resource's uuid/reference fields.
+ *  - INV-G5: preSaveHandlers documented ordering constraint (UuidColumnHandler after
+ *    SourceAssigningAuthorityColumnHandler) must hold, since getting this backwards silently
+ *    corrupts every written resource's uuid field.
  */
 
 const { describe, test, expect, jest: jestObj } = require('@jest/globals');
@@ -69,7 +69,6 @@ const { MergeManager } = require('../../operations/merge/mergeManager');
 const { MongoBulkWriteExecutor } = require('../../dataLayer/bulkWriteExecutors/mongoBulkWriteExecutor');
 const { SourceAssigningAuthorityColumnHandler } = require('../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
 const { UuidColumnHandler } = require('../../preSaveHandlers/handlers/uuidColumnHandler');
-const { ReferenceGlobalIdHandler } = require('../../preSaveHandlers/handlers/referenceGlobalIdHandler');
 const { OperationAccessManager } = require('../../utils/operationAccessManager');
 const { CMSManager } = require('../../utils/cmsManager');
 const { DelegatedAccessManager } = require('../../utils/delegatedAccessManager');
@@ -382,7 +381,14 @@ describe('createContainer', () => {
             name: 'patch',
             accessRequested: 'u',
             action: 'patch',
-            off: ['identify', 'prepareBody', 'validateIncoming', 'validateNewResource', 'validateAgainstStored'],
+            off: [
+                'identify',
+                'prepareBody',
+                'validateIncoming',
+                'validateNewResource',
+                'serialize',
+                'validateAgainstStored'
+            ],
             variants: {
                 findExisting: 'search',
                 accessBeforeBuild: 'stored',
@@ -404,6 +410,7 @@ describe('createContainer', () => {
                 'prepareBody',
                 'validateIncoming',
                 'validateNewResource',
+                'serialize',
                 'validateAgainstStored'
             ],
             variants: {
@@ -426,6 +433,7 @@ describe('createContainer', () => {
                 'prepareBody',
                 'validateIncoming',
                 'validateNewResource',
+                'serialize',
                 'validateAgainstStored'
             ],
             variants: {
@@ -449,6 +457,7 @@ describe('createContainer', () => {
                 'prepareBody',
                 'validateIncoming',
                 'validateNewResource',
+                'serialize',
                 'validateAgainstStored',
                 'accessBeforeBuild',
                 'validateResult',
@@ -546,20 +555,17 @@ describe('createContainer', () => {
         expect(writer.customTracer).toBe(container.customTracer);
     });
 
-    test('preSaveManager orders SourceAssigningAuthorityColumnHandler before UuidColumnHandler before ReferenceGlobalIdHandler', () => {
+    test('preSaveManager orders SourceAssigningAuthorityColumnHandler before UuidColumnHandler', () => {
         // preSave.js's factory comment: "UuidColumnHandler MUST come after
-        // SourceAssigningAuthorityColumnHandler since it uses sourceAssigningAuthority value" and
-        // "ReferenceGlobalIdHandler should come after SourceAssigningAuthorityColumnHandler and
-        // UuidColumnHandler". If a future edit reorders these, resources get uuid/reference-global-id
-        // fields computed from a stale/absent sourceAssigningAuthority -- a silent data-quality bug.
+        // SourceAssigningAuthorityColumnHandler since it uses sourceAssigningAuthority value".
+        // If a future edit reorders these, resources get uuid fields computed from a stale/absent
+        // sourceAssigningAuthority -- a silent data-quality bug.
         const container = createContainer();
         const handlers = container.preSaveManager.preSaveHandlers;
         const idxSAA = handlers.findIndex((h) => h instanceof SourceAssigningAuthorityColumnHandler);
         const idxUuid = handlers.findIndex((h) => h instanceof UuidColumnHandler);
-        const idxRef = handlers.findIndex((h) => h instanceof ReferenceGlobalIdHandler);
         expect(idxSAA).toBeGreaterThanOrEqual(0);
         expect(idxUuid).toBeGreaterThan(idxSAA);
-        expect(idxRef).toBeGreaterThan(idxUuid);
     });
 
     test('accessManager wires accessProviders to the shared cmsManager/delegatedAccessManager/resourceOperationAccessProvider singletons, in order', () => {

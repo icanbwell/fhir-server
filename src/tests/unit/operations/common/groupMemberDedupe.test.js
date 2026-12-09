@@ -7,9 +7,12 @@ jestObj.mock('../../../../operations/common/logging', () => ({
 const deepcopy = require('deepcopy');
 const { mergeMemberEntry, mergeDuplicateMembers, unchangedStoredEntries } = require('../../../../operations/common/groupMemberDedupe');
 const { logInfo } = require('../../../../operations/common/logging');
-const { ReferenceGlobalIdHandler } = require('../../../../preSaveHandlers/handlers/referenceGlobalIdHandler');
+const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const BaseSerializer = require('../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 const { generateUUIDv5 } = require('../../../../utils/uid.util');
 const { groupMemberMergeEntriesCounter } = require('../../../../utils/metrics');
+
+BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
 
 const mergeEntriesCounted = jestObj.spyOn(groupMemberMergeEntriesCounter, 'add');
 
@@ -27,11 +30,10 @@ function storedEntry(reference, uuid, owner = SAA) {
     return { entity: { reference, _uuid: uuid, _sourceId: reference.split('|')[0], _sourceAssigningAuthority: owner } };
 }
 
-/** The entries as preSave stamps them */
+/** The entries as the write serializer's reference enrichment stamps them */
 async function savedEntries(references) {
     const group = { resourceType: 'Group', id: 'group-1', _sourceAssigningAuthority: SAA, member: references.map((reference) => member(reference)) };
-    await new ReferenceGlobalIdHandler().preSaveAsync({ resource: group });
-    return group.member;
+    return FhirResourceWriteSerializer.serialize({ obj: group, context: { enrichReferences: true } }).member;
 }
 
 function references(members) {

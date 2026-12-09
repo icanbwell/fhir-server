@@ -444,9 +444,9 @@ class GroupMemberPatchStrategy {
             );
         }
 
-        // 4. Enrich member references with _uuid and _sourceId. PATCH bypasses the normal
-        // pre-save pipeline (referenceGlobalIdHandler), so we must enrich references before
-        // resolving them.
+        // 4. Enrich member references with _uuid and _sourceId. PATCH member writes bypass the
+        // write serializer's reference enrichment, so we must enrich references before resolving
+        // them.
         enrichMemberReferences(orderedMemberWriteRequests, sourceAssigningAuthority);
 
         // 5. Resolve each requested write against the current GroupMember_4_0_0 roster into
