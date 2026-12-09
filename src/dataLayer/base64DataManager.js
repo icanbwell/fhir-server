@@ -544,7 +544,7 @@ class Base64DataManager {
             return [];
         }
         const typeEnabled = this.enableBase64FieldCloudStorage && this.isResourceTypeEnabled(currentResource.resourceType);
-        this._stashFirstRead(requestInfo, currentResource);
+        this._stashFirstRead(requestInfo, currentResource, true);
         const patches = [];
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
@@ -1015,6 +1015,24 @@ class Base64DataManager {
         return keys;
     }
 
+    /**
+     * The GridFS file ids (`_file_id`) `resource` holds at its configured paths.
+     * @param {Object} resource
+     * @returns {Set<string>}
+     * @private
+     */
+    _referencedFileIds (resource) {
+        const fileIds = new Set();
+        for (const entry of this.resourcePaths[resource.resourceType] || []) {
+            this._processPathsSync(resource, this._parseJsonPointer(entry.dataPath), [], ({ parent }) => {
+                if (parent && parent._file_id) {
+                    fileIds.add(parent._file_id);
+                }
+            });
+        }
+        return fileIds;
+    }
+
     getLiveObjectRefsOrResourceLastUpdated (resource) {
         const refs = new Map();
         if (!resource || !this.enableBase64FieldCloudStorage) {
@@ -1308,6 +1326,7 @@ class Base64DataManager {
             own.push({
                 indices,
                 blobMeta: pointerOf(parent),
+                hasData: !!parent && parent[leafKey] !== undefined,
                 id: (this._parentAt(ownResource, elementSegments, indices) || {}).id,
                 originalData: this._readStashedOriginalData(requestInfo, uuid, dataSegments, indices),
                 currentData: this._readCurrentData(requestInfo, uuid, dataSegments, indices)
@@ -1320,6 +1339,8 @@ class Base64DataManager {
         const storedPointers = [];
         const storedFileIds = new Set();
         const storedFileIdById = new Map();
+        const storedPairs = new Set();
+        const pairOf = (fileId, pointer) => `${fileId}|${pointer.hash}|${this._toEpochMs(pointer.lastUpdated)}`;
         this._processPathsSync(currentResource, dataSegments, [], ({ parent, indices }) => {
             const pointer = pointerOf(parent);
             if (pointer) {
@@ -1329,18 +1350,24 @@ class Base64DataManager {
             const id = (this._parentAt(currentResource, elementSegments, indices) || {}).id;
             if (fileId) {
                 storedFileIds.add(fileId);
+                if (pointer) {
+                    storedPairs.add(pairOf(fileId, pointer));
+                }
                 if (id !== undefined) {
                     storedFileIdById.set(id, fileId);
                 }
             }
         });
         // The diff skips `_file_id` too, so it follows its element here: a file the current version
-        // holds, else the current file of the element with the same id (a concurrent change wins),
-        // else this request's own upload; none when the merged element has none. Next to a pointer
-        // only a file the current version holds: any other would shadow the pointer on read.
+        // holds, or one the version this request first read did not hold (this request's own
+        // upload); else, a file this request read, the current file of the element with the same id
+        // (a concurrent change wins). None when the merged element has none. Next to a pointer only
+        // a file the current version holds next to the same pointer, and none next to this
+        // request's own inline data: any other would shadow them on read.
+        const readFileIds = (this._readFirstRead(requestInfo, uuid) || {}).fileIds;
         const fileIdOf = (mergedParent, element) => {
             const fileId = mergedParent ? mergedParent._file_id : undefined;
-            if (!fileId || storedFileIds.has(fileId)) {
+            if (!fileId || storedFileIds.has(fileId) || (readFileIds && !readFileIds.has(fileId))) {
                 return fileId;
             }
             return (element.id !== undefined && storedFileIdById.get(element.id)) || fileId;
@@ -1358,8 +1385,11 @@ class Base64DataManager {
                 }
             }
             moved = moved || !samePointer(blobMeta, pointerOf(parent));
-            const mergedFileId = fileIdOf(mergedParent, this._parentAt(mergedObject, elementSegments, indices) || {});
-            const fileId = blobMeta && !storedFileIds.has(mergedFileId) ? undefined : mergedFileId;
+            const mergedElement = this._parentAt(mergedObject, elementSegments, indices) || {};
+            const mergedFileId = fileIdOf(mergedParent, mergedElement);
+            const ownData = !blobMeta && mergedElement.id !== undefined &&
+                own.some((candidate) => candidate.id === mergedElement.id && candidate.hasData);
+            const fileId = (blobMeta ? !storedPairs.has(pairOf(mergedFileId, blobMeta)) : ownData) ? undefined : mergedFileId;
             if (parent && parent._file_id !== fileId) {
                 if (fileId) {
                     parent._file_id = fileId;
@@ -2149,10 +2179,12 @@ class Base64DataManager {
      * requestId.
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @param {Object} resource
+     * @param {boolean} [withFileIds] - also record its GridFS file ids, once: the stored document of
+     *        the first merge still holds them (a read replaces them with the data).
      * @returns {void}
      * @private
      */
-    _stashFirstRead (requestInfo, resource) {
+    _stashFirstRead (requestInfo, resource, withFileIds = false) {
         if (!requestInfo || !requestInfo.requestId || !resource._uuid) {
             return;
         }
@@ -2166,13 +2198,17 @@ class Base64DataManager {
                 keys: this._referencedLiveKeys(resource)
             });
         }
+        const record = map.get(resource._uuid);
+        if (withFileIds && !record.fileIds) {
+            record.fileIds = this._referencedFileIds(resource);
+        }
     }
 
     /**
      * Read the first-read record of a resource. Null on miss or without a requestId.
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @param {string} uuid
-     * @returns {{lastUpdated: Date|string|undefined, keys: Set<string>}|null}
+     * @returns {{lastUpdated: Date|string|undefined, keys: Set<string>, fileIds?: Set<string>}|null}
      * @private
      */
     _readFirstRead (requestInfo, uuid) {
