@@ -6,6 +6,8 @@ const { createTestRequest, getHeaders, getTestContainer, mockHttpContext } = req
 const { computeContentHashAsync } = require('../../../../utils/contentHash');
 const {
     buildDocumentReference,
+    createRequestWithFlag,
+    createSharedMockClients,
     drainPostRequest,
     labelOf,
     largeData,
@@ -258,5 +260,58 @@ describe('DocumentReference attachments when a write loses a version conflict an
         expect(contentView(read)).toEqual(['b:Bx81920']);
         const liveObjects = Object.entries(live.uploadedData).filter(([key]) => key.includes(`/${v1._uuid}/`));
         expect(liveObjects.map(([, bytes]) => labelOf(bytes)).sort()).toEqual(['Ax81920', 'Bx81920']);
+    });
+
+    // the global flag turned off after writing with it on: the retry has to keep each pointer on its attachment,
+    // or turning the flag on again serves another attachment's bytes
+    test.each([
+        {
+            name: 'PUT without the first attachment',
+            change: (body) => ({ ...body, content: [body.content[1]] }),
+            expectedContent: ['b:Bx81920']
+        },
+        {
+            name: 'PUT with the attachments swapped',
+            change: (body) => ({ ...body, content: [body.content[1], body.content[0]] }),
+            expectedContent: ['b:Bx81920', 'a:Ax81920']
+        },
+        {
+            name: 'PUT with an attachment without data in front',
+            change: (body) => ({
+                ...body, content: [{ id: 'x', attachment: { contentType: 'application/pdf', title: 'x' } }, ...body.content]
+            }),
+            expectedContent: ['x:undefined', 'a:Ax81920', 'b:Bx81920']
+        }
+    ])('global flag off: a $name retried after a version conflict keeps the data of each attachment', async ({ change, expectedContent }) => {
+        const clients = createSharedMockClients();
+        const id = `retry-global-off-${sequence}`;
+        await send(createRequestWithFlag(true, clients).put(`/4_0_0/DocumentReference/${id}`)
+            .send(documentWith(id, [['a', 'A'], ['b', 'B']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        let response;
+        let committed;
+        process.env.BASE64_FIELD_CLOUD_STORAGE_ENABLED = '0';
+        try {
+            const off = createRequestWithFlag(true, clients);
+            const readOff = (await off.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+            const concurrent = commitBeforeNextBulkWrite(id, {
+                status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
+            });
+            try {
+                response = await send(off.put(`/4_0_0/DocumentReference/${id}`)
+                    .send({ ...change(readOff), description: 'written by X' }).set(getHeaders()));
+            } finally {
+                concurrent.restore();
+            }
+            committed = concurrent.committed();
+        } finally {
+            process.env.BASE64_FIELD_CLOUD_STORAGE_ENABLED = '1';
+        }
+
+        expect(committed).toBe(true);
+        expect(response.status).toBe(200);
+        const read = (await createRequestWithFlag(true, clients).get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(read.description).toBe('written by X');
+        expect(contentView(read)).toEqual(expectedContent);
     });
 });

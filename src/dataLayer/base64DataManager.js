@@ -1141,7 +1141,9 @@ class Base64DataManager {
      *        to persist, or null.
      */
     async resolveWriteForExternalizedDataChange (mergeResult, currentResource, requestInfo, forceWriteFactory, ownResource, mergedObject) {
-        if (!this.enableBase64FieldCloudStorage) {
+        // With the global flag off nothing is uploaded, but a pointer inside an array still has to
+        // follow its element, as in reconcileLeavesAsync.
+        if (!this.enableBase64FieldCloudStorage && !ownResource) {
             return mergeResult;
         }
         const entries = this.resourcePaths[currentResource.resourceType];
@@ -1175,12 +1177,13 @@ class Base64DataManager {
     /**
      * A copy of the document this request wrote, for `resolveWriteForExternalizedDataChange` on a
      * retry: the merge appends elements of `resourceToMerge` as they are and then removes their
-     * `_blobMeta`. Null when no configured path of the type is inside an array.
+     * `_blobMeta`. Null when no configured path of the type is inside an array. Also with the global
+     * flag off: the pointers inside an array still follow their elements.
      * @param {Object} resource
      * @returns {Object|null}
      */
     snapshotOwnDocument (resource) {
-        if (!resource || !this.enableBase64FieldCloudStorage) {
+        if (!resource) {
             return null;
         }
         const entries = this.resourcePaths[resource.resourceType] || [];
