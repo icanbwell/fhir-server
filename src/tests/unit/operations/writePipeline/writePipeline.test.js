@@ -22,7 +22,14 @@ const { FhirLoggingManager } = require('../../../../operations/common/fhirLoggin
 const { ParsedArgs } = require('../../../../operations/query/parsedArgs');
 const { CustomTracer } = require('../../../../utils/customTracer');
 const { WritePipeline, WRITE_STEP_NAMES } = require('../../../../operations/writePipeline/writePipeline');
-const { MERGE_WRITE_PROFILE } = require('../../../../operations/writePipeline/operations/merge/profile');
+const { MERGE_WRITE_PROFILE: MERGE_PROFILE_WITH_VARIANTS } = require('../../../../operations/writePipeline/operations/merge/profile');
+
+/**
+ * The `$merge` profile without its variants, so these tests run the default step of every name
+ * without registering the variant registry the container builds.
+ */
+const { variants: _variants, ...MERGE_PROFILE_FIELDS } = MERGE_PROFILE_WITH_VARIANTS;
+const MERGE_WRITE_PROFILE = Object.freeze(MERGE_PROFILE_FIELDS);
 const { CREATE_WRITE_PROFILE } = require('../../../../operations/writePipeline/operations/create/profile');
 const { UPDATE_WRITE_PROFILE } = require('../../../../operations/writePipeline/operations/update/profile');
 const { WriteItem, WRITE_ITEM_STATUS } = require('../../../../operations/writePipeline/writeItem');
@@ -329,7 +336,7 @@ describe('WritePipeline', () => {
 
     test('the merge profile runs the delegatedOwnConsent variant of the accessOnResult step', () => {
         expect(MERGE_WRITE_PROFILE.off).not.toContain('accessOnResult');
-        expect(MERGE_WRITE_PROFILE.variants).toStrictEqual({ accessOnResult: 'delegatedOwnConsent' });
+        expect(MERGE_PROFILE_WITH_VARIANTS.variants.accessOnResult).toBe('delegatedOwnConsent');
     });
 
     test('runs the accessOnResult step on the active items after validateResult and before attachments', async () => {

@@ -84,17 +84,17 @@ describe('migrateHistoryToKafka script', () => {
         test('reads every option', () => {
             const options = parseArgs([
                 '--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00', '--resource-type', 'Observation',
-                '--workers', '8', '--read-batch-size', '100', '--kafka-batch-size', '25', '--dry-run'
+                '--window-minutes', '5', '--workers', '8', '--read-batch-size', '100', '--kafka-batch-size', '25', '--dry-run'
             ]);
             expect(options).toMatchObject({
-                resourceType: 'Observation', workers: 8, readBatchSize: 100, kafkaBatchSize: 25, dryRun: true
+                resourceType: 'Observation', windowMinutes: 5, workers: 8, readBatchSize: 100, kafkaBatchSize: 25, dryRun: true
             });
             expect(options.end.toISOString()).toBe('2026-11-01T01:00:00.000Z');
         });
 
         test('defaults to Composition, 4 workers and 100 documents per read batch', () => {
             expect(parseArgs(['--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00'])).toMatchObject({
-                resourceType: 'Composition', workers: 4, readBatchSize: 100, kafkaBatchSize: null, dryRun: false
+                resourceType: 'Composition', windowMinutes: 1, workers: 4, readBatchSize: 100, kafkaBatchSize: null, dryRun: false
             });
         });
 
@@ -102,6 +102,7 @@ describe('migrateHistoryToKafka script', () => {
             ['missing --end', ['--start', '01-11-2026T00:00'], '--start and --end are required'],
             ['start not before end', ['--start', '01-11-2026T01:00', '--end', '01-11-2026T01:00'], 'before'],
             ['zero Kafka batch size', ['--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00', '--kafka-batch-size', '0'], '--kafka-batch-size'],
+            ['zero window minutes', ['--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00', '--window-minutes', '0'], '--window-minutes'],
             ['zero workers', ['--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00', '--workers', '0'], '--workers'],
             ['unknown argument', ['--foo'], 'Unknown argument'],
             ['bad resource type', ['--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00', '--resource-type', 'x;y'], 'resource type']
@@ -116,6 +117,15 @@ describe('migrateHistoryToKafka script', () => {
             ['2026-11-01T00:00:00.000Z', '2026-11-01T00:01:00.000Z'],
             ['2026-11-01T00:01:00.000Z', '2026-11-01T00:02:00.000Z'],
             ['2026-11-01T00:02:00.000Z', '2026-11-01T00:02:30.000Z']
+        ]);
+    });
+
+    test('buildWindows uses the given window length', () => {
+        const windows = buildWindows(new Date('2026-11-01T00:00:00Z'), new Date('2026-11-01T00:12:00Z'), 5 * 60 * 1000);
+        expect(windows.map((w) => [w.start.toISOString(), w.end.toISOString()])).toEqual([
+            ['2026-11-01T00:00:00.000Z', '2026-11-01T00:05:00.000Z'],
+            ['2026-11-01T00:05:00.000Z', '2026-11-01T00:10:00.000Z'],
+            ['2026-11-01T00:10:00.000Z', '2026-11-01T00:12:00.000Z']
         ]);
     });
 
@@ -486,6 +496,36 @@ describe('migrateHistoryToKafka script', () => {
 
             expect(result).toEqual({ read: 1, ...expected });
             expect(kafkaClientV2.sendCloudEventMessageAsync).toHaveBeenCalledTimes(sends);
+            expect(cursor.close).toHaveBeenCalled();
+        });
+
+        test('migrateWindowAsync stops reading when the abort flag is set and flushes what it already read', async () => {
+            const abortFlag = { aborted: false };
+            const docs = ['m1', 'm2', 'm3'].map((mongoId, i) =>
+                historyDoc({ mongoId, uuid: `u${i}`, recorded: '2026-11-01T10:00:31.000Z' }));
+            const cursor = {
+                async *[Symbol.asyncIterator] () {
+                    yield docs[0];
+                    abortFlag.aborted = true;
+                    yield docs[1];
+                    yield docs[2];
+                },
+                close: jest.fn(async () => {})
+            };
+            const collection = { ...fakeCollection(), find: jest.fn(() => ({ batchSize: () => cursor })) };
+
+            const result = await migrateWindowAsync({
+                window: { start: new Date('2026-11-01T10:00:00Z'), end: new Date('2026-11-01T10:01:00Z') },
+                resourceType: 'Composition',
+                collection,
+                historyKafkaProducer: producer,
+                readBatchSize: 10,
+                dryRun: false,
+                abortFlag
+            });
+
+            expect(result.read).toBe(1);
+            expect(result.produced).toBe(1);
             expect(cursor.close).toHaveBeenCalled();
         });
 

@@ -11,6 +11,9 @@ const {
     GroupExtendedTagEnrichmentProvider
 } = require('../../../../../../enrich/providers/groupExtendedTagEnrichmentProvider');
 const {
+    PatientDataViewControlExclusion
+} = require('../../../../../../utils/patientDataViewControlExclusion');
+const {
     WriteFailure,
     WRITE_FAILURE_STAGE
 } = require('../../../../../../operations/writePipeline/writeFailure');
@@ -207,11 +210,14 @@ const buildCollaborators = () => {
         GroupExtendedTagEnrichmentProvider.prototype
     );
     groupExtendedTagEnrichmentProvider.enrichAsync = jest.fn(async ({ resources }) => resources);
+    const patientDataViewControlExclusion = Object.create(PatientDataViewControlExclusion.prototype);
+    patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync = jest.fn(async () => undefined);
     return {
         base64DataManager,
         databaseAttachmentManager,
         identifierEnrichmentProvider,
-        groupExtendedTagEnrichmentProvider
+        groupExtendedTagEnrichmentProvider,
+        patientDataViewControlExclusion
     };
 };
 
@@ -234,7 +240,8 @@ describe('PatchResponder', () => {
         'base64DataManager',
         'databaseAttachmentManager',
         'identifierEnrichmentProvider',
-        'groupExtendedTagEnrichmentProvider'
+        'groupExtendedTagEnrichmentProvider',
+        'patientDataViewControlExclusion'
     ])('the constructor throws when %s is not the expected type', (name) => {
         expect(() => new PatchResponder({ ...collaborators, [name]: {} })).toThrow();
     });

@@ -58,6 +58,7 @@ process.env.PERSON_MATCHING_SERVICE_TOKEN_URL = process.env.PERSON_MATCHING_SERV
 const { createContainer } = require('../../createContainer');
 const { SimpleContainer } = require('../../utils/simpleContainer');
 const { ConfigManager } = require('../../utils/configManager');
+const { WorkerLoadReporter } = require('../../utils/cluster/workerLoadReporter');
 const { DummyKafkaClient } = require('../../utils/dummyKafkaClient');
 const { DummyKafkaClientV2 } = require('../../utils/dummyKafkaClientV2');
 const { FhirRouter } = require('../../middleware/fhir/router');
@@ -100,6 +101,8 @@ const { UpdateResponder } = require('../../operations/writePipeline/operations/u
 const { PATCH_WRITE_PROFILE } = require('../../operations/writePipeline/operations/patch/profile');
 const { PatchResponder } = require('../../operations/writePipeline/operations/patch/responder');
 const { FindExistingStep } = require('../../operations/writePipeline/steps/findExistingStep');
+const { ViewControlGuardedLoader } = require('../../operations/writePipeline/steps/load/viewControlGuardedLoader');
+const { BulkPreloadLoader } = require('../../operations/writePipeline/steps/load/bulkPreloadLoader');
 const { AccessCheckStep } = require('../../operations/writePipeline/steps/accessCheckStep');
 const { AttachmentsStep } = require('../../operations/writePipeline/steps/attachmentsStep');
 const { SearchExistingLoader } = require('../../operations/writePipeline/steps/load/searchExistingLoader');
@@ -144,6 +147,26 @@ describe('createContainer', () => {
         const descriptor = Object.getOwnPropertyDescriptor(container, 'configManager');
         expect(descriptor.configurable).toBe(true);
         expect(descriptor.enumerable).toBe(true);
+    });
+
+    test('workerLoadReporter reports over this process\'s IPC channel at the configured interval, without attaching', () => {
+        const original = process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS;
+        process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS = '40';
+        const listenersBefore = process.listenerCount('message');
+        try {
+            const reporter = createContainer().workerLoadReporter;
+
+            expect(reporter).toBeInstanceOf(WorkerLoadReporter);
+            expect(reporter.channel).toBe(process);
+            expect(reporter.intervalMs).toBe(40);
+            expect(process.listenerCount('message')).toBe(listenersBefore);
+        } finally {
+            if (original === undefined) {
+                delete process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS;
+            } else {
+                process.env.CLUSTER_LOAD_REPORT_INTERVAL_MS = original;
+            }
+        }
     });
 
     test('configManager resolves to a real ConfigManager instance', () => {
@@ -299,6 +322,9 @@ describe('createContainer', () => {
             container.writePipeline.stepVariants;
         expect(findExisting.search).toBeInstanceOf(FindExistingStep);
         expect(findExisting.search.existingResourceLoader).toBeInstanceOf(SearchExistingLoader);
+        expect(findExisting.search.existingResourceLoader.patientDataViewControlExclusion)
+            .toBe(container.patientDataViewControlExclusion);
+        expect(findExisting.search.existingResourceLoader.operation).toBe('patch');
         expect(accessBeforeBuild.stored).toBeInstanceOf(AccessCheckStep);
         expect(accessBeforeBuild.stored.accessChecker).toBeInstanceOf(StoredAccessChecker);
         expect(buildDocument.patch).toBeInstanceOf(BuildDocumentStep);
@@ -310,6 +336,20 @@ describe('createContainer', () => {
         expect(write.patch.writer).toBeInstanceOf(PatchWriter);
         expect(write.patch.writer.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
         expect(write.patch.writer.groupMemberPatchStrategy).toBe(buildDocument.patch.builder.groupMemberPatchStrategy);
+    });
+
+    test('writePipeline guards the stored loader of the update and $merge profiles, each under its own operation label', () => {
+        const pipeline = createContainer().writePipeline;
+        const { bulkViewControl, bulkViewControlMerge } = pipeline.stepVariants.findExisting;
+        expect(UPDATE_WRITE_PROFILE.variants.findExisting).toBe('bulkViewControl');
+        expect(MERGE_WRITE_PROFILE.variants.findExisting).toBe('bulkViewControlMerge');
+        expect([bulkViewControl, bulkViewControlMerge].map((step) => step.existingResourceLoader.operation))
+            .toStrictEqual(['update', 'merge']);
+        for (const step of [bulkViewControl, bulkViewControlMerge]) {
+            expect(step.existingResourceLoader).toBeInstanceOf(ViewControlGuardedLoader);
+            expect(step.existingResourceLoader.existingResourceLoader).toBeInstanceOf(BulkPreloadLoader);
+        }
+        expect(pipeline.findExistingStep.existingResourceLoader).toBeInstanceOf(BulkPreloadLoader);
     });
 
     test('patchOperation is wired to the write pipeline, its switch and the patch responder', () => {
@@ -332,7 +372,10 @@ describe('createContainer', () => {
 
     test('writePipeline still resolves the $merge and create profiles to their steps', () => {
         const pipeline = createContainer().writePipeline;
-        expect(MERGE_WRITE_PROFILE.variants).toStrictEqual({ accessOnResult: 'delegatedOwnConsent' });
+        expect(MERGE_WRITE_PROFILE.variants).toStrictEqual({
+            findExisting: 'bulkViewControlMerge',
+            accessOnResult: 'delegatedOwnConsent'
+        });
         expect(pipeline.stepVariants.accessOnResult.delegatedOwnConsent).toBeInstanceOf(AccessCheckStep);
         expect(pipeline.stepVariants.accessOnResult.delegatedOwnConsent.accessChecker).toBeInstanceOf(
             DelegatedOwnConsentResultChecker

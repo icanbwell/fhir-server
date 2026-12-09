@@ -10,13 +10,17 @@ jest.mock('@opentelemetry/api', () => {
     const mockMeter = {
         createCounter: jest.fn(() => mockCounter),
         createUpDownCounter: jest.fn(() => mockUpDownCounter),
-        createHistogram: jest.fn(() => mockHistogram)
+        createHistogram: jest.fn(() => mockHistogram),
+        // one object per gauge, so a test can tell which gauge an observation went to
+        createObservableGauge: jest.fn((name) => ({ name })),
+        addBatchObservableCallback: jest.fn()
     };
     return {
         metrics: {
             getMeter: jest.fn(() => mockMeter)
         },
         __mockCounter: mockCounter,
+        __mockMeter: mockMeter,
         __mockHistogram: mockHistogram
     };
 });
@@ -77,6 +81,9 @@ const {
     UNKNOWN,
     recordViewControlOutcome,
     viewControlOutcomeCounter,
+    recordViewControlWriteBlocked,
+    viewControlWriteBlockedCounter,
+    VIEW_CONTROL_WRITE_OPERATION,
     VIEW_CONTROL_OUTCOME,
     VIEW_CONTROL_SUBJECT,
     VIEW_CONTROL_FAIL_REASON,
@@ -84,8 +91,28 @@ const {
     everythingCacheInvalidationFailedCounter,
     CACHE_INVALIDATION_FAILURE,
     recordDelegatedAccessDecisionCount,
-    delegatedAccessDecisionCounter
+    delegatedAccessDecisionCounter,
+    recordClusterConnectionDispatched,
+    recordClusterConnectionDropped,
+    recordClusterConnectionRetried,
+    recordClusterConnectionsUnconfirmed,
+    observeClusterPrimary,
+    PRIMARY_EVENT_LOOP_DELAY_STATISTIC,
+    clusterAvailableWorkersGauge,
+    clusterWorkerScoreGauge,
+    clusterPrimaryEventLoopDelayGauge,
+    clusterConnectionsDispatchedCounter,
+    clusterConnectionsDroppedCounter,
+    clusterConnectionsRetriedCounter,
+    clusterConnectionsUnconfirmedCounter,
+    clusterDispatchWorkerScoreHistogram,
+    recordHttpServerInFlightRequestsChange,
+    httpServerInFlightRequestsUpDownCounter
 } = require('../../../utils/metrics');
+const {
+    CLUSTER_CONNECTION_DROP_REASON,
+    CLUSTER_HAND_OFF_RETRY_REASON
+} = require('../../../utils/cluster/clusterDispatchConstants');
 
 describe('metrics.js', () => {
     beforeEach(() => {
@@ -674,6 +701,19 @@ describe('metrics.js', () => {
         });
     });
 
+    describe('recordViewControlWriteBlocked', () => {
+        test.each([
+            [VIEW_CONTROL_WRITE_OPERATION.PATCH, 'patch'],
+            [VIEW_CONTROL_WRITE_OPERATION.UPDATE, 'update'],
+            ['an operation with a resource id', UNKNOWN]
+        ])('operation %s emits %s', (operation, expected) => {
+            recordViewControlWriteBlocked(operation);
+
+            expect(viewControlWriteBlockedCounter.add).toHaveBeenCalledTimes(1);
+            expect(viewControlWriteBlockedCounter.add).toHaveBeenCalledWith(1, { operation: expected });
+        });
+    });
+
     describe('recordEverythingCacheInvalidationFailed', () => {
         test.each([
             [CACHE_INVALIDATION_FAILURE.INCREMENT, 'increment'],
@@ -683,6 +723,95 @@ describe('metrics.js', () => {
             recordEverythingCacheInvalidationFailed(reason);
 
             expect(everythingCacheInvalidationFailedCounter.add).toHaveBeenCalledWith(1, { reason: expected });
+        });
+    });
+
+    describe('recordClusterConnectionDispatched', () => {
+        test('counts the connection and records the chosen worker score', () => {
+            recordClusterConnectionDispatched(2.5);
+
+            expect(clusterConnectionsDispatchedCounter.add).toHaveBeenCalledWith(1);
+            expect(clusterDispatchWorkerScoreHistogram.record).toHaveBeenCalledWith(2.5);
+        });
+    });
+
+    describe('recordHttpServerInFlightRequestsChange', () => {
+        test.each([[1], [-1]])('applies %d with no labels of its own', (delta) => {
+            recordHttpServerInFlightRequestsChange(delta);
+
+            expect(httpServerInFlightRequestsUpDownCounter.add).toHaveBeenCalledWith(delta);
+        });
+    });
+
+    describe.each([
+        [
+            'recordClusterConnectionDropped',
+            () => recordClusterConnectionDropped,
+            () => clusterConnectionsDroppedCounter,
+            CLUSTER_CONNECTION_DROP_REASON,
+            'an unexpected reason'
+        ],
+        [
+            'recordClusterConnectionRetried',
+            () => recordClusterConnectionRetried,
+            () => clusterConnectionsRetriedCounter,
+            CLUSTER_HAND_OFF_RETRY_REASON,
+            CLUSTER_CONNECTION_DROP_REASON.NO_WORKER
+        ]
+    ])('%s', (_name, getRecord, getCounter, vocabulary, outsideReason) => {
+        test.each([
+            ...Object.values(vocabulary).map((reason) => [reason, reason]),
+            [outsideReason, UNKNOWN]
+        ])('reason %s emits %s', (reason, expected) => {
+            getRecord()(reason);
+
+            expect(getCounter().add).toHaveBeenCalledWith(1, { reason: expected });
+        });
+    });
+
+    describe('recordClusterConnectionsUnconfirmed', () => {
+        test('adds the count with no labels', () => {
+            recordClusterConnectionsUnconfirmed(2);
+
+            expect(clusterConnectionsUnconfirmedCounter.add).toHaveBeenCalledWith(2);
+        });
+    });
+
+    describe('observeClusterPrimary', () => {
+        test('observes the available workers, each worker score by slot, and the primary loop delay', () => {
+            const { __mockMeter } = require('@opentelemetry/api');
+            observeClusterPrimary({
+                readAvailableWorkerScores: () => [
+                    { slot: 0, score: 2 },
+                    { slot: 1, score: 0 }
+                ],
+                takeEventLoopDelaySample: () => ({ p99Seconds: 0.004, maxSeconds: 0.02 })
+            });
+            const [callback, observables] = __mockMeter.addBatchObservableCallback.mock.calls.at(-1);
+            const result = { observe: jest.fn() };
+
+            callback(result);
+
+            expect(observables).toEqual([
+                clusterAvailableWorkersGauge,
+                clusterWorkerScoreGauge,
+                clusterPrimaryEventLoopDelayGauge
+            ]);
+            expect(result.observe.mock.calls).toEqual([
+                [clusterAvailableWorkersGauge, 2],
+                [clusterWorkerScoreGauge, 2, { worker_slot: '0' }],
+                [clusterWorkerScoreGauge, 0, { worker_slot: '1' }],
+                [
+                    clusterPrimaryEventLoopDelayGauge,
+                    0.004,
+                    { statistic: PRIMARY_EVENT_LOOP_DELAY_STATISTIC.P99 }
+                ],
+                [
+                    clusterPrimaryEventLoopDelayGauge,
+                    0.02,
+                    { statistic: PRIMARY_EVENT_LOOP_DELAY_STATISTIC.MAX }
+                ]
+            ]);
         });
     });
 
