@@ -312,4 +312,44 @@ describe('DocumentReference attachments when a write loses a version conflict an
         expect(read.description).toBe('written by X');
         expect(contentView(read)).toEqual(expectedContent);
     });
+
+    // the DocumentReference flag turned off after writing with it on: the retry has to keep the GridFS file this
+    // request wrote for each attachment
+    test.each([
+        { name: 'PUT with the same attachments', change: (body) => body, expectedContent: ['a:Ax81920', 'b:Bx81920'] },
+        {
+            name: 'PUT with the attachments swapped',
+            change: (body) => ({ ...body, content: [body.content[1], body.content[0]] }),
+            expectedContent: ['b:Bx81920', 'a:Ax81920']
+        },
+        {
+            name: 'PUT without the first attachment',
+            change: (body) => ({ ...body, content: [body.content[1]] }),
+            expectedContent: ['b:Bx81920']
+        }
+    ])('DocumentReference flag off: a $name retried after a version conflict keeps the data of each attachment', async ({ change, expectedContent }) => {
+        const clients = createSharedMockClients();
+        const id = `retry-type-off-${sequence}`;
+        await send(createRequestWithFlag(true, clients).put(`/4_0_0/DocumentReference/${id}`)
+            .send(documentWith(id, [['a', 'A'], ['b', 'B']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        // the client sends the data again: a read with the flag off returns the attachments without it
+        const off = createRequestWithFlag(false, clients);
+        const concurrent = commitBeforeNextBulkWrite(id, {
+            status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
+        });
+        let response;
+        try {
+            response = await send(off.put(`/4_0_0/DocumentReference/${id}`)
+                .send({ ...change(documentWith(id, [['a', 'A'], ['b', 'B']])), description: 'written by X' }).set(getHeaders()));
+        } finally {
+            concurrent.restore();
+        }
+
+        expect(concurrent.committed()).toBe(true);
+        expect(response.status).toBe(200);
+        const read = (await createRequestWithFlag(true, clients).get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(read.description).toBe('written by X');
+        expect(contentView(read)).toEqual(expectedContent);
+    });
 });

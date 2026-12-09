@@ -1295,6 +1295,11 @@ class Base64DataManager {
             moved = moved || !samePointer(blobMeta, pointerOf(parent));
             if (!blobMeta) {
                 this._clearField(parent, blobMetaLeaf);
+                // written to GridFS by this request: the diff skips `_file_id`, so carry it over here
+                if (mergedParent && mergedParent._file_id && parent._file_id !== mergedParent._file_id) {
+                    parent._file_id = mergedParent._file_id;
+                    moved = true;
+                }
                 return;
             }
             parent[blobMetaLeaf] = { ...blobMeta };
