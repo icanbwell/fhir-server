@@ -426,6 +426,64 @@ class Base64DataManager {
     }
 
     /**
+     * For the merge of a retry after a version conflict, which compares whole array elements with their
+     * `_blobMeta`: a concurrent PATCH or PUT uploads an unchanged attachment again under a new key, so this
+     * request's element differs from the stored one only in `_blobMeta.lastUpdated` and `mergeArrays`
+     * would append it a second time. An element of `resourceToMerge` that has a pointer and no `data`, and
+     * equals a stored element apart from `_blobMeta` with the same hash, gets the stored `_blobMeta`.
+     * Each stored element is matched once. Only paths inside an array.
+     * @param {Object} resourceToMerge - not mutated.
+     * @param {Object} currentResource - the version being written over.
+     * @returns {Object} `resourceToMerge`, or a copy of it with those pointers replaced.
+     */
+    useStoredPointersForSameData (resourceToMerge, currentResource) {
+        let result = resourceToMerge;
+        for (const entry of this.resourcePaths[currentResource.resourceType] || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const lastArray = dataSegments.lastIndexOf('[]');
+            if (lastArray < 0) {
+                continue;
+            }
+            // `_parentAt` stops one segment short, so these reach the array element itself
+            const elementSegments = dataSegments.slice(0, lastArray + 2);
+            const leafInElement = dataSegments.slice(lastArray + 1);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const withoutPointer = (resource, indices) => {
+                const element = deepcopy(this._parentAt(resource, elementSegments, indices));
+                this._clearField(this._parentAt(element, leafInElement, []), blobMetaLeaf);
+                return element;
+            };
+            const stored = [];
+            this._processPathsSync(currentResource, dataSegments, [], ({ parent, indices }) => {
+                if (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash) {
+                    stored.push({ element: withoutPointer(currentResource, indices), blobMeta: parent[blobMetaLeaf] });
+                }
+            });
+            if (stored.length === 0) {
+                continue;
+            }
+            if (result === resourceToMerge) {
+                result = deepcopy(resourceToMerge);
+            }
+            this._processPathsSync(result, dataSegments, [], ({ parent, value, indices }) => {
+                const blobMeta = parent && parent[blobMetaLeaf];
+                if (typeof value === 'string' || !blobMeta || !blobMeta.hash) {
+                    return;
+                }
+                const element = withoutPointer(result, indices);
+                const match = stored.findIndex((candidate) => candidate.blobMeta.hash === blobMeta.hash &&
+                    deepEqual(candidate.element, element));
+                if (match >= 0) {
+                    parent[blobMetaLeaf] = { ...stored[match].blobMeta };
+                    stored.splice(match, 1);
+                }
+            });
+        }
+        return result;
+    }
+
+    /**
      * Explicitly clears one configured leaf's sidecar on `finalResource` — the same stash-and-clear
      * `_processEntry`'s "below threshold, clear the stale sidecar" branch already performs, invoked
      * directly for a write that's known for certain to remove this leaf (never inferred from mere

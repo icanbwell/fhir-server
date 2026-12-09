@@ -48,7 +48,8 @@ const contentView = (resource) => labels(resource.content, (c) => c.attachment);
 const extensionView = (resource) => labels(resource.extension, (e) => e.valueAttachment);
 
 // stored: v1 as `[element id, DATA key]`; concurrentWrite: Y as a `$set` built from v1 and the `extra` elements
-// (written with v1 so their live objects exist, then removed from v1); X sends `sent` by `verb`, changed by `edit`
+// (written with v1 so their live objects exist, then removed from v1), or from the result of `concurrentRequest`
+// (run for real before X, then v1 is written back); X sends `sent` by `verb`, changed by `edit`
 const SCENARIOS = [
     {
         name: '$merge adding c, Y removed a', stored: [['a', 'A'], ['b', 'B']], concurrentWrite: (v1) => ({ content: [v1.content[1]] }),
@@ -111,6 +112,21 @@ const SCENARIOS = [
         verb: 'merge', sent: [['a', 'S']], expectedContent: ['a:Ux40', 'b:Bx81920']
     },
     {
+        name: '$merge resending items without ids, Y uploaded them again by PATCH', plain: true, stored: [['', 'A'], ['', 'B']],
+        concurrentRequest: (request, id) => request.patch(`/4_0_0/DocumentReference/${id}`)
+            .send([{ op: 'replace', path: '/status', value: 'superseded' }])
+            .set({ ...getHeaders(), 'Content-Type': 'application/json-patch+json' }),
+        concurrentWrite: (v1, extra, concurrentResult) => ({ content: concurrentResult.content }),
+        verb: 'merge', sent: [['', 'A'], ['', 'B']], expectedContent: [':Ax81920', ':Bx81920']
+    },
+    {
+        name: '$merge resending items without ids, Y uploaded them again by PUT', plain: true, stored: [['', 'A'], ['', 'B']],
+        concurrentRequest: (request, id) => request.put(`/4_0_0/DocumentReference/${id}`)
+            .send({ ...documentWith(id, [['', 'A'], ['', 'B']], undefined, true), status: 'superseded' }).set(getHeaders()),
+        concurrentWrite: (v1, extra, concurrentResult) => ({ content: concurrentResult.content }),
+        verb: 'merge', sent: [['', 'A'], ['', 'B']], expectedContent: [':Ax81920', ':Bx81920']
+    },
+    {
         name: '$merge changing the title of a, Y set small data on a', stored: [['a', 'A'], ['b', 'B']],
         concurrentWrite: (v1) => {
             const attachment = { ...v1.content[0].attachment, data: DATA.S };
@@ -150,7 +166,7 @@ describe('DocumentReference attachments when a write loses a version conflict an
     };
 
     test.each(SCENARIOS)('$name', async ({
-        stored, extra = [], plain, storedExtension, concurrentWrite, verb, sent, sentExtension, edit = () => {},
+        stored, extra = [], plain, storedExtension, concurrentRequest, concurrentWrite, verb, sent, sentExtension, edit = () => {},
         expectedContent, expectedExtension = []
     }) => {
         const request = await createTestRequest(registerMockClients);
@@ -163,8 +179,15 @@ describe('DocumentReference attachments when a write loses a version conflict an
             await db.collection('DocumentReference_4_0_0').updateOne({ id }, { $set: { content: seeded.content.slice(0, stored.length) } });
         }
         const v1 = await readDocumentReferenceFromMongo(id);
+        let concurrentResult;
+        if (concurrentRequest) {
+            await send(concurrentRequest(request, id));
+            concurrentResult = await readDocumentReferenceFromMongo(id);
+            const db = await getTestContainer().mongoDatabaseManager.getClientDbAsync();
+            await db.collection('DocumentReference_4_0_0').replaceOne({ id }, v1);
+        }
         const concurrent = commitBeforeNextBulkWrite(id, {
-            ...concurrentWrite(v1, seeded.content.slice(stored.length)), status: 'superseded',
+            ...concurrentWrite(v1, seeded.content.slice(stored.length), concurrentResult), status: 'superseded',
             'meta.versionId': String(Number(v1.meta.versionId) + 1)
         });
 

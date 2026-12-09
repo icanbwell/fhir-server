@@ -212,7 +212,7 @@ class FastDatabaseUpdateManager {
             let { updatedResource, mergedObject } = await this.resourceMerger.fastMergeResourceAsync({
                 requestInfo,
                 currentResource: resourceInDatabase,
-                resourceToMerge: doc,
+                resourceToMerge: ownResource ? this.base64DataManager.useStoredPointersForSameData(doc, resourceInDatabase) : doc,
                 smartMerge,
                 keepMergedObject: !!ownResource
             });
@@ -279,7 +279,7 @@ class FastDatabaseUpdateManager {
                         ({ updatedResource, mergedObject } = await this.resourceMerger.fastMergeResourceAsync({
                             requestInfo,
                             currentResource: resourceInDatabase,
-                            resourceToMerge: doc,
+                            resourceToMerge: ownResource ? this.base64DataManager.useStoredPointersForSameData(doc, resourceInDatabase) : doc,
                             smartMerge,
                             keepMergedObject: !!ownResource
                         }));

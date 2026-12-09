@@ -575,6 +575,37 @@ describe('Base64DataManager — hasPointerInArray', () => {
     });
 });
 
+describe('Base64DataManager — useStoredPointersForSameData', () => {
+    const stored = { hash: 'h1', rawSize: 1, lastUpdated: new Date('2026-07-10T00:00:00.000Z') };
+    const reuploaded = { hash: 'h1', rawSize: 1, lastUpdated: new Date('2026-07-10T00:00:05.000Z') };
+    const other = { hash: 'h2', rawSize: 1, lastUpdated: new Date('2026-07-10T00:00:05.000Z') };
+    const documentReference = (attachments) => ({
+        resourceType: 'DocumentReference', id: 'u1', _uuid: 'uuid-u1', meta: {},
+        content: attachments.map((attachment) => ({ attachment: { contentType: 'application/pdf', ...attachment } }))
+    });
+
+    test.each([
+        { name: 'the same hash and metadata take the stored pointer', mine: [{ _blobMeta: reuploaded }], expected: [stored] },
+        { name: 'another hash keeps its own pointer', mine: [{ _blobMeta: other }], expected: [other] },
+        { name: 'other metadata keeps its own pointer', mine: [{ _blobMeta: reuploaded, title: 'changed' }], expected: [reuploaded] },
+        { name: 'inline data is left as it is', mine: [{ data: 'QQ==', _blobMeta: reuploaded }], expected: [reuploaded] },
+        {
+            name: 'each stored element is matched once',
+            mine: [{ _blobMeta: reuploaded }, { _blobMeta: reuploaded }],
+            expected: [stored, reuploaded]
+        }
+    ])('$name', ({ mine, expected }) => {
+        const { mgr } = makeManager();
+        const resourceToMerge = documentReference(mine);
+        const before = JSON.stringify(resourceToMerge);
+
+        const result = mgr.useStoredPointersForSameData(resourceToMerge, documentReference([{ _blobMeta: stored }]));
+
+        expect(result.content.map((content) => content.attachment._blobMeta)).toEqual(expected);
+        expect(JSON.stringify(resourceToMerge)).toBe(before);
+    });
+});
+
 describe('Base64DataManager — excludeExternalizedLeaves', () => {
     let ctx;
     beforeEach(() => { ctx = makeManager(); });
