@@ -352,4 +352,162 @@ describe('DocumentReference attachments when a write loses a version conflict an
         expect(read.description).toBe('written by X');
         expect(contentView(read)).toEqual(expectedContent);
     });
+
+    // attachments on GridFS: Y replaces the data of e, X changes only the description; X's retry must keep Y's file
+    test.each([
+        { name: 'both flags off, no live bucket', global: '0', withoutLiveBucket: true },
+        { name: 'global flag on, DocumentReference flag off', global: '1', withoutLiveBucket: false }
+    ])('$name: a $merge of the description retried after a version conflict keeps the data another writer set', async ({
+        global, withoutLiveBucket
+    }) => {
+        const clients = createSharedMockClients();
+        const id = `retry-gridfs-${sequence}`;
+        let response;
+        let committed;
+        let read;
+        process.env.BASE64_FIELD_CLOUD_STORAGE_ENABLED = global;
+        try {
+            const gridFs = createRequestWithFlag(false, clients, withoutLiveBucket
+                ? (c) => c.register('base64FieldCloudStorageClient', () => null)
+                : undefined);
+            await send(gridFs.put(`/4_0_0/DocumentReference/${id}`).send(documentWith(id, [['e', 'A'], ['f', 'B']])).set(getHeaders()));
+            const v1 = await readDocumentReferenceFromMongo(id);
+            await send(gridFs.put(`/4_0_0/DocumentReference/${id}`).send(documentWith(id, [['e', 'D'], ['f', 'B']])).set(getHeaders()));
+            const written = await readDocumentReferenceFromMongo(id);
+            const db = await getTestContainer().mongoDatabaseManager.getClientDbAsync();
+            await db.collection('DocumentReference_4_0_0').replaceOne({ id }, v1);
+            const concurrent = commitBeforeNextBulkWrite(id, {
+                content: written.content, status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
+            });
+            try {
+                response = await send(gridFs.post('/4_0_0/DocumentReference/$merge')
+                    .send({ ...documentWith(id, []), content: undefined, description: 'written by X' }).set(getHeaders()));
+            } finally {
+                concurrent.restore();
+            }
+            committed = concurrent.committed();
+            read = (await gridFs.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        } finally {
+            process.env.BASE64_FIELD_CLOUD_STORAGE_ENABLED = '1';
+            // the next test starts from the last container built, which must have a live bucket
+            createRequestWithFlag(true, clients);
+        }
+
+        expect(committed).toBe(true);
+        expect(response.status).toBe(200);
+        expect(read.description).toBe('written by X');
+        expect(contentView(read)).toEqual(['e:Dx81920', 'f:Bx81920']);
+    });
+
+    // the global flag turned off after writing with it on, and no live bucket as in production: Y removes a, X sends
+    // back the body it read (without data); X's retry must not need the live bucket
+    test('global flag off without a live bucket: a $merge of the read body retried after a version conflict succeeds', async () => {
+        const clients = createSharedMockClients();
+        const id = `retry-no-live-bucket-${sequence}`;
+        await send(createRequestWithFlag(true, clients).put(`/4_0_0/DocumentReference/${id}`)
+            .send(documentWith(id, [['a', 'A'], ['b', 'B']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        const readBody = documentWith(id, [['a', 'A'], ['b', 'B']]);
+        readBody.content.forEach((content) => { delete content.attachment.data; });
+        let response;
+        let committed;
+        let on;
+        process.env.BASE64_FIELD_CLOUD_STORAGE_ENABLED = '0';
+        try {
+            const off = createRequestWithFlag(true, clients, (c) => c.register('base64FieldCloudStorageClient', () => null));
+            await send(off.post('/4_0_0/DocumentReference/$merge')
+                .send({ ...documentWith(id, []), content: [{ id: 'a-delete' }] }).set(getHeaders()));
+            const written = await readDocumentReferenceFromMongo(id);
+            const db = await getTestContainer().mongoDatabaseManager.getClientDbAsync();
+            await db.collection('DocumentReference_4_0_0').replaceOne({ id }, v1);
+            const concurrent = commitBeforeNextBulkWrite(id, {
+                content: written.content, status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
+            });
+            try {
+                response = await send(off.post('/4_0_0/DocumentReference/$merge')
+                    .send({ ...readBody, description: 'written by X' }).set(getHeaders()));
+            } finally {
+                concurrent.restore();
+            }
+            committed = concurrent.committed();
+        } finally {
+            process.env.BASE64_FIELD_CLOUD_STORAGE_ENABLED = '1';
+            // also the last container built, so the next test starts with a live bucket
+            on = createRequestWithFlag(true, clients);
+        }
+
+        expect(committed).toBe(true);
+        expect(response.status).toBe(200);
+        expect(response.body.issue).toBeUndefined();
+        const read = (await on.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(read.description).toBe('written by X');
+        expect(contentView(read)).toEqual(['b:Bx81920', 'a:Ax81920']);
+    });
+
+    // a on GridFS (written before the DocumentReference flag), b in the live bucket: a PUT retried after a version
+    // conflict must not leave a's GridFS file next to b's pointer
+    test.each([
+        { name: 'PUT of b only', sent: [['b', 'B']], expectedContent: ['b:Bx81920'] },
+        { name: 'PUT swapping a and b', sent: [['b', 'B'], ['a', 'A']], expectedContent: ['b:Bx81920', 'a:Ax81920'] }
+    ])('mixed document: a $name retried after a version conflict keeps the data of each attachment', async ({ sent, expectedContent }) => {
+        const clients = createSharedMockClients();
+        const id = `retry-mixed-${sequence}`;
+        await send(createRequestWithFlag(false, clients).put(`/4_0_0/DocumentReference/${id}`)
+            .send(documentWith(id, [['a', 'A']])).set(getHeaders()));
+        const on = createRequestWithFlag(true, clients);
+        await send(on.post('/4_0_0/DocumentReference/$merge').send(documentWith(id, [['a', 'A'], ['b', 'B']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        const concurrent = commitBeforeNextBulkWrite(id, {
+            status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
+        });
+        let response;
+        try {
+            response = await send(on.put(`/4_0_0/DocumentReference/${id}`)
+                .send({ ...documentWith(id, sent), description: 'written by X' }).set(getHeaders()));
+        } finally {
+            concurrent.restore();
+        }
+
+        expect(concurrent.committed()).toBe(true);
+        expect(response.status).toBe(200);
+        const read = (await on.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(read.description).toBe('written by X');
+        expect(contentView(read)).toEqual(expectedContent);
+    });
+
+    // e on GridFS, f in the live bucket; Y moves e to the live bucket, X changes only the description: X's retry
+    // must not put e's old GridFS file next to Y's pointer
+    test.each([
+        { name: 'DocumentReference flag on', enabled: true },
+        { name: 'DocumentReference flag off', enabled: false }
+    ])('mixed document, $name: a $merge of the description retried after a version conflict keeps the data another writer set', async ({ enabled }) => {
+        const clients = createSharedMockClients();
+        const id = `retry-moved-${sequence}`;
+        await send(createRequestWithFlag(false, clients).put(`/4_0_0/DocumentReference/${id}`)
+            .send(documentWith(id, [['e', 'A']])).set(getHeaders()));
+        const on = createRequestWithFlag(true, clients);
+        await send(on.post('/4_0_0/DocumentReference/$merge').send(documentWith(id, [['e', 'A'], ['f', 'B']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        await send(on.put(`/4_0_0/DocumentReference/${id}`).send(documentWith(id, [['e', 'D'], ['f', 'B']])).set(getHeaders()));
+        const written = await readDocumentReferenceFromMongo(id);
+        const db = await getTestContainer().mongoDatabaseManager.getClientDbAsync();
+        await db.collection('DocumentReference_4_0_0').replaceOne({ id }, v1);
+        const x = createRequestWithFlag(enabled, clients);
+        const concurrent = commitBeforeNextBulkWrite(id, {
+            content: written.content, status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
+        });
+        let response;
+        try {
+            response = await send(x.post('/4_0_0/DocumentReference/$merge')
+                .send({ ...documentWith(id, []), content: undefined, description: 'written by X' }).set(getHeaders()));
+        } finally {
+            concurrent.restore();
+        }
+
+        expect(concurrent.committed()).toBe(true);
+        expect(response.status).toBe(200);
+        const read = (await createRequestWithFlag(true, clients).get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(read.description).toBe('written by X');
+        expect(contentView(read)).toEqual(['e:Dx81920', 'f:Bx81920']);
+    });
 });

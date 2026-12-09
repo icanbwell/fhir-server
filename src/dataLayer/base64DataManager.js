@@ -1152,14 +1152,19 @@ class Base64DataManager {
         }
         const inArray = (entry) => !!ownResource && this._parseJsonPointer(entry.dataPath).includes('[]');
         // Leaves where this request's data diverges (by hash) from the current version must win.
-        const diverged = this._collectDivergedLeaves(entries.filter((entry) => !inArray(entry)), currentResource, requestInfo);
+        // With the global flag off pointers only follow their elements: no S3 call, no re-upload.
+        const diverged = this.enableBase64FieldCloudStorage
+            ? this._collectDivergedLeaves(entries.filter((entry) => !inArray(entry)), currentResource, requestInfo)
+            : [];
         const followed = entries.filter(inArray);
         const result = mergeResult || (followed.length > 0 ? forceWriteFactory(currentResource) : null);
         let moved = false;
         for (const entry of followed) {
             const own = this._followOwnElements(result, mergedObject, ownResource, currentResource, entry, requestInfo);
             moved = moved || own.moved;
-            diverged.push(...own.diverged);
+            if (this.enableBase64FieldCloudStorage) {
+                diverged.push(...own.diverged);
+            }
         }
 
         if (!mergeResult) {
@@ -1177,17 +1182,22 @@ class Base64DataManager {
     /**
      * A copy of the document this request wrote, for `resolveWriteForExternalizedDataChange` on a
      * retry: the merge appends elements of `resourceToMerge` as they are and then removes their
-     * `_blobMeta`. Null when no configured path of the type is inside an array. Also with the global
+     * `_blobMeta`. Null when no configured path of the type is inside an array, or when neither
+     * document has a pointer inside an array (such a write retries as before). Also with the global
      * flag off: the pointers inside an array still follow their elements.
      * @param {Object} resource
+     * @param {Object} [currentResource] - the version being written over.
      * @returns {Object|null}
      */
-    snapshotOwnDocument (resource) {
+    snapshotOwnDocument (resource, currentResource) {
         if (!resource) {
             return null;
         }
         const entries = this.resourcePaths[resource.resourceType] || [];
         if (!entries.some((entry) => this._parseJsonPointer(entry.dataPath).includes('[]'))) {
+            return null;
+        }
+        if (!this.hasPointerInArray(resource) && !(currentResource && this.hasPointerInArray(currentResource))) {
             return null;
         }
         return deepcopy(resource);
@@ -1274,12 +1284,33 @@ class Base64DataManager {
             this._stashCurrentData(requestInfo, uuid, dataSegments, indices, undefined);
         }
         const storedPointers = [];
-        this._processPathsSync(currentResource, dataSegments, [], ({ parent }) => {
+        const storedFileIds = new Set();
+        const storedFileIdById = new Map();
+        this._processPathsSync(currentResource, dataSegments, [], ({ parent, indices }) => {
             const pointer = pointerOf(parent);
             if (pointer) {
                 storedPointers.push(pointer);
             }
+            const fileId = parent && parent._file_id;
+            const id = (this._parentAt(currentResource, elementSegments, indices) || {}).id;
+            if (fileId) {
+                storedFileIds.add(fileId);
+                if (id !== undefined) {
+                    storedFileIdById.set(id, fileId);
+                }
+            }
         });
+        // The diff skips `_file_id` too, so it follows its element here: a file the current version
+        // holds, else the current file of the element with the same id (a concurrent change wins),
+        // else this request's own upload; none when the merged element has none. Next to a pointer
+        // only a file the current version holds: any other would shadow the pointer on read.
+        const fileIdOf = (mergedParent, element) => {
+            const fileId = mergedParent ? mergedParent._file_id : undefined;
+            if (!fileId || storedFileIds.has(fileId)) {
+                return fileId;
+            }
+            return (element.id !== undefined && storedFileIdById.get(element.id)) || fileId;
+        };
         let moved = false;
         const diverged = [];
         this._processPathsSync(result, dataSegments, [], ({ parent, indices }) => {
@@ -1293,13 +1324,18 @@ class Base64DataManager {
                 }
             }
             moved = moved || !samePointer(blobMeta, pointerOf(parent));
+            const mergedFileId = fileIdOf(mergedParent, this._parentAt(mergedObject, elementSegments, indices) || {});
+            const fileId = blobMeta && !storedFileIds.has(mergedFileId) ? undefined : mergedFileId;
+            if (parent && parent._file_id !== fileId) {
+                if (fileId) {
+                    parent._file_id = fileId;
+                } else {
+                    this._clearField(parent, '_file_id');
+                }
+                moved = true;
+            }
             if (!blobMeta) {
                 this._clearField(parent, blobMetaLeaf);
-                // written to GridFS by this request: the diff skips `_file_id`, so carry it over here
-                if (mergedParent && mergedParent._file_id && parent._file_id !== mergedParent._file_id) {
-                    parent._file_id = mergedParent._file_id;
-                    moved = true;
-                }
                 return;
             }
             parent[blobMetaLeaf] = { ...blobMeta };

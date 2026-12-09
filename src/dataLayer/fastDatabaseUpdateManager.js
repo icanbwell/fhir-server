@@ -205,7 +205,7 @@ class FastDatabaseUpdateManager {
                 return { savedResource: await this.insertOneAsync({ doc, requestInfo }) };
             }
             assertIfMatchSatisfied(resourceInDatabase);
-            let ownResource = this.base64DataManager.snapshotOwnDocument(doc);
+            let ownResource = this.base64DataManager.snapshotOwnDocument(doc, resourceInDatabase);
             /**
              * @type {Object|null}
              */
@@ -274,7 +274,7 @@ class FastDatabaseUpdateManager {
                         throw new Error(`Unable to read resource ${doc.resourceType}/${doc._uuid} from database`);
                     } else {
                         assertIfMatchSatisfied(resourceInDatabase);
-                        ownResource = this.base64DataManager.snapshotOwnDocument(doc);
+                        ownResource = this.base64DataManager.snapshotOwnDocument(doc, resourceInDatabase);
                         // merge with our resource
                         ({ updatedResource, mergedObject } = await this.resourceMerger.fastMergeResourceAsync({
                             requestInfo,
