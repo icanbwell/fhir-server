@@ -24,7 +24,6 @@ const DATA_ACCESS_MARKERS = [
 const EXPECTED_CALLER_FILES = [
     'admin/adminExportManager.js',
     'operations/accessHistory/accessHistory.js',
-    'operations/create/create.js',
     'operations/everything/everything.js',
     'operations/everything/everythingHelper.js',
     'operations/expand/expand.js',
@@ -75,7 +74,7 @@ const ENTRY_OPERATION_FILES = {
     everything: ['operations/everything/everything.js', 'operations/everything/everythingHelper.js'],
     graph: ['operations/graph/graph.js', 'operations/graph/graphHelpers.js'],
     summary: ['operations/summary/summary.js'],
-    create: ['operations/create/create.js'],
+    create: ['operations/writePipeline/steps/scopeCheckStep.js'],
     update: ['operations/update/update.js'],
     patch: ['operations/patch/patch.js'],
     merge: ['operations/merge/mergeManager.js', 'operations/writePipeline/steps/scopeCheckStep.js'],
