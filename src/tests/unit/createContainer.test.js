@@ -111,12 +111,14 @@ const { PatchBuilder } = require('../../operations/writePipeline/steps/build/pat
 const { PatchWriter } = require('../../operations/writePipeline/steps/write/patchWriter');
 const {
     ADMIN_LINK_WRITE_PROFILE,
+    ADMIN_LINK_CLEANUP_WRITE_PROFILE,
     ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
 } = require('../../operations/writePipeline/operations/admin/profile');
 const { ADMIN_OPERATIONS } = require('../../operations/writePipeline/operations/admin/adminOperations');
 const { AdminResponder } = require('../../operations/writePipeline/operations/admin/responder');
 const { ValidateResultStep } = require('../../operations/writePipeline/steps/validateResultStep');
 const { AdminTargetLoader } = require('../../operations/writePipeline/steps/load/adminTargetLoader');
+const { AnyTenantFinder } = require('../../operations/writePipeline/steps/load/anyTenantFinder');
 const { AdminTargetsAccessChecker } = require('../../operations/writePipeline/steps/access/adminTargetsAccessChecker');
 const { AdminResultAccessChecker } = require('../../operations/writePipeline/steps/access/adminResultAccessChecker');
 const { AdminBuilder } = require('../../operations/writePipeline/steps/build/adminBuilder');
@@ -436,6 +438,39 @@ describe('createContainer', () => {
         });
     });
 
+    test('the admin link cleanup profile is the admin link profile with the Person found in any tenant and both access checks off', () => {
+        expect(ADMIN_LINK_CLEANUP_WRITE_PROFILE).toStrictEqual({
+            name: 'adminLinkCleanup',
+            accessRequested: 'u',
+            action: 'admin',
+            off: [
+                'scopeCheck',
+                'identify',
+                'prepareBody',
+                'validateIncoming',
+                'validateNewResource',
+                'validateAgainstStored',
+                'accessBeforeBuild',
+                'accessOnResult'
+            ],
+            variants: {
+                findExisting: 'adminTargetsAnyTenant',
+                buildDocument: 'admin'
+            }
+        });
+    });
+
+    test('writePipeline registers the cleanup profile and finds its Person with a loader that reads any tenant', () => {
+        const container = createContainer();
+        const { findExisting } = container.writePipeline.stepVariants;
+
+        expect(container.writePipeline.registeredProfiles.has(ADMIN_LINK_CLEANUP_WRITE_PROFILE)).toBe(true);
+        const loader = findExisting.adminTargetsAnyTenant.existingResourceLoader;
+        expect(loader).toBeInstanceOf(AdminTargetLoader);
+        expect(loader.targetFinder).toBeInstanceOf(AnyTenantFinder);
+        expect(container.adminTargetLoader.targetFinder).toBe(container.accessFilteredFinder);
+    });
+
     test('writePipeline registers both admin profiles and wires the admin variants to the registered admin services', () => {
         const container = createContainer();
         const pipeline = container.writePipeline;
@@ -467,9 +502,13 @@ describe('createContainer', () => {
     });
 
     test.each(Object.keys(ADMIN_OPERATIONS))(
-        'the %s admin operation runs under one of the two admin profiles',
+        'the %s admin operation runs under one of the admin profiles',
         (operationName) => {
-            expect([ADMIN_LINK_WRITE_PROFILE.name, ADMIN_PATIENT_REFERENCE_WRITE_PROFILE.name]).toContain(
+            expect([
+                ADMIN_LINK_WRITE_PROFILE.name,
+                ADMIN_LINK_CLEANUP_WRITE_PROFILE.name,
+                ADMIN_PATIENT_REFERENCE_WRITE_PROFILE.name
+            ]).toContain(
                 ADMIN_OPERATIONS[`${operationName}`].profile
             );
         }

@@ -1,7 +1,15 @@
 const expectedParentAfterPatientGraphDelete = require('./fixtures/expected/parentAfterPatientGraphDelete.json');
 const expectedParentAfterPersonGraphDelete = require('./fixtures/expected/parentAfterPersonGraphDelete.json');
 
-const { commonBeforeEach, commonAfterEach, getHeadersWithCustomToken, createTestRequest } = require('../../common');
+const {
+    commonBeforeEach,
+    commonAfterEach,
+    getHeaders,
+    getHeadersWithCustomToken,
+    getHeadersWithScopeAndGroups,
+    createTestRequest
+} = require('../../common');
+const { generateUUIDv5 } = require('../../../../utils/uid.util');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
 const adminHeaders = () => getHeadersWithCustomToken('user/*.read user/*.write admin/*.*');
@@ -29,6 +37,14 @@ const summarize = (bundle) =>
         id: e.resource.id,
         method: e.request.method
     }));
+
+const tenantMeta = (tenant) => ({
+    source: `https://example.com/graph-delete/${tenant}`,
+    security: [
+        { system: 'https://www.icanbwell.com/owner', code: tenant },
+        { system: 'https://www.icanbwell.com/access', code: tenant }
+    ]
+});
 
 describe('links to deleted resources are removed from the Persons that point at them', () => {
     beforeEach(async () => {
@@ -112,5 +128,38 @@ describe('links to deleted resources are removed from the Persons that point at 
 
         await request.get('/4_0_0/Person/stream-victim').set(adminHeaders()).expect(404);
         await request.get('/4_0_0/Person/stream-keep').set(adminHeaders()).expect(200);
+    });
+
+    test('deletePersonDataGraph removes the link from a Person in a tenant the admin token has no access to', async () => {
+        const request = await createTestRequest();
+        const otherTenantParent = {
+            resourceType: 'Person',
+            id: 'cross-tenant-parent',
+            meta: tenantMeta('tenant-b'),
+            link: [
+                { target: { reference: `Person/${generateUUIDv5('cross-tenant-victim|tenant-a')}` } },
+                { target: { reference: 'Person/cross-tenant-keep' } }
+            ]
+        };
+        await request
+            .post('/4_0_0/Person/$merge')
+            .send([
+                { resourceType: 'Person', id: 'cross-tenant-victim', meta: tenantMeta('tenant-a') },
+                { resourceType: 'Person', id: 'cross-tenant-keep', meta: tenantMeta('tenant-b') },
+                otherTenantParent
+            ])
+            .set(getHeaders())
+            .expect(200);
+        const tenantAAdmin = getHeadersWithScopeAndGroups({ scope: 'user/*.* access/tenant-a.* admin/*.*' });
+
+        const resp = await request
+            .delete('/admin/deletePersonDataGraph?id=cross-tenant-victim')
+            .set(tenantAAdmin)
+            .expect(200);
+        expect(resp.text).toContain('cross-tenant-parent');
+
+        const stored = await request.get('/4_0_0/Person/cross-tenant-parent').set(getHeaders()).expect(200);
+        expect(stored.body.meta.versionId).toBe('2');
+        expect(stored.body.link.map((l) => l.target.reference)).toEqual(['Person/cross-tenant-keep']);
     });
 });

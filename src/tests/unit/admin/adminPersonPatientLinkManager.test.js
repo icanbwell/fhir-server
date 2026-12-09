@@ -35,7 +35,6 @@ jestGlobal.mock('../../../operations/common/logging', () => {
 
 const { AdminPersonPatientLinkManager } = require('../../../admin/adminPersonPatientLinkManager');
 const { DatabaseQueryFactory } = require('../../../dataLayer/databaseQueryFactory');
-const { AdminResourceWriter } = require('../../../admin/adminResourceWriter');
 const { FhirOperationsManager } = require('../../../operations/fhirOperationsManager');
 const { PostSaveProcessor } = require('../../../dataLayer/postSaveProcessor');
 const { RemoveHelper } = require('../../../operations/remove/removeHelper');
@@ -50,7 +49,6 @@ function createMockInstance (ClassType) {
 describe('AdminPersonPatientLinkManager', () => {
     let manager;
     let mockDatabaseQueryFactory;
-    let mockAdminResourceWriter;
     let mockFhirOperationsManager;
     let mockPostSaveProcessor;
     let mockRemoveHelper;
@@ -59,8 +57,6 @@ describe('AdminPersonPatientLinkManager', () => {
 
     beforeEach(() => {
         mockDatabaseQueryFactory = createMockInstance(DatabaseQueryFactory);
-        mockAdminResourceWriter = createMockInstance(AdminResourceWriter);
-        mockAdminResourceWriter.writeAsync = jestGlobal.fn().mockResolvedValue(undefined);
         mockFhirOperationsManager = createMockInstance(FhirOperationsManager);
         mockPostSaveProcessor = createMockInstance(PostSaveProcessor);
         mockRemoveHelper = createMockInstance(RemoveHelper);
@@ -74,7 +70,6 @@ describe('AdminPersonPatientLinkManager', () => {
 
         manager = new AdminPersonPatientLinkManager({
             databaseQueryFactory: mockDatabaseQueryFactory,
-            adminResourceWriter: mockAdminResourceWriter,
             fhirOperationsManager: mockFhirOperationsManager,
             postSaveProcessor: mockPostSaveProcessor,
             removeHelper: mockRemoveHelper,
@@ -138,7 +133,6 @@ describe('AdminPersonPatientLinkManager', () => {
                     input: ids
                 });
                 expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
-                expect(mockAdminResourceWriter.writeAsync).not.toHaveBeenCalled();
                 expect(mockCompositionGenerationEventProducer.produceEventAsync).not.toHaveBeenCalled();
             }
         );
@@ -192,63 +186,56 @@ describe('AdminPersonPatientLinkManager', () => {
 
         /**
          * Sets up a stored Person to delete, `person-1` with `PERSON_UUID`, and two parent Persons
-         * that link to it and to one other Person, each with an `id` that differs from its `_uuid`
-         * and found by its `_sourceId`. Returns the query manager's `fastFindOneAsync` mock.
+         * that link to it, each with an `id` that differs from its `_uuid`. The runner answers
+         * each removal with the message the admin operation gives. Returns the query manager's
+         * `fastFindOneAsync` mock.
          * @returns {Function}
          */
         function setUpPersonWithParents () {
-            const parentsBySourceId = {
-                'parent-1': { id: 'parent-1', _uuid: PARENT_UUID },
-                'parent-2': { id: 'parent-2', _uuid: OTHER_PARENT_UUID }
-            };
-            for (const parent of Object.values(parentsBySourceId)) {
-                parent.link = [
-                    { target: { reference: 'Person/person-1' } },
-                    { target: { reference: 'Person/other-person' } }
-                ];
-            }
-            const parents = Object.values(parentsBySourceId);
+            const parents = [
+                { id: 'parent-1', _uuid: PARENT_UUID },
+                { id: 'parent-2', _uuid: OTHER_PARENT_UUID }
+            ];
             const cursor = {
                 hasNext: jestGlobal.fn(async () => parents.length > 0),
                 next: jestGlobal.fn(async () => parents.shift())
             };
-            const fastFindOneAsync = jestGlobal.fn(async ({ query }) => (
-                query._sourceId
-                    ? parentsBySourceId[query._sourceId]
-                    : { id: 'person-1', _uuid: PERSON_UUID, link: [] }
+            const fastFindOneAsync = jestGlobal.fn(async () => (
+                { id: 'person-1', _uuid: PERSON_UUID, link: [] }
             ));
             mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
                 fastFindOneAsync,
                 findAsync: jestGlobal.fn().mockResolvedValue(cursor)
             });
             mockRemoveHelper.deleteManyAsync = jestGlobal.fn().mockResolvedValue(1);
+            mockAdminWriteRunner.runAsync.mockImplementation(async ({ input }) => ({
+                json: {
+                    message: `Removed link from Person/${input.personId} to Person/${input.deletedPersonId}`,
+                    personId: input.personId,
+                    deletedPersonId: input.deletedPersonId
+                },
+                linkEvent: null
+            }));
             return fastFindOneAsync;
         }
 
         test(
-            'deletePersonAsync removes each parent link through the admin resource writer by the parent\'s id and the given person id',
+            'deletePersonAsync removes the link of each parent through its cleanup operation, by the parent\'s _uuid, and answers with the parent\'s id',
             async () => {
                 const fastFindOneAsync = setUpPersonWithParents();
 
                 const result = await manager.deletePersonAsync({ req, requestId: 'req-1', personId: 'person-1' });
 
-                expect(mockAdminWriteRunner.runAsync).not.toHaveBeenCalled();
                 expect(fastFindOneAsync.mock.calls.map(([args]) => args.query)).toStrictEqual([
-                    { _sourceId: 'parent-1' },
-                    { _sourceId: 'parent-2' },
                     { id: 'person-1' }
                 ]);
-                expect(
-                    mockAdminResourceWriter.writeAsync.mock.calls.map(([args]) => ({
-                        id: args.resource.id,
-                        link: args.resource.link,
-                        smartMerge: args.smartMerge
+                expect(mockAdminWriteRunner.runAsync.mock.calls.map(([args]) => args)).toStrictEqual(
+                    [PARENT_UUID, OTHER_PARENT_UUID].map((personId) => ({
+                        operation: 'removeLinkToDeletedPerson',
+                        req,
+                        input: { personId, deletedPersonId: 'person-1' }
                     }))
-                ).toStrictEqual(['parent-1', 'parent-2'].map((id) => ({
-                    id,
-                    link: [{ target: { reference: 'Person/other-person' } }],
-                    smartMerge: false
-                })));
+                );
                 expect(result.deletedCount).toBe(1);
                 expect(result.linksRemoved).toStrictEqual(['parent-1', 'parent-2'].map((id) => ({
                     message: `Removed link from Person/${id} to Person/person-1`,
@@ -257,141 +244,6 @@ describe('AdminPersonPatientLinkManager', () => {
                 })));
             }
         );
-    });
-
-    describe('removePersonToPersonLinkThroughWriterAsync', () => {
-        test('returns message when person not found', async () => {
-            mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValue(null)
-            });
-
-            const result = await manager.removePersonToPersonLinkThroughWriterAsync({
-                req: {},
-                bwellPersonId: 'person-1',
-                externalPersonId: 'person-2'
-            });
-
-            expect(result.message).toContain('No Person found');
-        });
-
-        test('returns message when no link exists (link array present but no match)', async () => {
-            const existingPerson = {
-                id: 'person-1',
-                link: [{ target: { reference: 'Person/person-3', _uuid: 'Person/uuid-3' } }]
-            };
-            mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValue(existingPerson)
-            });
-
-            const result = await manager.removePersonToPersonLinkThroughWriterAsync({
-                req: {},
-                bwellPersonId: 'person-1',
-                externalPersonId: 'person-2'
-            });
-
-            expect(result.message).toContain('No Link exists');
-        });
-
-        test('returns no link message when person has no link array', async () => {
-            const existingPerson = { id: 'person-1', link: null };
-            mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValue(existingPerson)
-            });
-
-            const result = await manager.removePersonToPersonLinkThroughWriterAsync({
-                req: {},
-                bwellPersonId: 'person-1',
-                externalPersonId: 'person-2'
-            });
-
-            expect(result.message).toContain('No Link exists');
-        });
-
-        test('removes link when it exists by reference', async () => {
-            const existingPerson = {
-                id: 'person-1',
-                link: [
-                    { target: { reference: 'Person/person-2', _uuid: 'Person/uuid-2' } },
-                    { target: { reference: 'Person/person-3', _uuid: 'Person/uuid-3' } }
-                ]
-            };
-            mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValue(existingPerson)
-            });
-
-            const result = await manager.removePersonToPersonLinkThroughWriterAsync({
-                req: {},
-                bwellPersonId: 'person-1',
-                externalPersonId: 'person-2'
-            });
-
-            expect(result.message).toContain('Removed link');
-            expect(existingPerson.link.length).toBe(1);
-            expect(existingPerson.link[0].target.reference).toBe('Person/person-3');
-        });
-
-        test('removes link when matched by _uuid', async () => {
-            const existingPerson = {
-                id: 'person-1',
-                link: [
-                    { target: { reference: 'Person/other-ref', _uuid: 'Person/person-2' } }
-                ]
-            };
-            mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValue(existingPerson)
-            });
-
-            const result = await manager.removePersonToPersonLinkThroughWriterAsync({
-                req: {},
-                bwellPersonId: 'person-1',
-                externalPersonId: 'person-2'
-            });
-
-            expect(result.message).toContain('Removed link');
-            expect(existingPerson.link.length).toBe(0);
-        });
-
-        test('strips Person/ prefix from ids', async () => {
-            mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValue(null)
-            });
-
-            const result = await manager.removePersonToPersonLinkThroughWriterAsync({
-                req: {},
-                bwellPersonId: 'Person/person-1',
-                externalPersonId: 'Person/person-2'
-            });
-
-            expect(result.bwellPersonId).toBe('person-1');
-            expect(result.externalPersonId).toBe('person-2');
-        });
-
-        test('writes the Person without the link through the admin resource writer using replace semantics', async () => {
-            const existingPerson = {
-                id: 'person-1',
-                link: [{ target: { reference: 'Person/person-2', _uuid: 'Person/uuid-2' } }]
-            };
-            mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValue(existingPerson)
-            });
-
-            await manager.removePersonToPersonLinkThroughWriterAsync({
-                req: {},
-                bwellPersonId: 'person-1',
-                externalPersonId: 'person-2'
-            });
-
-            expect(mockAdminResourceWriter.writeAsync).toHaveBeenCalledTimes(1);
-            expect(mockAdminResourceWriter.writeAsync).toHaveBeenCalledWith({
-                requestInfo: { requestId: 'req-1' },
-                base_version: '4_0_0',
-                resourceType: 'Person',
-                resource: existingPerson,
-                smartMerge: false
-            });
-            expect(existingPerson.link).toEqual([]);
-            expect(mockPostSaveProcessor.afterSaveAsync).not.toHaveBeenCalled();
-        });
     });
 
     describe('showPersonToPersonLinkAsync', () => {
@@ -648,6 +500,7 @@ describe('AdminPersonPatientLinkManager', () => {
             };
             const parentPerson = {
                 id: 'parent-1',
+                _uuid: 'parent-uuid-1',
                 link: [{ target: { reference: 'Person/person-1', _uuid: 'Person/person-1' } }]
             };
 
@@ -658,15 +511,19 @@ describe('AdminPersonPatientLinkManager', () => {
                 next: jestGlobal.fn()
                     .mockResolvedValueOnce(parentPerson)
             };
-
-
             mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn()
-                    .mockResolvedValueOnce(parentPerson)
-                    .mockResolvedValueOnce(personToDelete),
+                fastFindOneAsync: jestGlobal.fn().mockResolvedValueOnce(personToDelete),
                 findAsync: jestGlobal.fn().mockResolvedValue(mockCursor)
             });
             mockRemoveHelper.deleteManyAsync = jestGlobal.fn().mockResolvedValue(1);
+            mockAdminWriteRunner.runAsync.mockResolvedValue({
+                json: {
+                    message: 'Removed link from Person/parent-uuid-1 to Person/person-1',
+                    personId: 'parent-uuid-1',
+                    deletedPersonId: 'person-1'
+                },
+                linkEvent: null
+            });
 
             const result = await manager.deletePersonAsync({
                 req: {},
@@ -675,16 +532,32 @@ describe('AdminPersonPatientLinkManager', () => {
             });
 
             expect(result.deletedCount).toBe(1);
-            expect(result.linksRemoved).toBeDefined();
-            expect(result.linksRemoved.length).toBe(1);
-            expect(result.linksRemoved[0].message).toContain('Removed link from Person/parent-1');
-            expect(mockAdminResourceWriter.writeAsync).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    resourceType: 'Person',
-                    smartMerge: false,
-                    resource: expect.objectContaining({ id: 'parent-1', link: [] })
-                })
-            );
+            expect(result.linksRemoved).toStrictEqual([{
+                message: 'Removed link from Person/parent-1 to Person/person-1',
+                bwellPersonId: 'parent-1',
+                externalPersonId: 'person-1'
+            }]);
+            expect(mockAdminWriteRunner.runAsync).toHaveBeenCalledTimes(1);
+        });
+
+        test('a failed removal of a parent\'s link is thrown, and the Person is not deleted', async () => {
+            const mockCursor = {
+                hasNext: jestGlobal.fn().mockResolvedValueOnce(true),
+                next: jestGlobal.fn().mockResolvedValueOnce({ id: 'parent-1', _uuid: 'parent-uuid-1' })
+            };
+            mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
+                fastFindOneAsync: jestGlobal.fn(),
+                findAsync: jestGlobal.fn().mockResolvedValue(mockCursor)
+            });
+            mockRemoveHelper.deleteManyAsync = jestGlobal.fn();
+            const failure = new Error('synthetic removal failure');
+            mockAdminWriteRunner.runAsync.mockRejectedValue(failure);
+
+            await expect(
+                manager.deletePersonAsync({ req: {}, requestId: 'req-1', personId: 'person-1' })
+            ).rejects.toBe(failure);
+
+            expect(mockRemoveHelper.deleteManyAsync).not.toHaveBeenCalled();
         });
 
         test('strips Person/ prefix from personId', async () => {

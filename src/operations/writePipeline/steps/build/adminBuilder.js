@@ -111,6 +111,7 @@ class AdminBuilder {
         this.changeBuilders = new Map([
             ['addLink', (args) => this._buildAddLinkAsync(args)],
             ['removeLink', (args) => this._buildRemoveLinkAsync(args)],
+            ['removeLinks', (args) => this._buildRemoveLinksAsync(args)],
             ['rewritePatientReference', (args) => this._buildRewritePatientReferenceAsync(args)]
         ]);
     }
@@ -211,9 +212,44 @@ class AdminBuilder {
      * @returns {Promise<WriteFailure|null>}
      */
     async _buildRemoveLinkAsync ({ item, context }) {
-        const reference = this._referenceTo(item.adminChange.linkTarget);
+        return await this._removeLinksAsync({
+            item,
+            context,
+            references: [this._referenceTo(item.adminChange.linkTarget)],
+            namesReference: (args) => this._namesReference(args)
+        });
+    }
+
+    /**
+     * Removes the links to every one of the change's `linkTargets` in one build. A link is
+     * removed when its `_uuid` is `<Type>/<id>` with one of the ids the caller sent.
+     * @param {WriteItem} item
+     * @param {WriteContext} context
+     * @returns {Promise<WriteFailure|null>}
+     */
+    async _buildRemoveLinksAsync ({ item, context }) {
+        return await this._removeLinksAsync({
+            item,
+            context,
+            references: item.adminChange.linkTargets.map((linkTarget) => this._referenceTo(linkTarget)),
+            namesReference: ({ referenceObject, reference }) => referenceObject?._uuid === reference
+        });
+    }
+
+    /**
+     * Removes the links that name one of the references from a hydrated copy of the stored
+     * document and has the replace builder build it. A no-op when no stored link matches, found
+     * before anything is read back in.
+     * @param {WriteItem} item
+     * @param {WriteContext} context
+     * @param {string[]} references
+     * @param {function({referenceObject: Object|undefined, reference: string}): boolean} namesReference
+     *   whether a link's target names the reference
+     * @returns {Promise<WriteFailure|null>}
+     */
+    async _removeLinksAsync ({ item, context, references, namesReference }) {
         const pointsToLinkTarget = (link) =>
-            this._namesReference({ referenceObject: link.target, reference });
+            references.some((reference) => namesReference({ referenceObject: link.target, reference }));
         if (!(item.stored.link || []).some(pointsToLinkTarget)) {
             return this._noChange(item);
         }

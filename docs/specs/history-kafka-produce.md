@@ -80,7 +80,7 @@ remaining chunks of that flush are not sent and fall back to MongoDB straight aw
   the history write, in whichever context that write runs (post-request task, or inline for delete via
   `executeHistoryAsync`), so a delete response waits for it. In Kafka-only mode the produce runs
   before the history write in the same place.
-- Every other writer (admin Person/Patient link/unlink through `AdminResourceWriter`, `removeHelper`
+- Every other writer (admin Person/Patient link/unlink through the write pipeline, `removeHelper`
   tombstones, `GroupMember`) queues its history through these inserters, so the same hook covers them.
 
 ## Failure handling
@@ -115,7 +115,7 @@ remaining chunks of that flush are not sent and fall back to MongoDB straight aw
 - Unit: producer (allowlist off/one/two types, batching, retries, timeout, chunk isolation,
   `ce_id`, batch-size validation) and the hook on both inserters (order, skip on error, skip when not enabled).
 - Integration (`src/tests/integration/dataLayer/databaseBulkInserter/historyKafkaProduce.test.js`):
-  flag off, one type, two types, Kafka down, the `AdminResourceWriter` writer, and Kafka-only mode
+  flag off, one type, two types, Kafka down, and Kafka-only mode
   (Kafka healthy: no MongoDB history for the type; Kafka down: falls back to MongoDB; not enabled
   without the produce flag or V2 Kafka); synthetic data only.
 - Not done: dev-environment verification (consume the topic; confirm events, headers, compression,

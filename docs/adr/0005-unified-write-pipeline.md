@@ -155,8 +155,6 @@ differences are plain data next to each other.
   together.
 - Bad, because tests that pin an accepted difference need two versions while both paths exist: the
   test updated to the new behavior, and an `oldWrite` copy that runs the old path.
-- Bad, because the old `AdminResourceWriter` stays: the admin deletes, including their link
-  cleanup, still use it, and so do the admin operations while the switch is off.
 - Bad, because both paths share the stream in `mergeAsyncStream`, so a fix to it, or a bug in it,
   reaches both: turning the switch off moves only the per-line merge and the flush back. The
   streaming audit fix (each result audited once) is such a fix, so it changes the old path too.
