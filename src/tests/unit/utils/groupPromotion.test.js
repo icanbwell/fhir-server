@@ -1,8 +1,16 @@
 'use strict';
 
-const { describe, test, expect, jest } = require('@jest/globals');
+const { describe, test, expect, jest, beforeEach } = require('@jest/globals');
+
+const mockLogInfo = jest.fn();
+jest.mock('../../../operations/common/logging', () => ({
+    ...jest.requireActual('../../../operations/common/logging'),
+    logInfo: (...args) => mockLogInfo(...args)
+}));
+
 const {
     isGroupOverLimit,
+    getGroupLimitDecision,
     getGroupMemberLimitError,
     promoteExistingGroupIfNeeded
 } = require('../../../utils/groupPromotion');
@@ -29,6 +37,37 @@ function buildGroupDoc ({ memberCount = 0, extended = false, clickHouseTagged = 
         }
     };
 }
+
+const MEMBER_SHAPES_WITHOUT_REFERENCE = {
+    identifierOnly: () => ({ entity: { identifier: { value: 'member-identifier' } } }),
+    emptyEntity: () => ({ entity: {} }),
+    noEntity: () => ({}),
+    emptyReference: () => ({ entity: { reference: '' } }),
+    nullEntry: () => null
+};
+
+/**
+ * Replaces the members at `indexes` with one that has no usable entity.reference.
+ */
+function withoutReference (doc, indexes, shape = 'identifierOnly') {
+    for (const index of indexes) {
+        doc.member[index] = MEMBER_SHAPES_WITHOUT_REFERENCE[shape]();
+    }
+    return doc;
+}
+
+const SKIP_LOG_MESSAGE = 'Group kept embedded past the promotion limit';
+
+/**
+ * The logInfo calls that report a Group kept embedded past the promotion limit.
+ */
+function skipLogCalls () {
+    return mockLogInfo.mock.calls.filter(([message]) => message === SKIP_LOG_MESSAGE);
+}
+
+beforeEach(() => {
+    mockLogInfo.mockClear();
+});
 
 function requestInfoWithHeader (headerValue) {
     return headerValue === undefined ? { headers: {} } : { headers: { [USE_EXTERNAL_STORAGE_HEADER]: headerValue } };
@@ -87,6 +126,83 @@ describe('isGroupOverLimit', () => {
     test('false when under the limit', () => {
         const doc = buildGroupDoc({ memberCount: 2 });
         expect(isGroupOverLimit({ doc, configManager: buildConfigManager(), limit: 3 })).toBe(false);
+    });
+
+    test('false when over the limit and a member has no entity.reference', () => {
+        const doc = withoutReference(buildGroupDoc({ memberCount: 4 }), [1]);
+        const configManager = buildConfigManager();
+        expect(isGroupOverLimit({ doc, configManager, limit: 3 })).toBe(false);
+    });
+});
+
+describe('getGroupLimitDecision', () => {
+    const OVER_LIMIT = { overLimit: true, membersWithoutReference: 0 };
+    const NOT_OVER_LIMIT = { overLimit: false, membersWithoutReference: 0 };
+    const clickHouseGroupConfig = buildConfigManager({
+        enableClickHouse: true,
+        mongoWithClickHouseResources: ['Group']
+    });
+
+    test.each([
+        {
+            name: 'a non-Group resource',
+            doc: {
+                ...withoutReference(buildGroupDoc({ memberCount: 5 }), [1]),
+                resourceType: 'Patient'
+            },
+            configManager: buildConfigManager(),
+            expected: NOT_OVER_LIMIT
+        },
+        {
+            name: 'ENABLE_EXTENDED_GROUP off',
+            doc: withoutReference(buildGroupDoc({ memberCount: 5 }), [1]),
+            configManager: buildConfigManager({ enableExtendedGroup: false }),
+            expected: NOT_OVER_LIMIT
+        },
+        {
+            name: 'an already extended Group',
+            doc: withoutReference(buildGroupDoc({ memberCount: 5, extended: true }), [1]),
+            configManager: buildConfigManager(),
+            expected: NOT_OVER_LIMIT
+        },
+        {
+            name: 'a ClickHouse-tracked Group',
+            doc: withoutReference(buildGroupDoc({ memberCount: 5, clickHouseTagged: true }), [1]),
+            configManager: clickHouseGroupConfig,
+            expected: NOT_OVER_LIMIT
+        },
+        {
+            name: 'a Group exactly at the limit with a member without entity.reference',
+            doc: withoutReference(buildGroupDoc({ memberCount: 3 }), [1]),
+            configManager: buildConfigManager(),
+            expected: NOT_OVER_LIMIT
+        },
+        {
+            name: 'a Group over the limit where every member has entity.reference',
+            doc: buildGroupDoc({ memberCount: 4 }),
+            configManager: buildConfigManager(),
+            expected: OVER_LIMIT
+        },
+        {
+            name: 'a Group over the limit where every member lacks entity.reference',
+            doc: withoutReference(buildGroupDoc({ memberCount: 4 }), [0, 1, 2, 3]),
+            configManager: buildConfigManager(),
+            expected: { overLimit: false, membersWithoutReference: 4 }
+        },
+        {
+            name: 'a Group whose member is not an array',
+            doc: { ...buildGroupDoc({ memberCount: 0 }), member: 'not-an-array-over-the-limit' },
+            configManager: buildConfigManager(),
+            expected: NOT_OVER_LIMIT
+        },
+        ...Object.keys(MEMBER_SHAPES_WITHOUT_REFERENCE).map((shape) => ({
+            name: `a Group over the limit with one member that has ${shape}`,
+            doc: withoutReference(buildGroupDoc({ memberCount: 4 }), [2], shape),
+            configManager: buildConfigManager(),
+            expected: { overLimit: false, membersWithoutReference: 1 }
+        }))
+    ])('$name', ({ doc, configManager, expected }) => {
+        expect(getGroupLimitDecision({ doc, configManager, limit: 3 })).toEqual(expected);
     });
 });
 
@@ -147,6 +263,61 @@ describe('getGroupMemberLimitError', () => {
         const currentResource = buildGroupDoc({ memberCount: 2 });
         expect(getGroupMemberLimitError({ doc: incoming, configManager, currentResource }).issue[0].code).toBe('too-costly');
     });
+
+    describe('a Group with a member without entity.reference', () => {
+        function buildOverLimitDocWithoutReference () {
+            const doc = withoutReference(buildGroupDoc({ memberCount: 4 }), [1]);
+            return Object.assign(doc, { id: 'group-1' });
+        }
+
+        test('is not rejected and logs the skip once with the operation', () => {
+            const doc = buildOverLimitDocWithoutReference();
+
+            const error = getGroupMemberLimitError({ doc, configManager, operation: 'update' });
+
+            expect(error).toBeUndefined();
+            expect(skipLogCalls()).toEqual([[
+                SKIP_LOG_MESSAGE,
+                {
+                    groupId: 'group-1',
+                    operation: 'update',
+                    memberCount: 4,
+                    membersWithoutReference: 1
+                }
+            ]]);
+        });
+
+        test.each([
+            { name: 'the caller passes no operation', args: {} },
+            {
+                name: 'the request is a PATCH',
+                args: { operation: 'patch', requestInfo: { method: 'PATCH' } }
+            },
+            {
+                name: 'the Group is exactly at the limit',
+                args: { operation: 'update' },
+                memberCount: 3
+            }
+        ])('is not rejected and logs nothing when $name', ({ args, memberCount = 4 }) => {
+            const doc = Object.assign(
+                withoutReference(buildGroupDoc({ memberCount }), [1]),
+                { id: 'group-1' }
+            );
+
+            expect(getGroupMemberLimitError({ doc, configManager, ...args })).toBeUndefined();
+
+            expect(skipLogCalls()).toEqual([]);
+        });
+
+        test('still rejects an over-limit Group where every member has a reference', () => {
+            const error = getGroupMemberLimitError({
+                doc: buildGroupDoc({ memberCount: 4 }), configManager, operation: 'update'
+            });
+
+            expect(error.issue[0].code).toBe('too-costly');
+            expect(skipLogCalls()).toEqual([]);
+        });
+    });
 });
 
 describe('promoteExistingGroupIfNeeded', () => {
@@ -191,24 +362,54 @@ describe('promoteExistingGroupIfNeeded', () => {
         expect(doc.member).toBeUndefined();
     });
 
-    test('rejects a member without entity.reference with a plain required issue', async () => {
+    test('keeps a Group with an unreferenced member embedded and logs the skip', async () => {
         const doc = buildPromotableDoc('7');
-        doc.member[1] = { entity: {} };
+        doc.member[1] = { entity: { identifier: { value: 'private-member-id' } } };
         const mongoGroupMemberRepository = buildRepository();
         const configManager = { ...buildConfigManager(), groupMemberPromotionLimit: 3 };
 
-        const error = await promoteExistingGroupIfNeeded({
+        const result = await promoteExistingGroupIfNeeded({
             doc, requestInfo, base_version: '4_0_0', configManager, mongoGroupMemberRepository
-        }).catch(e => e);
+        });
 
-        expect(error.original_error.issue).toEqual([{
-            severity: 'error',
-            code: 'required',
-            diagnostics: 'Each Group member must include entity.reference to be promoted to extended member storage'
-        }]);
-        expect(Object.getPrototypeOf(error.original_error.issue[0])).toBe(Object.prototype);
+        expect(result).toBeUndefined();
+        expect(mongoGroupMemberRepository.removeMembersNotAtVersionAsync).not.toHaveBeenCalled();
+        expect(mongoGroupMemberRepository.resolveMemberWritesAsync).not.toHaveBeenCalled();
         expect(mongoGroupMemberRepository.applyResolvedMemberWritesAsync).not.toHaveBeenCalled();
         expect(doc.member).toHaveLength(4);
+        expect(doc._extended).toBe(false);
+        expect(skipLogCalls()).toEqual([[
+            SKIP_LOG_MESSAGE,
+            { groupId: 'group-1', operation: 'patch', memberCount: 4, membersWithoutReference: 1 }
+        ]]);
+        expect(JSON.stringify(mockLogInfo.mock.calls)).not.toContain('private-member-id');
+    });
+
+    test('promotes without a skip log when every member has an entity.reference', async () => {
+        const doc = buildPromotableDoc('7');
+        const mongoGroupMemberRepository = buildRepository();
+        const configManager = { ...buildConfigManager(), groupMemberPromotionLimit: 3 };
+
+        const result = await promoteExistingGroupIfNeeded({
+            doc, requestInfo, base_version: '4_0_0', configManager, mongoGroupMemberRepository
+        });
+
+        expect(result).toBeInstanceOf(Map);
+        expect(doc._extended).toBe(true);
+        expect(skipLogCalls()).toEqual([]);
+    });
+
+    test('logs no skip at exactly the limit, even with an unreferenced member', async () => {
+        const doc = withoutReference(buildGroupDoc({ memberCount: 3 }), [1]);
+        const mongoGroupMemberRepository = buildRepository();
+        const configManager = { ...buildConfigManager(), groupMemberPromotionLimit: 3 };
+
+        const result = await promoteExistingGroupIfNeeded({
+            doc, requestInfo, base_version: '4_0_0', configManager, mongoGroupMemberRepository
+        });
+
+        expect(result).toBeUndefined();
+        expect(skipLogCalls()).toEqual([]);
     });
 
     test('does nothing, and deletes nothing, when the Group is not over the limit', async () => {

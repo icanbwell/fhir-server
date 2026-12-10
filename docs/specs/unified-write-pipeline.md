@@ -426,7 +426,7 @@ The build prepares a Group's member writes and the write commits them:
 
 | Group type | Build | Write |
 |---|---|---|
-| embedded (not extended, no external storage) | the JSON Patch, then one entry per member; no member write | promotes the Group when it is over the promotion limit (member rows written, `_extended` set), then the Group |
+| embedded (not extended, no external storage) | the JSON Patch, then one entry per member; no member write | promotes the Group when it is over the promotion limit and every member has an `entity.reference` (member rows written, `_extended` set), then the Group; a Group with a member that has none is written embedded |
 | extended (`_extended`) | the member operations become pending member writes; the Group is bumped even when only members change | commits the member rows with the candidate's version, last-updated and security tags, then the Group |
 | external storage (ClickHouse) | the member operations are parsed and enriched into events; the candidate is the stored Group with its version bumped, plus the non-member patch | the Group; after the flush, the events, for an item the flush updated |
 

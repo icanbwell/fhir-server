@@ -38,7 +38,7 @@ Extended member storage is controlled by `ENABLE_EXTENDED_GROUP`, which is off b
 | Setting | Default | What it controls |
 | --- | --- | --- |
 | `ENABLE_EXTENDED_GROUP` | Off | Turns extended member storage on or off |
-| `GROUP_MEMBER_PROMOTION_LIMIT` | 50,000 | Most members a regular Group can hold while the setting is on. A PATCH that goes over it makes the Group extended; a POST, PUT or `$merge` that goes over it is rejected |
+| `GROUP_MEMBER_PROMOTION_LIMIT` | 50,000 | Most members a regular Group can hold while the setting is on. A PATCH that goes over it makes the Group extended; a POST, PUT or `$merge` that goes over it is rejected. Neither applies to a Group with a member that has no `entity.reference`, which stays regular (section 9) |
 | `GROUP_PATCH_OPERATIONS_LIMIT` | 10,000 | Most member operations in one PATCH request to an extended Group |
 | `GRAPHQL_GROUP_MEMBER_MAX_COUNT` | 50,000 | Most members in one GraphQL page for an extended Group |
 | `GROUP_MEMBER_CASCADE_DELETE_BATCH_SIZE` | 1,000 | Members deleted per batch when an extended Group is deleted |
@@ -73,7 +73,8 @@ Group.member has 101 entries for one member, more than the 100 allowed
 
 A Group is created as a regular Group with the members sent in `member[]`. While the setting is on,
 a Group with more than `GROUP_MEMBER_PROMOTION_LIMIT` members is rejected. Create it with fewer
-members, then add the rest with PATCH.
+members, then add the rest with PATCH. A Group with a member that has no `entity.reference` is
+not rejected (section 9).
 
 ```
 400 too-costly
@@ -89,7 +90,7 @@ Alternative approaches:
 
 | Group | Behaviour |
 | --- | --- |
-| **Regular** | Replaces the whole Group, including `member[]`. More than `GROUP_MEMBER_PROMOTION_LIMIT` members is rejected (same error as 4.1). |
+| **Regular** | Replaces the whole Group, including `member[]`. More than `GROUP_MEMBER_PROMOTION_LIMIT` members is rejected (same error as 4.1), unless a member has no `entity.reference` (section 9). |
 | **Extended** | Other fields (name, type, identifiers) can be changed. Sending `member` is rejected, because members can only be changed with PATCH. Sending no `member`, or `member: []`, is fine. |
 
 ```
@@ -101,7 +102,7 @@ Group cohort-2026 stores its members in extended member storage, so PUT and $mer
 
 | Group | Behaviour |
 | --- | --- |
-| **Regular** | The members sent are combined with the Group's existing members (section 3). If the Group would end up with more than `GROUP_MEMBER_PROMOTION_LIMIT` members, counting the members it already has, the request is rejected (same error as 4.1). |
+| **Regular** | The members sent are combined with the Group's existing members (section 3). If the Group would end up with more than `GROUP_MEMBER_PROMOTION_LIMIT` members, counting the members it already has, the request is rejected (same error as 4.1), unless a member has no `entity.reference` (section 9). |
 | **Extended** | Other fields can be changed. Sending `member` is rejected (same error as 4.2). Sending no `member`, or `member: []`, is fine. |
 
 Only the rejected Group fails. Its error is returned as that Group's entry in the `$merge` response,
@@ -116,7 +117,8 @@ PATCH is the only way to change the members of an extended Group, and the way a 
 `GROUP_PATCH_OPERATIONS_LIMIT` doesn't apply. The members
 are then merged (section 3). If the PATCH takes the Group over `GROUP_MEMBER_PROMOTION_LIMIT`
 members, the server makes it an extended Group within the same request and returns `200`; the
-response already has the extended tag and no `member[]`.
+response already has the extended tag and no `member[]`. A Group with a member that has no
+`entity.reference` is not made extended: it stays regular and the PATCH returns `200` (section 9).
 
 **Extended Group.** Members are added and removed by reference, not by position. Each member needs
 its own operation on `/member/-` (or `/member/`):
@@ -306,7 +308,7 @@ No new Groups become extended, and the `GROUP_MEMBER_PROMOTION_LIMIT` check on P
 
 | Aspect | Regular Group | Extended Group |
 | --- | --- | --- |
-| Maximum members | Setting on: `GROUP_MEMBER_PROMOTION_LIMIT`. Setting off: as many as fit in 16 MB | No practical limit |
+| Maximum members | Setting on: `GROUP_MEMBER_PROMOTION_LIMIT`, or as many as fit in 16 MB while a member has no `entity.reference` (see below). Setting off: as many as fit in 16 MB | No practical limit |
 | Changing members | POST, PUT, `$merge` or PATCH | PATCH only |
 | PATCH by position (`/member/0`) | Works | Rejected |
 | PUT / `$merge` with `member` | Works | Rejected |
@@ -315,6 +317,25 @@ No new Groups become extended, and the `GROUP_MEMBER_PROMOTION_LIMIT` check on P
 | Deleting the Group | One document is deleted | Members deleted in batches first; can time out (see below) |
 | Members in responses | Always included | Only in `GET /Group/{id}` and `_history/{vid}`; one page in GraphQL |
 | Turning the setting off | No effect | Members become unavailable |
+
+### A Group with a member that has no `entity.reference`
+
+Promotion to an extended Group needs an `entity.reference` on every member. A regular Group over
+`GROUP_MEMBER_PROMOTION_LIMIT` members that has a member without one, for example a member
+identified only by `entity.identifier`, stays a regular Group. PATCH, POST, PUT and `$merge` store
+`member[]` in the Group document, and none of them is rejected for the member count. The count is
+taken on the Group the write would save: the patched Group for PATCH, the body for POST and PUT, and
+the merged result for `$merge`.
+
+Each such write logs one info line, `Group kept embedded past the promotion limit`, with `groupId`,
+`operation` (the write profile: `create`, `update`, `merge`, `patch`, or another such as `import`),
+`memberCount` (the members in the Group the limit was counted on) and `membersWithoutReference`.
+The line holds no member content. A PUT logs it during validation, before its write is built, so a
+PUT that then fails a precondition such as `If-Match`, or changes nothing, still logs.
+
+Once every member has an `entity.reference`, the Group is handled as in section 4: a PATCH that
+leaves it over the limit promotes it, and a POST, PUT or `$merge` that leaves it over the limit is
+rejected. The Group is still limited to 16 MB while it stays regular.
 
 ### Adding the first member to a Group with no members
 
@@ -405,9 +426,11 @@ Groups it already has access to.
 
 ### Promoting a Group (PATCH over `GROUP_MEMBER_PROMOTION_LIMIT`)
 
-The PATCH is applied to `member[]` and the members are merged. If the Group is then over the limit,
-`promoteExistingGroupIfNeeded` writes one `GroupMember_4_0_0` row per member, stamped with the new
-Group version, removes `member[]`, sets `_extended: true`, and the Group is saved with that version.
+The PATCH is applied to `member[]` and the members are merged. If the Group is then over the limit
+and every member has an `entity.reference`, `promoteExistingGroupIfNeeded` writes one
+`GroupMember_4_0_0` row per member, stamped with the new Group version, removes `member[]`, sets
+`_extended: true`, and the Group is saved with that version. If a member has no `entity.reference`,
+nothing is promoted: the Group is saved with `member[]` inline and the skip is logged.
 
 The member rows are written before the Group. If the Group write fails, the Group stays regular and
 over the limit, and the next PATCH that crosses the limit promotes it again, reusing or replacing

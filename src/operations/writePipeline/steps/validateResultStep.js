@@ -44,7 +44,7 @@ class ValidateResultStep {
      * item without one is skipped.
      * @param {WriteItem[]} items
      * @param {WriteContext} context
-     * @param {{accessRequested: string}} profile
+     * @param {{accessRequested: string, name: string}} profile
      * @returns {Promise<void>}
      */
     async runAsync ({ items, context, profile }) {
@@ -54,7 +54,8 @@ class ValidateResultStep {
             func: async (item) => await this.validateOneAsync({
                 item,
                 context,
-                accessRequested: profile.accessRequested
+                accessRequested: profile.accessRequested,
+                operation: profile.name
             })
         });
     }
@@ -65,14 +66,15 @@ class ValidateResultStep {
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @param {string} accessRequested
+     * @param {string} operation the write profile name, passed to the validator to label its logs
      * @returns {Promise<void>}
      */
-    async validateOneAsync ({ item, context, accessRequested }) {
+    async validateOneAsync ({ item, context, accessRequested, operation }) {
         let failure = null;
         try {
             const operationOutcome = item.writeMode === 'update'
-                ? await this.validateUpdateAsync({ item, context, accessRequested })
-                : await this.validateInsertAsync({ item, context, accessRequested });
+                ? await this.validateUpdateAsync({ item, context, accessRequested, operation })
+                : await this.validateInsertAsync({ item, context, accessRequested, operation });
             if (operationOutcome) {
                 failure = new WriteFailure({
                     stage: WRITE_FAILURE_STAGE.RESULT_VALIDATION,
@@ -99,9 +101,10 @@ class ValidateResultStep {
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @param {string} accessRequested
+     * @param {string} operation the write profile name
      * @returns {Promise<Object|null>}
      */
-    async validateUpdateAsync ({ item, context, accessRequested }) {
+    async validateUpdateAsync ({ item, context, accessRequested, operation }) {
         const { requestInfo, base_version } = context;
         const candidate = item.candidate;
         let operationOutcome = this.resourceValidator.validateResourceMetaSync(candidate);
@@ -119,7 +122,8 @@ class ValidateResultStep {
                 path: requestInfo.path,
                 resourceObj: candidate,
                 currentResource: item.stored,
-                checkPatientReference: this.checkPatientReference
+                checkPatientReference: this.checkPatientReference,
+                operation
             });
         }
         return operationOutcome;
@@ -131,9 +135,10 @@ class ValidateResultStep {
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @param {string} accessRequested
+     * @param {string} operation the write profile name
      * @returns {Promise<Object|null>}
      */
-    async validateInsertAsync ({ item, context, accessRequested }) {
+    async validateInsertAsync ({ item, context, accessRequested, operation }) {
         const { requestInfo, base_version } = context;
         const candidate = item.candidate;
 
@@ -148,7 +153,8 @@ class ValidateResultStep {
             resourceToValidate,
             path: requestInfo.path,
             resourceObj: candidate,
-            checkPatientReference: this.checkPatientReference
+            checkPatientReference: this.checkPatientReference,
+            operation
         });
     }
 }
