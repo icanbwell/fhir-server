@@ -7,7 +7,8 @@
  *
  * - Reads: the token sees only its own patients' member entries, and Group.quantity is the count of
  *   those entries (removed when no member array is returned). Covered on read, search, _elements,
- *   $everything, $graph and GraphQL v1/v2, for embedded and extended Groups.
+ *   $everything, $graph and GraphQL v1/v2, for embedded and extended Groups, and for a Group held in
+ *   another resource's contained.
  * - Guards: a Group without the patient is not found, user tokens keep the full roster, the stored
  *   Group is not changed by a filtered read, and vread/_history refuse patient scopes.
  *
@@ -377,6 +378,74 @@ describe('Group.member under a patient-scoped token', () => {
                 expect(starts).toEqual([OWN_MEMBER.period.start]);
                 expect(quantity ?? undefined).toBe(patientQuantity);
             });
+        });
+
+        /** A List about the caller's Patient whose contained Group lists the caller and others. */
+        async function createListWithContainedGroup() {
+            const resp = await request
+                .post('/4_0_0/List')
+                .send({
+                    resourceType: 'List',
+                    status: 'current',
+                    mode: 'snapshot',
+                    meta: META,
+                    subject: { reference: OWN_PATIENT_REFERENCE },
+                    contained: [
+                        {
+                            resourceType: 'Group',
+                            id: 'contained-group',
+                            type: 'person',
+                            actual: true,
+                            quantity: 3,
+                            member: [OWN_MEMBER, OTHER_MEMBER, PRACTITIONER_MEMBER]
+                        }
+                    ],
+                    entry: [{ item: { reference: '#contained-group' } }]
+                })
+                .set(getHeaders());
+            expect(resp).toHaveStatusCode(201);
+            await waitForPostRequestTasks();
+            return resp.body.id;
+        }
+
+        /** The List in a response body, whether a resource or a bundle. */
+        function listFromBody(body, listId) {
+            if (body.resourceType === 'List') {
+                return body;
+            }
+            return (body.entry || []).map((e) => e.resource).find((r) => r.resourceType === 'List' && r.id === listId);
+        }
+
+        test.each([
+            { name: 'read', path: (listId) => `/4_0_0/List/${listId}` },
+            { name: 'search by _id', path: (listId) => `/4_0_0/List?_id=${listId}&_bundle=1` },
+            { name: 'Patient $everything?_type=List', path: () => `/4_0_0/Patient/${OWN_PATIENT_ID}/$everything?_type=List` }
+        ])('$name of a List narrows the Group in its contained', async ({ path }) => {
+            await seedPersonAndPatients();
+            const listId = await createListWithContainedGroup();
+
+            const resp = await request.get(path(listId)).set(patientHeaders());
+
+            expect(resp).toHaveStatusCode(200);
+            const list = listFromBody(JSON.parse(resp.text), listId);
+            expect(list).toBeDefined();
+            const group = list.contained.find((r) => r.resourceType === 'Group');
+            expect(memberReferencesOf(group)).toEqual([OWN_PATIENT_REFERENCE]);
+            expect(group.quantity).toBe(1);
+        });
+
+        test('a user token reads the full roster of a Group in a List\'s contained', async () => {
+            await seedPersonAndPatients();
+            const listId = await createListWithContainedGroup();
+
+            const resp = await request.get(`/4_0_0/List/${listId}`).set(getHeaders());
+
+            expect(resp).toHaveStatusCode(200);
+            const group = JSON.parse(resp.text).contained.find((r) => r.resourceType === 'Group');
+            expect(memberReferencesOf(group)).toEqual(
+                [OWN_PATIENT_REFERENCE, OTHER_PATIENT_REFERENCE, PRACTITIONER_MEMBER.entity.reference].sort()
+            );
+            expect(group.quantity).toBe(3);
         });
     });
 
