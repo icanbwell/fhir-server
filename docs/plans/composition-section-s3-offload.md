@@ -32,7 +32,7 @@ then restored unfiltered.
 
 ## Task 2 — Config and flags
 
-- `src/utils/configManager.js`: `resourceOffloadThresholdBytes` (`RESOURCE_OFFLOAD_THRESHOLD_BYTES`,
+- `src/utils/configManager.js`: `compositionSectionOffloadThresholdBytes` (`COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`,
   default 15728640, configurable; reject values at or above the BSON limit headroom), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
   a per-request hydration byte budget.
 - Unit tests for defaults, parsing, an override and an invalid threshold falling back to the default next to the existing configManager tests.
@@ -51,7 +51,7 @@ Files: `src/dataLayer/base64DataManager.js`, `src/utils/contentHash.js` (reuse),
    with codec calls keyed on the leaf type. Existing Binary tests must pass unchanged (run the full blobStorage unit and
    integration suites after this step).
 3. Size gate: offload a non-string leaf when its serialized size reaches
-   `RESOURCE_OFFLOAD_THRESHOLD_BYTES` (string leaves keep the 64 KB Binary threshold); skip the check
+   `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES` (string leaves keep the 64 KB Binary threshold); skip the check
    when a prior sidecar exists. Tests: below
    threshold stays inline with no S3 call; at/above uploads; a large non-`section` field with a small
    `section` stays inline; Binary behavior unchanged.
