@@ -1,6 +1,6 @@
 # Composition `section` in S3 — Design
 
-**Status:** Draft for review
+**Status:** Accepted
 
 ## Goal
 
