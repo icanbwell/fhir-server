@@ -17,6 +17,8 @@ const deepcopy = require('deepcopy');
 const { logInfo } = require('../operations/common/logging');
 const { PreconditionFailedError } = require('../utils/httpErrors');
 const { normalizeETag } = require('../utils/ifMatchHelper');
+const { FhirResourceWriteSerializer } = require('../fhir/fhirResourceWriteSerializer');
+const { WRITE_ENRICHMENT } = require('../fhir/writeEnrichments');
 
 class FastDatabaseUpdateManager {
     /**
@@ -227,7 +229,10 @@ class FastDatabaseUpdateManager {
             let runsLeft = this.configManager.replaceRetries || 10;
             const originalDatabaseVersion = parseInt(doc.meta.versionId);
             while (runsLeft > 0) {
-                const updatedDoc = await this.preSaveManager.preSaveAsync({ resource: deepcopy(doc), options: preSaveOptions });
+                const updatedDoc = FhirResourceWriteSerializer.serialize({
+                    obj: await this.preSaveManager.preSaveAsync({ resource: deepcopy(doc), options: preSaveOptions }),
+                    context: { enrich: [WRITE_ENRICHMENT.REFERENCES] }
+                });
                 const previousVersionId = parseInt(updatedDoc.meta.versionId) - 1;
                 const filter =
                     previousVersionId > 0
