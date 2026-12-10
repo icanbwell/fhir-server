@@ -42,7 +42,7 @@ Two questions:
 
 - **A.** The new `GroupMemberPatientScopeFilterEnrichmentProvider` is the last enrichment provider,
   so it runs after the ClickHouse count. It is also called in `ResourcePreparer`'s `_elements`
-  branch, which skips the enrichment manager. It narrows the per-request copy using
+  branch, which skips the enrichment manager, on the whole Group before element selection. It narrows the per-request copy using
   `EnrichmentContext.patientScopeIds`, which every Group-returning operation sets from
   `PatientScopeManager.getPatientScopeIdsForRequestAsync`: the same per-request id set the query
   filter uses. Extended Groups are filtered in `MongoGroupMemberRepository.getMemberPageAsync` and
