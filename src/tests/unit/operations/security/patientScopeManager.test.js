@@ -258,6 +258,16 @@ describe('PatientScopeManager', () => {
             });
 
             expect(result).toEqual([`${PERSON_PROXY_PREFIX}person-1`, 'patient-1', 'patient-2']);
+            expect(mockPersonToPatientIdsExpander.getPatientIdsFromPersonAsync).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    personIds: ['person-1'],
+                    requestInfo: expect.objectContaining({
+                        user: 'u',
+                        scope: 'patient/*.read',
+                        personIdFromJwtToken: 'person-1'
+                    })
+                })
+            );
         });
     });
 

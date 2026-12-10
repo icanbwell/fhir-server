@@ -187,8 +187,8 @@ class PatientScopeManager {
 
     /**
      * The caller's patient ids for a request whose token has a patient/ scope, or undefined for any
-     * other token. Uses the same arguments as SearchManager.constructQueryAsync, so it returns the set
-     * the patient filter used for this request (the linked-patient walk is cached per request).
+     * other token. It is the set the patient filter used for this request: the linked-patient walk is
+     * cached per request, and requestInfo carries the user and scope its access-tag check needs.
      * @param {Object} params
      * @param {string} params.base_version
      * @param {import('../../utils/fhirRequestInfo').FhirRequestInfo} params.requestInfo
@@ -198,12 +198,11 @@ class PatientScopeManager {
         if (requestInfo?.isUser !== true) {
             return undefined;
         }
-        const { user, scope, personIdFromJwtToken } = requestInfo;
         return await this.getPatientIdsFromScopeAsync({
             base_version,
             isUser: true,
-            personIdFromJwtToken,
-            requestInfo: typeof user === 'string' && scope ? { user, scope } : undefined
+            personIdFromJwtToken: requestInfo.personIdFromJwtToken,
+            requestInfo
         });
     }
 
