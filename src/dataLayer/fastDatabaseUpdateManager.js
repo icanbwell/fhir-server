@@ -218,7 +218,7 @@ class FastDatabaseUpdateManager {
                 keepMergedObject: !!ownResource
             });
             updatedResource = await this.base64DataManager.resolveWriteForExternalizedDataChange(
-                updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource, mergedObject
+                updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource, mergedObject, smartMerge
             );
             if (!updatedResource) {
                 return { savedResource: null };
@@ -285,7 +285,7 @@ class FastDatabaseUpdateManager {
                             keepMergedObject: !!ownResource
                         }));
                         updatedResource = await this.base64DataManager.resolveWriteForExternalizedDataChange(
-                            updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource, mergedObject
+                            updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource, mergedObject, smartMerge
                         );
                         if (updatedResource) {
                             doc = updatedResource;

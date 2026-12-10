@@ -917,4 +917,109 @@ describe('DocumentReference attachments when a write loses a version conflict an
         expect(read.description).toBe('written by X');
         expect(contentView(read)).toEqual(['e:Dx81920', 'f:Bx81920']);
     });
+
+    // content[0] has no id and is on GridFS, content[1] in the live bucket; W gives content[0] new data (a GridFS
+    // file or small inline data) while X sends the body it read with a new description, by PUT or by a $merge with
+    // smartMerge=false. Both replace every element, so X's retry keeps the bytes X sent, as with the flag off
+    test.each([
+        { name: 'PUT, W gave a new GridFS file', verb: 'put', w: 'file' },
+        { name: 'PUT, W gave small inline data', verb: 'put', w: 'inline' },
+        { name: '$merge with smartMerge=false, W gave a new GridFS file', verb: 'merge', w: 'file' },
+        { name: '$merge with smartMerge=false, W gave small inline data', verb: 'merge', w: 'inline' }
+    ])('elements without id: a full replace retried after a version conflict keeps the data it sent: $name', async ({ verb, w }) => {
+        const clients = createSharedMockClients();
+        const id = `retry-plain-put-${sequence}`;
+        await send(createRequestWithFlag(false, clients).put(`/4_0_0/DocumentReference/${id}`)
+            .send(documentWith(id, [['e', 'A']], undefined, true)).set(getHeaders()));
+        const on = createRequestWithFlag(true, clients);
+        await send(on.post('/4_0_0/DocumentReference/$merge')
+            .send(documentWith(id, [['e', 'A'], ['x', 'B']], undefined, true)).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        expect(v1.content.map((c) => [!!c.attachment._file_id, !!c.attachment._blobMeta])).toEqual([[true, false], [false, true]]);
+        let byW;
+        if (w === 'file') {
+            // W's file comes from another document written with the flag off
+            await send(createRequestWithFlag(false, clients).put(`/4_0_0/DocumentReference/${id}-w`)
+                .send(documentWith(`${id}-w`, [['e', 'D']], undefined, true)).set(getHeaders()));
+            byW = (await readDocumentReferenceFromMongo(`${id}-w`)).content[0];
+        } else {
+            byW = { ...v1.content[0], attachment: { ...v1.content[0].attachment, data: DATA.S } };
+            delete byW.attachment._file_id;
+        }
+        const concurrent = commitBeforeNextBulkWrite(id, {
+            content: [byW, v1.content[1]], status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
+        });
+        const body = { ...documentWith(id, [['e', 'A'], ['x', 'B']], undefined, true), description: 'written by X' };
+        let response;
+        try {
+            response = verb === 'put'
+                ? await send(on.put(`/4_0_0/DocumentReference/${id}`).send(body).set(getHeaders()))
+                : await send(on.post('/4_0_0/DocumentReference/$merge?smartMerge=false').send(body).set(getHeaders()));
+        } finally {
+            concurrent.restore();
+        }
+
+        expect(concurrent.committed()).toBe(true);
+        expect(response.status).toBe(200);
+        const read = (await on.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(read.description).toBe('written by X');
+        expect(contentView(read)).toEqual([':Ax81920', ':Bx81920']);
+        expect((await readDocumentReferenceFromMongo(id)).content[0].attachment.data).toBeUndefined();
+    });
+
+    // e on GridFS, x in the live bucket; one streaming $merge writes the document in its first batch (new data C
+    // for e, which goes to GridFS) and again in its second batch (the description only), and W gives e a new GridFS
+    // file in between: the second write's retry keeps W's file, not the file of the first batch
+    test('mixed document: a streaming $merge that writes the document in two batches keeps the file another writer set in between', async () => {
+        const clients = createSharedMockClients();
+        const id = `retry-two-batches-${sequence}`;
+        await send(createRequestWithFlag(false, clients).put(`/4_0_0/DocumentReference/${id}`)
+            .send(documentWith(id, [['e', 'A']])).set(getHeaders()));
+        await send(createRequestWithFlag(true, clients).post('/4_0_0/DocumentReference/$merge')
+            .send(documentWith(id, [['e', 'A'], ['x', 'B']])).set(getHeaders()));
+        // W's file comes from another document written with the flag off
+        await send(createRequestWithFlag(false, clients).put(`/4_0_0/DocumentReference/${id}-w`)
+            .send(documentWith(`${id}-w`, [['e', 'D']])).set(getHeaders()));
+        const fileOfW = (await readDocumentReferenceFromMongo(`${id}-w`)).content[0].attachment._file_id;
+        const first = documentWith(id, [['e', 'C']]);
+        // 99 other resources fill the first batch of 100
+        const { meta } = first;
+        const fillers = Array.from({ length: 99 }, (_, i) => ({ resourceType: 'Patient', id: `${id}-p${i}`, meta }));
+        const second = { ...documentWith(id, [['e', 'C']]), description: 'written by X' };
+        delete second.content[0].attachment.data;
+        const lines = [first, ...fillers, second].map((resource) => JSON.stringify(resource)).join('\n');
+        // W commits right before the second batch's bulk write on the DocumentReference collection
+        const original = Collection.prototype.bulkWrite;
+        let calls = 0;
+        let committed = false;
+        const spy = jest.spyOn(Collection.prototype, 'bulkWrite').mockImplementation(async function (...args) {
+            if (this.collectionName === 'DocumentReference_4_0_0') {
+                calls += 1;
+                if (calls === 2) {
+                    const current = await this.findOne({ id });
+                    const content = current.content.map((c) => ({ ...c, attachment: { ...c.attachment } }));
+                    content[0].attachment._file_id = fileOfW;
+                    delete content[0].attachment.data;
+                    await this.updateOne({ id }, {
+                        $set: { content, status: 'superseded', 'meta.versionId': String(Number(current.meta.versionId) + 1) }
+                    });
+                    committed = true;
+                }
+            }
+            return original.apply(this, args);
+        });
+        let response;
+        try {
+            response = await send(createRequestWithFlag(false, clients).post('/4_0_0/DocumentReference/$merge').send(lines)
+                .set({ ...getHeaders(), 'Content-Type': 'application/fhir+ndjson', Accept: 'application/fhir+ndjson' }));
+        } finally {
+            spy.mockRestore();
+        }
+
+        expect(committed).toBe(true);
+        expect(response.status).toBe(200);
+        const read = (await createRequestWithFlag(true, clients).get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(read.description).toBe('written by X');
+        expect(contentView(read)).toEqual(['e:Dx81920', 'x:Bx81920']);
+    });
 });

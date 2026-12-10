@@ -1192,10 +1192,11 @@ class Base64DataManager {
      *        the stash. With it, a path inside an array follows its elements (`_followOwnElements`).
      * @param {Object} [mergedObject] - with `ownResource`: the merge of `ownResource` into `currentResource`
      *        before the internal fields are removed, so each element still has its own `_blobMeta`.
+     * @param {boolean} [smartMerge] - the merge mode; false: `ownResource` replaced every element.
      * @returns {Promise<Object|null>} the resource
      *        to persist, or null.
      */
-    async resolveWriteForExternalizedDataChange (mergeResult, currentResource, requestInfo, forceWriteFactory, ownResource, mergedObject) {
+    async resolveWriteForExternalizedDataChange (mergeResult, currentResource, requestInfo, forceWriteFactory, ownResource, mergedObject, smartMerge) {
         // With the global flag off nothing is uploaded, but a pointer inside an array still has to
         // follow its element, as in reconcileLeavesAsync.
         if (!this.enableBase64FieldCloudStorage && !ownResource) {
@@ -1215,7 +1216,7 @@ class Base64DataManager {
         const result = mergeResult || (followed.length > 0 ? forceWriteFactory(currentResource) : null);
         let moved = false;
         for (const entry of followed) {
-            const own = this._followOwnElements(result, mergedObject, ownResource, currentResource, entry, requestInfo);
+            const own = this._followOwnElements(result, mergedObject, ownResource, currentResource, entry, requestInfo, smartMerge);
             moved = moved || own.moved;
             if (this.enableBase64FieldCloudStorage) {
                 diverged.push(...own.diverged);
@@ -1345,11 +1346,12 @@ class Base64DataManager {
      * @param {Object} currentResource - the version being written over.
      * @param {{dataPath: string, blobMetaPath: string}} entry
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {boolean} [smartMerge] - the merge mode; false: `ownResource` replaced every element.
      * @returns {{moved: boolean, diverged: Object[]}} `moved`: a pointer of `result` changed;
      *        `diverged`: leaves whose pointer `currentResource` does not hold, as `_collectDivergedLeaves` returns them.
      * @private
      */
-    _followOwnElements (result, mergedObject, ownResource, currentResource, entry, requestInfo) {
+    _followOwnElements (result, mergedObject, ownResource, currentResource, entry, requestInfo, smartMerge) {
         const dataSegments = this._parseJsonPointer(entry.dataPath);
         const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
         const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
@@ -1405,7 +1407,8 @@ class Base64DataManager {
         // The diff skips `_file_id` too, so it follows its element here: a file the current version
         // holds, or one the version this request first read did not hold (this request's own
         // upload); else, a file this request read, the current file of the element with the same id
-        // (a concurrent change wins, also when it has none), and none without an id. None when the
+        // (a concurrent change wins, also when it has none), and without an id the file read when
+        // this request replaced every element (it sent that element again), else none. None when the
         // merged element has none. Next to a pointer only a file the current version holds next to
         // the same pointer, and none next to this request's own inline data: any other would shadow
         // them on read.
@@ -1420,9 +1423,10 @@ class Base64DataManager {
             if (!fileId || storedFileIds.has(fileId) || isOwnUpload(fileId)) {
                 return fileId;
             }
-            // without an id nothing tells which element now holds it: no file rather than old bytes
+            // without an id nothing tells which element now holds it: a full replace keeps the bytes
+            // it sent, a merge gets no file rather than old bytes
             if (element.id === undefined) {
-                return undefined;
+                return smartMerge === false ? fileId : undefined;
             }
             return storedIds.has(element.id) ? storedFileIdById.get(element.id) : fileId;
         };
@@ -2233,12 +2237,12 @@ class Base64DataManager {
     /**
      * Record `resource` (the stored document a write reads) the first time this request reads it:
      * its live keys and `meta.lastUpdated`. Later reads of the same resource in this request (a
-     * retry re-reading a newer version, the response) keep the first record. No-op without a
-     * requestId.
+     * retry re-reading a newer version, the response) keep the first record; only the GridFS file
+     * ids of every merge add up. No-op without a requestId.
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @param {Object} resource
-     * @param {boolean} [withFileIds] - also record its GridFS file ids, once: the stored document of
-     *        the first merge still holds them (a read replaces them with the data).
+     * @param {boolean} [withFileIds] - also add its GridFS file ids, on every merge: each stored
+     *        document a merge reads still holds them (a read replaces them with the data).
      * @returns {void}
      * @private
      */
@@ -2257,8 +2261,10 @@ class Base64DataManager {
             });
         }
         const record = map.get(resource._uuid);
-        if (withFileIds && !record.fileIds) {
-            record.fileIds = this._referencedFileIds(resource);
+        if (withFileIds) {
+            // a file an earlier write of this request committed is never taken for its own upload
+            record.fileIds = record.fileIds || new Set();
+            this._referencedFileIds(resource).forEach((fileId) => record.fileIds.add(fileId));
         }
     }
 
