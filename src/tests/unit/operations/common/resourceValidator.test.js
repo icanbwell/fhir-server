@@ -193,7 +193,7 @@ describe('ResourceValidator', () => {
 
             expect(result).not.toBeNull();
             const issue = Array.isArray(result.issue) ? result.issue[0] : result.issue;
-            expect(issue.details.text).toBe('Patient reference cannot be changed');
+            expect(issue.details.text).toContain('did not match');
         });
 
         it('returns null when patient reference matches', async () => {
@@ -792,7 +792,7 @@ describe('ResourceValidator', () => {
 
             expect(result).not.toBeNull();
             const issueItem = Array.isArray(result.issue) ? result.issue[0] : result.issue;
-            expect(issueItem.details.text).toBe('Patient reference cannot be changed');
+            expect(issueItem.details.text).toContain('did not match');
         });
     });
 

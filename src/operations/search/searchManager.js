@@ -1,5 +1,4 @@
 const { isTrue } = require('../../utils/isTrue');
-const { isUuid } = require('../../utils/uid.util');
 const { logDebug, logError, logInfo, logWarn } = require('../common/logging');
 const deepcopy = require('deepcopy');
 const moment = require('moment-timezone');
@@ -41,10 +40,6 @@ const { SearchParametersManager } = require('../../searchParameters/searchParame
 const { ClinicalNoteSearchClient } = require('../../utils/clinicalNoteSearchClient');
 const { FilterById } = require('../query/filters/id');
 const {
-    restrictGroupMemberSearchToPatientIds,
-    hasBareSourceIdMemberValue
-} = require('../../utils/groupMemberPatientScopeFilter');
-const {
     DB_SEARCH_LIMIT_FOR_IDS,
     DB_SEARCH_LIMIT,
     OPERATIONS: { READ },
@@ -53,8 +48,7 @@ const {
     AUTH_USER_TYPES,
     UNSUPPORTED_SORT_FIELDS,
     CUSTOM_SORT_FIELDS,
-    FULL_TEXT_SEARCH_SUPPORTED_RESOURCE_TYPES,
-    PERSON_PROXY_PREFIX
+    FULL_TEXT_SEARCH_SUPPORTED_RESOURCE_TYPES
 } = require('../../constants');
 
 class SearchManager {
@@ -290,37 +284,6 @@ class SearchManager {
         return FilterById.getListFilter(candidateIds);
     }
 
-    /**
-     * The given Patients' uuids grouped by sourceId, read by `_uuid`. The ids are the caller's own
-     * patients from PatientScopeManager, so the read stays inside what the caller may already see.
-     * Two of them can share a sourceId under different authorities. Proxy patient ids
-     * (`person.<uuid>`) have no stored Patient and are skipped.
-     * @param {Object} params
-     * @param {string} params.base_version
-     * @param {string[]|undefined} params.patientIds
-     * @returns {Promise<Map<string, string[]>>}
-     */
-    async getPatientUuidsBySourceIdAsync ({ base_version, patientIds }) {
-        const uuidsBySourceId = new Map();
-        // isUuid also accepts `person.<uuid>`, so proxy ids are excluded by prefix
-        const patientUuids = (patientIds || []).filter((id) => isUuid(id) && !id.startsWith(PERSON_PROXY_PREFIX));
-        if (patientUuids.length === 0) {
-            return uuidsBySourceId;
-        }
-        const databaseQueryManager = this.databaseQueryFactory.createQuery({ resourceType: 'Patient', base_version });
-        const cursor = await databaseQueryManager.findAsync({
-            query: { _uuid: { $in: patientUuids } },
-            options: { projection: { _uuid: 1, _sourceId: 1 } }
-        });
-        const patients = await cursor.maxTimeMS({ milliSecs: this.configManager.mongoTimeout }).toArrayAsync();
-        for (const { _uuid, _sourceId } of patients) {
-            if (_uuid && _sourceId) {
-                uuidsBySourceId.set(_sourceId, [...(uuidsBySourceId.get(_sourceId) || []), _uuid]);
-            }
-        }
-        return uuidsBySourceId;
-    }
-
     // noinspection ExceptionCaughtLocallyJS
     /**
      * constructs a mongo query
@@ -421,32 +384,14 @@ class SearchManager {
              */
             let shouldUpdateColumns = false;
 
-            // a patient-scoped Group search may name only the caller's own patients in `member`
-            let queryParsedArgs = parsedArgs;
-            let memberSearchMatchesNothing = false;
-            if (accessViaPatientScopes && resourceType === 'Group') {
-                const patientIdSet = new Set(allPatientIdsFromJwtToken);
-                // a bare `Patient/<sourceId>` value becomes the uuids of the caller's own Patients with that sourceId
-                const ownPatientUuidsBySourceId = hasBareSourceIdMemberValue({ parsedArgs, patientIds: patientIdSet })
-                    ? await this.getPatientUuidsBySourceIdAsync({ base_version, patientIds: allPatientIdsFromJwtToken })
-                    : undefined;
-                ({ parsedArgs: queryParsedArgs, matchesNothing: memberSearchMatchesNothing } =
-                    restrictGroupMemberSearchToPatientIds({
-                        parsedArgs, patientIds: patientIdSet, ownPatientUuidsBySourceId
-                    }));
-            }
-
             ({ query, columns } = this.searchQueryBuilder.buildSearchQueryBasedOnVersion({
                 base_version,
-                parsedArgs: queryParsedArgs,
+                parsedArgs,
                 resourceType,
                 useHistoryTable,
                 operation,
                 isUser
             }));
-            if (memberSearchMatchesNothing) {
-                query = { _uuid: '__invalid__' };
-            }
 
             if (contentSearchIdFilter) {
                 query = this.r4SearchQueryCreator.appendAndQuery({ query, andQuery: contentSearchIdFilter });

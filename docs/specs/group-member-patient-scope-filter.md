@@ -8,11 +8,7 @@ Implementation steps: `docs/plans/group-member-patient-scope-filter.md`.
 `Group` is patient-filterable on `member.entity.reference` (`src/fhir/patientFilterManager.js`), so
 a token with a `patient/` scope finds only the Groups that list one of its patients. Nothing narrows
 a Group that is found: the response carries every `member` entry and the true `quantity`, which
-exposes the other patients in the Group and its size. Two related paths leak the same roster:
-
-- `Group?member=Patient/<another patient>` returns any Group the caller shares with that patient.
-- A patient write that would change the member references is refused with a 400 whose text lists
-  every stored reference (`src/operations/common/resourceValidator.js`).
+exposes the other patients in the Group and its size.
 
 ## Who is affected
 
@@ -28,7 +24,7 @@ is the same set the query filter uses and is cached per request.
 
 A member entry is kept when its `entity` is a Patient whose id is in that set. The id is read from
 `entity._uuid`, falling back to `entity.reference`. A `Patient/<sourceId>` with a source assigning
-authority resolves to `uuidv5(<sourceId>|<authority>)`, as in the query path. Every other entry is
+authority resolves to `uuidv5(<sourceId>|<authority>)`, as in the patient filter. Every other entry is
 dropped, including other patients, non-Patient members, and entries with no reference.
 
 ## Behavior
@@ -52,38 +48,16 @@ The filter runs on the per-request copy that is returned. The stored Group is ne
 | Read by id of an extended Group (roster streamed from `GroupMember_4_0_0`) | `getMemberCursorAsync` filters on `member.entity._uuid` in the caller's set |
 | vread, `_history`, bulk `$export` | Already refused for patient scopes (403); unchanged |
 
-### Search on `member`
-For a patient-scoped Group search, every `member` parameter is limited to the caller's patients
-before the query is built; `member=` and `member:not=` are restricted separately.
-- `member=`: values that don't resolve to one of the caller's patients are dropped. The search
-  matches nothing when none remain, or when repeated `member=` (AND) loses a value.
-- `member:not=`: values that aren't the caller's are dropped, and the parameter is removed when none
-  remain, so excluding another patient doesn't change the result.
-- Chained (`member:Patient.identifier=`) or any other modifier: the search matches nothing.
-
-A Patient sourceId with no source assigning authority (`Patient/<sourceId>`) is replaced by
-`Patient/<uuid>` for each of the caller's own Patients with that sourceId, combined with OR, and is
-dropped when none has it. The query then matches the caller's member entry by `_uuid`, never another
-patient's entry with the same sourceId under a different authority. Under repeated `member=` (AND), a
-sourceId that maps to more than one uuid makes the search match nothing. `SearchManager` reads the
-caller's Patients by `_uuid` (projection `_uuid`, `_sourceId`) only when such a value is present.
-
-A user token searches `member` as before.
-
-### Validation error text
-The reference-change OperationOutcome reads `Patient reference cannot be changed`, with no
-reference values, for every caller. Severity `error` and code `invalid` don't change.
-
 ## Unchanged
 
-- Which Groups a patient token finds (the existing patient filter), tenant access tags, and
-  cross-tenant `Person.link` handling.
+- Which Groups a patient token finds (the existing patient filter), `member` search, tenant access
+  tags, and cross-tenant `Person.link` handling.
 
 ## Tests
 
 - Unit: membership resolution (proxy, source-id plus authority, missing reference, non-Patient),
   `quantity` rules, provider on resources, bundle entries and `contained`, `_elements` branch,
-  `member` search restriction, member-page query.
+  member-page and member-cursor queries.
 - Integration (`src/tests/integration/group/groupPatientScopeMemberAccess.test.js`): each path
   above for embedded and extended Groups. Also: linked Patients, another tenant's Patient, user tokens
-  unchanged, stored document unchanged, `member=` for another patient, and the 400 error text.
+  unchanged, stored document unchanged, and vread/`_history` refused.

@@ -104,10 +104,6 @@ describe('Group.member under a patient-scoped token', () => {
     });
 
     const patientHeaders = () => getHeadersWithCustomPayload(patientPayload);
-    const patientJsonPatchHeaders = () => ({
-        ...getHeadersWithCustomPayload(patientPayload),
-        'Content-Type': 'application/json-patch+json'
-    });
 
     async function waitForPostRequestTasks() {
         await getTestContainer().postRequestProcessor.waitTillDoneAsync({ requestId });
@@ -371,99 +367,6 @@ describe('Group.member under a patient-scoped token', () => {
             expect(group.quantity).toBe(1);
         });
 
-        test.each([
-            ['a patient token naming another patient finds nothing', patientHeaders, OTHER_PATIENT_REFERENCE, null],
-            ['a patient token naming its own patient finds the filtered Group', patientHeaders, OWN_PATIENT_REFERENCE,
-                [OWN_PATIENT_REFERENCE]],
-            ['a user token naming another patient finds the full Group', getHeaders, OTHER_PATIENT_REFERENCE,
-                [OWN_PATIENT_REFERENCE, OTHER_PATIENT_REFERENCE].sort()]
-        ])('member= search: %s', async (_label, headersOf, memberReference, expectedReferences) => {
-            await seedPersonAndPatients();
-            const groupId = await createEmbeddedGroup([OWN_MEMBER, OTHER_MEMBER]);
-
-            const resp = await request.get(`/4_0_0/Group?member=${memberReference}&_bundle=1`).set(headersOf());
-
-            expect(resp).toHaveStatusCode(200);
-            const group = groupFromBundle(JSON.parse(resp.text), groupId);
-            if (expectedReferences === null) {
-                expect(JSON.parse(resp.text).entry || []).toHaveLength(0);
-            } else {
-                expect(memberReferencesOf(group)).toEqual(expectedReferences);
-            }
-        });
-
-        test('member:not naming another patient does not change a patient token\'s result', async () => {
-            await seedPersonAndPatients();
-            const groupId = await createEmbeddedGroup([OWN_MEMBER, OTHER_MEMBER]);
-            const groupIdsOf = (resp) => (JSON.parse(resp.text).entry || []).map((e) => e.resource.id);
-
-            const plain = await request
-                .get(`/4_0_0/Group?member=${OWN_PATIENT_REFERENCE}&_bundle=1`)
-                .set(patientHeaders());
-            const withExclusion = await request
-                .get(`/4_0_0/Group?member=${OWN_PATIENT_REFERENCE}&member:not=${OTHER_PATIENT_REFERENCE}&_bundle=1`)
-                .set(patientHeaders());
-
-            expect(plain).toHaveStatusCode(200);
-            expect(withExclusion).toHaveStatusCode(200);
-            expect(groupIdsOf(plain)).toEqual([groupId]);
-            expect(groupIdsOf(withExclusion)).toEqual(groupIdsOf(plain));
-        });
-
-        /**
-         * Patients stored by sourceId: the Person links shared-src and own-src (owner test-owner), and
-         * another tenant's Patient has the same sourceId shared-src under owner other-owner. The Group
-         * holds own-src and the other tenant's shared-src, but not the caller's shared-src.
-         */
-        async function seedSharedSourceIdGroup() {
-            const ownResp = await request
-                .post('/4_0_0/Person/1/$merge')
-                .send([
-                    {
-                        resourceType: 'Person',
-                        id: PERSON_UUID,
-                        meta: META,
-                        link: [{ target: { reference: 'Patient/shared-src' } }, { target: { reference: 'Patient/own-src' } }]
-                    },
-                    { resourceType: 'Patient', id: 'shared-src', meta: META },
-                    { resourceType: 'Patient', id: 'own-src', meta: META }
-                ])
-                .set(getHeaders());
-            expect(ownResp).toHaveMergeResponse({ created: true });
-            await waitForPostRequestTasks();
-            const otherResp = await request
-                .post('/4_0_0/Patient/1/$merge')
-                .send({ resourceType: 'Patient', id: 'shared-src', meta: OTHER_TENANT_META })
-                .set(getHeaders());
-            expect(otherResp).toHaveMergeResponse({ created: true });
-            await waitForPostRequestTasks();
-            return await createEmbeddedGroup([
-                { entity: { reference: 'Patient/own-src' }, period: { start: '2007' } },
-                { entity: { reference: 'Patient/shared-src|other-owner' }, period: { start: '2008' } }
-            ]);
-        }
-
-        test.each([
-            ['a patient token naming a sourceId only another tenant\'s member has in the Group finds nothing',
-                patientHeaders, 'Patient/shared-src', null],
-            ['a patient token naming its own sourceId finds the filtered Group',
-                patientHeaders, 'Patient/own-src', ['2007']],
-            ['a user token naming the shared sourceId finds the full Group',
-                getHeaders, 'Patient/shared-src', ['2007', '2008']]
-        ])('member= search by sourceId: %s', async (_label, headersOf, memberReference, expectedStarts) => {
-            const groupId = await seedSharedSourceIdGroup();
-
-            const resp = await request.get(`/4_0_0/Group?member=${memberReference}&_bundle=1`).set(headersOf());
-
-            expect(resp).toHaveStatusCode(200);
-            if (expectedStarts === null) {
-                expect(JSON.parse(resp.text).entry || []).toHaveLength(0);
-            } else {
-                const group = groupFromBundle(JSON.parse(resp.text), groupId);
-                expect(group.member.map((m) => m.period.start).sort()).toEqual(expectedStarts);
-            }
-        });
-
         describe.each(GRAPHQL_VERSIONS)('$name', (version) => {
             test.each(GROUP_REGIMES)('Group.member of an $regime Group', async ({ createGroup, patientQuantity }) => {
                 await seedPersonAndPatients();
@@ -538,23 +441,6 @@ describe('Group.member under a patient-scoped token', () => {
             const resp = await request.get(urlOf(groupId)).set(patientHeaders());
 
             expect(resp).toHaveStatusCode(403);
-        });
-    });
-
-    describe('a refused write does not echo the stored roster', () => {
-        test('patient PATCH removing another patient\'s entry is refused without naming it', async () => {
-            await seedPersonAndPatients();
-            const groupId = await createEmbeddedGroup([OWN_MEMBER, OTHER_MEMBER]);
-
-            const resp = await request
-                .patch(`/4_0_0/Group/${groupId}`)
-                .send([{ op: 'remove', path: '/member/1' }])
-                .set(patientJsonPatchHeaders());
-            await waitForPostRequestTasks();
-
-            expect(resp).toHaveStatusCode(400);
-            expect(JSON.stringify(resp.body)).not.toContain(OTHER_PATIENT_REFERENCE.split('/')[1]);
-            expect(resp.body.issue[0].details.text).toBe('Patient reference cannot be changed');
         });
     });
 });

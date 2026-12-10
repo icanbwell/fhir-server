@@ -5,7 +5,7 @@
       "severity": "error",
       "code": "invalid",
       "details": {
-        "text": "Patient reference cannot be changed"
+        "text": "Patient Reference Patient/patient2 did not match with patient reference Patient/patient1 reference present in database"
       }
     }
   ]
