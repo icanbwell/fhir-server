@@ -3,7 +3,6 @@ const { AUTH_USER_TYPES, DELEGATED_ACCESS } = require('../constants');
 const { FhirRequestInfo } = require('./fhirRequestInfo');
 const { ConfigManager } = require('./configManager');
 const { assertTypeEquals } = require('./assertType');
-const { WritePipelineSwitch } = require('../operations/writePipeline/writePipelineSwitch');
 const { DELEGATED_ACCESS_REASON, refuseDecision } = require('./delegatedAccessDecision');
 const { recordDelegatedAccessDecision } = require('./delegatedAccessDecisionRecorder');
 const { logWarn } = require('../operations/common/logging');
@@ -41,7 +40,7 @@ function accessRequestedFor (operation, method) {
  * operation name (e.g. 'search', 'create'). The read operations in
  * DELEGATED_ACCESS.ALLOWED_OPERATIONS pass. The write operations in DELEGATED_ACCESS.WRITE_OPERATIONS
  * pass only when no refusal in verifyAccess's order applies: a DELETE method, delegated writes
- * disabled, the operation not on the write pipeline, or an Organization actor. An Organization
+ * disabled, or an Organization actor. An Organization
  * actor's other operations must also be on its allowlist.
  *
  * For GraphQL:
@@ -54,20 +53,13 @@ class DelegatedAccessManager {
     /**
      * @param {Object} params
      * @param {ConfigManager} params.configManager
-     * @param {WritePipelineSwitch} params.writePipelineSwitch
      */
-    constructor ({ configManager, writePipelineSwitch }) {
+    constructor ({ configManager }) {
         /**
          * @type {ConfigManager}
          */
         this.configManager = configManager;
         assertTypeEquals(configManager, ConfigManager);
-
-        /**
-         * @type {WritePipelineSwitch}
-         */
-        this.writePipelineSwitch = writePipelineSwitch;
-        assertTypeEquals(writePipelineSwitch, WritePipelineSwitch);
     }
 
     /**
@@ -159,9 +151,6 @@ class DelegatedAccessManager {
         }
         if (!this.configManager.enableDelegatedAccessWrites) {
             return DELEGATED_ACCESS_REASON.WRITES_DISABLED;
-        }
-        if (!this.writePipelineSwitch.useNewPathFor(operation)) {
-            return DELEGATED_ACCESS_REASON.PIPELINE_NOT_ENABLED;
         }
         if (this.isOrganizationActor(requestInfo)) {
             return DELEGATED_ACCESS_REASON.ORGANIZATION_ACTOR_WRITE;

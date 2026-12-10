@@ -93,8 +93,8 @@ function makeTask (overrides = {}) {
 describe('BulkImportTaskStateMachine', () => {
     let fastFindOneAsync;
     let databaseQueryFactory;
-    let fastDatabaseBulkInserter;
-    let mergeManager;
+    let importTaskWriter;
+    let writeThroughFakeDatabase;
     let stateMachine;
 
     beforeEach(() => {
@@ -106,39 +106,53 @@ describe('BulkImportTaskStateMachine', () => {
         databaseQueryFactory = {
             createQuery: jestGlobal.fn(() => ({ fastFindOneAsync }))
         };
-        fastDatabaseBulkInserter = {
-            executeAsync: jestGlobal.fn().mockResolvedValue([{ id: 'task-1', created: false, updated: true }])
+        writeThroughFakeDatabase = async ({ task }) => {
+            mergeIntoDb(task);
+            return { written: true, failure: null };
         };
-        mergeManager = {
-            // mergeResourceAsync returns null on success, a MergeResultEntry on validation failure
-            mergeResourceAsync: jestGlobal.fn(async ({ resourceToMerge }) => {
-                mergeIntoDb(resourceToMerge);
-                return null;
-            })
+        importTaskWriter = {
+            writeAsync: jestGlobal.fn(writeThroughFakeDatabase)
         };
 
         stateMachine = new BulkImportTaskStateMachine({
             databaseQueryFactory,
-            fastDatabaseBulkInserter,
-            mergeManager
+            importTaskWriter
         });
     });
 
-    /** The Task resource handed to mergeResourceAsync on the Nth write (0-based). */
+    /** The Task resource handed to the writer on the Nth write (0-based). */
     function mergedTask (n = 0) {
-        return mergeManager.mergeResourceAsync.mock.calls[n][0].resourceToMerge;
+        return importTaskWriter.writeAsync.mock.calls[n][0].task;
     }
+
+    /** The error the Task writer throws when the database flush rejects the write. */
+    const flushRejection = () => new Error('Task task-1 write was rejected during flush: exception');
+
+    /** What the Task writer answers when a pipeline step rejects the write. */
+    const pipelineRejection = (diagnostics = 'invalid') => ({
+        written: false,
+        failure: { stage: 'incomingSchema', operationOutcome: { issue: [{ diagnostics }] } }
+    });
 
     // ========================================================================================
     // buildOrchestratorRequestInfo
     // ========================================================================================
     describe('buildOrchestratorRequestInfo', () => {
-        test('builds an unauthenticated service-principal request context for Task writes', () => {
-            const requestInfo = stateMachine.buildOrchestratorRequestInfo();
+        const taggedTask = (accessCodes) =>
+            makeTask({
+                meta: {
+                    security: [
+                        { system: 'https://www.icanbwell.com/owner', code: 'bwell' },
+                        ...accessCodes.map((code) => ({ system: 'https://www.icanbwell.com/access', code }))
+                    ]
+                }
+            });
+
+        test('builds a service-principal request context for Task writes', () => {
+            const requestInfo = stateMachine.buildOrchestratorRequestInfo(makeTask());
 
             expect(requestInfo).toBeInstanceOf(FhirRequestInfo);
-            expect(requestInfo.user).toBeNull();
-            expect(requestInfo.scope).toBeNull();
+            expect(requestInfo.user).toBe('bulk-import-orchestrator');
             expect(requestInfo.isUser).toBe(false);
             expect(requestInfo.protocol).toBe('kafka');
             expect(requestInfo.path).toBe('$import');
@@ -146,9 +160,24 @@ describe('BulkImportTaskStateMachine', () => {
             expect(requestInfo.personIdFromJwtToken).toBeNull();
         });
 
+        test.each([
+            {
+                name: 'the Task type and the owner and access codes the Task carries',
+                task: taggedTask(['clientx']),
+                scope: 'user/Task.write access/bwell.* access/clientx.*'
+            },
+            {
+                name: 'every access code for a Task with no access tags',
+                task: taggedTask([]),
+                scope: 'user/Task.write access/*.*'
+            }
+        ])('scopes the write to $name', ({ task, scope }) => {
+            expect(stateMachine.buildOrchestratorRequestInfo(task).scope).toBe(scope);
+        });
+
         test('mints a fresh requestId per call so concurrent Task writes cannot share a write buffer', () => {
-            const a = stateMachine.buildOrchestratorRequestInfo();
-            const b = stateMachine.buildOrchestratorRequestInfo();
+            const a = stateMachine.buildOrchestratorRequestInfo(makeTask());
+            const b = stateMachine.buildOrchestratorRequestInfo(makeTask());
 
             expect(a.requestId).toEqual(expect.any(String));
             expect(a.requestId.length).toBeGreaterThan(0);
@@ -218,70 +247,59 @@ describe('BulkImportTaskStateMachine', () => {
     // writeTaskAsync
     // ========================================================================================
     describe('writeTaskAsync', () => {
-        test('merges the Task with Date fields serialized to ISO strings, then flushes the inserter', async () => {
-            const task = makeTask({ status: 'in-progress' });
+        test('hands the Task to the writer with a request info scoped by the Task\'s own tags', async () => {
+            const task = makeTask({
+                status: 'in-progress',
+                meta: {
+                    security: [
+                        { system: 'https://www.icanbwell.com/owner', code: 'bwell' },
+                        { system: 'https://www.icanbwell.com/access', code: 'clientx' }
+                    ]
+                }
+            });
+
             await stateMachine.writeTaskAsync(task);
 
-            expect(mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
-            const call = mergeManager.mergeResourceAsync.mock.calls[0][0];
-            expect(call.resourceType).toBe('Task');
-            expect(call.base_version).toBe('4_0_0');
-            expect(call.resourceToMerge.status).toBe('in-progress');
-            // the FHIR JSON-schema validator rejects Date objects — must be a string by now
-            expect(typeof call.resourceToMerge.meta.lastUpdated).toBe('string');
-            expect(call.resourceToMerge.meta.lastUpdated).toBe('2026-01-01T00:00:00.000Z');
-
-            expect(fastDatabaseBulkInserter.executeAsync).toHaveBeenCalledTimes(1);
-            expect(fastDatabaseBulkInserter.executeAsync).toHaveBeenCalledWith(
-                expect.objectContaining({ base_version: '4_0_0' })
-            );
+            expect(importTaskWriter.writeAsync).toHaveBeenCalledTimes(1);
+            const { requestInfo, task: written } = importTaskWriter.writeAsync.mock.calls[0][0];
+            expect(written.status).toBe('in-progress');
+            expect(requestInfo.scope).toBe('user/Task.write access/bwell.* access/clientx.*');
         });
 
-        test('uses the same requestInfo for the merge and the flush so the buffered write is found', async () => {
-            await stateMachine.writeTaskAsync(makeTask());
-
-            const mergeRequestId = mergeManager.mergeResourceAsync.mock.calls[0][0].requestInfo.requestId;
-            const flushRequestId = fastDatabaseBulkInserter.executeAsync.mock.calls[0][0].requestInfo.requestId;
-            expect(flushRequestId).toBe(mergeRequestId);
-        });
-
-        test('a merge validation failure is logged, the write is NOT flushed, and the caller is told', async () => {
-            mergeManager.mergeResourceAsync.mockResolvedValue({
-                issue: [{ diagnostics: 'Task.status is not a valid code' }]
-            });
+        test('a write the pipeline rejected is logged with its stage and the caller is told', async () => {
+            importTaskWriter.writeAsync.mockResolvedValue(pipelineRejection('Task.status is not a valid code'));
 
             await expect(stateMachine.writeTaskAsync(makeTask())).resolves.toBe(false);
 
-            expect(fastDatabaseBulkInserter.executeAsync).not.toHaveBeenCalled();
             expect(logError).toHaveBeenCalledWith(
-                'Task merge returned a validation failure during orchestrator write',
-                expect.objectContaining({ taskId: 'task-1' })
+                'Task write was rejected by the write pipeline during orchestrator write',
+                { taskId: 'task-1', stage: 'incomingSchema', error: 'Task.status is not a valid code' }
             );
         });
 
-        test('reports true when the flush persisted the Task', async () => {
+        test('reports true when the writer persisted the Task', async () => {
             await expect(stateMachine.writeTaskAsync(makeTask())).resolves.toBe(true);
+        });
+
+        test('a write the flush rejected throws so the message retries', async () => {
+            importTaskWriter.writeAsync.mockRejectedValue(flushRejection());
+
+            await expect(stateMachine.writeTaskAsync(makeTask())).rejects.toThrow('rejected during flush');
         });
 
         test.each([
-            ['an undefined flush result', undefined],
-            ['an empty flush result', []]
-        ])('treats %s as persisted', async (_label, flushResult) => {
-            fastDatabaseBulkInserter.executeAsync.mockResolvedValue(flushResult);
-            await expect(stateMachine.writeTaskAsync(makeTask())).resolves.toBe(true);
-        });
+            { name: 'a started report', run: (task) => stateMachine.handleRangeStartedAsync(task, { taskTotalRanges: 1 }) },
+            { name: 'a failed report', run: (task) => stateMachine.handleRangeFailedAsync(task, 'boom') }
+        ])('the scope of the write for $name comes from the stored Task, not from the report', async ({ run }) => {
+            const task = makeTask({
+                status: 'requested',
+                meta: { security: [{ system: 'https://www.icanbwell.com/access', code: 'clientx' }] }
+            });
+            await run(task);
 
-        test('a write the flush rejected is logged and throws so the message retries', async () => {
-            fastDatabaseBulkInserter.executeAsync.mockResolvedValue([
-                { id: 'task-1', created: false, updated: false, issue: { code: 'exception', diagnostics: 'E11000 duplicate key' } }
-            ]);
-
-            await expect(stateMachine.writeTaskAsync(makeTask())).rejects.toThrow('rejected during flush');
-
-            expect(logError).toHaveBeenCalledWith(
-                'Task write was rejected during orchestrator flush',
-                { taskId: 'task-1', error: 'E11000 duplicate key' }
-            );
+            const { requestInfo } = importTaskWriter.writeAsync.mock.calls[0][0];
+            expect(requestInfo.scope).toBe('user/Task.write access/clientx.*');
+            expect(requestInfo.user).toBe('bulk-import-orchestrator');
         });
     });
 
@@ -326,7 +344,7 @@ describe('BulkImportTaskStateMachine', () => {
 
             await expect(stateMachine.updateTaskStatusAsync(stale, target)).resolves.toBe(false);
 
-            expect(mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
+            expect(importTaskWriter.writeAsync).not.toHaveBeenCalled();
             expect(metrics.importTasksCounter.add).not.toHaveBeenCalled();
         });
 
@@ -364,17 +382,17 @@ describe('BulkImportTaskStateMachine', () => {
 
         test('is a no-op for a Task already in-progress (redelivered start report)', async () => {
             await stateMachine.handleRangeStartedAsync(makeTask({ status: 'in-progress' }));
-            expect(mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
+            expect(importTaskWriter.writeAsync).not.toHaveBeenCalled();
         });
 
         test('never regresses a completed Task back to in-progress', async () => {
             await stateMachine.handleRangeStartedAsync(makeTask({ status: 'completed' }));
-            expect(mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
+            expect(importTaskWriter.writeAsync).not.toHaveBeenCalled();
         });
 
         test('never regresses a failed Task back to in-progress', async () => {
             await stateMachine.handleRangeStartedAsync(makeTask({ status: 'failed' }));
-            expect(mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
+            expect(importTaskWriter.writeAsync).not.toHaveBeenCalled();
         });
 
         test('completes an in-progress Task that already has every range recorded', async () => {
@@ -388,7 +406,7 @@ describe('BulkImportTaskStateMachine', () => {
 
             await stateMachine.handleRangeStartedAsync(task, { taskTotalRanges: 2 });
 
-            expect(mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
+            expect(importTaskWriter.writeAsync).toHaveBeenCalledTimes(1);
             expect(mergedTask().status).toBe('completed');
             expect(metrics.importTasksCounter.add).toHaveBeenCalledWith(1, { status: 'completed' });
         });
@@ -406,7 +424,7 @@ describe('BulkImportTaskStateMachine', () => {
 
             await stateMachine.handleRangeStartedAsync(task, params);
 
-            expect(mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
+            expect(importTaskWriter.writeAsync).not.toHaveBeenCalled();
         });
 
         test('only flips requested to in-progress on the first start even when every range is recorded', async () => {
@@ -417,7 +435,7 @@ describe('BulkImportTaskStateMachine', () => {
 
             await stateMachine.handleRangeStartedAsync(task, { taskTotalRanges: 1 });
 
-            expect(mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
+            expect(importTaskWriter.writeAsync).toHaveBeenCalledTimes(1);
             expect(mergedTask().status).toBe('in-progress');
         });
     });
@@ -435,7 +453,7 @@ describe('BulkImportTaskStateMachine', () => {
 
         test('never regresses an already-completed Task to failed', async () => {
             await stateMachine.handleRangeFailedAsync(makeTask({ status: 'completed' }), 'late failure');
-            expect(mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
+            expect(importTaskWriter.writeAsync).not.toHaveBeenCalled();
         });
 
         test('tolerates a missing error message', async () => {
@@ -446,7 +464,7 @@ describe('BulkImportTaskStateMachine', () => {
 
         test('is a no-op for a Task already failed (redelivered failure report)', async () => {
             await stateMachine.handleRangeFailedAsync(makeTask({ status: 'failed' }), 'again');
-            expect(mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
+            expect(importTaskWriter.writeAsync).not.toHaveBeenCalled();
             expect(metrics.importTasksCounter.add).not.toHaveBeenCalled();
         });
 
@@ -469,7 +487,7 @@ describe('BulkImportTaskStateMachine', () => {
         });
 
         test('throws, and counts nothing, when the failed status write is rejected', async () => {
-            fastDatabaseBulkInserter.executeAsync.mockResolvedValue([{ id: 'task-1', issue: { code: 'exception' } }]);
+            importTaskWriter.writeAsync.mockRejectedValue(flushRejection());
             await expect(
                 stateMachine.handleRangeFailedAsync(makeTask({ status: 'in-progress' }), 'boom')
             ).rejects.toThrow('rejected during flush');
@@ -477,7 +495,7 @@ describe('BulkImportTaskStateMachine', () => {
         });
 
         test('does not count a failed Task whose merge was rejected as invalid, and does not throw', async () => {
-            mergeManager.mergeResourceAsync.mockResolvedValue({ issue: [{ diagnostics: 'invalid' }] });
+            importTaskWriter.writeAsync.mockResolvedValue(pipelineRejection());
             await stateMachine.handleRangeFailedAsync(makeTask({ status: 'in-progress' }), 'boom');
             expect(metrics.importTasksCounter.add).not.toHaveBeenCalled();
         });
@@ -538,7 +556,7 @@ describe('BulkImportTaskStateMachine', () => {
         test('appends a result output entry and does not complete while ranges are outstanding', async () => {
             await stateMachine.handleRangeCompletedAsync(makeTask({ status: 'in-progress', output: [] }), rangeParams);
 
-            expect(mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
+            expect(importTaskWriter.writeAsync).toHaveBeenCalledTimes(1);
             expect(mergedTask().output).toEqual([
                 {
                     id: 'bulk-import-range:s3://b/Patient.ndjson#0-result',
@@ -578,7 +596,7 @@ describe('BulkImportTaskStateMachine', () => {
 
             await stateMachine.handleRangeCompletedAsync(task, rangeParams);
 
-            expect(mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(2);
+            expect(importTaskWriter.writeAsync).toHaveBeenCalledTimes(2);
             expect(mergedTask(1).status).toBe('completed');
         });
 
@@ -590,7 +608,7 @@ describe('BulkImportTaskStateMachine', () => {
 
             await stateMachine.handleRangeCompletedAsync(task, rangeParams);
 
-            expect(mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
+            expect(importTaskWriter.writeAsync).not.toHaveBeenCalled();
         });
 
         test('a redelivered report completes a Task that has every range recorded but was never flipped', async () => {
@@ -605,7 +623,7 @@ describe('BulkImportTaskStateMachine', () => {
 
             await stateMachine.handleRangeCompletedAsync(task, rangeParams);
 
-            expect(mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
+            expect(importTaskWriter.writeAsync).toHaveBeenCalledTimes(1);
             expect(mergedTask().status).toBe('completed');
             expect(mergedTask().output).toHaveLength(2);
         });
@@ -624,7 +642,7 @@ describe('BulkImportTaskStateMachine', () => {
 
             await stateMachine.handleRangeCompletedAsync(task, rangeParams);
 
-            expect(mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(2);
+            expect(importTaskWriter.writeAsync).toHaveBeenCalledTimes(2);
             expect(mergedTask(0).output.map((o) => o.id)).toEqual([
                 'bulk-import-range:s3://b/Patient.ndjson#0-result'
             ]);
@@ -648,13 +666,13 @@ describe('BulkImportTaskStateMachine', () => {
         });
 
         test('throws when the output entry was not persisted so the message is retried', async () => {
-            fastDatabaseBulkInserter.executeAsync.mockResolvedValue([{ id: 'task-1', issue: { code: 'exception' } }]);
+            importTaskWriter.writeAsync.mockRejectedValue(flushRejection());
 
             await expect(
                 stateMachine.handleRangeCompletedAsync(makeTask({ status: 'in-progress', output: [] }), rangeParams)
             ).rejects.toThrow('rejected during flush');
 
-            expect(mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
+            expect(importTaskWriter.writeAsync).toHaveBeenCalledTimes(1);
             expect(logInfo).not.toHaveBeenCalledWith('Bulk import task progress', expect.anything());
             expect(metrics.importTasksCounter.add).not.toHaveBeenCalled();
         });
@@ -669,7 +687,7 @@ describe('BulkImportTaskStateMachine', () => {
                 ...rangeParams, rangeIndex: 1, taskTotalRanges: 20
             });
 
-            expect(mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
+            expect(importTaskWriter.writeAsync).toHaveBeenCalledTimes(1);
             expect(mergedTask().output.map((o) => o.id)).toContain(
                 'bulk-import-range:s3://b/Patient.ndjson#1-result'
             );
@@ -679,7 +697,7 @@ describe('BulkImportTaskStateMachine', () => {
             await stateMachine.handleRangeCompletedAsync(
                 makeTask({ status: 'completed', output: [] }), rangeParams
             );
-            expect(mergeManager.mergeResourceAsync).not.toHaveBeenCalled();
+            expect(importTaskWriter.writeAsync).not.toHaveBeenCalled();
         });
 
         test('records the entry on a failed Task but never flips it to completed', async () => {
@@ -691,7 +709,7 @@ describe('BulkImportTaskStateMachine', () => {
 
             await stateMachine.handleRangeCompletedAsync(task, rangeParams);
 
-            expect(mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
+            expect(importTaskWriter.writeAsync).toHaveBeenCalledTimes(1);
             expect(persistedTask().status).toBe('failed');
             expect(persistedTask().output.map((o) => o.id)).toContain(
                 'bulk-import-range:s3://b/Patient.ndjson#0-result'
@@ -724,7 +742,7 @@ describe('BulkImportTaskStateMachine', () => {
 
             await stateMachine.handleRangeCompletedAsync(stale, rangeParams);
 
-            expect(mergeManager.mergeResourceAsync).toHaveBeenCalledTimes(1);
+            expect(importTaskWriter.writeAsync).toHaveBeenCalledTimes(1);
             expect(persistedTask().status).toBe('completed');
             expect(metrics.importTasksCounter.add).not.toHaveBeenCalled();
         });
@@ -734,9 +752,9 @@ describe('BulkImportTaskStateMachine', () => {
                 status: 'in-progress',
                 output: [{ id: 'bulk-import-range:s3://b/Patient.ndjson#1-result' }]
             });
-            fastDatabaseBulkInserter.executeAsync
-                .mockResolvedValueOnce([{ id: 'task-1' }])
-                .mockResolvedValueOnce([{ id: 'task-1', issue: { code: 'exception' } }]);
+            importTaskWriter.writeAsync
+                .mockImplementationOnce(writeThroughFakeDatabase)
+                .mockRejectedValueOnce(flushRejection());
 
             await expect(stateMachine.handleRangeCompletedAsync(task, rangeParams))
                 .rejects.toThrow('rejected during flush');
@@ -745,7 +763,7 @@ describe('BulkImportTaskStateMachine', () => {
         });
 
         test('a merge validation rejection of the output append is logged, not retried', async () => {
-            mergeManager.mergeResourceAsync.mockResolvedValue({ issue: [{ diagnostics: 'invalid' }] });
+            importTaskWriter.writeAsync.mockResolvedValue(pipelineRejection());
 
             await expect(
                 stateMachine.handleRangeCompletedAsync(makeTask({ status: 'in-progress', output: [] }), rangeParams)
@@ -754,7 +772,7 @@ describe('BulkImportTaskStateMachine', () => {
             expect(fastFindOneAsync).not.toHaveBeenCalled();
             expect(logInfo).not.toHaveBeenCalledWith('Bulk import task progress', expect.anything());
             expect(logError).toHaveBeenCalledWith(
-                'Task merge returned a validation failure during orchestrator write',
+                'Task write was rejected by the write pipeline during orchestrator write',
                 expect.objectContaining({ taskId: 'task-1' })
             );
         });

@@ -1,4 +1,3 @@
-process.env.WRITE_PIPELINE_OPERATIONS = 'create,update,patch,merge';
 process.env.ENABLE_BULK_IMPORT = '1';
 
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
@@ -20,6 +19,7 @@ const {
     UNCLASSIFIED,
     DelegatedWritesConfigManager,
     delegatedPayload,
+    consentHeaders,
     delegatedHeaders,
     delegatedPatchHeaders,
     organizationActorHeaders,
@@ -58,11 +58,11 @@ const PATIENT_SCOPE_WRITE_TEXT =
 
 const COMPOSITION_WRITES = Object.freeze({
     ...UPDATE_WRITES,
-    'merge with smartMerge=false': (request, resource) =>
+    'merge with smartMerge=false': (request, resource, headers = delegatedHeaders()) =>
         request
             .post(`/4_0_0/${resource.resourceType}/$merge?smartMerge=false`)
             .send({ ...resource, status: 'amended' })
-            .set(delegatedHeaders())
+            .set(headers)
 });
 
 /**
@@ -223,7 +223,11 @@ describe('Delegated writes, writes flag on', () => {
             await seedAsync(request, { consent: CONSENTS.observationNoCreate });
             const resource = observation();
 
-            const resp = await ALL_WRITES.create(request, resource);
+            const resp = await ALL_WRITES.create(
+                request,
+                resource,
+                consentHeaders(CONSENTS.observationNoCreate, 'create')
+            );
 
             expectForbidden(resp, CONSENT_FORBIDDEN_TEXT);
             expect(await countStoredAsync('Observation')).toBe(0);
@@ -238,7 +242,11 @@ describe('Delegated writes, writes flag on', () => {
                     resources: [stored]
                 });
 
-                const resp = await UPDATE_WRITES[operation](request, stored);
+                const resp = await UPDATE_WRITES[operation](
+                    request,
+                    stored,
+                    consentHeaders(CONSENTS.observationNoUpdate, operation)
+                );
 
                 expect(writeOutcome(operation, resp)).toEqual({
                     status: 403,
@@ -297,7 +305,11 @@ describe('Delegated writes, writes flag on', () => {
                     resources: [stored]
                 });
 
-                const resp = await COMPOSITION_WRITES[operation](request, stored);
+                const resp = await COMPOSITION_WRITES[operation](
+                    request,
+                    stored,
+                    consentHeaders(CONSENTS.compositionReadOnly, operation.split(' ')[0])
+                );
 
                 expect(writeOutcome(operation.split(' ')[0], resp)).toEqual({
                     status: 403,
@@ -327,9 +339,18 @@ describe('Delegated writes, writes flag on', () => {
                 resources: operation === 'create' ? [] : [stored]
             });
 
-            const resp = await ALL_WRITES[operation](request, stored);
+            // With no Consent stored, the token names one that is not found, so login refuses the
+            // whole request, $merge included, before the operation runs.
+            const resp = await ALL_WRITES[operation](
+                request,
+                stored,
+                consent ? consentHeaders(consent, operation) : undefined
+            );
+            const outcome = consent
+                ? writeOutcome(operation, resp)
+                : { status: resp.status, text: resp.body?.issue?.[0]?.details?.text };
 
-            expect(writeOutcome(operation, resp)).toEqual({
+            expect(outcome).toEqual({
                 status: 403,
                 text: CONSENT_FORBIDDEN_TEXT
             });
@@ -351,24 +372,44 @@ describe('Delegated writes, writes flag on', () => {
                 addSpy.mockRestore();
             });
 
-            test.each(states)('a create with %s is counted once as no_consent', async (_name, consent) => {
-                await seedAsync(request, { consent });
+            const refuseCalls = () =>
+                addSpy.mock.calls.filter(([, labels]) => labels.decision === 'refuse');
+
+            test.each(states.filter(([, consent]) => consent))(
+                'a create with %s is counted once as no_consent',
+                async (_name, consent) => {
+                    await seedAsync(request, { consent });
+                    addSpy.mockClear();
+
+                    const resp = await ALL_WRITES.create(
+                        request,
+                        observation(),
+                        consentHeaders(consent, 'create')
+                    );
+
+                    expectForbidden(resp, CONSENT_FORBIDDEN_TEXT);
+                    expect(refuseCalls()).toEqual([
+                        [
+                            1,
+                            {
+                                decision: 'refuse',
+                                reason: 'no_consent',
+                                resource_type: 'Observation',
+                                operation: 'write'
+                            }
+                        ]
+                    ]);
+                }
+            );
+
+            test('a create refused at login because its Consent is not found is not counted', async () => {
+                await seedAsync(request, { consent: null });
                 addSpy.mockClear();
 
                 const resp = await ALL_WRITES.create(request, observation());
 
                 expectForbidden(resp, CONSENT_FORBIDDEN_TEXT);
-                expect(addSpy.mock.calls.filter(([, labels]) => labels.decision === 'refuse')).toEqual([
-                    [
-                        1,
-                        {
-                            decision: 'refuse',
-                            reason: 'no_consent',
-                            resource_type: 'Observation',
-                            operation: 'write'
-                        }
-                    ]
-                ]);
+                expect(refuseCalls()).toEqual([]);
             });
         });
 
@@ -500,14 +541,13 @@ describe('Delegated writes, writes flag on', () => {
             [
                 'a create the Consent does not grant',
                 CONSENTS.observationNoCreate,
-                () => ALL_WRITES.create(request, observation()),
+                () =>
+                    ALL_WRITES.create(
+                        request,
+                        observation(),
+                        consentHeaders(CONSENTS.observationNoCreate, 'create')
+                    ),
                 'resource_type_not_permitted'
-            ],
-            [
-                'a create with no Consent',
-                null,
-                () => ALL_WRITES.create(request, observation()),
-                'no_consent'
             ],
             [
                 'an update onto a denied stored label',

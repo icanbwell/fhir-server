@@ -23,13 +23,6 @@
             "details": {
               "text": "$import should match pattern \"^true|false$\" :{\"pattern\":\"^true|false$\"}: at position .active"
             }
-          },
-          {
-            "severity": "error",
-            "code": "invalid",
-            "details": {
-              "text": "$import should match exactly one schema in oneOf :{\"passingSchemas\":null}: at position root"
-            }
           }
         ]
       },
@@ -77,13 +70,6 @@
             "code": "invalid",
             "details": {
               "text": "$import should match pattern \"^true|false$\" :{\"pattern\":\"^true|false$\"}: at position .active"
-            }
-          },
-          {
-            "severity": "error",
-            "code": "invalid",
-            "details": {
-              "text": "$import should match exactly one schema in oneOf :{\"passingSchemas\":null}: at position root"
             }
           }
         ]

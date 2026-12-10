@@ -36,7 +36,7 @@ const cookieParser = require('cookie-parser');
 const {handleLivenessCheck} = require('./routeHandlers/probeChecker.js');
 const {handleAdminGet, handleAdminPost, handleAdminDelete, handleAdminPut} = require('./routeHandlers/admin');
 const {getImageVersion} = require('./utils/getImageVersion');
-const {ACCESS_LOGS_ENTRY_DATA, REQUEST_ID_TYPE, REQUEST_ID_HEADER, RESPONSE_NONCE, MCP_REQUEST_INFO_CONTEXT_KEY} = require('./constants');
+const {ACCESS_LOGS_ENTRY_DATA, SKIP_ACCESS_LOG_BODY, REQUEST_ID_TYPE, REQUEST_ID_HEADER, RESPONSE_NONCE, MCP_REQUEST_INFO_CONTEXT_KEY} = require('./constants');
 const {generateUUID} = require('./utils/uid.util');
 const {logInfo, logError} = require('./operations/common/logging');
 const {generateNonce} = require('./utils/nonce');
@@ -105,7 +105,6 @@ function createApp({fnGetContainer}) {
      * @type {import('./utils/configManager').ConfigManager}
      */
     const configManager = container.configManager;
-    container.writePipelineSwitch.assertValidConfiguration();
     container.delegatedAccessManager.logIgnoredConfiguration();
     assertTypeEquals(container.writePipeline, WritePipeline);
 
@@ -177,7 +176,9 @@ function createApp({fnGetContainer}) {
                 });
             }
 
-            if (res.statusCode === 401 && configManager.enableAccessAuditEvent) {
+            // A login refused with 403 sets authFailureDetail, as a 401 does, and is audited the same way.
+            const isLoginForbidden = res.statusCode === 403 && Boolean(req.authFailureDetail);
+            if ((res.statusCode === 401 || isLoginForbidden) && configManager.enableAccessAuditEvent) {
                 try {
                     const auditLogger = container.auditLogger;
                     const resourceType = (reqPath.split('/')[2])?.split('?')[0];
@@ -188,13 +189,13 @@ function createApp({fnGetContainer}) {
                     auditLogger.logErrorAuditEntryAsync({
                         requestInfo,
                         resourceType,
-                        errorCode: 401,
+                        errorCode: res.statusCode,
                         errorMessage
                     }).catch((e) => {
-                        logError('Error logging 401 audit event', { error: e.message });
+                        logError(`Error logging ${res.statusCode} audit event`, { error: e.message });
                     });
                 } catch (e) {
-                    logError('Error building 401 audit event', { error: e.message });
+                    logError(`Error building ${res.statusCode} audit event`, { error: e.message });
                 }
             }
 
@@ -208,7 +209,8 @@ function createApp({fnGetContainer}) {
                     req,
                     statusCode: res.statusCode,
                     startTime,
-                    authorizationHeader: logAuthContextOn401 ? req.headers.authorization : undefined
+                    authorizationHeader: logAuthContextOn401 ? req.headers.authorization : undefined,
+                    skipBody: httpContext.get(SKIP_ACCESS_LOG_BODY) === true
                 }).catch((e) => {
                     logError('Error logging access log entry', { error: e.message });
                 });

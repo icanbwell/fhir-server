@@ -29,7 +29,9 @@ const delegatedPayload = {
     act: {
         reference: 'RelatedPerson/fc2b3779-1db9-4780-bea1-73dc941b02a7',
         sub: 'delegated-sub-123'
-    }
+    },
+    // The delegate's requests are checked against the one Consent named here.
+    entitlements: [`Consent/${observationReadSearchOnlyConsent.id}`]
 };
 
 /**

@@ -3,7 +3,6 @@ const {
     getExtendedGroupMemberWriteError,
     isExtendedGroup,
     isExtendedGroupMemberPath,
-    rejectMemberOnExtendedGroupWrite,
     MONGO_GROUP_EXTENDED_FIELD
 } = require('../../../utils/mongoGroupExtendedTag');
 
@@ -25,33 +24,6 @@ describe('getExtendedGroupMemberWriteError', () => {
         const currentResource = { resourceType: 'Group', id: 'group-1', [MONGO_GROUP_EXTENDED_FIELD]: true };
 
         expect(getExtendedGroupMemberWriteError({ currentResource, hasMemberField: false })).toBeUndefined();
-    });
-});
-
-describe('rejectMemberOnExtendedGroupWrite', () => {
-    test('throws the too-costly error when the Group is extended and the submitted body carries member', () => {
-        const currentResource = { resourceType: 'Group', id: 'group-1', [MONGO_GROUP_EXTENDED_FIELD]: true };
-
-        expect(() => rejectMemberOnExtendedGroupWrite({ currentResource, hasMemberField: true }))
-            .toThrow('Group group-1 members can only be changed with PATCH');
-    });
-
-    test('does not throw when the Group is extended but the submitted body has no member field', () => {
-        const currentResource = { resourceType: 'Group', id: 'group-1', [MONGO_GROUP_EXTENDED_FIELD]: true };
-
-        expect(() => rejectMemberOnExtendedGroupWrite({ currentResource, hasMemberField: false })).not.toThrow();
-    });
-
-    test('does not throw for an embedded Group even if member is submitted', () => {
-        const currentResource = { resourceType: 'Group', id: 'group-1' };
-
-        expect(() => rejectMemberOnExtendedGroupWrite({ currentResource, hasMemberField: true })).not.toThrow();
-    });
-
-    test('does not throw for a non-Group resource', () => {
-        const currentResource = { resourceType: 'Patient', id: 'patient-1', [MONGO_GROUP_EXTENDED_FIELD]: true };
-
-        expect(() => rejectMemberOnExtendedGroupWrite({ currentResource, hasMemberField: true })).not.toThrow();
     });
 });
 

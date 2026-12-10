@@ -22,9 +22,7 @@ const SENSITIVITY_SYSTEM = SENSITIVE_CATEGORY.SYSTEM;
 const UNCLASSIFIED = SENSITIVE_CATEGORY.UNCLASSIFIED_CODE;
 const MAMMO = 'BWELL-SENS-MAMMO';
 const HIVST = 'HL-SENS-HIVST';
-const PIPELINE_OPERATIONS = 'create,update,patch,merge';
 const LIMITED_SCOPE = 'user/*.read user/*.write access/client.*';
-const PIPELINE_MODES = ['', PIPELINE_OPERATIONS];
 
 /**
  * Tags Observation `unclassified` on write; DiagnosticReport is not tagged.
@@ -198,20 +196,17 @@ function expectWritten(operation, resp) {
 
 /**
  * Expands rows of `[name, resourceType, seedLabels, bodyLabels, header, operations, expected]`
- * into one case per operation and pipeline mode.
+ * into one case per operation.
  * @param {Array} table
  * @returns {Array}
  */
 function casesOf(table) {
-    return PIPELINE_MODES.flatMap((pipelineOperations) =>
-        table.flatMap(([name, resourceType, seedLabels, bodyLabels, header, operations, expected]) =>
-            operations.map((operation) => [
-                operation,
-                name,
-                pipelineOperations || 'none',
-                { resourceType, seedLabels, bodyLabels, header, expected, pipelineOperations }
-            ])
-        )
+    return table.flatMap(([name, resourceType, seedLabels, bodyLabels, header, operations, expected]) =>
+        operations.map((operation) => [
+            operation,
+            name,
+            { resourceType, seedLabels, bodyLabels, header, expected }
+        ])
     );
 }
 
@@ -230,7 +225,6 @@ describe('The sensitivity labels an update or create saves, for a caller that is
 
     afterEach(async () => {
         await commonAfterEach();
-        process.env.WRITE_PIPELINE_OPERATIONS = '';
         hintSpy.mockRestore();
     });
 
@@ -252,10 +246,9 @@ describe('The sensitivity labels an update or create saves, for a caller that is
     ];
 
     test.each(casesOf(untaggedTable))(
-        '%s of a type not tagged unclassified that %s (pipeline operations: %s)',
-        async (operation, _name, _pipelineLabel, { resourceType, seedLabels, bodyLabels, header, expected, pipelineOperations }) => {
+        '%s of a type not tagged unclassified that %s',
+        async (operation, _name, { resourceType, seedLabels, bodyLabels, header, expected }) => {
             const stored = await seedAsync(request, resourceType, seedLabels);
-            process.env.WRITE_PIPELINE_OPERATIONS = pipelineOperations;
 
             const resp = await WRITES[operation]({ request, resourceType, labels: bodyLabels, header, stored });
 
@@ -279,10 +272,9 @@ describe('The sensitivity labels an update or create saves, for a caller that is
     ];
 
     test.each(casesOf(taggedTable))(
-        '%s of a type tagged unclassified that %s (pipeline operations: %s)',
-        async (operation, _name, _pipelineLabel, { resourceType, seedLabels, bodyLabels, header, expected, pipelineOperations }) => {
+        '%s of a type tagged unclassified that %s',
+        async (operation, _name, { resourceType, seedLabels, bodyLabels, header, expected }) => {
             const stored = await seedAsync(request, resourceType, seedLabels);
-            process.env.WRITE_PIPELINE_OPERATIONS = pipelineOperations;
 
             const resp = await WRITES[operation]({ request, resourceType, labels: bodyLabels, header, stored });
 
@@ -293,22 +285,17 @@ describe('The sensitivity labels an update or create saves, for a caller that is
         }
     );
 
-    const createCases = PIPELINE_MODES.flatMap((pipelineOperations) =>
-        ['create', 'update', 'merge'].flatMap((operation) =>
-            [
-                ['no header', HEADER.none, [UNCLASSIFIED]],
-                ['the header not honoured', HEADER.notHonoured, [UNCLASSIFIED]],
-                ['the header honoured', HEADER.honoured, [MAMMO]]
-            ].map(([name, header, expected]) => [
-                operation, name, pipelineOperations || 'none', header, expected, pipelineOperations
-            ])
-        )
+    const createCases = ['create', 'update', 'merge'].flatMap((operation) =>
+        [
+            ['no header', HEADER.none, [UNCLASSIFIED]],
+            ['the header not honoured', HEADER.notHonoured, [UNCLASSIFIED]],
+            ['the header honoured', HEADER.honoured, [MAMMO]]
+        ].map(([name, header, expected]) => [operation, name, header, expected])
     );
 
     test.each(createCases)(
-        '%s creating a type tagged unclassified with labels and unclassified in the body and %s (pipeline operations: %s)',
-        async (operation, _name, _pipelineLabel, header, expected, pipelineOperations) => {
-            process.env.WRITE_PIPELINE_OPERATIONS = pipelineOperations;
+        '%s creating a type tagged unclassified with labels and unclassified in the body and %s',
+        async (operation, _name, header, expected) => {
             const body = resourceWithLabels(OBS, [MAMMO, UNCLASSIFIED]);
 
             const sendByOperation = {
@@ -328,20 +315,16 @@ describe('The sensitivity labels an update or create saves, for a caller that is
         }
     );
 
-    const unchangedCases = PIPELINE_MODES.flatMap((pipelineOperations) =>
-        [
-            [OBS, [UNCLASSIFIED]],
-            [DR, [UNCLASSIFIED, MAMMO]]
-        ].flatMap(([resourceType, labels]) =>
-            NOT_MERGE.map((operation) => [
-                operation, resourceType, pipelineOperations || 'none', labels, pipelineOperations
-            ])
-        )
+    const unchangedCases = [
+        [OBS, [UNCLASSIFIED]],
+        [DR, [UNCLASSIFIED, MAMMO]]
+    ].flatMap(([resourceType, labels]) =>
+        NOT_MERGE.map((operation) => [operation, resourceType, labels])
     );
 
     test.each(unchangedCases)(
-        'an identical %s of a %s whose unclassified tag is not the last tag keeps the version (pipeline operations: %s)',
-        async (operation, resourceType, _pipelineLabel, labels, pipelineOperations) => {
+        'an identical %s of a %s whose unclassified tag is not the last tag keeps the version',
+        async (operation, resourceType, labels) => {
             const stored = await seedAsync(request, resourceType, labels);
             const unclassifiedIndex = stored.meta.security.findIndex(
                 (s) => s.system === SENSITIVITY_SYSTEM && s.code === UNCLASSIFIED
@@ -350,7 +333,6 @@ describe('The sensitivity labels an update or create saves, for a caller that is
             expect(unclassifiedIndex).toBeLessThan(stored.meta.security.length - 1);
             const read = await request.get(`/4_0_0/${resourceType}/${stored.id}`).set(headersOf(HEADER.none));
             expect(read.status).toBe(200);
-            process.env.WRITE_PIPELINE_OPERATIONS = pipelineOperations;
 
             const resp = operation === 'update'
                 ? await request
@@ -369,20 +351,15 @@ describe('The sensitivity labels an update or create saves, for a caller that is
             expect(saved.meta.security).toEqual(stored.meta.security);
         }
     );
-    const labelOnlyCases = PIPELINE_MODES.flatMap((pipelineOperations) =>
-        [
-            ['the stored labels', [MAMMO]],
-            ['another label', [HIVST]]
-        ].flatMap(([name, labels]) =>
-            ALL.map((operation) => [operation, name, pipelineOperations || 'none', labels, pipelineOperations])
-        )
-    );
+    const labelOnlyCases = [
+        ['the stored labels', [MAMMO]],
+        ['another label', [HIVST]]
+    ].flatMap(([name, labels]) => ALL.map((operation) => [operation, name, labels]));
 
     test.each(labelOnlyCases)(
-        'a %s of a tagged type stored with a label that sends only %s writes a new version with only unclassified (pipeline operations: %s)',
-        async (operation, _name, _pipelineLabel, labels, pipelineOperations) => {
+        'a %s of a tagged type stored with a label that sends only %s writes a new version with only unclassified',
+        async (operation, _name, labels) => {
             const stored = await seedAsync(request, OBS, [MAMMO]);
-            process.env.WRITE_PIPELINE_OPERATIONS = pipelineOperations;
             const sendByOperation = {
                 update: () => request
                     .put(`/4_0_0/${OBS}/${stored.id}`)

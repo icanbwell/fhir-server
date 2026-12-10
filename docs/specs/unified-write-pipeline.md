@@ -1,5 +1,10 @@
 # Unified write pipeline
 
+> **Update:** the old write flows and the `WRITE_PIPELINE_OPERATIONS` rollout switch have been
+> removed. Every operation below runs only on the write pipeline, and the environment variable is
+> ignored. This document keeps the design and rollout as they were decided, so it still describes
+> the switch, the old path and the `oldWrite` test copies.
+
 ## Why
 
 POST, PUT, PATCH, `$merge`, the `$import` worker and the admin resource writer each run their own
