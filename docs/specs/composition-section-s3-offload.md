@@ -16,8 +16,8 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
 1. **`Composition.section` is a configured externalized field**, onboarded the way `Binary.data` is
    (`src/dataLayer/base64DataResources.json` → `{ dataPath, blobMetaPath }`), reusing `Base64DataManager`.
 2. **Size trigger: configurable, default 14 MiB.** The threshold is set by `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`
-   (default 14,680,064). The gate is on the **size of `section` itself**, as for `Binary.data`: when the
-   serialized `section` reaches the threshold it is moved to S3. 14 rather than 16 MiB leaves about
+   (default 14,680,064). The gate is on the **BSON size of `section` itself** (what MongoDB's 16 MiB limit
+   counts), not its JSON size: when `section` reaches the threshold it is moved to S3. 14 rather than 16 MiB leaves about
    2 MiB for the rest of the document, the sidecar and the history wrapper.
 3. **Sticky.** Once a field is in S3 (`_blobMeta` present), every later write of that field goes to
    S3, even if the resource shrinks below 14 MiB. No flip-flopping between inline and S3.
@@ -29,15 +29,17 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
 6. **Reads fail rather than return a partial Composition.** A missing live object, an S3 failure or an
    over-budget request fails the request (`500`, `503` with `Retry-After`, `413`); a Composition is never
    returned without its `section` (§4).
-7. **Hydration budget: 1 GiB per request** (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`), sized for about
-   10 sections of 100 MB. The budget only protects the process if the pod heap can hold it: the repo
+7. **Hydration budget: 1 GiB per request** (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`), sized in estimated heap bytes (see the factor below). The budget only protects the process if the pod heap can hold it: the repo
    default heap (`k8s-start.sh`, `MAX_OLD_SPACE_SIZE_BYTES` 512 MiB split across workers, about 460 MB
-   each) cannot. The effective budget is therefore `min(configured, 25% of the worker's V8 heap limit)`,
+   each) cannot. The budget is counted in **estimated heap bytes**, not JSON bytes: each document is charged
+   `rawSize * 1024 * COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR` (S3 buffer, decoded string, parsed object
+   graph and serialized response all coexist; the factor is set from the Task 8 benchmark, default 4).
+   The effective budget is `min(configured, 25% of the worker's V8 heap limit)`,
    and the rollout must confirm and, if needed, raise the production heap and worker count before the
    flag is enabled (§4).
 8. **No compression.** The object is stored as plain canonical JSON (gzip is a non-goal).
 9. **Search on `section`/`entry` does not match offloaded Compositions**; the Bundle carries a warning (§6).
-10. **Orphaned objects from a crash between upload and commit are out of scope**, as for Binary (§7).
+10. **Orphaned objects from a crash between upload and commit are out of scope**, as for Binary (§8).
 11. **Bucket policy is confirmed.** The resource bucket's retention, encryption and access policy satisfy
     the PHI requirements for Composition, and neither the history prefix nor the ClickHouse history store
     expires data.
@@ -69,7 +71,10 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
   `_uuid` (as for Binary); a client never supplies a key. The bucket is the existing resource bucket;
   its retention, encryption and access policy satisfy the PHI requirements for Composition. Neither the
   resource bucket's history prefix nor the ClickHouse history store expires data.
-- **Public contract.** No API or schema change. `_blobMeta` is internal and is not serialized in
+- **Public contract.** No schema change and no change to existing responses for any Composition that
+  stays inline. Two additive, client-visible behaviors appear: a Bundle warning entry for `section`/`entry`
+  searches (§6) and `413`/`503` error responses on reads of offloaded Compositions (§4). `_blobMeta`
+  is internal and is not serialized in
   responses (it already isn't for Binary: `src/fhir/writeSerializers/4_0_0/customSerializers/blobMeta.js`).
 - **Org review.** Putting a new resource type's payload in S3 is a new use of a datastore: it needs a
   Tech Design Doc approved by EA and an ADR in `docs/adr/` (storage choice, size limits, tenant
@@ -119,7 +124,7 @@ options. It is the same `{ dataPath, blobMetaPath }` shape as Binary:
 
 New env vars (read in `configManager.js`, wired like the existing base64 settings):
 
-- `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`, default `14680064` (14 MiB). Validated at startup: must be a positive
+- `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`, default `14680064` (14 MiB of BSON). Validated at startup: must be a positive
   integer below the 16 MiB BSON limit minus headroom for the sidecar and history wrapper; otherwise the
   server logs an error and falls back to the default.
 - `COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off. Sits under the existing
@@ -139,14 +144,23 @@ serializer mechanism Binary uses.
 
 ### 2. Size gate on `section`
 
-Same shape as Binary: compare the size of the leaf against the threshold. The size is the byte length of
-the canonical JSON that is serialized anyway for hashing and upload, so there is no extra measurement
-pass and no BSON calculation. Types without a configured entry are never touched.
+The gate compares the **BSON size** of the leaf against the threshold, because MongoDB's 16 MiB limit is
+on BSON bytes, not JSON bytes. BSON adds a type byte and an index key per array element and a length
+prefix per object, so for reference-heavy sections it is larger than the JSON (an estimated 62 JSON bytes
+versus 72 BSON bytes for a `{ reference }` entry, to be confirmed by measurement). Size it with
+`BSON.calculateObjectSize({ section })` (exported by the `mongodb` package already in use; no new
+dependency). It walks the value without allocating a copy. The canonical JSON is still what is hashed
+and uploaded, so a section is traversed once for the gate and once for serialization.
+
+Task 3 measures real-shaped sections (JSON bytes, BSON bytes, ratio) before the default is fixed. If the
+measured ratio makes 14 MiB of BSON too tight for the rest of the document, lower the default.
+Types without a configured entry are never touched.
 
 Residual risk: the gate does not see the rest of the document. A Composition whose non-`section` fields
-exceed about 2 MiB (16 MiB minus the 14 MiB default) can still fail the Mongo write while `section` is
-just under the threshold. This is rare, and an operator can lower `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`. The
-existing `isDocumentSizeError` handling still reports such a write as failed rather than dropping it.
+exceed about 2 MiB (16 MiB minus the 14 MiB default, in BSON bytes) can still fail the Mongo write while
+`section` is just under the threshold. This is rare, and an operator can lower
+`COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`. The existing `isDocumentSizeError` handling still reports
+such a write as failed rather than dropping it.
 
 A write over an existing `_blobMeta` skips the size check entirely (sticky).
 
@@ -156,8 +170,8 @@ Inside `_processEntry` for a non-string leaf (`section`):
 
 1. Value absent → unchanged behavior (explicit removal clears the sidecar and sweeps the live
    object; omission under `smartMerge` keeps it, via `reconcileLeavesAsync`).
-2. Decide whether to externalize: `priorBlobMeta` present (sticky) → yes; else serialized `section`
-   size `≥ COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`.
+2. Decide whether to externalize: `priorBlobMeta` present (sticky) → yes; else `section`
+   BSON size `≥ COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`.
 3. Serialize with a canonical, key-sorted `JSON.stringify` so the same content always hashes the same,
    regardless of key order in the request versus Mongo. `computeContentHashAsync(bytes)`.
 4. If `!alwaysCreateNew` (`$merge`) and the hash equals `priorBlobMeta.hash` and the live object still
@@ -176,9 +190,11 @@ overwrite the leaf with the incoming value and delete the omitted sections. For 
 `smartMerge`, hydrate the stored `section` first, run it through the normal array merge, and offload only
 the merged result.
 
-The only code that changes in the existing flow: value typing (`string` → bytes of the codec), the
-sticky branch before the "below threshold, clear sidecar" return, and the size gate. Stash,
-rollback, key claim, version-conflict reconcile and sweep are reused unchanged.
+Code that changes in the existing flow: in `Base64DataManager`, value typing (`string` → bytes of the
+codec), the sticky branch before the "below threshold, clear sidecar" return, the size gate, and the
+retrieve, history and reconcile functions that assume a string; plus `resourceMerger` and
+`smartMergeBuilder` for the partial `$merge` above. Stash, rollback, key claim, version-conflict
+reconcile and sweep are reused unchanged.
 
 ### 4. Read path
 
@@ -207,9 +223,12 @@ Requirements for Composition specifically:
   view-control case.
 - **Bounded memory and fan-out.** Hydration of several 15–100 MB sections in one search page is the
   main new risk. Cap concurrent retrievals per request (reuse `cloudStorageBatchDownloadSize`),
-  and add a per-request byte budget for hydrated JSON (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`,
-  default 1 GiB, sized for about 10 sections of 100 MB), checked up front from each sidecar's `rawSize`
-  before anything is downloaded. The budget is a **request-scoped counter owned by the caller** of the
+  and add a per-request budget in **estimated heap bytes** (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`,
+  default 1 GiB). Each document is charged `rawSize * 1024 * COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR`
+  (default 4), because one request can hold the S3 buffer, the decoded string, the parsed object graph
+  and the serialized response at once. The factor is set from the parse expansion measured in the Task 8
+  benchmark; at 4, the 1 GiB default admits about 256 MiB of stored JSON per request, which is two
+  100 MB sections, not ten. Checked up front from each sidecar's `rawSize` before anything is downloaded. The budget is a **request-scoped counter owned by the caller** of the
   `RETRIEVE` hook (search, stream reader, `$everything`, `$graph`), not by `_processRetrieveEntry`, which
   sees one document at a time and has no request context. Over budget fails the request with an error
   `OperationOutcome` (`413`, asking the caller to reduce `_count` or fetch by id) and increments
@@ -248,7 +267,20 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
   `section.code` values only (small). `entry` references are what makes the section large, so they are
   not indexed.
 
-### 7. Delete, orphans, migration
+### 7. Other readers of the Mongo document
+
+An offloaded Composition in Mongo has `_blobMeta` and no `section`. Anything that reads the stored
+document directly, not through the API read path, sees that shape:
+
+| Reader | Behavior |
+|---|---|
+| FHIR API reads (id, vread, search, stream, `$everything`, `$graph`, export) | Hydrated by `RETRIEVE` (§4). |
+| Change events (`ChangeEventProducer`, Kafka) | Carry id, resource type, event type and timestamp only, not the resource body. No change. |
+| History (`HistoryKafkaProducer` to ClickHouse, and the Mongo history collection) | Expected to hold `_blobMeta` and no `section` (history is built after `transformHistoryAsync`); the content lives at `{Type}_4_0_0_History/{uuid}/{hash}`. A ClickHouse history read must hydrate the same way as a Mongo history read. Task 4 verifies the order and adds the hydrate. |
+| Admin scripts reading Mongo directly | Must go through the manager with `RETRIEVE`; Task 6 audits `src/admin/scripts/`. |
+| Out-of-repo readers (analytics, ETL, Atlas queries, backups tooling) | See `_blobMeta` and no `section`. Not covered by this design; owners are told before the flag is enabled (Task 8). |
+
+### 8. Delete, orphans, migration
 
 - **Delete:** `removeHelper` already sweeps the live prefix for a removed resource and relies on
   history objects remaining for the history rows. Same for Composition.
@@ -264,6 +296,8 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
   over an existing `_blobMeta` (sticky), so offloaded Compositions keep their `section` and a write never
   leaves an inline `section` beside a stale sidecar. Reads of offloaded documents cannot be switched off
   until an admin "rehydrate to inline" script has run (only possible for documents under 16 MiB).
+  **One-way door:** an offloaded Composition whose inline form would exceed 16 MiB can never go back to
+  inline. The ADR records this; the rollout accepts it per document, not per environment.
 
 ## Failure modes
 
@@ -271,7 +305,7 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
 |---|---|
 | S3 upload fails | Write fails; Mongo is untouched (upload is before the commit). |
 | Mongo write fails after upload | Rollback deletes the object this request uploaded. |
-| Crash between upload and commit | Orphan object left in S3 (out of scope, see §7). |
+| Crash between upload and commit | Orphan object left in S3 (out of scope, see §8). |
 | Two writers race | Existing `If-None-Match` key claim plus version-conflict reconcile. |
 | Live object missing on read | Request fails (`500` error `OperationOutcome`), error log, metric, operator alert. |
 | S3 download fails or times out | Request fails (`503` with `Retry-After`), so the client retries; metric and error log. |
@@ -282,7 +316,7 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
 
 Metrics (tenant-free, low cardinality, per resource type): `resource_offload_total`
 (`outcome=uploaded|hash_skipped|failed`), `resource_offload_bytes`, `resource_hydrate_duration_seconds`,
-`resource_hydrate_missing_total`, `resource_hydrate_failed_total`, `resource_hydrate_budget_exceeded_total`. Reuse the existing logging helpers and
+`resource_hydrate_missing_total`, `resource_hydrate_failed_total`, `resource_hydrate_budget_exceeded_total`, `resource_offload_bson_bytes` (gated BSON size). Reuse the existing logging helpers and
 propagate trace context through the S3 calls as the Binary path already does. Spans for upload and
 hydrate carry size and key prefix, never content.
 
@@ -312,4 +346,5 @@ Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download
   `$merge` and history (the persisted document keeps it).
 - Flag off with an offloaded Composition present: reads still return `section`; a write keeps it in S3.
 - Streamed search over budget: the response is aborted, not ended as a clean `200`.
+- Gate uses BSON size: a section whose JSON is under the threshold but whose BSON is over it is offloaded (unit test, reference-heavy data).
 - Budget check uses bytes: a sidecar with `rawSize` (KiB) over a small byte budget fails (unit test).

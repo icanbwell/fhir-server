@@ -11,6 +11,8 @@ Conventions: CommonJS, camelCase files, no ticket IDs in code or tests, new clas
 ## Task 0 — Blockers before code (no code)
 
 - Start the Tech Design Doc and the ADR (`docs/adr/`). Code may proceed on the branch; merge waits on EA.
+- Link the Tech Design Review (Jira) and the ADR on the PR before any code merges.
+- The ADR records the one-way door (spec §8: an offloaded Composition over 16 MiB inline cannot be rehydrated) and the other-readers table (spec §7).
 
 ## Task 1 — Read-order fix (security, do first)
 
@@ -33,7 +35,7 @@ then restored unfiltered.
 - `src/utils/configManager.js`: `compositionSectionOffloadThresholdBytes` (`COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`,
   default 14680064, configurable; reject values at or above the BSON limit headroom), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
   `compositionSectionHydrateBudgetBytes` (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`, default 1073741824,
-  about 10 sections of 100 MB; effective value is `min(configured, 25% of the worker V8 heap limit)`).
+  estimated heap bytes; effective value is `min(configured, 25% of the worker V8 heap limit)`), and `compositionSectionHydrateHeapFactor` (`COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR`, default 4, set from the Task 8 benchmark).
 - Unit tests for defaults, parsing, an override and an invalid threshold falling back to the default next to the existing configManager tests.
 - Add the plain `{ dataPath: "/section", blobMetaPath: "/_blobMeta" }` Composition entry to
   `src/dataLayer/base64DataResources.json`. The flag gates only **new** offloads: with it off the entry stays
@@ -53,18 +55,18 @@ Files: `src/dataLayer/base64DataManager.js`, `src/utils/contentHash.js` (reuse),
    `_uploadFreshLiveObjectAsync`, `_processRetrieveEntry`, `reconcileLeavesAsync`, `_processHistoryEntry`
    with codec calls keyed on the leaf type. Existing Binary tests must pass unchanged (run the full blobStorage unit and
    integration suites after this step).
-3. Size gate: offload a non-string leaf when its serialized size reaches
+3. Size gate: offload a non-string leaf when its BSON size (`BSON.calculateObjectSize({ section })`, from `mongodb`) reaches
    `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES` (string leaves keep the 64 KB Binary threshold); skip the check
    when a prior sidecar exists. Tests: below
    threshold stays inline with no S3 call; at/above uploads; a large non-`section` field with a small
-   `section` stays inline; Binary behavior unchanged.
+   `section` stays inline; Binary behavior unchanged; reference-heavy data with JSON under the threshold but BSON over it is offloaded. Measure JSON vs BSON size on real-shaped sections and record the ratio in the ADR; lower the default if 2 MiB headroom is too tight.
 4. Sticky: before the "below threshold, clear sidecar" return, keep uploading for a non-string leaf when a prior
    sidecar exists. Tests: grow past 14 MiB, shrink, still in S3 and still reads; explicit removal still
    clears the sidecar and sweeps the live object; omission under `smartMerge` keeps it.
 5. S3-preferred read: when the sidecar exists, ignore an inline value and drop it on the next write.
 6. Memory guard: bounded concurrency in `_processRetrieveEntry`; the byte budget is a request-scoped
    counter owned by each `RETRIEVE` caller (search, `mongoStreamReader`, `$everything`, `$graph`, export
-   batch), checked from `rawSize * 1024` (`rawSize` is KiB). Buffered: `413` before any download.
+   batch), charged as `rawSize * 1024 * heapFactor` (`rawSize` is KiB). Buffered: `413` before any download.
    Streamed: abort the response, never a clean truncated `200`. Tests: a sidecar over a small byte
    budget fails; streamed over budget aborts. Mocked client.
 7. Missing live object: fail the request (`500`) with an error log, metric and alert; S3 download
@@ -79,6 +81,7 @@ Files: `src/dataLayer/base64DataManager.js`, `src/utils/contentHash.js` (reuse),
 - Verify `create`, `update`, `patch` and the other write-pipeline builders
   need no change beyond the manager (they already call it for Binary); add an integration test per path
   with a Composition over the threshold (use a low test threshold; also one real >16 MiB case).
+- ClickHouse history (`HistoryKafkaProducer`) payload: confirm it is built after `transformHistoryAsync` (so `_blobMeta`, no `section`) and hydrate on ClickHouse history reads. Test it.
 - Sidecar persistence: assert `_blobMeta` survives create, update, `$merge` and history (serializer map).
 - History: assert the history entry holds `_blobMeta` and stays small, `_history` and vread
   return the full section (`historyRead: true`), and patch diagnostics use the placeholder.
@@ -103,6 +106,7 @@ In `src/admin/scripts/` with a runner in `src/admin/runners/`, following
 
 - Optional offload of existing large inline Compositions; and rehydrate-to-inline (documents under
   16 MiB only) for rollback.
+- Audit `src/admin/scripts/` and other direct Mongo readers of Composition; route them through the manager.
 
 ## Task 7 — Observability
 
@@ -115,11 +119,13 @@ only. Alert on `resource_hydrate_missing_total` and on a sustained `resource_hyd
 
 1. Merge with the flag off; run the full suite (`JEST_MAX_OLD_SPACE_SIZE=6144 make tests`) and lint.
 2. Enable in a lower environment; replay a >16 MiB Composition through `$merge`; check the metrics and
-   the 14 MiB boundary; benchmark canonical-JSON serialize + hash on a 14 MiB `section`.
+   the 14 MiB boundary; benchmark canonical-JSON serialize + hash on a 14 MiB `section`; measure heap
+   growth of hydrate (buffer, string, parse, serialize) to set `COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR`.
 3. Before enabling in production, confirm the production `MAX_OLD_SPACE_SIZE_BYTES` and `WORKER_COUNT`
    for every reader deployment and raise them if the heap cannot hold the effective hydrate budget.
    Enable after EA approval; watch hydrate latency and memory on the reader pods.
-4. Tell the upstream writers when writes over 16 MiB start succeeding, so their handling of the
+4. Tell owners of any out-of-repo Mongo readers (analytics, ETL, backup tooling) before enabling (spec §7).
+5. Tell the upstream writers when writes over 16 MiB start succeeding, so their handling of the
    16 MiB rejection can be revisited.
 
 ## Risks to watch
