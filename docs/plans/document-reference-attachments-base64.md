@@ -73,12 +73,14 @@ datastore (the live and history buckets already serve Binary).
   before. There each element keeps the GridFS file of the merged element when the current version
   holds it or the version this request first read did not (this request's own upload); a file this
   request read yields to the current file of the element with the same `id`, also when that element
-  has none, and an element without `id` drops it. Next to a pointer only a file the current version
-  holds next to the same pointer, and none next to this request's own inline data; this request's
-  own upload drops the pointer and stored inline data, as without a conflict. A file that a retry
-  saw in the current version is never taken for this request's own upload in a later retry. With
-  the global flag off no leaf is reconciled, so the retry never calls the live bucket. Binary keeps
-  the old retry path.
+  has none; an element without `id` keeps it for a full replace (a PUT, or a `$merge` with
+  `smartMerge=false`), which sent that element again, and drops it for any other merge. Next to a
+  pointer only a file the current version holds next to the same pointer, and none next to this
+  request's own inline data; this request's own upload drops the pointer and stored inline data, as
+  without a conflict. A file that a retry saw in the current version, or that an earlier write of
+  the same request read (a streaming `$merge` that writes the document in two batches), is never
+  taken for this request's own upload. With the global flag off no leaf is reconciled, so the retry
+  never calls the live bucket. Binary keeps the old retry path.
 - **Rollback of a failed write** deletes only this request's own uploads, by the key in its stash
   entry, never by the pointer at a position, so a retry that moved elements never deletes another
   attachment's object. It reads every stash entry of the resource, so an upload the retry moved to
