@@ -73,8 +73,9 @@ function safeTtlSeconds(value, defaultValue) {
     const isIntegerLike =
         (typeof value === 'string' && /^[0-9]+$/.test(value)) || Number.isInteger(value);
     const seconds = isIntegerLike ? Number(value) : NaN;
-    if (seconds >= 0 && seconds <= MAX_TTL_SECONDS_AFTER_FINISHED) {
-        return seconds;
+    if (seconds >= 0) {
+        // a well-formed but too long ttl is clamped to the maximum instead of replaced by the default
+        return Math.min(seconds, MAX_TTL_SECONDS_AFTER_FINISHED);
     }
     logWarn(`Ignoring invalid export job param ttlSecondsAfterFinished, using ${defaultValue}`);
     return defaultValue;

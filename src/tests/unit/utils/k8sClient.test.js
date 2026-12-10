@@ -226,6 +226,8 @@ describe('K8sClient', () => {
                 ['valid values pass through', { ram: '2', requestsMemory: '4G', limitsMemory: '16G' }, '2', '4G', '16G'],
                 ['upper bounds are allowed', { ram: '4', requestsMemory: '16G', limitsMemory: '16G' }, '4', '16G', '16G'],
                 ['binary and decimal units', { requestsMemory: '512Mi', limitsMemory: '4Gi' }, '1', '512Mi', '4Gi'],
+                ['unitless bytes', { requestsMemory: '1000000' }, '1', '1000000', '8G'],
+                ['null values use defaults', { ram: null, requestsMemory: null, limitsMemory: null }, '1', '2G', '8G'],
                 ['lowercase k kilo unit', { requestsMemory: '500000k' }, '1', '500000k', '8G'],
                 ['over-max cpu falls back', { ram: '5' }, '1', '2G', '8G'],
                 ['millicpu falls back', { ram: '500m' }, '1', '2G', '8G'],
@@ -256,7 +258,10 @@ describe('K8sClient', () => {
                 ['valid numeric string', '120', 120],
                 ['zero', 0, 0],
                 ['non-numeric string', 'abc', 60],
-                ['above max', 99999999999, 60],
+                ['at max', 604800, 604800],
+                ['one over max is clamped', 604801, 604800],
+                ['far above max is clamped', 99999999999, 604800],
+                ['null', null, 60],
                 ['negative', -1, 60],
                 ['decimal', 1.5, 60]
             ])('ttlSecondsAfterFinished %s', async (_name, ttl, expected) => {
