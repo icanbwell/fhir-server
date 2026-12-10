@@ -1033,7 +1033,7 @@ class Base64DataManager {
         return fileIds;
     }
 
-    getLiveObjectRefsOrResourceLastUpdated (resource) {
+    getLiveObjectRefsOrResourceLastUpdated (resource, storedLastUpdated) {
         const refs = new Map();
         if (!resource || !this.enableBase64FieldCloudStorage) {
             return refs;
@@ -1043,17 +1043,20 @@ class Base64DataManager {
             return refs;
         }
         const fallback = this._normalizeStamp(resource.meta && resource.meta.lastUpdated);
+        // the deleted version's time, not the DELETE's: a later object belongs to a write racing the DELETE
+        const arrayBound = storedLastUpdated ? this._normalizeStamp(storedLastUpdated) : fallback;
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
             const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
             this._processPathsSync(resource, dataSegments, [], ({ parent, indices }) => {
                 const blobMeta = parent[blobMetaLeaf];
-                let lastUpdated = (blobMeta && blobMeta.lastUpdated) || fallback;
+                const inArray = dataSegments.includes('[]');
+                let lastUpdated = (blobMeta && blobMeta.lastUpdated) || (inArray ? arrayBound : fallback);
                 // A write that only removes an array element starts no cleanup, so the removed
                 // attachment's object can be newer than every pointer left: take the later bound.
-                if (dataSegments.includes('[]') && this._toEpochMs(fallback) > this._toEpochMs(lastUpdated)) {
-                    lastUpdated = fallback;
+                if (inArray && this._toEpochMs(arrayBound) > this._toEpochMs(lastUpdated)) {
+                    lastUpdated = arrayBound;
                 }
                 if (lastUpdated) {
                     refs.set(this._substituteIndices(dataSegments, indices), lastUpdated);
@@ -1235,8 +1238,9 @@ class Base64DataManager {
      * A copy of the document this request wrote, for `resolveWriteForExternalizedDataChange` on a
      * retry: the merge appends elements of `resourceToMerge` as they are and then removes their
      * `_blobMeta`. Null when no configured path of the type is inside an array, or when neither
-     * document has a pointer inside an array (such a write retries as before). Also with the global
-     * flag off: the pointers inside an array still follow their elements.
+     * document has a pointer inside an array and neither has inline data inside an array while the
+     * other has a GridFS file there (such a write retries as before). Also with the global flag
+     * off: the pointers inside an array still follow their elements.
      * @param {Object} resource
      * @param {Object} [currentResource] - the version being written over.
      * @returns {Object|null}
@@ -1249,10 +1253,46 @@ class Base64DataManager {
         if (!entries.some((entry) => this._parseJsonPointer(entry.dataPath).includes('[]'))) {
             return null;
         }
-        if (!this.hasPointerInArray(resource) && !(currentResource && this.hasPointerInArray(currentResource))) {
+        if (!this.hasPointerInArray(resource) && !(currentResource && this.hasPointerInArray(currentResource)) &&
+            !this._mixesInlineDataAndFile(resource, currentResource)) {
             return null;
         }
         return deepcopy(resource);
+    }
+
+    /**
+     * Whether this request's inline data meets a stored GridFS file inside an array, or this
+     * request's GridFS upload meets stored inline data: merged as before, the element would hold
+     * both, and reads serve them concatenated.
+     * @param {Object} resource
+     * @param {Object} [currentResource]
+     * @returns {boolean}
+     */
+    _mixesInlineDataAndFile (resource, currentResource) {
+        if (!currentResource) {
+            return false;
+        }
+        const storageOf = (doc) => {
+            const storage = { data: false, fileIds: new Set() };
+            for (const entry of this.resourcePaths[doc.resourceType] || []) {
+                const dataSegments = this._parseJsonPointer(entry.dataPath);
+                if (!dataSegments.includes('[]')) {
+                    continue;
+                }
+                const leafKey = dataSegments[dataSegments.length - 1];
+                this._processPathsSync(doc, dataSegments, [], ({ parent }) => {
+                    storage.data = storage.data || (!!parent && parent[leafKey] !== undefined);
+                    if (parent && parent._file_id) {
+                        storage.fileIds.add(parent._file_id);
+                    }
+                });
+            }
+            return storage;
+        };
+        const own = storageOf(resource);
+        const stored = storageOf(currentResource);
+        return (own.data && stored.fileIds.size > 0) ||
+            (stored.data && [...own.fileIds].some((fileId) => !stored.fileIds.has(fileId)));
     }
 
     /**
@@ -1339,6 +1379,7 @@ class Base64DataManager {
         const storedPointers = [];
         const storedFileIds = new Set();
         const storedFileIdById = new Map();
+        const storedIds = new Set();
         const storedPairs = new Set();
         const pairOf = (fileId, pointer) => `${fileId}|${pointer.hash}|${this._toEpochMs(pointer.lastUpdated)}`;
         this._processPathsSync(currentResource, dataSegments, [], ({ parent, indices }) => {
@@ -1348,6 +1389,9 @@ class Base64DataManager {
             }
             const fileId = parent && parent._file_id;
             const id = (this._parentAt(currentResource, elementSegments, indices) || {}).id;
+            if (id !== undefined) {
+                storedIds.add(id);
+            }
             if (fileId) {
                 storedFileIds.add(fileId);
                 if (pointer) {
@@ -1361,17 +1405,26 @@ class Base64DataManager {
         // The diff skips `_file_id` too, so it follows its element here: a file the current version
         // holds, or one the version this request first read did not hold (this request's own
         // upload); else, a file this request read, the current file of the element with the same id
-        // (a concurrent change wins). None when the merged element has none. Next to a pointer only
-        // a file the current version holds next to the same pointer, and none next to this
-        // request's own inline data: any other would shadow them on read.
+        // (a concurrent change wins, also when it has none), and none without an id. None when the
+        // merged element has none. Next to a pointer only a file the current version holds next to
+        // the same pointer, and none next to this request's own inline data: any other would shadow
+        // them on read.
         const readFileIds = (this._readFirstRead(requestInfo, uuid) || {}).fileIds;
+        if (readFileIds) {
+            // the next retry must not take a file of this version for this request's own upload
+            storedFileIds.forEach((fileId) => readFileIds.add(fileId));
+        }
         const isOwnUpload = (fileId) => !!fileId && !storedFileIds.has(fileId) && !!readFileIds && !readFileIds.has(fileId);
         const fileIdOf = (mergedParent, element) => {
             const fileId = mergedParent ? mergedParent._file_id : undefined;
             if (!fileId || storedFileIds.has(fileId) || isOwnUpload(fileId)) {
                 return fileId;
             }
-            return (element.id !== undefined && storedFileIdById.get(element.id)) || fileId;
+            // without an id nothing tells which element now holds it: no file rather than old bytes
+            if (element.id === undefined) {
+                return undefined;
+            }
+            return storedIds.has(element.id) ? storedFileIdById.get(element.id) : fileId;
         };
         let moved = false;
         const diverged = [];
@@ -1397,6 +1450,10 @@ class Base64DataManager {
                 } else {
                     this._clearField(parent, '_file_id');
                 }
+                moved = true;
+            }
+            if (!blobMeta && parent && isOwnUpload(fileId) && parent[leafKey] !== undefined) {
+                this._clearField(parent, leafKey); // stored inline data that this request's upload replaced
                 moved = true;
             }
             if (!blobMeta) {
