@@ -33,9 +33,9 @@ then restored unfiltered.
 ## Task 2 — Config and flags
 
 - `src/utils/configManager.js`: `resourceOffloadThresholdBytes` (`RESOURCE_OFFLOAD_THRESHOLD_BYTES`,
-  default 15728640), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
+  default 15728640, configurable; reject values at or above the BSON limit headroom), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
   a per-request hydration byte budget.
-- Unit tests for defaults and parsing next to the existing configManager tests.
+- Unit tests for defaults, parsing, an override and an invalid threshold falling back to the default next to the existing configManager tests.
 - Extend `src/dataLayer/base64DataResources.json` loading to read the optional `encoding`, `mode` and
   `sticky` fields (defaults keep Binary identical). Add the Composition entry behind the flag: when the
   flag is off the entry is ignored.

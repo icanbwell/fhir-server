@@ -15,7 +15,8 @@ other Composition field is offloaded, and there is no generic "any resource over
 
 1. **`Composition.section` is a configured externalized field**, onboarded the way `Binary.data` is
    (`src/dataLayer/base64DataResources.json` → `{ dataPath, blobMetaPath }`), reusing `Base64DataManager`.
-2. **Size trigger: 15 MiB.** When the Composition about to be written reaches 15 MiB (15,728,640 bytes),
+2. **Size trigger: configurable, default 15 MiB.** The threshold is set by `RESOURCE_OFFLOAD_THRESHOLD_BYTES`
+   (default 15,728,640). When the Composition about to be written reaches the threshold,
    its `section` is moved to S3. 15 rather than 16 leaves room for the sidecar, the
    history wrapper and BSON overhead.
 3. **Sticky.** Once a field is in S3 (`_blobMeta` present), every later write of that field goes to
@@ -99,7 +100,9 @@ other Composition field is offloaded, and there is no generic "any resource over
 
 New env vars (read in `configManager.js`, wired like the existing base64 settings):
 
-- `RESOURCE_OFFLOAD_THRESHOLD_BYTES`, default `15728640`.
+- `RESOURCE_OFFLOAD_THRESHOLD_BYTES`, default `15728640` (15 MiB). Validated at startup: must be a positive
+  integer below the 16 MiB BSON limit minus headroom for the sidecar and history wrapper; otherwise the
+  server logs an error and falls back to the default.
 - `COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off. Sits under the existing
   `BASE64_FIELD_CLOUD_STORAGE_ENABLED` (the clients and buckets are the same).
 
