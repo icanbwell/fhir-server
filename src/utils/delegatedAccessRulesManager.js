@@ -2,24 +2,19 @@ const { assertTypeEquals, assertIsValid } = require('./assertType');
 const { ConfigManager } = require('./configManager');
 const { DatabaseQueryFactory } = require('../dataLayer/databaseQueryFactory');
 const { CustomTracer } = require('./customTracer');
-const { MongoQuerySimplifier } = require('./mongoQuerySimplifier');
-const { RethrownError } = require('./rethrownError');
-const {
-    SearchFilterFromReference
-} = require('../operations/query/filters/searchFilterFromReference');
 const { ReferenceParser } = require('./referenceParser');
 const { QueryItem } = require('../operations/graph/queryItem');
-const { ForbiddenError } = require('./httpErrors');
 const {
-    CONSENT_OF_LINKED_PERSON_INDEX,
     PERSON_PROXY_PREFIX,
     SENSITIVE_CATEGORY,
-    CONSENT_CATEGORY
+    CONSENT_CATEGORY,
+    DELEGATED_ACCESS
 } = require('../constants');
-const { dateQueryBuilder } = require('./querybuilder.util');
 const { isUuid, generateUUIDv5 } = require('./uid.util');
 const { logWarn } = require('../operations/common/logging');
 const { SecurityTagSystem } = require('./securityTagSystem');
+const { CRUDS_LETTERS } = require('../operations/security/smartScopeParser');
+const { allowDecision, refuseDecision, DELEGATED_ACCESS_REASON } = require('./delegatedAccessDecision');
 
 /**
  * @typedef DelegatedAccessFilteringRules
@@ -28,7 +23,104 @@ const { SecurityTagSystem } = require('./securityTagSystem');
  * @property {string | null} provisionPeriodStart - Start date of the provision period
  * @property {string | null} provisionPeriodEnd - End date of the provision period
  * @property {string[]} deniedSensitiveCategories - List of sensitive categories denied
+ * @property {string[]} [permittedSensitiveCategories] - List of sensitive categories permitted.
+ *  Only set when enableDelegatedConsentResourcePermissions is on.
+ * @property {Map<string, string[]>} [resourcePermissions] - CRUDS letters the Consent permits,
+ *  by resource type. A resource type without an entry is not permitted. Only set when
+ *  enableDelegatedConsentResourcePermissions is on.
  */
+
+/**
+ * Why a delegated Consent was refused. Logged as `reason`; the response stays a plain 403.
+ */
+const DELEGATED_CONSENT_REFUSAL_REASON = Object.freeze({
+    CONSENT_REFERENCE_MISSING: 'consent_reference_missing',
+    CONSENT_REFERENCE_MULTIPLE: 'consent_reference_multiple',
+    CONSENT_ID_NOT_UUID: 'consent_id_not_uuid',
+    CONSENT_ID_HAS_AUTHORITY: 'consent_id_has_authority',
+    CONSENT_NOT_FOUND: 'consent_not_found',
+    CONSENT_AMBIGUOUS: 'consent_ambiguous',
+    CONSENT_NOT_ACTIVE: 'consent_not_active',
+    PROVISION_NOT_PERMIT: 'provision_not_permit',
+    CATEGORY_NOT_ALLOWED: 'category_not_allowed',
+    PERIOD_MISSING: 'period_missing',
+    PERIOD_INVALID: 'period_invalid',
+    PERIOD_NOT_STARTED: 'period_not_started',
+    PERIOD_ENDED: 'period_ended',
+    GRANTOR_MISMATCH: 'grantor_mismatch',
+    ACTOR_MISMATCH: 'actor_mismatch'
+});
+
+/**
+ * Wraps a single value in an array and turns a missing value into an empty array.
+ * @param {*} value
+ * @return {Array}
+ */
+function asArray(value) {
+    if (Array.isArray(value)) {
+        return value;
+    }
+    return value ? [value] : [];
+}
+
+/**
+ * Returns the codes of the codings that belong to a code system. The system is matched
+ * case-insensitively and codings without a code are skipped.
+ * @param {Object} params
+ * @param {Object[]} params.codings
+ * @param {string} params.system
+ * @return {string[]}
+ */
+function codesOfSystem({ codings, system }) {
+    const lowerSystem = system.toLowerCase();
+    return codings
+        .filter((coding) => coding?.code && coding.system?.toLowerCase() === lowerSystem)
+        .map((coding) => coding.code);
+}
+
+/**
+ * Returns the sensitive category codes of the nested provisions of one type (permit or deny).
+ * @param {Object} params
+ * @param {Object[]} params.nestedProvisions
+ * @param {'permit' | 'deny'} params.type
+ * @return {string[]}
+ */
+function sensitiveCategoryCodes({ nestedProvisions, type }) {
+    return nestedProvisions
+        .filter((nestedProvision) => nestedProvision?.type === type)
+        .flatMap((nestedProvision) =>
+            codesOfSystem({
+                codings: asArray(nestedProvision.securityLabel),
+                system: SENSITIVE_CATEGORY.SYSTEM
+            })
+        );
+}
+
+/**
+ * Defines a property that is left out of enumeration, so the rules do not show up in logs.
+ * @param {Object} target
+ * @param {string} name
+ * @param {*} value
+ */
+function defineHiddenProperty(target, name, value) {
+    Object.defineProperty(target, name, { value, enumerable: false });
+}
+
+/**
+ * Returns the CRUDS letters an access request stands for. The legacy 'read' is r and s, the legacy
+ * 'write' is c and u, and anything else is read as a string of letters, one per character.
+ * @param {string} accessRequested a CRUDS letter, an in-order letter combination, 'read' or 'write'
+ * @return {string[]}
+ */
+function requestedLetters(accessRequested) {
+    if (accessRequested === 'read') {
+        return ['r', 's'];
+    }
+    if (accessRequested === 'write') {
+        return ['c', 'u'];
+    }
+    return String(accessRequested || '').split('');
+}
 
 /**
  * Manager for handling filtering rules for delegated actors
@@ -61,8 +153,48 @@ class DelegatedAccessRulesManager {
     }
 
     /**
-     * Returns the filtering rules for a delegated actor.
-     * filteringRules as null represents no consent found.
+     * Whether a JWT `entitlements` entry is a `Consent/<id>` reference. A non-string entry is not.
+     * @param {*} entitlement
+     * @return {boolean}
+     */
+    static isConsentReference(entitlement) {
+        return typeof entitlement === 'string' &&
+            ReferenceParser.parseReference(entitlement).resourceType === 'Consent';
+    }
+
+    /**
+     * The Consent a RelatedPerson token names: `entitlements` must hold exactly one
+     * `Consent/<uuid>` entry, with no authority. Anything else is refused without a read.
+     * @param {*} entitlements
+     * @return {{ consentReference: string|null, refusalReason: string|null }}
+     */
+    static getRelatedPersonConsentReference(entitlements) {
+        const consentReferences = (Array.isArray(entitlements) ? entitlements : []).filter(
+            (entitlement) => DelegatedAccessRulesManager.isConsentReference(entitlement)
+        );
+        if (consentReferences.length !== 1) {
+            return {
+                consentReference: null,
+                refusalReason: consentReferences.length === 0
+                    ? DELEGATED_CONSENT_REFUSAL_REASON.CONSENT_REFERENCE_MISSING
+                    : DELEGATED_CONSENT_REFUSAL_REASON.CONSENT_REFERENCE_MULTIPLE
+            };
+        }
+        const [consentReference] = consentReferences;
+        const { id, sourceAssigningAuthority } = ReferenceParser.parseReference(consentReference);
+        if (!isUuid(id)) {
+            return { consentReference, refusalReason: DELEGATED_CONSENT_REFUSAL_REASON.CONSENT_ID_NOT_UUID };
+        }
+        if (sourceAssigningAuthority) {
+            return { consentReference, refusalReason: DELEGATED_CONSENT_REFUSAL_REASON.CONSENT_ID_HAS_AUTHORITY };
+        }
+        return { consentReference, refusalReason: null };
+    }
+
+    /**
+     * Returns the filtering rules for a delegated actor. For a RelatedPerson actor, reads the
+     * Consent named in its `entitlements` by id and checks it against the token.
+     * filteringRules as null means the Consent was refused.
      *
      * @param {Object} params
      * @param {string} params.base_version
@@ -72,8 +204,7 @@ class DelegatedAccessRulesManager {
      *
      * @return {Promise<{
      *  filteringRules: DelegatedAccessFilteringRules | null,
-     *  actorConsentQueries: QueryItem[],
-     *  actorConsentQueryOptions: import('mongodb').FindOptions<import('mongodb').DefaultSchema>[]
+     *  actorConsentQueries: QueryItem[]
      * }>}
      */
     async getFilteringRulesAsync({
@@ -90,15 +221,12 @@ class DelegatedAccessRulesManager {
         if (!_debug && actor._filteringRules !== undefined) {
             return {
                 filteringRules: actor._filteringRules,
-                actorConsentQueries: [],
-                actorConsentQueryOptions: []
+                actorConsentQueries: []
             };
         }
 
-        const actorReference = actor.reference;
-
         // An Organization actor's Consent is org-level (no `patient` field), so it can never
-        // match the query below. Skip the lookup and trust the upstream mint-time check.
+        // pass the grantor check below. Skip the lookup and trust the login-time check.
         if (actor.isOrganizationActor === true) {
             const filteringRules = {
                 consentId: null,
@@ -113,46 +241,61 @@ class DelegatedAccessRulesManager {
             actor._filteringRules = filteringRules;
             return {
                 filteringRules,
-                actorConsentQueries: [],
-                actorConsentQueryOptions: []
+                actorConsentQueries: []
             };
         }
+
+        // A RelatedPerson actor's Consent is the one named in its `entitlements`. Any failed
+        // check is logged with its reason and returns `filteringRules: null`.
+        const refuse = ({ reason, consentReference, actorConsentQueries = [] }) => {
+            logWarn('Delegated Consent refused', {
+                source: 'DelegatedAccessRulesManager.getFilteringRulesAsync',
+                reason,
+                args: { consentReference }
+            });
+            return { filteringRules: null, actorConsentQueries };
+        };
 
         const filteringRulesObj = await this.customTracer.trace({
             name: 'DelegatedAccessRulesManager.getFilteringRulesAsync',
             func: async () => {
-                // Fetch Consent resources from database
-                const { consentResources, queryItem, options } =
-                    await this.fetchConsentResourcesAsync({
-                        personIdFromJwtToken,
-                        actorReference,
-                        base_version,
-                        _debug
+                const { consentReference, refusalReason } =
+                    DelegatedAccessRulesManager.getRelatedPersonConsentReference(actor.entitlements);
+                if (refusalReason) {
+                    return refuse({ reason: refusalReason, consentReference });
+                }
+
+                const { consents, queryItem } = await this.findConsentByReferenceAsync({
+                    consentReference,
+                    base_version,
+                    _debug
+                });
+                const actorConsentQueries = queryItem ? [queryItem] : [];
+
+                if (consents.length !== 1) {
+                    return refuse({
+                        reason: consents.length === 0
+                            ? DELEGATED_CONSENT_REFUSAL_REASON.CONSENT_NOT_FOUND
+                            : DELEGATED_CONSENT_REFUSAL_REASON.CONSENT_AMBIGUOUS,
+                        consentReference,
+                        actorConsentQueries
                     });
-
-                // No consent found - deny access
-                if (consentResources.length === 0) {
-                    return {
-                        filteringRules: null,
-                        actorConsentQueries: [queryItem],
-                        actorConsentQueryOptions: [options]
-                    };
                 }
 
-                // Multiple consents found - ambiguous, deny access for safety
-                if (consentResources.length > 1) {
-                    throw new ForbiddenError(
-                        `ambiguous permissions found for the actor ${actorReference}`
-                    );
+                const [consent] = consents;
+                // consentGrantsAccess logs the reason of the check that failed.
+                if (!this.consentGrantsAccess({
+                    consent,
+                    actorReference: actor.reference,
+                    personIdFromJwtToken,
+                    now: new Date()
+                })) {
+                    return { filteringRules: null, actorConsentQueries };
                 }
 
-                // Parse the single consent resource to extract filtering rules
-                const consent = consentResources[0];
-                const filteringRules = this.parseConsentFilteringRules({ consent });
                 return {
-                    filteringRules,
-                    actorConsentQueries: [queryItem],
-                    actorConsentQueryOptions: [options]
+                    filteringRules: this.parseConsentFilteringRules({ consent }),
+                    actorConsentQueries
                 };
             }
         });
@@ -162,7 +305,99 @@ class DelegatedAccessRulesManager {
         return filteringRulesObj;
     }
 
+    /**
+     * Whether a stored (server-enriched) reference points at `reference`. Matches the same
+     * fields SearchFilterFromReference.buildFilter queries: `_uuid` for a uuid id,
+     * `_sourceId` + `_sourceAssigningAuthority` for an id with an authority, else `_sourceId`.
+     * @param {Object|undefined} storedReference
+     * @param {string} reference
+     * @return {boolean}
+     */
+    static referenceMatches(storedReference, reference) {
+        if (!storedReference || typeof reference !== 'string') {
+            return false;
+        }
+        const { id, resourceType, sourceAssigningAuthority } = ReferenceParser.parseReference(reference);
+        if (!id || !resourceType) {
+            return false;
+        }
+        const typedId = `${resourceType}/${id}`;
+        if (isUuid(id)) {
+            return storedReference._uuid === typedId;
+        }
+        if (sourceAssigningAuthority) {
+            return storedReference._sourceId === typedId &&
+                storedReference._sourceAssigningAuthority === sourceAssigningAuthority;
+        }
+        return storedReference._sourceId === typedId;
+    }
 
+    /**
+     * Checks a Consent against the delegated token. Returns true when the Consent grants
+     * access; otherwise logs the reason of the first failed check and returns false.
+     * An unparseable period date fails its check.
+     * @param {Object} params
+     * @param {Object} params.consent
+     * @param {string} params.actorReference - `act.reference` from the token
+     * @param {string} params.personIdFromJwtToken - the grantor (`clientFhirPersonId`)
+     * @param {Date} params.now
+     * @return {boolean}
+     */
+    consentGrantsAccess({ consent, actorReference, personIdFromJwtToken, now }) {
+        const deny = (reason) => {
+            logWarn('Delegated Consent refused', {
+                source: 'DelegatedAccessRulesManager.consentGrantsAccess',
+                reason,
+                args: { consentReference: `Consent/${consent._uuid}` }
+            });
+            return false;
+        };
+        if (consent.status !== 'active') {
+            return deny(DELEGATED_CONSENT_REFUSAL_REASON.CONSENT_NOT_ACTIVE);
+        }
+        if (consent.provision?.type !== 'permit') {
+            return deny(DELEGATED_CONSENT_REFUSAL_REASON.PROVISION_NOT_PERMIT);
+        }
+        const allowedCategoryCodes = this.configManager.dataSharingAccessCodes;
+        const hasAllowedCategory = (consent.category || []).some(
+            (category) => (category?.coding || []).some(
+                (coding) => coding?.system === CONSENT_CATEGORY.DATA_SHARING_ACCESS.SYSTEM &&
+                    allowedCategoryCodes.includes(coding.code)
+            )
+        );
+        if (!hasAllowedCategory) {
+            return deny(DELEGATED_CONSENT_REFUSAL_REASON.CATEGORY_NOT_ALLOWED);
+        }
+        // A present but empty or unparseable date fails its check, as the old `$exists` query did.
+        const { start, end } = consent.provision.period || {};
+        if (start === undefined && end === undefined) {
+            return deny(DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_MISSING);
+        }
+        const startTime = start === undefined ? undefined : Date.parse(start);
+        const endTime = end === undefined ? undefined : Date.parse(end);
+        if (Number.isNaN(startTime) || Number.isNaN(endTime)) {
+            return deny(DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_INVALID);
+        }
+        if (startTime !== undefined && startTime > now.getTime()) {
+            return deny(DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_NOT_STARTED);
+        }
+        if (endTime !== undefined && endTime < now.getTime()) {
+            return deny(DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_ENDED);
+        }
+        if (!DelegatedAccessRulesManager.referenceMatches(
+            consent.patient,
+            `Patient/${PERSON_PROXY_PREFIX}${personIdFromJwtToken}`
+        )) {
+            return deny(DELEGATED_CONSENT_REFUSAL_REASON.GRANTOR_MISMATCH);
+        }
+        const consentActors = Array.isArray(consent.provision.actor) ? consent.provision.actor : [];
+        if (!consentActors.some(
+            (consentActor) => DelegatedAccessRulesManager.referenceMatches(consentActor?.reference, actorReference)
+        )) {
+            return deny(DELEGATED_CONSENT_REFUSAL_REASON.ACTOR_MISMATCH);
+        }
+        return true;
+    }
 
     /**
      * Parses a Consent resource to extract filtering rules
@@ -171,29 +406,9 @@ class DelegatedAccessRulesManager {
      * @returns {DelegatedAccessFilteringRules}
      */
     parseConsentFilteringRules({ consent }) {
-        /**
-         * @type {string[]}
-         */
-        const deniedSensitiveCategories = [];
-
-        // Extract denied sensitive categories from nested provisions
-        if (consent.provision?.provision && Array.isArray(consent.provision.provision)) {
-            const lowerSensitiveCategoryId = SENSITIVE_CATEGORY.SYSTEM.toLowerCase();
-            for (const nestedProvision of consent.provision.provision) {
-                if (nestedProvision.type === 'deny' && nestedProvision.securityLabel) {
-                    const labels = Array.isArray(nestedProvision.securityLabel)
-                        ? nestedProvision.securityLabel
-                        : [nestedProvision.securityLabel];
-                    for (const securityLabel of labels) {
-                        if (securityLabel.code && securityLabel.system &&
-                            // match with case insensitive
-                            securityLabel.system.toLowerCase() === lowerSensitiveCategoryId) {
-                            deniedSensitiveCategories.push(securityLabel.code);
-                        }
-                    }
-                }
-            }
-        }
+        const nestedProvisions = Array.isArray(consent.provision?.provision)
+            ? consent.provision.provision
+            : [];
 
         const rules = {
             consentId: consent._uuid,
@@ -201,171 +416,129 @@ class DelegatedAccessRulesManager {
             provisionPeriodStart: consent.provision?.period?.start,
             provisionPeriodEnd: consent.provision?.period?.end
         };
-        // Store it as non-enumerable to avoid logging
-        Object.defineProperty(rules, 'deniedSensitiveCategories', {
-            value: deniedSensitiveCategories,
-            enumerable: false
-        });
+        defineHiddenProperty(
+            rules,
+            'deniedSensitiveCategories',
+            sensitiveCategoryCodes({ nestedProvisions, type: 'deny' })
+        );
+        if (this.configManager.enableDelegatedConsentResourcePermissions) {
+            defineHiddenProperty(
+                rules,
+                'permittedSensitiveCategories',
+                sensitiveCategoryCodes({ nestedProvisions, type: 'permit' })
+            );
+            defineHiddenProperty(
+                rules,
+                'resourcePermissions',
+                this.parseResourcePermissions({ nestedProvisions })
+            );
+        }
         return rules;
     }
 
     /**
-     * Fetches active Consent resources for the delegated actor
+     * Decides whether the Consent's letters for a resource type contain every letter requested.
+     * A resource type without an entry, a missing letter, or rules without resourcePermissions
+     * (extraction is off) all refuse, so the check fails closed.
      * @param {Object} params
-     * @param {string} params.personIdFromJwtToken
-     * @param {string} params.actorReference
-     * @param {string} params.base_version
-     * @param {boolean} params._debug
-     * @returns {Promise<{
-     *  consentResources: Object[],
-     *  queryItem: QueryItem,
-     *  options: import('mongodb').FindOptions<import('mongodb').DefaultSchema>
-     * }>}
+     * @param {DelegatedAccessFilteringRules|null} params.filteringRules
+     * @param {string} params.resourceType
+     * @param {string} params.accessRequested a CRUDS letter, an in-order letter combination,
+     *  'read' (r and s) or 'write' (c and u)
+     * @return {{allowed: boolean, reason: string|null}}
      */
-    async fetchConsentResourcesAsync({
-        personIdFromJwtToken,
-        actorReference,
-        base_version,
-        _debug = false
-    }) {
-        try {
-            // Build patient reference filter
-            const patientReferenceFilter = SearchFilterFromReference.buildFilter(
-                [{ id: `${PERSON_PROXY_PREFIX}${personIdFromJwtToken}`, resourceType: 'Patient' }],
-                'patient'
-            );
-
-            // Parse actor reference and build actor reference filter
-            const {
-                id: actorId,
-                resourceType: actorResourceType,
-                sourceAssigningAuthority: actorSourceAssigningAuthority
-            } = ReferenceParser.parseReference(actorReference);
-
-            assertIsValid(actorId, 'Actor reference must have an ID');
-            assertIsValid(actorResourceType, 'Actor reference must have a resource type');
-            const actorReferenceFilter = SearchFilterFromReference.buildFilter(
-                [
-                    {
-                        id: actorId,
-                        resourceType: actorResourceType,
-                        sourceAssigningAuthority: actorSourceAssigningAuthority
-                    }
-                ],
-                'provision.actor.reference'
-            );
-
-            const currDate = new Date().toISOString();
-            /**
-             * @type {import('mongodb').Document}
-             */
-            const query = {
-                $and: [
-                    // Consent must be active
-                    { status: 'active' },
-                    { $or: patientReferenceFilter },
-                    { $or: actorReferenceFilter },
-                    // Provision type must be permit
-                    { 'provision.type': 'permit' },
-                    {
-                        'category.coding': {
-                            $elemMatch: {
-                                system: CONSENT_CATEGORY.DATA_SHARING_ACCESS.SYSTEM,
-                                code: { $in: this.configManager.dataSharingAccessCodes }
-                            }
-                        }
-                    },
-                    // At least one of start or end must exist (FHIR period requires at least one)
-                    {
-                        $or: [
-                            { 'provision.period.start': { $exists: true } },
-                            { 'provision.period.end': { $exists: true } }
-                        ]
-                    },
-                    // Period start must not be in the future OR not exist
-                    {
-                        $or: [
-                            {
-                                'provision.period.start': dateQueryBuilder({
-                                    date: `le${currDate}`,
-                                    type: 'dateTime'
-                                })
-                            },
-                            { 'provision.period.start': { $exists: false } }
-                        ]
-                    },
-                    // Period end must be in the future OR not exist
-                    {
-                        $or: [
-                            {
-                                'provision.period.end': dateQueryBuilder({
-                                    date: `ge${currDate}`,
-                                    type: 'dateTime'
-                                })
-                            },
-                            { 'provision.period.end': { $exists: false } }
-                        ]
-                    }
-                ]
-            };
-
-            const options = {
-                projection: { _id: 0 }
-            };
-
-            // Simplify and optimize the query
-            const simplifiedQuery = MongoQuerySimplifier.simplifyFilter({ filter: query });
-
-            const databaseQueryManager = this.databaseQueryFactory.createQuery({
-                resourceType: 'Consent',
-                base_version
-            });
-
-            const cursor = await databaseQueryManager.findAsync({
-                query: simplifiedQuery,
-                options
-            });
-
-            // Set MongoDB timeout
-            const maxMongoTimeMS = this.configManager.mongoTimeout;
-            cursor.maxTimeMS({ milliSecs: maxMongoTimeMS });
-            // can use custom index of status and patient id
-            cursor.hint({
-                indexHint: CONSENT_OF_LINKED_PERSON_INDEX
-            });
-
-            const collectionName = cursor.getCollection();
-
-            /**
-             * @type {import('mongodb').Document[]}
-             */
-            const explanations = _debug ? await cursor.explainAsync() : [];
-
-            const consentResources = await cursor.toArrayAsync();
-
-            const queryItem = new QueryItem({
-                query: simplifiedQuery,
-                resourceType: 'Consent',
-                collectionName,
-                explanations
-            });
-
-            return {
-                consentResources,
-                queryItem,
-                options
-            };
-        } catch (error) {
-            throw new RethrownError({
-                message: `Error while fetching Consent resources for delegated actor: ${error.message}`,
-                error,
-                source: 'DelegatedAccessRulesManager.fetchConsentResourcesAsync',
-                args: {
-                    personIdFromJwtToken,
-                    actorReference
-                }
-            });
+    decideResourceAccess({ filteringRules, resourceType, accessRequested }) {
+        const permissions = filteringRules?.resourcePermissions;
+        const permitted = permissions instanceof Map ? permissions.get(resourceType) : undefined;
+        const letters = requestedLetters(accessRequested);
+        if (!permitted || letters.length === 0 || !letters.every((letter) => permitted.includes(letter))) {
+            return refuseDecision(DELEGATED_ACCESS_REASON.RESOURCE_TYPE_NOT_PERMITTED);
         }
+        return allowDecision();
+    }
+
+    /**
+     * Decides whether a delegate may write onto a stored resource, from the sensitivity labels it
+     * carries. The labels are the codes of its `meta.security` entries in the sensitivity-category
+     * system. No label allows. For each label in turn, `unclassified` refuses with
+     * `unclassified_stored`, a label the Consent denies refuses with `sensitive_label_denied`, and
+     * a label the Consent does not permit (a missing permitted list counts as empty) refuses with
+     * `sensitive_label_not_permitted`. The first refusing label decides. The resource type does
+     * not matter: on a type that is not tagged `unclassified` on write the update keeps the stored
+     * labels.
+     * @param {Object} params
+     * @param {DelegatedAccessFilteringRules} params.filteringRules
+     * @param {Object} params.storedResource
+     * @return {{allowed: boolean, reason: string|null}}
+     */
+    decideStoredLabels({ filteringRules, storedResource }) {
+        const security = storedResource?.meta?.security;
+        const labels = Array.isArray(security)
+            ? security
+                .filter(
+                    (entry) =>
+                        typeof entry?.system === 'string' &&
+                        entry.system.toLowerCase() === SENSITIVE_CATEGORY.SYSTEM.toLowerCase() &&
+                        typeof entry.code === 'string'
+                )
+                .map((entry) => entry.code)
+            : [];
+        const denied = filteringRules?.deniedSensitiveCategories ?? [];
+        const permitted = filteringRules?.permittedSensitiveCategories ?? [];
+        for (const label of labels) {
+            if (label === SENSITIVE_CATEGORY.UNCLASSIFIED_CODE) {
+                return refuseDecision(DELEGATED_ACCESS_REASON.UNCLASSIFIED_STORED);
+            }
+            if (denied.includes(label)) {
+                return refuseDecision(DELEGATED_ACCESS_REASON.SENSITIVE_LABEL_DENIED);
+            }
+            if (!permitted.includes(label)) {
+                return refuseDecision(DELEGATED_ACCESS_REASON.SENSITIVE_LABEL_NOT_PERMITTED);
+            }
+        }
+        return allowDecision();
+    }
+
+    /**
+     * Reads the per-resource entries of a Consent: permit provisions whose `class` names a
+     * resource type and whose `action` lists CRUDS permission letters. Entries that name the
+     * same resource type are combined. Anything that is not a permit entry, a resource type of
+     * the FHIR resource-types system or a letter of the permission system is ignored.
+     * @param {Object} params
+     * @param {Object[]} params.nestedProvisions - the `provision.provision` entries
+     * @returns {Map<string, string[]>} CRUDS letters in c, r, u, d, s order by resource type
+     */
+    parseResourcePermissions({ nestedProvisions }) {
+        /**
+         * @type {Map<string, Set<string>>}
+         */
+        const lettersByResourceType = new Map();
+        for (const nestedProvision of nestedProvisions) {
+            if (nestedProvision?.type !== 'permit') {
+                continue;
+            }
+            const letters = codesOfSystem({
+                codings: asArray(nestedProvision.action).flatMap((action) => asArray(action?.coding)),
+                system: DELEGATED_ACCESS.CONSENT_RESOURCE_ACCESS.PERMISSION_SYSTEM
+            });
+            const resourceTypes = codesOfSystem({
+                codings: asArray(nestedProvision.class),
+                system: DELEGATED_ACCESS.CONSENT_RESOURCE_ACCESS.RESOURCE_TYPE_SYSTEM
+            });
+            for (const resourceType of resourceTypes) {
+                const permitted = lettersByResourceType.get(resourceType) ?? new Set();
+                letters.forEach((letter) => permitted.add(letter));
+                lettersByResourceType.set(resourceType, permitted);
+            }
+        }
+        return new Map(
+            [...lettersByResourceType]
+                .map(([resourceType, permitted]) => [
+                    resourceType,
+                    CRUDS_LETTERS.filter((letter) => permitted.has(letter))
+                ])
+                .filter(([, letters]) => letters.length > 0)
+        );
     }
 
     /**
@@ -427,8 +600,7 @@ class DelegatedAccessRulesManager {
         let allowedConnectionTypes;
         let hasMalformedConnectionType = false;
         for (const entitlement of entitlements) {
-            const { resourceType } = ReferenceParser.parseReference(entitlement);
-            if (resourceType === 'Consent') {
+            if (DelegatedAccessRulesManager.isConsentReference(entitlement)) {
                 const resolved = await this.resolveEntitlementConsentAsync({
                     consentReference: entitlement,
                     base_version
@@ -503,72 +675,107 @@ class DelegatedAccessRulesManager {
      * @return {Promise<{ purposeCodes: string[], connectionTypes: { codes: string[], malformed: boolean } | null } | null>}
      */
     async resolveEntitlementConsentAsync({ consentReference, base_version }) {
-        try {
-            return await this.customTracer.trace({
-                name: 'DelegatedAccessRulesManager.resolveEntitlementConsentAsync',
-                func: async () => {
-                    const { id, sourceAssigningAuthority } = ReferenceParser.parseReference(consentReference);
-                    if (!id) {
-                        return null;
-                    }
+        return await this.customTracer.trace({
+            name: 'DelegatedAccessRulesManager.resolveEntitlementConsentAsync',
+            func: async () => {
+                const { consents } = await this.findConsentByReferenceAsync({
+                    consentReference,
+                    base_version
+                });
 
-                    let query;
-                    if (isUuid(id)) {
-                        query = { _uuid: id };
-                    } else if (sourceAssigningAuthority) {
-                        query = { _uuid: generateUUIDv5(`${id}|${sourceAssigningAuthority}`) };
-                    } else {
-                        query = { _sourceId: id };
-                    }
-
-                    const databaseQueryManager = this.databaseQueryFactory.createQuery({
-                        resourceType: 'Consent',
-                        base_version
+                if (consents.length === 0) {
+                    logWarn(`Consent referenced by entitlements could not be resolved: ${consentReference}`, {
+                        source: 'DelegatedAccessRulesManager.resolveEntitlementConsentAsync'
                     });
-                    const cursor = await databaseQueryManager.findAsync({ query });
-                    cursor.maxTimeMS({ milliSecs: this.configManager.mongoTimeout });
-                    const consents = await cursor.toArrayAsync();
-
-                    if (consents.length === 0) {
-                        logWarn(`Consent referenced by entitlements could not be resolved: ${consentReference}`, {
-                            source: 'DelegatedAccessRulesManager.resolveEntitlementConsentAsync'
-                        });
-                        return null;
-                    }
-
-                    // Bare, authority-less id is ambiguous across tenants -- never substitute an
-                    // arbitrary match's purpose codes; fail closed like getFilteringRulesAsync does.
-                    if (consents.length > 1) {
-                        logWarn(`Consent referenced by entitlements is ambiguous (${consents.length} matches): ${consentReference}`, {
-                            source: 'DelegatedAccessRulesManager.resolveEntitlementConsentAsync'
-                        });
-                        return null;
-                    }
-
-                    const [consent] = consents;
-                    const purposeCodings = consent.provision?.purpose;
-                    return {
-                        purposeCodes: Array.isArray(purposeCodings)
-                            ? purposeCodings.map(coding => coding?.code).filter(Boolean)
-                            : [],
-                        connectionTypes: this.parseConnectionTypeLabels({ consent })
-                    };
+                    return null;
                 }
+
+                // Bare, authority-less id is ambiguous across tenants -- never substitute an
+                // arbitrary match's purpose codes; fail closed like getFilteringRulesAsync does.
+                if (consents.length > 1) {
+                    logWarn(`Consent referenced by entitlements is ambiguous (${consents.length} matches): ${consentReference}`, {
+                        source: 'DelegatedAccessRulesManager.resolveEntitlementConsentAsync'
+                    });
+                    return null;
+                }
+
+                const [consent] = consents;
+                const purposeCodings = consent.provision?.purpose;
+                return {
+                    purposeCodes: Array.isArray(purposeCodings)
+                        ? purposeCodings.map(coding => coding?.code).filter(Boolean)
+                        : [],
+                    connectionTypes: this.parseConnectionTypeLabels({ consent })
+                };
+            }
+        });
+    }
+
+    /**
+     * Reads the Consent a `Consent/<id>` reference names: a uuid id by `_uuid`, an id with a
+     * sourceAssigningAuthority by its deterministic uuid, any other id by `_sourceId` (which
+     * can match more than one tenant's Consent). A reference with no id matches nothing.
+     *
+     * Rethrows a lookup error marked transient (isTransient, statusCode 503 unless already
+     * set) so callers surface a 503 instead of treating it as "not found".
+     *
+     * @param {Object} params
+     * @param {string} params.consentReference
+     * @param {string} params.base_version
+     * @param {boolean} [params._debug] include the query plan in the returned QueryItem
+     * @return {Promise<{ consents: Object[], queryItem: QueryItem|null }>}
+     */
+    async findConsentByReferenceAsync({ consentReference, base_version, _debug = false }) {
+        const { id, sourceAssigningAuthority } = ReferenceParser.parseReference(consentReference);
+        if (!id) {
+            return { consents: [], queryItem: null };
+        }
+
+        let query;
+        if (isUuid(id)) {
+            query = { _uuid: id };
+        } else if (sourceAssigningAuthority) {
+            query = { _uuid: generateUUIDv5(`${id}|${sourceAssigningAuthority}`) };
+        } else {
+            query = { _sourceId: id };
+        }
+
+        try {
+            const databaseQueryManager = this.databaseQueryFactory.createQuery({
+                resourceType: 'Consent',
+                base_version
             });
+            const cursor = await databaseQueryManager.findAsync({ query });
+            cursor.maxTimeMS({ milliSecs: this.configManager.mongoTimeout });
+            const explanations = _debug ? await cursor.explainAsync() : [];
+            const consents = await cursor.toArrayAsync();
+            const queryItem = new QueryItem({
+                query,
+                resourceType: 'Consent',
+                collectionName: cursor.getCollection?.(),
+                explanations
+            });
+            return { consents, queryItem };
         } catch (error) {
             logWarn(`Error resolving Consent referenced by entitlements: ${consentReference}`, {
-                source: 'DelegatedAccessRulesManager.resolveEntitlementConsentAsync',
+                source: 'DelegatedAccessRulesManager.findConsentByReferenceAsync',
                 error
             });
-            error.isTransient = true;
-            if (!error.statusCode) {
-                error.statusCode = 503;
-            }
-            throw error;
+            // A new error with a generic message: the REST error handler sends a non-500 message
+            // to the caller, and the driver's text must not reach it. The data layer wraps driver
+            // errors in RethrownError, which defaults to 500; a lookup failure is retriable, so
+            // surface 503. A specific status (e.g. 429) stays.
+            const transientError = new Error('Consent lookup temporarily unavailable', { cause: error });
+            transientError.isTransient = true;
+            transientError.statusCode =
+                !error.statusCode || error.statusCode === 500 ? 503 : error.statusCode;
+            throw transientError;
         }
     }
 }
 
 module.exports = {
-    DelegatedAccessRulesManager
+    DelegatedAccessRulesManager,
+    DELEGATED_CONSENT_REFUSAL_REASON,
+    requestedLetters
 };

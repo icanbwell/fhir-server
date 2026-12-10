@@ -5,6 +5,11 @@ date: 2026-11-12
 
 # One write pipeline with per-operation profiles
 
+> **Update:** the old write flows and the `WRITE_PIPELINE_OPERATIONS` rollout switch have been
+> removed. POST, PUT, PATCH, `$merge`, the `$import` worker and the admin writes run only on the
+> write pipeline, and the environment variable is ignored. The sections below describe the design
+> and the rollout as they were decided, so they still talk about the switch and the old path.
+
 ## Context and Problem Statement
 
 POST, PUT, PATCH, `$merge`, the `$import` worker and the admin resource writer each run their own

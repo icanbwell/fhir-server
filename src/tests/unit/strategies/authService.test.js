@@ -25,6 +25,8 @@ jest.mock('../../../operations/common/logging', () => {
 
 const { AuthService } = require('../../../strategies/authService');
 const { ConfigManager } = require('../../../utils/configManager');
+const { ScopesManager } = require('../../../operations/security/scopesManager');
+const { PatientFilterManager } = require('../../../fhir/patientFilterManager');
 const { WellKnownConfigurationManager } = require('../../../utils/wellKnownConfiguration/wellKnownConfigurationManager');
 const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
 const { logError, logWarn, logInfo } = require('../../../operations/common/logging');
@@ -140,6 +142,22 @@ describe('AuthService', () => {
                 delegatedAccessRulesManager: mockDelegatedAccessRulesManager
             });
             expect(svc.audienceWhitelist).toEqual(['aud-1', 'aud-2']);
+        });
+
+        test('sets issuer and all-tenant access allowlists from config', () => {
+            Object.defineProperty(mockConfigManager, 'authAllTenantAccessAllowedIssuers', { get: () => ['iss-1'], configurable: true });
+            Object.defineProperty(mockConfigManager, 'authAllTenantAccessAllowedClients', { get: () => ['iss-1|cid-1'], configurable: true });
+            Object.defineProperty(mockConfigManager, 'authIssuerWhitelist', { get: () => ['iss-1', 'iss-2'], configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            const svc = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+            expect(svc.allTenantAccessAllowedIssuers).toEqual(['iss-1']);
+            expect(svc.allTenantAccessAllowedClients).toEqual(['iss-1|cid-1']);
+            expect(svc.issuerWhitelist).toEqual(['iss-1', 'iss-2']);
         });
 
         test('sets audienceBlacklist from config', () => {
@@ -657,6 +675,67 @@ describe('AuthService', () => {
     });
 
     describe('processUserInfo', () => {
+        describe('all-tenant access restriction', () => {
+            // hasAllTenantAccessScope must never miss a scope that ScopesManager treats as all-tenant
+            test.each([
+                ['access/*.*'],
+                ['user/*.* access/*.*'],
+                ['access/*.read'],
+                ['access/*.write'],
+                ['patient/*.* access/client.* access/*.read'],
+                ['access/client.*'],
+                ['user/Patient.read'],
+                ['']
+            ])('agrees with ScopesManager for scope "%s"', (scope) => {
+                const scopesManager = new ScopesManager({
+                    configManager: createMockInstance(ConfigManager),
+                    patientFilterManager: new PatientFilterManager()
+                });
+                const isAllTenantForScopesManager = ['read', 'write'].some((action) =>
+                    scopesManager.getAccessCodesFromScopes(action, '', scope).includes('*')
+                );
+                // never under-flag: whatever ScopesManager grants as '*' must be caught by the restriction
+                expect(!isAllTenantForScopesManager || authService.hasAllTenantAccessScope(scope)).toBe(true);
+            });
+
+
+            const allowedIssuer = 'https://internal.example.com';
+            const selfIssuer = 'https://self.example.com';
+            const allowedClient = 'staff-client';
+            const allowedPair = `${selfIssuer}|${allowedClient}`;
+
+            test.each([
+                ['restriction is off', [], [], 'user/*.* access/*.*', selfIssuer, 'any-client', true],
+                ['issuer is allowed', [allowedIssuer], [], 'user/*.* access/*.*', allowedIssuer, 'any-client', true],
+                ['issuer and client id pair is allowed', [allowedIssuer], [allowedPair], 'user/*.* access/*.*', selfIssuer, allowedClient, true],
+                ['allowed client id comes from a different issuer', [], [allowedPair], 'user/*.* access/*.*', 'https://other.example.com', allowedClient, false],
+                ['neither issuer nor client is allowed', [allowedIssuer], [allowedPair], 'user/*.* access/*.*', selfIssuer, 'self-registered', false],
+                ['only a client list is set and client is not on it', [], [allowedPair], 'user/*.* access/*.read', allowedIssuer, 'self-registered', false],
+                ['iss is missing', [allowedIssuer], [allowedPair], 'user/*.* access/*.*', undefined, allowedClient, false],
+                ['client id is missing and only the client list is set', [], [allowedPair], 'user/*.* access/*.*', selfIssuer, undefined, false],
+                ['scope has only a tenant-scoped access code', [allowedIssuer], [], 'user/*.* access/client.*', selfIssuer, 'self-registered', true],
+                ['scope has no access scope', [allowedIssuer], [], 'user/Patient.read', selfIssuer, 'self-registered', true]
+            ])('when %s', (_name, issuers, clients, scope, iss, clientId, expectedAllowed) => {
+                authService.allTenantAccessAllowedIssuers = issuers;
+                authService.allTenantAccessAllowedClients = clients;
+                const done = jest.fn();
+                authService.processUserInfo({
+                    username: 'u',
+                    subject: 's',
+                    isUser: false,
+                    jwt_payload: { iss },
+                    done,
+                    client_id: clientId,
+                    scope
+                });
+                if (expectedAllowed) {
+                    expect(done).toHaveBeenCalledWith(null, expect.objectContaining({ id: clientId }), expect.objectContaining({ scope }));
+                } else {
+                    expect(done).toHaveBeenCalledWith(null, false, { reason: 'all_tenant_access_not_allowed' });
+                }
+            });
+        });
+
         test('calls done with user info for non-user token', () => {
             const done = jest.fn();
             authService.processUserInfo({
@@ -784,7 +863,12 @@ describe('AuthService', () => {
                 expect.any(Object),
                 expect.objectContaining({
                     context: expect.objectContaining({
-                        actor: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub', isOrganizationActor: false },
+                        actor: {
+                            reference: 'RelatedPerson/rp-1',
+                            sub: 'delegate-sub',
+                            isOrganizationActor: false,
+                            entitlements: ['purpose-of-use-1']
+                        },
                         userType: 'delegatedUser',
                         purposeOfUse: ['purpose-of-use-1']
                     })
@@ -792,7 +876,229 @@ describe('AuthService', () => {
             );
         });
 
-        test('resolves a Consent/<id> entitlement to the Consent purpose codes', async () => {
+        test.each([
+            ['a Consent and a purpose code', ['Consent/6db13a4f-fee5-485a-b245-18881c0232ac', 'FAMRQT'], ['TREAT', 'FAMRQT']],
+            ['a Consent alone', ['Consent/6db13a4f-fee5-485a-b245-18881c0232ac'], ['TREAT']]
+        ])('a RelatedPerson token holding %s resolves the Consent at login for purposeOfUse and the policy', async (_label, entitlements, resolvedCodes) => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync.mockResolvedValue(resolvedCodes);
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            await authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    entitlements
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            expect(mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync).toHaveBeenCalledWith({
+                entitlements,
+                actor: expect.any(Object)
+            });
+            const [error, , info] = done.mock.calls[0];
+            expect(error).toBeNull();
+            expect(info.context.purposeOfUse).toEqual(resolvedCodes);
+            expect(info.context.actor.entitlements).toEqual(entitlements);
+            expect(info.context.actor.consentPolicy).toBe('Consent/6db13a4f-fee5-485a-b245-18881c0232ac');
+        });
+
+        test('refuses a RelatedPerson token with 403, never 401, when its Consent/<id> entitlement cannot be resolved', async () => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            logWarn.mockClear();
+            mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync.mockResolvedValue(null);
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            await authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    entitlements: ['Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b', 'FAMRQT']
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            expect(done).toHaveBeenCalledTimes(1);
+            const [error, user] = done.mock.calls[0];
+            // httpErrors instances are plain ServerErrors (ServerError resets the prototype), so
+            // check the status and issue code the error handler renders, not the class.
+            expect(error).toMatchObject({
+                statusCode: 403,
+                message: 'User does not have valid permission for delegated access',
+                issue: [expect.objectContaining({ code: 'forbidden' })],
+                reason: 'delegated_actor_consent_not_found'
+            });
+            expect(user).toBeUndefined();
+            expect(logWarn).toHaveBeenCalledWith('Auth rejected', {
+                reason: 'delegated_actor_consent_not_found',
+                username: 'testuser',
+                subject: 'sub1'
+            });
+        });
+
+        describe('with enableDelegatedV2ScopesOnly', () => {
+            const baseJwtPayload = {
+                clientFhirPersonId: 'person-1',
+                clientFhirPatientId: 'patient-1',
+                bwellFhirPersonId: 'bwell-person-1',
+                bwellFhirPatientId: 'bwell-patient-1',
+                sub: 'subject-1'
+            };
+            const relatedPersonAct = { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' };
+            const organizationAct = { reference: 'Organization/org-1', sub: 'client-sub' };
+
+            const runProcessUserInfoAsync = async ({ flagOn, act, isUser = true, scope, entitlements }) => {
+                logWarn.mockClear();
+                mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync.mockClear();
+                Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+                Object.defineProperty(mockConfigManager, 'enableDelegatedV2ScopesOnly', { get: () => flagOn, configurable: true });
+                AuthService.jwksCache = undefined;
+                AuthService.userInfoCache = undefined;
+                authService = new AuthService({
+                    configManager: mockConfigManager,
+                    wellKnownConfigurationManager: mockWellKnownConfigManager,
+                    delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                });
+                const done = jest.fn();
+                await authService.processUserInfo({
+                    username: 'testuser',
+                    subject: 'sub1',
+                    isUser,
+                    jwt_payload: {
+                        ...baseJwtPayload,
+                        ...(act ? { act } : {}),
+                        ...(entitlements ? { entitlements } : {})
+                    },
+                    done,
+                    client_id: 'client1',
+                    scope
+                });
+                return done;
+            };
+
+            test('keeps only v2 letter scopes for a RelatedPerson delegate', async () => {
+                const done = await runProcessUserInfoAsync({
+                    flagOn: true,
+                    act: relatedPersonAct,
+                    scope: 'openid patient/Patient.read patient/Observation.rs'
+                });
+
+                expect(done).toHaveBeenCalledTimes(1);
+                expect(done).toHaveBeenCalledWith(
+                    null,
+                    expect.any(Object),
+                    expect.objectContaining({
+                        scope: 'openid patient/Observation.rs',
+                        context: expect.objectContaining({ userType: 'delegatedUser' })
+                    })
+                );
+            });
+
+            test.each([
+                ['no v2 letter scope remains', 'patient/Patient.read access/client.read'],
+                ['only an invalid letter suffix is present', 'patient/Patient.sr'],
+                ['only a mixed-case patient token with a v1 suffix is present', 'openid Patient/Patient.read'],
+                ['a tab joins two scopes into one malformed token', 'patient/Patient.rs\tuser/*.rs']
+            ])('rejects a RelatedPerson delegate when %s', async (_name, scope) => {
+                const done = await runProcessUserInfoAsync({ flagOn: true, act: relatedPersonAct, scope });
+
+                expect(done).toHaveBeenCalledTimes(1);
+                expect(done).toHaveBeenCalledWith(null, false, { reason: 'delegated_actor_no_v2_scope' });
+                expect(logWarn).toHaveBeenCalledWith('Auth rejected', {
+                    reason: 'delegated_actor_no_v2_scope',
+                    username: 'testuser',
+                    subject: 'sub1'
+                });
+            });
+
+            test('refuses before the Consent lookup', async () => {
+                await runProcessUserInfoAsync({
+                    flagOn: true,
+                    act: relatedPersonAct,
+                    scope: 'patient/Patient.read',
+                    entitlements: ['Consent/c1']
+                });
+
+                expect(mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync).not.toHaveBeenCalled();
+            });
+
+            test('keeps a valid mixed-case v2 patient scope for a RelatedPerson delegate', async () => {
+                const done = await runProcessUserInfoAsync({
+                    flagOn: true,
+                    act: relatedPersonAct,
+                    scope: 'Patient/Patient.rs'
+                });
+
+                expect(done).toHaveBeenCalledTimes(1);
+                expect(done).toHaveBeenCalledWith(
+                    null,
+                    expect.any(Object),
+                    expect.objectContaining({ scope: 'Patient/Patient.rs' })
+                );
+            });
+
+            test('does not log the scope string when rejecting', async () => {
+                await runProcessUserInfoAsync({
+                    flagOn: true,
+                    act: relatedPersonAct,
+                    scope: 'patient/Patient.read'
+                });
+
+                expect(logWarn).toHaveBeenCalledTimes(1);
+                expect(JSON.stringify(logWarn.mock.calls)).not.toContain('patient/Patient.read');
+            });
+
+            test.each([
+                ['the flag is off', { flagOn: false, act: relatedPersonAct, isUser: true, scope: 'patient/Patient.read' }],
+                ['the actor is an Organization', { flagOn: true, act: organizationAct, isUser: true, scope: 'patient/Patient.read' }],
+                ['the token has no act claim', { flagOn: true, act: undefined, isUser: true, scope: 'patient/Patient.read' }],
+                ['the token is not a patient token', { flagOn: true, act: relatedPersonAct, isUser: false, scope: 'user/*.read' }]
+            ])('leaves the scope unchanged when %s', async (_name, options) => {
+                const done = await runProcessUserInfoAsync(options);
+
+                expect(done).toHaveBeenCalledTimes(1);
+                expect(done).toHaveBeenCalledWith(
+                    null,
+                    expect.any(Object),
+                    expect.objectContaining({ scope: options.scope })
+                );
+            });
+        });
+
+        test('resolves a Consent/<id> entitlement to the Consent purpose codes for an Organization actor', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
@@ -814,7 +1120,7 @@ describe('AuthService', () => {
                     bwellFhirPersonId: 'bwell-person-1',
                     bwellFhirPatientId: 'bwell-patient-1',
                     sub: 'subject-1',
-                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    act: { reference: 'Organization/org-1', sub: 'delegate-sub' },
                     entitlements: ['Consent/consent-uuid-123']
                 },
                 done,
@@ -840,7 +1146,7 @@ describe('AuthService', () => {
             );
         });
 
-        test('rejects auth (401-style) when a Consent/<id> entitlement cannot be resolved', async () => {
+        test('rejects auth (401-style) when an Organization actor\'s Consent/<id> entitlement cannot be resolved', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
@@ -863,7 +1169,7 @@ describe('AuthService', () => {
                     bwellFhirPersonId: 'bwell-person-1',
                     bwellFhirPatientId: 'bwell-patient-1',
                     sub: 'subject-1',
-                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    act: { reference: 'Organization/org-1', sub: 'delegate-sub' },
                     entitlements: ['Consent/does-not-exist']
                 },
                 done,
@@ -874,7 +1180,10 @@ describe('AuthService', () => {
             expect(done).toHaveBeenCalledWith(null, false, { reason: 'delegated_actor_consent_not_found' });
         });
 
-        test('propagates (does not swallow into done()) when Consent resolution rejects with a transient error', async () => {
+        test.each([
+            ['an Organization', 'Organization/org-1'],
+            ['a RelatedPerson', 'RelatedPerson/rp-1']
+        ])('propagates (does not swallow into done()) when %s actor\'s Consent resolution rejects with a transient error', async (_label, actorReference) => {
             // A transient DB/lookup failure must reject processUserInfo's own promise rather
             // than being treated as "consent not found" -- verify()'s existing .catch() chain
             // is what turns this into a 503, not a 401 via done(null,
@@ -903,8 +1212,8 @@ describe('AuthService', () => {
                     bwellFhirPersonId: 'bwell-person-1',
                     bwellFhirPatientId: 'bwell-patient-1',
                     sub: 'subject-1',
-                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
-                    entitlements: ['Consent/consent-uuid-123']
+                    act: { reference: actorReference, sub: 'delegate-sub' },
+                    entitlements: ['Consent/2f8c1a4e-7b3d-4e9a-a6c5-0d1e2f3a4b5c']
                 },
                 done,
                 client_id: 'client1',
@@ -956,6 +1265,110 @@ describe('AuthService', () => {
                     context: expect.objectContaining({ purposeOfUse: ['FAMRQT'] })
                 })
             );
+        });
+
+        test.each([
+            ['only a purpose code', ['FAMRQT'], ['FAMRQT']],
+            ['a purpose code and entries that are not strings', ['FAMRQT', 42, null], ['FAMRQT', 42, null]]
+        ])('keeps a RelatedPerson token\'s entitlements on the actor without reading a Consent when they hold %s', (_label, entitlements, purposeOfUse) => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            // Not awaited: a token that names no Consent never awaits. The per-request check refuses it.
+            authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    entitlements
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            expect(mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync).not.toHaveBeenCalled();
+            expect(done).toHaveBeenCalledWith(
+                null,
+                expect.any(Object),
+                expect.objectContaining({
+                    context: expect.objectContaining({
+                        userType: 'delegatedUser',
+                        purposeOfUse,
+                        actor: {
+                            reference: 'RelatedPerson/rp-1',
+                            sub: 'delegate-sub',
+                            isOrganizationActor: false,
+                            entitlements
+                        }
+                    })
+                })
+            );
+        });
+
+        // The per-request check refuses these shapes without a read, so login does not read them
+        // either: no Consent of any tenant is read by sourceId, and none of its codes are recorded.
+        test.each([
+            ['a Consent named by sourceId', ['Consent/consent-source-id', 'FAMRQT'], 'Consent/consent-source-id'],
+            [
+                'a Consent named with an authority',
+                ['Consent/6db13a4f-fee5-485a-b245-18881c0232ac|client', 'FAMRQT'],
+                'Consent/6db13a4f-fee5-485a-b245-18881c0232ac|client'
+            ],
+            [
+                'two Consents',
+                ['Consent/6db13a4f-fee5-485a-b245-18881c0232ac', 'Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b', 'FAMRQT'],
+                'Consent/6db13a4f-fee5-485a-b245-18881c0232ac'
+            ]
+        ])('does not read the Consent at login for a RelatedPerson token holding %s', (_label, entitlements, consentPolicy) => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            // Not awaited: login does not read the Consent, so it never awaits.
+            authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    entitlements
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            expect(mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync).not.toHaveBeenCalled();
+            const [error, , info] = done.mock.calls[0];
+            expect(error).toBeNull();
+            expect(info.context.purposeOfUse).toEqual(['FAMRQT']);
+            expect(info.context.actor.entitlements).toEqual(entitlements);
+            expect(info.context.actor.consentPolicy).toBe(consentPolicy);
         });
 
         test('rejects when delegated actor processing fails', () => {
@@ -1317,6 +1730,71 @@ describe('AuthService', () => {
                 done
             });
             expect(request.jwtPayload).toEqual({ scope: 'user/*.read', client_id: 'c1' });
+        });
+
+        test.each([
+            ['iss is not on the allowlist', { iss: 'https://other.example.com' }],
+            ['iss is missing', {}],
+            ['iss is an empty string', { iss: '' }],
+            ['iss is an array containing an allowed value', { iss: ['https://allowed.example.com'] }],
+            ['iss is a number', { iss: 123 }],
+            ['iss differs only by a trailing slash', { iss: 'https://allowed.example.com/' }]
+        ])('rejects when %s', (_name, claims) => {
+            authService.issuerWhitelist = ['https://allowed.example.com'];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { ...claims, scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(null, false, { reason: 'issuer_not_allowed' });
+        });
+
+        test('does not call the userinfo endpoint for a rejected issuer', () => {
+            authService.issuerWhitelist = ['https://allowed.example.com'];
+            const userInfoSpy = jest.spyOn(authService, 'getUserInfoFromUserInfoEndpoint');
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://other.example.com' },
+                token: 'tok',
+                done
+            });
+            expect(userInfoSpy).not.toHaveBeenCalled();
+            expect(done).toHaveBeenCalledWith(null, false, { reason: 'issuer_not_allowed' });
+        });
+
+        test('accepts when iss is on the allowlist', () => {
+            authService.issuerWhitelist = ['https://other.example.com', 'https://allowed.example.com'];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://allowed.example.com', scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(
+                null,
+                expect.objectContaining({ id: 'c1' }),
+                expect.any(Object)
+            );
+        });
+
+        test('skips issuer check when issuerWhitelist is empty', () => {
+            authService.issuerWhitelist = [];
+            const done = jest.fn();
+            authService.verify({
+                request: {},
+                jwt_payload: { iss: 'https://anything.example.com', scope: 'user/*.read', client_id: 'c1' },
+                token: 'tok',
+                done
+            });
+            expect(done).toHaveBeenCalledWith(
+                null,
+                expect.objectContaining({ id: 'c1' }),
+                expect.any(Object)
+            );
         });
 
         test('rejects when audience is not in whitelist', () => {

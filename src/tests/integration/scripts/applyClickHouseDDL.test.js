@@ -14,6 +14,7 @@ const { ConfigManager } = require('../../../utils/configManager');
 const { MongoDatabaseManager } = require('../../../utils/mongoDatabaseManager');
 const { AdminLogger } = require('../../../admin/adminLogger');
 const { ApplyClickHouseDDLRunner } = require('../../../admin/runners/applyClickHouseDDLRunner');
+const { historyTableHasTtlAsync } = require('../../../admin/scripts/migrateHistoryToKafka');
 
 const DDL_DIR = path.resolve(__dirname, '../../../../clickhouse-init');
 
@@ -208,7 +209,6 @@ describe('applyClickHouseDDL admin runner', () => {
     describe('Resource_4_0_0_History table', () => {
         const TABLE = 'fhir.Resource_4_0_0_History';
 
-        // Timestamps are relative to now so rows stay inside the 13-month TTL window.
         const toClickHouseTime = (date) => date.toISOString().replace('T', ' ').replace('Z', '');
         const daysAgo = (days) => toClickHouseTime(new Date(Date.now() - days * 24 * 3600 * 1000));
 
@@ -234,16 +234,14 @@ describe('applyClickHouseDDL admin runner', () => {
             return clickHouseClientManager.queryAsync({ query });
         }
 
-        test('is created with the engine, key, partitioning and TTL from the design', async () => {
+        test('is created with the engine, key and partitioning from the design, and no TTL', async () => {
             const rows = await selectAsync(`SHOW CREATE TABLE ${TABLE}`);
             const ddl = Object.values(rows[0])[0];
 
             expect(ddl).toContain('ReplacingMergeTree');
             expect(ddl).toContain('PARTITION BY toYYYYMM(_recorded)');
             expect(ddl).toContain('ORDER BY (resource_type, _uuid, _recorded, version_id)');
-            expect(ddl).toContain('TTL toDateTime(_recorded) + toIntervalMonth(13)');
-            expect(ddl).toContain('resource_type IN');
-            expect(ddl).toContain('ttl_only_drop_parts = 1');
+            expect(ddl).not.toContain('TTL');
         }, 60000);
 
         test('FINAL collapses a duplicate row redelivered in a separate insert', async () => {
@@ -279,46 +277,56 @@ describe('applyClickHouseDDL admin runner', () => {
             expect(Number(rows[0].c)).toBe(3);
         }, 60000);
 
-        test('TTL drops rows older than 13 months', async () => {
-            const old = new Date();
-            old.setUTCMonth(old.getUTCMonth() - 14);
-            await clickHouseClientManager.insertAsync({
-                table: TABLE,
-                values: [
-                    row({ _uuid: 'synthetic-old', _recorded: toClickHouseTime(old) }),
-                    row({ _uuid: 'synthetic-new', _recorded: daysAgo(0) })
-                ]
-            });
+        test.each(['Patient', 'Composition', 'Consent', 'Group', 'SomeFutureResourceType'])(
+            'keeps a 3-year-old %s row after a merge',
+            async (resourceType) => {
+                const old = new Date();
+                old.setUTCFullYear(old.getUTCFullYear() - 3);
+                await clickHouseClientManager.insertAsync({
+                    table: TABLE,
+                    values: [
+                        row({ resource_type: resourceType, _uuid: 'synthetic-old', _recorded: toClickHouseTime(old) }),
+                        row({ resource_type: resourceType, _uuid: 'synthetic-new', _recorded: daysAgo(0) })
+                    ]
+                });
 
-            await clickHouseClientManager.queryAsync({ query: `OPTIMIZE TABLE ${TABLE} FINAL` });
-            const rows = await selectAsync(`SELECT _uuid FROM ${TABLE}`);
+                await clickHouseClientManager.queryAsync({ query: `OPTIMIZE TABLE ${TABLE} FINAL` });
+                const rows = await selectAsync(`SELECT _uuid FROM ${TABLE} ORDER BY _uuid`);
 
-            expect(rows.map((r) => r._uuid)).toEqual(['synthetic-new']);
+                expect(rows.map((r) => r._uuid)).toEqual(['synthetic-new', 'synthetic-old']);
+            },
+            60000
+        );
+    });
+
+    describe('backfill TTL check', () => {
+        const TABLE = 'fhir.Resource_4_0_0_History';
+        // The table as created before the TTL was removed.
+        const LEGACY_DDL = `CREATE TABLE ${TABLE} (
+            resource_type LowCardinality(String),
+            _uuid String,
+            _recorded DateTime64(3, 'UTC'),
+            version_id String,
+            access_tags Array(String),
+            raw JSON(max_dynamic_paths=256)
+        )
+        ENGINE = ReplacingMergeTree()
+        ORDER BY (resource_type, _uuid, _recorded, version_id)
+        PARTITION BY toYYYYMM(_recorded)
+        TTL toDateTime(_recorded) + INTERVAL 1 MONTH DELETE WHERE resource_type IN ('Patient')
+        SETTINGS ttl_only_drop_parts = 1`;
+
+        test('reads a table with a TTL as having one, and not once the TTL is removed', async () => {
+            await clickHouseClientManager.queryAsync({ query: LEGACY_DDL });
+            await expect(historyTableHasTtlAsync(clickHouseClientManager)).resolves.toBe(true);
+
+            await clickHouseClientManager.queryAsync({ query: `ALTER TABLE ${TABLE} REMOVE TTL` });
+
+            await expect(historyTableHasTtlAsync(clickHouseClientManager)).resolves.toBe(false);
         }, 60000);
 
-        test.each([
-            ['Consent', 'kept'],
-            ['Group', 'kept'],
-            ['SomeFutureResourceType', 'kept'],
-            ['Patient', 'dropped']
-        ])('TTL on a 14-month-old %s row: %s', async (resourceType, outcome) => {
-            const old = new Date();
-            old.setUTCMonth(old.getUTCMonth() - 14);
-            await clickHouseClientManager.insertAsync({
-                table: TABLE,
-                values: [
-                    row({
-                        resource_type: resourceType,
-                        _uuid: 'synthetic-old',
-                        _recorded: toClickHouseTime(old)
-                    })
-                ]
-            });
-
-            await clickHouseClientManager.queryAsync({ query: `OPTIMIZE TABLE ${TABLE} FINAL` });
-            const rows = await selectAsync(`SELECT _uuid FROM ${TABLE}`);
-
-            expect(rows).toHaveLength(outcome === 'kept' ? 1 : 0);
+        test('throws when the table does not exist', async () => {
+            await expect(historyTableHasTtlAsync(clickHouseClientManager)).rejects.toThrow('does not exist');
         }, 60000);
     });
 });

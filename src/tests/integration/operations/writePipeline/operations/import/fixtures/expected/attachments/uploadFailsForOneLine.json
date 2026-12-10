@@ -8,7 +8,7 @@
             "severity": "error",
             "code": "exception",
             "details": {
-              "text": "Error merging: {\"resourceType\":\"DocumentReference\",\"id\":\"import-document-upload-fails\",\"meta\":{\"source\":\"http://example.com/source\",\"security\":[{\"system\":\"https://www.icanbwell.com/owner\",\"code\":\"client-a\",\"id\":\"780f3570-15d5-5dcc-ab06-b088da3c1651\"},{\"system\":\"https://www.icanbwell.com/access\",\"code\":\"client-a\",\"id\":\"bea9f852-cb0f-5a1e-9990-4be9900c9623\"},{\"system\":\"https://www.icanbwell.com/sourceAssigningAuthority\",\"code\":\"client-a\",\"id\":\"f7279584-e65f-5598-bbc1-5e769f302e3c\"}],\"versionId\":\"1\",\"lastUpdated\":\"<lastUpdated>\"},\"status\":\"current\",\"content\":[{\"attachment\":{\"contentType\":\"application/pdf\",\"data\":\"QXR0YWNobWVudCB0aHJlZQ==\"}}],\"_sourceAssigningAuthority\":\"client-a\",\"_uuid\":\"b8a4cf47-93ff-5d77-a697-09396536c58f\",\"_sourceId\":\"import-document-upload-fails\",\"_access\":{\"client-a\":1}}"
+              "text": "Error merging: {\"resourceType\":\"DocumentReference\",\"id\":\"import-document-upload-fails\",\"meta\":{\"source\":\"http://example.com/source\",\"security\":[{\"system\":\"https://www.icanbwell.com/owner\",\"code\":\"client-a\",\"id\":\"780f3570-15d5-5dcc-ab06-b088da3c1651\"},{\"system\":\"https://www.icanbwell.com/access\",\"code\":\"client-a\",\"id\":\"bea9f852-cb0f-5a1e-9990-4be9900c9623\"},{\"system\":\"https://www.icanbwell.com/sourceAssigningAuthority\",\"code\":\"client-a\",\"id\":\"f7279584-e65f-5598-bbc1-5e769f302e3c\"}],\"versionId\":\"1\",\"lastUpdated\":\"<lastUpdated>\"},\"status\":\"current\",\"content\":[{\"attachment\":{\"contentType\":\"application/pdf\",\"data\":\"QXR0YWNobWVudCB0aHJlZQ==\"}}],\"_uuid\":\"b8a4cf47-93ff-5d77-a697-09396536c58f\",\"_sourceAssigningAuthority\":\"client-a\",\"_sourceId\":\"import-document-upload-fails\",\"_access\":{\"client-a\":1}}"
             },
             "diagnostics": "RethrownError: Error inserting: resource_uuid=b8a4cf47-93ff-5d77-a697-09396536c58f",
             "expression": [
@@ -21,7 +21,7 @@
         "severity": "error",
         "code": "exception",
         "details": {
-          "text": "Error merging: {\"resourceType\":\"DocumentReference\",\"id\":\"import-document-upload-fails\",\"meta\":{\"source\":\"http://example.com/source\",\"security\":[{\"system\":\"https://www.icanbwell.com/owner\",\"code\":\"client-a\",\"id\":\"780f3570-15d5-5dcc-ab06-b088da3c1651\"},{\"system\":\"https://www.icanbwell.com/access\",\"code\":\"client-a\",\"id\":\"bea9f852-cb0f-5a1e-9990-4be9900c9623\"},{\"system\":\"https://www.icanbwell.com/sourceAssigningAuthority\",\"code\":\"client-a\",\"id\":\"f7279584-e65f-5598-bbc1-5e769f302e3c\"}],\"versionId\":\"1\",\"lastUpdated\":\"<lastUpdated>\"},\"status\":\"current\",\"content\":[{\"attachment\":{\"contentType\":\"application/pdf\",\"data\":\"QXR0YWNobWVudCB0aHJlZQ==\"}}],\"_sourceAssigningAuthority\":\"client-a\",\"_uuid\":\"b8a4cf47-93ff-5d77-a697-09396536c58f\",\"_sourceId\":\"import-document-upload-fails\",\"_access\":{\"client-a\":1}}"
+          "text": "Error merging: {\"resourceType\":\"DocumentReference\",\"id\":\"import-document-upload-fails\",\"meta\":{\"source\":\"http://example.com/source\",\"security\":[{\"system\":\"https://www.icanbwell.com/owner\",\"code\":\"client-a\",\"id\":\"780f3570-15d5-5dcc-ab06-b088da3c1651\"},{\"system\":\"https://www.icanbwell.com/access\",\"code\":\"client-a\",\"id\":\"bea9f852-cb0f-5a1e-9990-4be9900c9623\"},{\"system\":\"https://www.icanbwell.com/sourceAssigningAuthority\",\"code\":\"client-a\",\"id\":\"f7279584-e65f-5598-bbc1-5e769f302e3c\"}],\"versionId\":\"1\",\"lastUpdated\":\"<lastUpdated>\"},\"status\":\"current\",\"content\":[{\"attachment\":{\"contentType\":\"application/pdf\",\"data\":\"QXR0YWNobWVudCB0aHJlZQ==\"}}],\"_uuid\":\"b8a4cf47-93ff-5d77-a697-09396536c58f\",\"_sourceAssigningAuthority\":\"client-a\",\"_sourceId\":\"import-document-upload-fails\",\"_access\":{\"client-a\":1}}"
         },
         "diagnostics": "RethrownError: Error inserting: resource_uuid=b8a4cf47-93ff-5d77-a697-09396536c58f",
         "expression": [
@@ -53,7 +53,7 @@
             "severity": "error",
             "code": "exception",
             "details": {
-              "text": "Error merging: {\"resourceType\":\"DocumentReference\",\"id\":\"import-document-upload-fails\",\"meta\":{\"source\":\"http://example.com/source\",\"security\":[{\"system\":\"https://www.icanbwell.com/owner\",\"code\":\"client-a\",\"id\":\"780f3570-15d5-5dcc-ab06-b088da3c1651\"},{\"system\":\"https://www.icanbwell.com/access\",\"code\":\"client-a\",\"id\":\"bea9f852-cb0f-5a1e-9990-4be9900c9623\"},{\"system\":\"https://www.icanbwell.com/sourceAssigningAuthority\",\"code\":\"client-a\",\"id\":\"f7279584-e65f-5598-bbc1-5e769f302e3c\"}],\"versionId\":\"1\",\"lastUpdated\":\"<lastUpdated>\"},\"status\":\"current\",\"content\":[{\"attachment\":{\"contentType\":\"application/pdf\",\"data\":\"QXR0YWNobWVudCB0aHJlZQ==\"}}],\"_sourceAssigningAuthority\":\"client-a\",\"_uuid\":\"b8a4cf47-93ff-5d77-a697-09396536c58f\",\"_sourceId\":\"import-document-upload-fails\",\"_access\":{\"client-a\":1}}"
+              "text": "Error merging: {\"resourceType\":\"DocumentReference\",\"id\":\"import-document-upload-fails\",\"meta\":{\"source\":\"http://example.com/source\",\"security\":[{\"system\":\"https://www.icanbwell.com/owner\",\"code\":\"client-a\",\"id\":\"780f3570-15d5-5dcc-ab06-b088da3c1651\"},{\"system\":\"https://www.icanbwell.com/access\",\"code\":\"client-a\",\"id\":\"bea9f852-cb0f-5a1e-9990-4be9900c9623\"},{\"system\":\"https://www.icanbwell.com/sourceAssigningAuthority\",\"code\":\"client-a\",\"id\":\"f7279584-e65f-5598-bbc1-5e769f302e3c\"}],\"versionId\":\"1\",\"lastUpdated\":\"<lastUpdated>\"},\"status\":\"current\",\"content\":[{\"attachment\":{\"contentType\":\"application/pdf\",\"data\":\"QXR0YWNobWVudCB0aHJlZQ==\"}}],\"_uuid\":\"b8a4cf47-93ff-5d77-a697-09396536c58f\",\"_sourceAssigningAuthority\":\"client-a\",\"_sourceId\":\"import-document-upload-fails\",\"_access\":{\"client-a\":1}}"
             },
             "diagnostics": "RethrownError: Error inserting: resource_uuid=b8a4cf47-93ff-5d77-a697-09396536c58f",
             "expression": [
@@ -66,7 +66,7 @@
         "severity": "error",
         "code": "exception",
         "details": {
-          "text": "Error merging: {\"resourceType\":\"DocumentReference\",\"id\":\"import-document-upload-fails\",\"meta\":{\"source\":\"http://example.com/source\",\"security\":[{\"system\":\"https://www.icanbwell.com/owner\",\"code\":\"client-a\",\"id\":\"780f3570-15d5-5dcc-ab06-b088da3c1651\"},{\"system\":\"https://www.icanbwell.com/access\",\"code\":\"client-a\",\"id\":\"bea9f852-cb0f-5a1e-9990-4be9900c9623\"},{\"system\":\"https://www.icanbwell.com/sourceAssigningAuthority\",\"code\":\"client-a\",\"id\":\"f7279584-e65f-5598-bbc1-5e769f302e3c\"}],\"versionId\":\"1\",\"lastUpdated\":\"<lastUpdated>\"},\"status\":\"current\",\"content\":[{\"attachment\":{\"contentType\":\"application/pdf\",\"data\":\"QXR0YWNobWVudCB0aHJlZQ==\"}}],\"_sourceAssigningAuthority\":\"client-a\",\"_uuid\":\"b8a4cf47-93ff-5d77-a697-09396536c58f\",\"_sourceId\":\"import-document-upload-fails\",\"_access\":{\"client-a\":1}}"
+          "text": "Error merging: {\"resourceType\":\"DocumentReference\",\"id\":\"import-document-upload-fails\",\"meta\":{\"source\":\"http://example.com/source\",\"security\":[{\"system\":\"https://www.icanbwell.com/owner\",\"code\":\"client-a\",\"id\":\"780f3570-15d5-5dcc-ab06-b088da3c1651\"},{\"system\":\"https://www.icanbwell.com/access\",\"code\":\"client-a\",\"id\":\"bea9f852-cb0f-5a1e-9990-4be9900c9623\"},{\"system\":\"https://www.icanbwell.com/sourceAssigningAuthority\",\"code\":\"client-a\",\"id\":\"f7279584-e65f-5598-bbc1-5e769f302e3c\"}],\"versionId\":\"1\",\"lastUpdated\":\"<lastUpdated>\"},\"status\":\"current\",\"content\":[{\"attachment\":{\"contentType\":\"application/pdf\",\"data\":\"QXR0YWNobWVudCB0aHJlZQ==\"}}],\"_uuid\":\"b8a4cf47-93ff-5d77-a697-09396536c58f\",\"_sourceAssigningAuthority\":\"client-a\",\"_sourceId\":\"import-document-upload-fails\",\"_access\":{\"client-a\":1}}"
         },
         "diagnostics": "RethrownError: Error inserting: resource_uuid=b8a4cf47-93ff-5d77-a697-09396536c58f",
         "expression": [
@@ -191,8 +191,8 @@
               }
             }
           ],
-          "_sourceAssigningAuthority": "client-a",
           "_uuid": "c08c2d78-0940-5102-a80e-d74bb235e321",
+          "_sourceAssigningAuthority": "client-a",
           "_sourceId": "import-document-uploaded",
           "_access": {
             "client-a": 1

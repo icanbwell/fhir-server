@@ -40,26 +40,20 @@ const {
 } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-
-/**
  * The folder the golden responses and stored states are read from and recorded to.
  */
 const EXPECTED_DIR = path.join(__dirname, 'fixtures', 'expected');
 
 /**
  * When set to `1`, each run writes its response and stored state to its golden files instead of
- * comparing them. A per-path case is recorded only for the path whose golden name is set.
+ * comparing them.
  */
-const RECORDING = process.env.RECORD_PATCH_PARITY_GOLDENS === '1';
+const RECORDING = process.env.RECORD_PATCH_GOLDENS === '1';
 
 /**
- * The environment variables a case or a path switch may change, restored after every test.
+ * The environment variables a case may change, restored after every test.
  */
 const ENVIRONMENT_KEYS = [
-    'WRITE_PIPELINE_OPERATIONS',
     'ENABLE_EXTENDED_GROUP',
     'GROUP_MEMBER_PROMOTION_LIMIT',
     'GROUP_MEMBER_MAX_ENTRIES_PER_MEMBER'
@@ -156,14 +150,7 @@ const groupMember = (index, extra = {}) => ({
 const groupMembers = (count) => Array.from({ length: count }, (_, index) => groupMember(index));
 
 /**
- * Sends PATCH to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (writePath) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = writePath === 'new' ? 'patch' : '';
-};
-
-/**
- * Stores a resource that a case needs to exist already, through `$merge` on the old path.
+ * Stores a resource that a case needs to exist already, through `$merge`.
  */
 const storeResource = (request, resource) =>
     request.post(`/4_0_0/${resource.resourceType}/$merge`).send(resource).set(getHeaders());
@@ -184,30 +171,6 @@ const waitForPostRequestTasks = () =>
  * Waits for the given number of milliseconds.
  */
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
-
-/**
- * Returns the expectation a case has on the given path: `{ status, golden }`, taken from the
- * case itself when it has one golden, or from its `old` or `newPath` entry when it has one per
- * path.
- */
-const expectationFor = (testCase, writePath) => {
-    if (testCase.old) {
-        return writePath === 'old' ? testCase.old : testCase.newPath;
-    }
-    return { status: testCase.status, golden: testCase.golden };
-};
-
-/**
- * Expands each case into one run per path.
- */
-const runsOf = (cases) =>
-    cases.flatMap((testCase) =>
-        PATHS.map((writePath) => ({
-            ...testCase,
-            path: writePath,
-            expectation: expectationFor(testCase, writePath)
-        }))
-    );
 
 /**
  * Reads a golden file from the expected folder.
@@ -454,7 +417,7 @@ const addOtherAccessTagOperation = {
 const invalidBirthDateOperation = { op: 'add', path: '/birthDate', value: 'not-a-date' };
 const promotionEnvironment = { ENABLE_EXTENDED_GROUP: '1', GROUP_MEMBER_PROMOTION_LIMIT: '3' };
 
-describe('PATCH parity between the old and the new write path', () => {
+describe('PATCH', () => {
     const originalEnvironment = Object.fromEntries(
         [...ENVIRONMENT_KEYS, ...Object.keys(BASE64_ENVIRONMENT)].map((key) => [
             key,
@@ -543,12 +506,8 @@ describe('PATCH parity between the old and the new write path', () => {
             id: patientResource.id,
             previous: [patientResource],
             body: [],
-            /**
-             * Accepted difference: a no-op PATCH answers `updated: false` with the stored document
-             * and stores an access-log entry on the new path; neither path writes.
-             */
-            old: { status: 200, golden: 'emptyPatch200UnchangedOldPath' },
-            newPath: { status: 200, golden: 'emptyPatch200UnchangedNewPath' },
+            status: 200,
+            golden: 'emptyPatch200UnchangedNewPath',
             keepsStoredLastUpdated: true
         },
         {
@@ -819,13 +778,8 @@ describe('PATCH parity between the old and the new write path', () => {
             id: patientResource.id,
             previous: [patientResource],
             body: [{ op: 'replace', path: '/name/0/family', value: 'Parity' }],
-            /**
-             * Accepted difference: a no-op PATCH answers `updated: false` with the stored document
-             * and stores an access-log entry on the new path. Neither path bumps the version or
-             * writes a history row or an AuditEvent.
-             */
-            old: { status: 200, golden: 'noOpDoesNotWriteOldPath' },
-            newPath: { status: 200, golden: 'noOpDoesNotWriteNewPath' },
+            status: 200,
+            golden: 'noOpDoesNotWriteNewPath',
             keepsStoredLastUpdated: true
         },
         {
@@ -898,7 +852,7 @@ describe('PATCH parity between the old and the new write path', () => {
         }
     ];
 
-    const perPathCases = [
+    const validationPrecedenceCases = [
         {
             name: 'validationBeforeAccessTagCheck',
             type: 'Patient',
@@ -906,13 +860,8 @@ describe('PATCH parity between the old and the new write path', () => {
             previous: [patientResource],
             body: [addOtherAccessTagOperation, invalidBirthDateOperation],
             headers: clientOnlyHeaders,
-            /**
-             * Accepted difference: the new path validates the patched resource before it checks
-             * the access-tag change, so a patch that fails both gets the validation 400; the old
-             * path checks the access tags first and answers 403.
-             */
-            old: { status: 403, golden: 'validationBeforeAccessTagCheckOldPath' },
-            newPath: { status: 400, golden: 'validationBeforeAccessTagCheckNewPath' }
+            status: 400,
+            golden: 'validationBeforeAccessTagCheckNewPath'
         }
     ];
 
@@ -924,11 +873,10 @@ describe('PATCH parity between the old and the new write path', () => {
         ...writeCases,
         ...groupCases,
         ...attachmentCases,
-        ...perPathCases
+        ...validationPrecedenceCases
     ];
 
-    test.each(runsOf(cases))('$name on the $path path', async ({
-        path: writePath,
+    test.each(cases)('$name', async ({
         type,
         id,
         storeEnv = {},
@@ -936,7 +884,8 @@ describe('PATCH parity between the old and the new write path', () => {
         env = {},
         body,
         headers = patchHeaders(),
-        expectation,
+        status,
+        golden,
         keepsStoredLastUpdated = false
     }) => {
         const request = await createTestRequest(registerMockClients);
@@ -944,7 +893,6 @@ describe('PATCH parity between the old and the new write path', () => {
         const logAccessLogAsync = jest.spyOn(accessLogger, 'logAccessLogAsync');
         const logAuditEntryAsync = jest.spyOn(auditLogger, 'logAuditEntryAsync');
         const logErrorAuditEntryAsync = jest.spyOn(auditLogger, 'logErrorAuditEntryAsync');
-        useWritePath('old');
         Object.assign(process.env, storeEnv);
         for (const resource of previous) {
             const stored = await storeResource(request, resource);
@@ -959,16 +907,15 @@ describe('PATCH parity between the old and the new write path', () => {
         logAuditEntryAsync.mockClear();
         logErrorAuditEntryAsync.mockClear();
         Object.assign(process.env, env);
-        useWritePath(writePath);
 
         const resp = await patchResource(request, { type, id, body, headers });
 
-        expect(resp.status).toBe(expectation.status);
+        expect(resp.status).toBe(status);
         resp.body = maskInstantsInOutcome(resp.body);
         if (resp.status === 200) {
             expect(resp.body.meta.lastUpdated).toMatch(INSTANT_PATTERN);
         }
-        const goldenState = RECORDING ? undefined : readGolden(`${expectation.golden}State`);
+        const goldenState = RECORDING ? undefined : readGolden(`${golden}State`);
         const documents = await readStoredDocuments(type);
         const history = await readSettledHistoryRows(type, goldenState?.history.length);
         const gridFsFiles = await readGridFsFiles();
@@ -1006,11 +953,11 @@ describe('PATCH parity between the old and the new write path', () => {
         };
 
         if (RECORDING) {
-            writeGolden(expectation.golden, withoutLastUpdated(resp.body));
-            writeGolden(`${expectation.golden}State`, state);
+            writeGolden(golden, withoutLastUpdated(resp.body));
+            writeGolden(`${golden}State`, state);
             return;
         }
-        expect(resp).toHaveResponse(readGolden(expectation.golden));
+        expect(resp).toHaveResponse(readGolden(golden));
         expect(state).toStrictEqual(goldenState);
     });
 });

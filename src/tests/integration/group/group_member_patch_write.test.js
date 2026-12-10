@@ -402,6 +402,206 @@ describe('Group member PATCH write path', () => {
             ]);
             expect(patchResp.body.member[0].period).toEqual({ start: '2026-01-01' });
         });
+
+        describe('remove by entity', () => {
+            const removeByEntity = (reference, extra = {}, path = '/member/-') => ({
+                op: 'remove',
+                path,
+                value: { entity: { reference }, ...extra }
+            });
+            const addMember = (reference, extra = {}) => ({
+                op: 'add',
+                path: '/member/-',
+                value: { entity: { reference }, ...extra }
+            });
+            const membersOf = (...references) => ({ member: references.map((reference) => ({ entity: { reference } })) });
+            const referencesOf = (body) => (body.member || []).map((m) => m.entity.reference);
+            const nextVersion = (versionId) => String(Number(versionId) + 1);
+
+            async function storedGroupAsync(groupId) {
+                const groupCollection = await getCollection(GROUP_COLLECTION_NAME);
+                return await groupCollection.findOne({ id: groupId });
+            }
+
+            async function groupHistoryRowsAsync(groupId, expectedLength) {
+                const { _uuid } = await storedGroupAsync(groupId);
+                const historyCollection = await getCollection(`${GROUP_COLLECTION_NAME}_History`);
+                return await waitForHistoryRowsAsync(historyCollection, _uuid, expectedLength, 5000, 'resource._uuid');
+            }
+
+            test.each([
+                ['/member/-', 'Patient/rbe-x'],
+                ['/member/-', 'Patient/rbe-x|test-owner'],
+                ['/member/-', `Patient/${generateUUIDv5('rbe-x|test-owner')}`],
+                ['/member/', 'Patient/rbe-x'],
+                ['/member/', 'Patient/rbe-x|test-owner'],
+                ['/member/', `Patient/${generateUUIDv5('rbe-x|test-owner')}`]
+            ])('remove-by-entity on %s with %s removes the member', async (path, reference) => {
+                const created = await createGroup(membersOf('Patient/rbe-a', 'Patient/rbe-x', 'Patient/rbe-b'));
+
+                const patchResp = await patchGroup(created.id, [
+                    removeByEntity(reference, { period: { start: '1999-01-01' }, inactive: true }, path)
+                ]);
+
+                expect(patchResp.status).toBe(200);
+                expect(referencesOf(patchResp.body)).toEqual(['Patient/rbe-a', 'Patient/rbe-b']);
+                expect(patchResp.body.meta.versionId).toBe(nextVersion(created.meta.versionId));
+            });
+
+            test('remove-by-entity of an absent member returns 200 and writes no version or history', async () => {
+                const created = await createGroup(membersOf('Patient/rbe-a'));
+
+                const patchResp = await patchGroup(created.id, [removeByEntity('Patient/rbe-absent')]);
+
+                expect(patchResp.status).toBe(200);
+                expect(referencesOf(patchResp.body)).toEqual(['Patient/rbe-a']);
+                expect(patchResp.body.meta.versionId).toBe(created.meta.versionId);
+                expect(new Date(patchResp.body.meta.lastUpdated).toISOString()).toBe(
+                    new Date(created.meta.lastUpdated).toISOString()
+                );
+                expect(await groupHistoryRowsAsync(created.id, 1)).toHaveLength(1);
+            });
+
+            test('add then remove-by-entity of a stored member leaves it out', async () => {
+                const created = await createGroup(membersOf('Patient/rbe-x', 'Patient/rbe-a'));
+
+                const patchResp = await patchGroup(created.id, [
+                    addMember('Patient/rbe-x', { period: { start: '2026-01-01' } }),
+                    removeByEntity('Patient/rbe-x')
+                ]);
+
+                expect(patchResp.status).toBe(200);
+                expect(referencesOf(patchResp.body)).toEqual(['Patient/rbe-a']);
+            });
+
+            test('remove-by-entity then add of a member leaves it in', async () => {
+                const created = await createGroup(membersOf('Patient/rbe-x', 'Patient/rbe-a'));
+
+                const patchResp = await patchGroup(created.id, [
+                    removeByEntity('Patient/rbe-x'),
+                    addMember('Patient/rbe-x')
+                ]);
+
+                expect(patchResp.status).toBe(200);
+                expect(referencesOf(patchResp.body)).toEqual(['Patient/rbe-a', 'Patient/rbe-x']);
+            });
+
+            test('an index after a remove-by-entity refers to member[] after it', async () => {
+                const created = await createGroup(membersOf('Patient/rbe-a', 'Patient/rbe-b', 'Patient/rbe-c'));
+
+                const patchResp = await patchGroup(created.id, [
+                    removeByEntity('Patient/rbe-a'),
+                    { op: 'remove', path: '/member/0' }
+                ]);
+
+                expect(patchResp.status).toBe(200);
+                expect(referencesOf(patchResp.body)).toEqual(['Patient/rbe-c']);
+            });
+
+            test('a PATCH mixing remove-by-entity and a non-member op writes one version and one history row', async () => {
+                const created = await createGroup(membersOf('Patient/rbe-a', 'Patient/rbe-b'));
+
+                const patchResp = await patchGroup(created.id, [
+                    removeByEntity('Patient/rbe-a'),
+                    { op: 'add', path: '/active', value: false }
+                ]);
+
+                expect(patchResp.status).toBe(200);
+                expect(referencesOf(patchResp.body)).toEqual(['Patient/rbe-b']);
+                expect(patchResp.body.active).toBe(false);
+                expect(patchResp.body.meta.versionId).toBe(nextVersion(created.meta.versionId));
+                expect(await groupHistoryRowsAsync(created.id, 2)).toHaveLength(2);
+            });
+
+            test('a reference that is not a relative Type/id matches only that exact reference', async () => {
+                const created = await createGroup(membersOf('Patient/rbe-2'));
+                const groupCollection = await getCollection(GROUP_COLLECTION_NAME);
+                await groupCollection.updateOne(
+                    { id: created.id },
+                    { $push: { member: { entity: { reference: 'Patient/rbe-a/_history/2' } } } }
+                );
+
+                const patchResp = await patchGroup(created.id, [removeByEntity('Patient/rbe-a/_history/2')]);
+
+                expect(patchResp.status).toBe(200);
+                expect(referencesOf(patchResp.body)).toEqual(['Patient/rbe-2']);
+            });
+
+            test.each([
+                [undefined],
+                [{}],
+                [{ entity: {} }]
+            ])('remove-by-entity with value %j returns 400 required', async (value) => {
+                const created = await createGroup(membersOf('Patient/rbe-a'));
+
+                const patchResp = await patchGroup(created.id, [{ op: 'remove', path: '/member/-', value }]);
+
+                expect(patchResp.status).toBe(400);
+                expect(patchResp.body.issue[0].code).toBe('required');
+                expect((await storedGroupAsync(created.id)).meta.versionId).toBe(created.meta.versionId);
+            });
+
+            test('an op that cannot be applied before a remove-by-entity is rejected and writes nothing', async () => {
+                const created = await createGroup(membersOf('Patient/rbe-a'));
+
+                const patchResp = await patchGroup(created.id, [
+                    { op: 'remove', path: '/member/9' },
+                    removeByEntity('Patient/rbe-a')
+                ]);
+
+                expect(patchResp.status).toBe(400);
+                expect(patchResp.body.issue[0].details.text).toMatch(/OPERATION_PATH_UNRESOLVABLE/);
+                const stored = await storedGroupAsync(created.id);
+                expect(stored.member.map((m) => m.entity.reference)).toEqual(['Patient/rbe-a']);
+                expect(stored.meta.versionId).toBe(created.meta.versionId);
+            });
+
+            test('add with period, remove that period by index, then remove-by-entity another member', async () => {
+                const created = await createGroup(membersOf('Patient/rbe-a'));
+
+                const patchResp = await patchGroup(created.id, [
+                    addMember('Patient/rbe-n', { period: { start: '2026-01-01' } }),
+                    { op: 'remove', path: '/member/1/period' },
+                    removeByEntity('Patient/rbe-a')
+                ]);
+
+                expect(patchResp.status).toBe(200);
+                expect(referencesOf(patchResp.body)).toEqual(['Patient/rbe-n']);
+                expect(patchResp.body.member[0].period).toBeUndefined();
+            });
+
+            test.each([
+                [{ op: 'remove', path: '/member' }, [], undefined],
+                [{ op: 'replace', path: '/member/0/inactive', value: true }, ['Patient/rbe-a', 'Patient/rbe-b'], true],
+                [{ op: 'remove', path: '/member/1' }, ['Patient/rbe-a'], false]
+            ])('standard op %j behaves as before', async (op, expectedReferences, expectedFirstInactive) => {
+                const created = await createGroup({
+                    member: [
+                        { entity: { reference: 'Patient/rbe-a' }, inactive: false },
+                        { entity: { reference: 'Patient/rbe-b' } }
+                    ]
+                });
+
+                const patchResp = await patchGroup(created.id, [op]);
+
+                expect(patchResp.status).toBe(200);
+                expect(referencesOf(patchResp.body)).toEqual(expectedReferences);
+                expect(patchResp.body.member?.[0]?.inactive).toBe(expectedFirstInactive);
+            });
+
+            test('a test op on a member added in the same PATCH works alongside a remove-by-entity', async () => {
+                const created = await createGroup(membersOf('Patient/rbe-a', 'Patient/rbe-b'));
+
+                const patchResp = await patchGroup(created.id, [
+                    addMember('Patient/rbe-n'),
+                    { op: 'test', path: '/member/2/entity/reference', value: 'Patient/rbe-n' },
+                    removeByEntity('Patient/rbe-a')
+                ]);
+
+                expect(patchResp.status).toBe(200);
+                expect(referencesOf(patchResp.body)).toEqual(['Patient/rbe-b', 'Patient/rbe-n']);
+            });
+        });
     });
 
     describe('extended (Mongo-native) regime', () => {
@@ -616,8 +816,8 @@ describe('Group member PATCH write path', () => {
             expect(rowAfterAdd).not.toBeNull();
             const { groupUuid } = rowAfterAdd;
 
-            // The "remove by entity reference" extension lives inside executeMemberOperations
-            // itself (not standard RFC 6902), so /member/ with no index is valid here.
+            // The "remove by entity reference" extension lives inside the member operation
+            // handling itself (not standard RFC 6902), so /member/ with no index is valid here.
             const removeResp = await patchGroup(created.id, [
                 { op: 'remove', path: '/member/', value: { entity: { reference: memberRef } } }
             ]);
@@ -744,8 +944,8 @@ describe('Group member PATCH write path', () => {
         });
 
         test('a mixed PATCH (member op + non-member op) on an extended Group produces exactly one Group_4_0_0_History row and bumps the version by exactly one', async () => {
-            // Regression test: executeMemberOperations used to commit the Group's meta bump
-            // immediately (N -> N+1), then patch.js's normal non-member-patch flow computed and
+            // Regression test: the member operations used to commit the Group's meta bump
+            // immediately (N -> N+1), then the normal non-member-patch flow computed and
             // committed a second bump on top of that (N+1 -> N+2) -- one PATCH request produced
             // two Group_4_0_0_History rows instead of one.
             const created = await createGroup({ name: 'before-mixed-patch' });
@@ -791,7 +991,7 @@ describe('Group member PATCH write path', () => {
 
     describe('operation limits', () => {
         test('rejects PATCH with more member operations than GROUP_PATCH_OPERATIONS_LIMIT', async () => {
-            // Op-count enforcement lives inside executeMemberOperations, which only runs for a
+            // Op-count enforcement lives inside the member write preparation, which only runs for a
             // non-embedded backend -- use an extended Group so this test actually exercises it.
             const created = await createGroup();
             await markGroupExtended(created.id);

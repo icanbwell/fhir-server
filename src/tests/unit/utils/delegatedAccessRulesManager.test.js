@@ -7,18 +7,6 @@ const { describe, beforeEach, afterEach, it, expect, jest } = require('@jest/glo
 // below MUST stay physically above the `require('../../../utils/delegatedAccessRulesManager')`
 // line (and any other require of a mocked module) -- otherwise the module under test captures
 // the real (unmocked) dependency in its own closure at require-time, silently.
-jest.mock('../../../utils/mongoQuerySimplifier', () => ({
-    MongoQuerySimplifier: {
-        simplifyFilter: jest.fn(({ filter }) => filter)
-    }
-}));
-
-jest.mock('../../../operations/query/filters/searchFilterFromReference', () => ({
-    SearchFilterFromReference: {
-        buildFilter: jest.fn().mockReturnValue([{ 'patient._uuid': { $in: ['person.person-123'] } }])
-    }
-}));
-
 jest.mock('../../../utils/referenceParser', () => ({
     ReferenceParser: {
         parseReference: jest.fn().mockReturnValue({
@@ -29,21 +17,65 @@ jest.mock('../../../utils/referenceParser', () => ({
     }
 }));
 
-jest.mock('../../../utils/querybuilder.util', () => ({
-    dateQueryBuilder: jest.fn().mockReturnValue({ $lte: '2026-01-01' })
-}));
-
 jest.mock('../../../operations/common/logging', () => ({
     logWarn: jest.fn()
 }));
 
-const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
+const {
+    DelegatedAccessRulesManager,
+    DELEGATED_CONSENT_REFUSAL_REASON: REASON
+} = require('../../../utils/delegatedAccessRulesManager');
 const { ConfigManager } = require('../../../utils/configManager');
 const { DatabaseQueryFactory } = require('../../../dataLayer/databaseQueryFactory');
 const { CustomTracer } = require('../../../utils/customTracer');
 const { ReferenceParser } = require('../../../utils/referenceParser');
 const { generateUUIDv5 } = require('../../../utils/uid.util');
 const { logWarn } = require('../../../operations/common/logging');
+const { RethrownError } = require('../../../utils/rethrownError');
+
+const RELATED_PERSON_UUID = 'fc2b3779-1db9-4780-bea1-73dc941b02a7';
+const GRANTOR_PERSON_UUID = '7b99904f-2f85-51a3-9398-e2eed6854639';
+const CONSENT_UUID = '6db13a4f-fee5-485a-b245-18881c0232ac';
+const ACTOR_REFERENCE = `RelatedPerson/${RELATED_PERSON_UUID}`;
+const CONSENT_REFERENCE = `Consent/${CONSENT_UUID}`;
+
+/**
+ * A stored Consent that passes every check for ACTOR_REFERENCE acting for GRANTOR_PERSON_UUID.
+ * References carry the `_uuid`/`_sourceId` fields the server adds on write.
+ */
+const buildValidConsent = () => ({
+    _uuid: CONSENT_UUID,
+    meta: { versionId: '3' },
+    status: 'active',
+    category: [{
+        coding: [{ system: 'http://www.icanbwell.com/consent-category', code: 'dataSharingAccess' }]
+    }],
+    patient: {
+        reference: `Patient/person.${GRANTOR_PERSON_UUID}`,
+        _uuid: `Patient/person.${GRANTOR_PERSON_UUID}`,
+        _sourceId: `Patient/person.${GRANTOR_PERSON_UUID}`
+    },
+    provision: {
+        type: 'permit',
+        period: { start: '2024-01-01T00:00:00.000Z', end: '2099-12-31T00:00:00.000Z' },
+        actor: [{ reference: { reference: ACTOR_REFERENCE, _uuid: ACTOR_REFERENCE } }]
+    }
+});
+
+const useRealReferenceParser = () => {
+    ReferenceParser.parseReference.mockImplementation(
+        jest.requireActual('../../../utils/referenceParser').ReferenceParser.parseReference
+    );
+};
+
+const restoreDefaultReferenceParserMock = () => {
+    ReferenceParser.parseReference.mockReset();
+    ReferenceParser.parseReference.mockReturnValue({
+        id: 'actor-1',
+        resourceType: 'Practitioner',
+        sourceAssigningAuthority: undefined
+    });
+};
 
 describe('DelegatedAccessRulesManager', () => {
     let manager;
@@ -68,6 +100,25 @@ describe('DelegatedAccessRulesManager', () => {
             customTracer: mockCustomTracer
         });
     });
+
+    /**
+     * Makes the Consent collection return `consents` for any query.
+     * @param {Object[]} consents
+     * @return {{ findAsync: jest.Mock }}
+     */
+    const mockConsentLookupReturning = (consents) => {
+        const mockCursor = {
+            maxTimeMS: jest.fn(),
+            getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
+            explainAsync: jest.fn().mockResolvedValue([{ stage: 'IDHACK' }]),
+            toArrayAsync: jest.fn().mockResolvedValue(consents)
+        };
+        const mockDatabaseQueryManager = {
+            findAsync: jest.fn().mockResolvedValue(mockCursor)
+        };
+        mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
+        return mockDatabaseQueryManager;
+    };
 
     describe('parseConsentFilteringRules', () => {
         it('should extract basic consent filtering rules', () => {
@@ -300,7 +351,290 @@ describe('DelegatedAccessRulesManager', () => {
         });
     });
 
+    describe('parseConsentFilteringRules with enableDelegatedConsentResourcePermissions', () => {
+        const PERMISSION_SYSTEM =
+            'https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission';
+        const RESOURCE_TYPE_SYSTEM = 'http://hl7.org/fhir/resource-types';
+        const SENSITIVITY_SYSTEM = 'https://www.icanbwell.com/sensitivity-category';
+        const CONSENT_ACTION_SYSTEM = 'http://terminology.hl7.org/CodeSystem/consentaction';
+
+        /**
+         * @param {boolean} value
+         */
+        const setFlag = (value) => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedConsentResourcePermissions', {
+                get: () => value,
+                configurable: true
+            });
+        };
+
+        const permissionCodings = (letters, system = PERMISSION_SYSTEM) =>
+            letters.map((code) => ({ coding: [{ system, code }] }));
+
+        const resourceEntry = ({
+            type = 'permit',
+            letters,
+            classCodes,
+            permissionSystem = PERMISSION_SYSTEM,
+            classSystem = RESOURCE_TYPE_SYSTEM
+        }) => ({
+            type,
+            action: permissionCodings(letters, permissionSystem),
+            class: classCodes.map((code) => ({ system: classSystem, code }))
+        });
+
+        const consentWith = (nestedProvisions) => ({
+            _uuid: 'consent-uuid-permissions',
+            meta: { versionId: '1' },
+            provision: {
+                period: { start: '2024-01-01' },
+                provision: nestedProvisions
+            }
+        });
+
+        const sensitivityEntry = ({ type, codes, system = SENSITIVITY_SYSTEM }) => ({
+            type,
+            securityLabel: codes.map((code) => ({ system, code }))
+        });
+
+        beforeEach(() => {
+            setFlag(true);
+        });
+
+        it.each([
+            ['read only', ['r', 's'], ['Condition'], [['Condition', ['r', 's']]]],
+            [
+                'read and write',
+                ['c', 'r', 'u', 'd', 's'],
+                ['QuestionnaireResponse'],
+                [['QuestionnaireResponse', ['c', 'r', 'u', 'd', 's']]]
+            ],
+            ['letters out of order and repeated', ['s', 'r', 's', 'c'], ['Task'], [['Task', ['c', 'r', 's']]]],
+            [
+                'several classes in one entry',
+                ['r', 's'],
+                ['Condition', 'Observation'],
+                [
+                    ['Condition', ['r', 's']],
+                    ['Observation', ['r', 's']]
+                ]
+            ]
+        ])('should read the permissions of a permit entry: %s', (_name, letters, classCodes, expected) => {
+            const consent = consentWith([resourceEntry({ letters, classCodes })]);
+
+            const result = manager.parseConsentFilteringRules({ consent });
+
+            expect(result.resourcePermissions).toEqual(new Map(expected));
+        });
+
+        it.each([
+            [
+                'a deny entry',
+                resourceEntry({ type: 'deny', letters: ['r', 's'], classCodes: ['Condition'] })
+            ],
+            [
+                'letters from another code system',
+                resourceEntry({
+                    letters: ['r', 's'],
+                    classCodes: ['Condition'],
+                    permissionSystem: CONSENT_ACTION_SYSTEM
+                })
+            ],
+            [
+                'a class from another code system',
+                resourceEntry({
+                    letters: ['r', 's'],
+                    classCodes: ['Condition'],
+                    classSystem: 'http://example.org/other'
+                })
+            ],
+            [
+                'letters other than c, r, u, d and s',
+                resourceEntry({ letters: ['read', 'x'], classCodes: ['Condition'] })
+            ],
+            ['an entry without class', { type: 'permit', action: permissionCodings(['r', 's']) }],
+            [
+                'an entry without action',
+                { type: 'permit', class: [{ system: RESOURCE_TYPE_SYSTEM, code: 'Condition' }] }
+            ],
+            [
+                'an action coding without a code',
+                {
+                    type: 'permit',
+                    action: [{ coding: [{ system: PERMISSION_SYSTEM }] }],
+                    class: [{ system: RESOURCE_TYPE_SYSTEM, code: 'Condition' }]
+                }
+            ]
+        ])('should ignore %s', (_name, entry) => {
+            const consent = consentWith([entry]);
+
+            const result = manager.parseConsentFilteringRules({ consent });
+
+            expect(result.resourcePermissions).toEqual(new Map());
+        });
+
+        it('should match the code systems case-insensitively', () => {
+            const consent = consentWith([
+                resourceEntry({
+                    letters: ['r', 's'],
+                    classCodes: ['Condition'],
+                    permissionSystem: PERMISSION_SYSTEM.toUpperCase(),
+                    classSystem: RESOURCE_TYPE_SYSTEM.toUpperCase()
+                })
+            ]);
+
+            const result = manager.parseConsentFilteringRules({ consent });
+
+            expect(result.resourcePermissions).toEqual(new Map([['Condition', ['r', 's']]]));
+        });
+
+        it('should combine the letters of several entries for the same resource type', () => {
+            const consent = consentWith([
+                resourceEntry({ letters: ['r'], classCodes: ['Condition'] }),
+                resourceEntry({ letters: ['s', 'u'], classCodes: ['Condition'] })
+            ]);
+
+            const result = manager.parseConsentFilteringRules({ consent });
+
+            expect(result.resourcePermissions).toEqual(new Map([['Condition', ['r', 'u', 's']]]));
+        });
+
+        it('should accept a single action and class that are not wrapped in an array', () => {
+            const consent = consentWith([
+                {
+                    type: 'permit',
+                    action: { coding: [{ system: PERMISSION_SYSTEM, code: 'r' }] },
+                    class: { system: RESOURCE_TYPE_SYSTEM, code: 'Condition' }
+                }
+            ]);
+
+            const result = manager.parseConsentFilteringRules({ consent });
+
+            expect(result.resourcePermissions).toEqual(new Map([['Condition', ['r']]]));
+        });
+
+        it('should return no permissions for a consent without nested provisions', () => {
+            const consent = consentWith(undefined);
+
+            const result = manager.parseConsentFilteringRules({ consent });
+
+            expect(result.resourcePermissions).toEqual(new Map());
+            expect(result.permittedSensitiveCategories).toEqual([]);
+        });
+
+        it('should keep the denied sensitive categories next to the resource entries', () => {
+            const consent = consentWith([
+                sensitivityEntry({ type: 'deny', codes: ['HIV_AIDS'] }),
+                resourceEntry({ letters: ['r', 's'], classCodes: ['Condition'] })
+            ]);
+
+            const result = manager.parseConsentFilteringRules({ consent });
+
+            expect(result.deniedSensitiveCategories).toEqual(['HIV_AIDS']);
+            expect(result.resourcePermissions).toEqual(new Map([['Condition', ['r', 's']]]));
+        });
+
+        it.each([
+            [
+                'only permit entries',
+                [
+                    sensitivityEntry({ type: 'permit', codes: ['MENTAL_HEALTH', 'SUBSTANCE_USE'] }),
+                    sensitivityEntry({ type: 'deny', codes: ['HIV_AIDS'] })
+                ],
+                ['MENTAL_HEALTH', 'SUBSTANCE_USE']
+            ],
+            [
+                'only labels of the sensitivity system',
+                [sensitivityEntry({ type: 'permit', codes: ['MENTAL_HEALTH'], system: 'http://example.org/other' })],
+                []
+            ],
+            [
+                'the sensitivity system in any letter case',
+                [
+                    sensitivityEntry({
+                        type: 'permit',
+                        codes: ['MENTAL_HEALTH'],
+                        system: SENSITIVITY_SYSTEM.toUpperCase()
+                    })
+                ],
+                ['MENTAL_HEALTH']
+            ],
+            [
+                'a label that is not wrapped in an array',
+                [
+                    {
+                        type: 'permit',
+                        securityLabel: { system: SENSITIVITY_SYSTEM, code: 'MENTAL_HEALTH' }
+                    }
+                ],
+                ['MENTAL_HEALTH']
+            ],
+            [
+                'skipping a label without a code',
+                [{ type: 'permit', securityLabel: [{ system: SENSITIVITY_SYSTEM }] }],
+                []
+            ]
+        ])('should collect permitted sensitive categories: %s', (_name, nested, expected) => {
+            const consent = consentWith(nested);
+
+            const result = manager.parseConsentFilteringRules({ consent });
+
+            expect(result.permittedSensitiveCategories).toEqual(expected);
+        });
+
+        it('should store the new rules as non-enumerable', () => {
+            const consent = consentWith([
+                sensitivityEntry({ type: 'permit', codes: ['MENTAL_HEALTH'] }),
+                resourceEntry({ letters: ['r', 's'], classCodes: ['Condition'] })
+            ]);
+
+            const result = manager.parseConsentFilteringRules({ consent });
+
+            expect(Object.keys(result)).toEqual([
+                'consentId',
+                'consentVersion',
+                'provisionPeriodStart',
+                'provisionPeriodEnd'
+            ]);
+            const serialized = JSON.stringify(result);
+            expect(serialized).not.toContain('resourcePermissions');
+            expect(serialized).not.toContain('permittedSensitiveCategories');
+            expect(result.permittedSensitiveCategories).toEqual(['MENTAL_HEALTH']);
+        });
+
+        it('should leave the rules as they are today when the flag is off', () => {
+            setFlag(false);
+            const consent = consentWith([
+                sensitivityEntry({ type: 'permit', codes: ['MENTAL_HEALTH'] }),
+                resourceEntry({ letters: ['r', 's'], classCodes: ['Condition'] })
+            ]);
+
+            const result = manager.parseConsentFilteringRules({ consent });
+
+            expect(Object.getOwnPropertyNames(result).sort()).toEqual(
+                [
+                    'consentId',
+                    'consentVersion',
+                    'provisionPeriodStart',
+                    'provisionPeriodEnd',
+                    'deniedSensitiveCategories'
+                ].sort()
+            );
+            expect(result.resourcePermissions).toBeUndefined();
+            expect(result.permittedSensitiveCategories).toBeUndefined();
+        });
+    });
+
     describe('getFilteringRulesAsync', () => {
+        beforeEach(() => {
+            useRealReferenceParser();
+            logWarn.mockClear();
+        });
+
+        afterEach(() => {
+            restoreDefaultReferenceParserMock();
+        });
+
         it('should return cached filtering rules when available', async () => {
             const actor = {
                 reference: 'Practitioner/actor-1',
@@ -319,47 +653,31 @@ describe('DelegatedAccessRulesManager', () => {
 
             expect(result.filteringRules).toBe(actor._filteringRules);
             expect(result.actorConsentQueries).toEqual([]);
-            expect(result.actorConsentQueryOptions).toEqual([]);
             // customTracer.trace should NOT have been called (cache hit)
             expect(mockCustomTracer.trace).not.toHaveBeenCalled();
         });
 
         it('should bypass cache when _debug is true', async () => {
             const actor = {
-                reference: 'Practitioner/actor-1',
+                reference: ACTOR_REFERENCE,
+                entitlements: [CONSENT_REFERENCE],
                 _filteringRules: {
                     consentId: 'cached-consent',
                     consentVersion: '1'
                 }
             };
-
-            // Mock the fetch to return something different
-            const mockCursor = {
-                maxTimeMS: jest.fn(),
-                hint: jest.fn(),
-                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
-                explainAsync: jest.fn().mockResolvedValue([{ stage: 'IXSCAN' }]),
-                toArrayAsync: jest.fn().mockResolvedValue([{
-                    _uuid: 'new-consent',
-                    meta: { versionId: '2' },
-                    provision: { period: { start: '2025-01-01' } }
-                }])
-            };
-
-            const mockDatabaseQueryManager = {
-                findAsync: jest.fn().mockResolvedValue(mockCursor)
-            };
-            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
+            mockConsentLookupReturning([buildValidConsent()]);
 
             const result = await manager.getFilteringRulesAsync({
                 actor,
-                personIdFromJwtToken: 'person-123',
+                personIdFromJwtToken: GRANTOR_PERSON_UUID,
                 _debug: true
             });
 
             // Should have queried the DB (not used cache)
             expect(mockCustomTracer.trace).toHaveBeenCalled();
-            expect(result.filteringRules.consentId).toBe('new-consent');
+            expect(result.filteringRules.consentId).toBe(CONSENT_UUID);
+            expect(result.actorConsentQueries[0].explanations).toEqual([{ stage: 'IDHACK' }]);
         });
 
         it('BUG: cached _filteringRules set to null is treated as "no cache" on subsequent calls', async () => {
@@ -382,57 +700,114 @@ describe('DelegatedAccessRulesManager', () => {
             expect(mockCustomTracer.trace).not.toHaveBeenCalled();
         });
 
-        it('should return null filteringRules when no consent found', async () => {
-            const actor = { reference: 'Practitioner/actor-1' };
-
-            const mockCursor = {
-                maxTimeMS: jest.fn(),
-                hint: jest.fn(),
-                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
-                explainAsync: jest.fn().mockResolvedValue([]),
-                toArrayAsync: jest.fn().mockResolvedValue([])
-            };
-
-            const mockDatabaseQueryManager = {
-                findAsync: jest.fn().mockResolvedValue(mockCursor)
-            };
-            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
+        it.each([
+            ['no entitlements', undefined, REASON.CONSENT_REFERENCE_MISSING],
+            ['only a purpose code', ['FAMRQT'], REASON.CONSENT_REFERENCE_MISSING],
+            ['a non-string entry', [42], REASON.CONSENT_REFERENCE_MISSING],
+            [
+                'two Consent entries',
+                [CONSENT_REFERENCE, 'Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b'],
+                REASON.CONSENT_REFERENCE_MULTIPLE
+            ]
+        ])('refuses without reading Consent when the token has %s', async (_label, entitlements, reason) => {
+            const actor = { reference: ACTOR_REFERENCE, entitlements };
 
             const result = await manager.getFilteringRulesAsync({
                 actor,
-                personIdFromJwtToken: 'person-123'
+                personIdFromJwtToken: GRANTOR_PERSON_UUID
             });
 
             expect(result.filteringRules).toBeNull();
-            // Should cache the null result on actor
             expect(actor._filteringRules).toBeNull();
+            expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
+            expect(logWarn).toHaveBeenCalledWith('Delegated Consent refused', expect.objectContaining({
+                reason,
+                args: { consentReference: null }
+            }));
         });
 
-        it('should throw ForbiddenError when multiple consents found', async () => {
-            const actor = { reference: 'Practitioner/actor-1' };
+        it.each([
+            ['a sourceId', 'Consent/consent-source-id', REASON.CONSENT_ID_NOT_UUID],
+            ['a sourceId with an authority', 'Consent/consent-source-id|bwell', REASON.CONSENT_ID_NOT_UUID],
+            ['a uuid with an authority', `Consent/${CONSENT_UUID}|bwell`, REASON.CONSENT_ID_HAS_AUTHORITY]
+        ])('refuses without reading Consent when the Consent id is %s', async (_label, consentReference, reason) => {
+            const actor = { reference: ACTOR_REFERENCE, entitlements: [consentReference, 'FAMRQT'] };
 
-            const mockCursor = {
-                maxTimeMS: jest.fn(),
-                hint: jest.fn(),
-                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
-                explainAsync: jest.fn().mockResolvedValue([]),
-                toArrayAsync: jest.fn().mockResolvedValue([
-                    { _uuid: 'consent-1', meta: { versionId: '1' } },
-                    { _uuid: 'consent-2', meta: { versionId: '1' } }
-                ])
-            };
+            const result = await manager.getFilteringRulesAsync({
+                actor,
+                personIdFromJwtToken: GRANTOR_PERSON_UUID
+            });
 
-            const mockDatabaseQueryManager = {
-                findAsync: jest.fn().mockResolvedValue(mockCursor)
-            };
-            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
+            expect(result.filteringRules).toBeNull();
+            expect(actor._filteringRules).toBeNull();
+            expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
+            expect(logWarn).toHaveBeenCalledWith('Delegated Consent refused', expect.objectContaining({
+                reason,
+                args: { consentReference }
+            }));
+        });
+
+        it.each([
+            ['is not found', [], REASON.CONSENT_NOT_FOUND],
+            ['matches more than one Consent', [buildValidConsent(), buildValidConsent()], REASON.CONSENT_AMBIGUOUS],
+            ['fails a check', [{ ...buildValidConsent(), status: 'inactive' }], REASON.CONSENT_NOT_ACTIVE]
+        ])('refuses when the named Consent %s', async (_label, consents, reason) => {
+            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE] };
+            mockConsentLookupReturning(consents);
+
+            const result = await manager.getFilteringRulesAsync({
+                actor,
+                personIdFromJwtToken: GRANTOR_PERSON_UUID
+            });
+
+            expect(result.filteringRules).toBeNull();
+            expect(actor._filteringRules).toBeNull();
+            expect(logWarn).toHaveBeenCalledWith('Delegated Consent refused', expect.objectContaining({
+                reason,
+                args: { consentReference: CONSENT_REFERENCE }
+            }));
+        });
+
+        it('reads the named Consent by uuid once per actor and leaves purposeOfUse to the token', async () => {
+            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE, 'FAMRQT'] };
+            const mockDatabaseQueryManager = mockConsentLookupReturning([buildValidConsent()]);
+
+            const first = await manager.getFilteringRulesAsync({
+                actor,
+                personIdFromJwtToken: GRANTOR_PERSON_UUID
+            });
+            const second = await manager.getFilteringRulesAsync({
+                actor,
+                personIdFromJwtToken: GRANTOR_PERSON_UUID
+            });
+
+            expect(first.filteringRules.consentId).toBe(CONSENT_UUID);
+            expect(second.filteringRules).toBe(first.filteringRules);
+            expect(actor.purposeOfUse).toBeUndefined();
+            expect(mockDatabaseQueryManager.findAsync).toHaveBeenCalledTimes(1);
+            expect(mockDatabaseQueryManager.findAsync).toHaveBeenCalledWith({ query: { _uuid: CONSENT_UUID } });
+        });
+
+        it.each([
+            ['a plain error', () => new Error('connection reset')],
+            // DatabaseCursor/DatabaseQueryManager wrap driver errors in RethrownError, which sets 500.
+            ['a RethrownError from the data layer', () => new RethrownError({ error: new Error('server selection timed out') })]
+        ])('surfaces %s from the lookup as a generic transient 503, not the driver text or a 403', async (_label, buildError) => {
+            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE] };
+            const lookupError = buildError();
+            mockDatabaseQueryFactory.createQuery.mockReturnValue({
+                findAsync: jest.fn().mockRejectedValue(lookupError)
+            });
 
             await expect(
-                manager.getFilteringRulesAsync({
-                    actor,
-                    personIdFromJwtToken: 'person-123'
-                })
-            ).rejects.toThrow('ambiguous permissions');
+                manager.getFilteringRulesAsync({ actor, personIdFromJwtToken: GRANTOR_PERSON_UUID })
+            ).rejects.toMatchObject({
+                message: 'Consent lookup temporarily unavailable',
+                isTransient: true,
+                statusCode: 503,
+                cause: lookupError
+            });
+            expect(actor._filteringRules).toBeUndefined();
         });
     });
 
@@ -464,24 +839,13 @@ describe('DelegatedAccessRulesManager', () => {
         });
 
         it('should return false when no consent found', async () => {
-            const actor = { reference: 'Practitioner/actor-1' };
-
-            const mockCursor = {
-                maxTimeMS: jest.fn(),
-                hint: jest.fn(),
-                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
-                explainAsync: jest.fn().mockResolvedValue([]),
-                toArrayAsync: jest.fn().mockResolvedValue([])
-            };
-
-            const mockDatabaseQueryManager = {
-                findAsync: jest.fn().mockResolvedValue(mockCursor)
-            };
-            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
+            useRealReferenceParser();
+            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE] };
+            mockConsentLookupReturning([]);
 
             const result = await manager.hasValidConsentAsync({
                 actor,
-                personIdFromJwtToken: 'person-123'
+                personIdFromJwtToken: GRANTOR_PERSON_UUID
             });
 
             expect(result).toBe(false);
@@ -489,59 +853,31 @@ describe('DelegatedAccessRulesManager', () => {
         });
 
         it('should return true and set consentPolicy when consent found', async () => {
-            const actor = { reference: 'Practitioner/actor-1' };
-
-            const mockCursor = {
-                maxTimeMS: jest.fn(),
-                hint: jest.fn(),
-                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
-                explainAsync: jest.fn().mockResolvedValue([]),
-                toArrayAsync: jest.fn().mockResolvedValue([{
-                    _uuid: 'consent-abc',
-                    meta: { versionId: '3' },
-                    provision: { period: { start: '2024-01-01', end: '2026-12-31' } }
-                }])
-            };
-
-            const mockDatabaseQueryManager = {
-                findAsync: jest.fn().mockResolvedValue(mockCursor)
-            };
-            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
+            useRealReferenceParser();
+            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE] };
+            mockConsentLookupReturning([buildValidConsent()]);
 
             const result = await manager.hasValidConsentAsync({
                 actor,
-                personIdFromJwtToken: 'person-123'
+                personIdFromJwtToken: GRANTOR_PERSON_UUID
             });
 
             expect(result).toBe(true);
-            expect(actor.consentPolicy).toBe('Consent/consent-abc?version=3');
+            expect(actor.consentPolicy).toBe(`Consent/${CONSENT_UUID}?version=3`);
         });
 
         it('BUG: consentVersion undefined produces malformed consentPolicy string', async () => {
             // When consent has no meta.versionId, consentVersion will be undefined
             // The consentPolicy string becomes: "Consent/consent-id?version=undefined"
-            const actor = { reference: 'Practitioner/actor-1' };
-
-            const mockCursor = {
-                maxTimeMS: jest.fn(),
-                hint: jest.fn(),
-                getCollection: jest.fn().mockReturnValue('Consent_4_0_0'),
-                explainAsync: jest.fn().mockResolvedValue([]),
-                toArrayAsync: jest.fn().mockResolvedValue([{
-                    _uuid: 'consent-no-meta',
-                    // No meta field!
-                    provision: { period: { start: '2024-01-01', end: '2026-12-31' } }
-                }])
-            };
-
-            const mockDatabaseQueryManager = {
-                findAsync: jest.fn().mockResolvedValue(mockCursor)
-            };
-            mockDatabaseQueryFactory.createQuery.mockReturnValue(mockDatabaseQueryManager);
+            useRealReferenceParser();
+            const actor = { reference: ACTOR_REFERENCE, entitlements: [CONSENT_REFERENCE] };
+            const consentWithoutMeta = buildValidConsent();
+            delete consentWithoutMeta.meta;
+            mockConsentLookupReturning([consentWithoutMeta]);
 
             const result = await manager.hasValidConsentAsync({
                 actor,
-                personIdFromJwtToken: 'person-123'
+                personIdFromJwtToken: GRANTOR_PERSON_UUID
             });
 
             expect(result).toBe(true);
@@ -724,9 +1060,10 @@ describe('DelegatedAccessRulesManager', () => {
             await expect(
                 manager.resolvePurposeOfEventCodesAsync({ entitlements: ['Consent/consent-id'] })
             ).rejects.toMatchObject({
-                message: 'mongo timeout',
+                message: 'Consent lookup temporarily unavailable',
                 isTransient: true,
-                statusCode: 503
+                statusCode: 503,
+                cause: expect.objectContaining({ message: 'mongo timeout' })
             });
             expect(logWarn).toHaveBeenCalled();
         });
@@ -955,6 +1292,290 @@ describe('DelegatedAccessRulesManager', () => {
 
                 expect(result).toEqual(['TREAT']);
             });
+        });
+    });
+
+    describe('Consent checks', () => {
+        beforeEach(() => {
+            useRealReferenceParser();
+        });
+
+        afterEach(() => {
+            restoreDefaultReferenceParserMock();
+        });
+
+        it.each([
+            ['a uuid reference by _uuid', { _uuid: ACTOR_REFERENCE }, ACTOR_REFERENCE, true],
+            ['a uuid reference stored under another uuid', { _uuid: 'RelatedPerson/other' }, ACTOR_REFERENCE, false],
+            [
+                'an id with its source assigning authority',
+                { _sourceId: 'RelatedPerson/rp-1', _sourceAssigningAuthority: 'client-1' },
+                'RelatedPerson/rp-1|client-1',
+                true
+            ],
+            [
+                'an id with another source assigning authority',
+                { _sourceId: 'RelatedPerson/rp-1', _sourceAssigningAuthority: 'client-2' },
+                'RelatedPerson/rp-1|client-1',
+                false
+            ],
+            [
+                'a person proxy patient as the server stores it',
+                {
+                    _uuid: `Patient/person.${GRANTOR_PERSON_UUID}`,
+                    _sourceId: `Patient/person.${GRANTOR_PERSON_UUID}`
+                },
+                `Patient/person.${GRANTOR_PERSON_UUID}`,
+                true
+            ],
+            ['a missing stored reference', undefined, ACTOR_REFERENCE, false]
+        ])('referenceMatches %s', (_label, storedReference, reference, expected) => {
+            expect(DelegatedAccessRulesManager.referenceMatches(storedReference, reference)).toBe(expected);
+        });
+
+        it.each([
+            ['a uuid Consent reference', `Consent/${CONSENT_UUID}`, true],
+            ['a Consent reference with an authority', 'Consent/consent-source-id|bwell', true],
+            ['a purpose-of-use code', 'FAMRQT', false],
+            ['a reference to another resource type', 'Patient/patient-1', false],
+            ['a Consent url', 'https://fhir.example.com/Consent/1', false],
+            ['a number', 42, false],
+            ['null', null, false],
+            ['an object', { reference: `Consent/${CONSENT_UUID}` }, false]
+        ])('isConsentReference is %s for %s', (_label, entitlement, expected) => {
+            expect(DelegatedAccessRulesManager.isConsentReference(entitlement)).toBe(expected);
+        });
+
+        const now = new Date('2025-12-24T20:00:00.000Z');
+        const otherRelatedPerson = 'RelatedPerson/0e6f9a35-8b0c-4c47-9b1a-2f3d4e5f6a7b';
+
+        it.each([
+            ['the valid Consent', () => {}, null],
+            ['an inactive Consent', (c) => { c.status = 'inactive'; }, REASON.CONSENT_NOT_ACTIVE],
+            ['a deny provision', (c) => { c.provision.type = 'deny'; }, REASON.PROVISION_NOT_PERMIT],
+            [
+                'no data-sharing category',
+                (c) => { c.category = [{ coding: [{ system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: 'IDSCL' }] }]; },
+                REASON.CATEGORY_NOT_ALLOWED
+            ],
+            ['no period', (c) => { delete c.provision.period; }, REASON.PERIOD_MISSING],
+            ['a start in the future', (c) => { c.provision.period.start = '2025-12-25T00:00:00.000Z'; }, REASON.PERIOD_NOT_STARTED],
+            ['an unparseable start', (c) => { c.provision.period.start = 'not-a-date'; }, REASON.PERIOD_INVALID],
+            ['an empty-string start', (c) => { c.provision.period.start = ''; }, REASON.PERIOD_INVALID],
+            ['an empty-string end', (c) => { c.provision.period.end = ''; }, REASON.PERIOD_INVALID],
+            ['empty-string start and end', (c) => { c.provision.period = { start: '', end: '' }; }, REASON.PERIOD_INVALID],
+            ['an end in the past', (c) => { c.provision.period.end = '2025-12-24T00:00:00.000Z'; }, REASON.PERIOD_ENDED],
+            ['a date-only end earlier today', (c) => { c.provision.period.end = '2025-12-24'; }, REASON.PERIOD_ENDED],
+            ['only a past start', (c) => { delete c.provision.period.end; }, null],
+            ['only a future end', (c) => { delete c.provision.period.start; }, null],
+            [
+                'another grantor',
+                (c) => { c.patient = { reference: 'Patient/person.other', _sourceId: 'Patient/person.other' }; },
+                REASON.GRANTOR_MISMATCH
+            ],
+            [
+                'another delegate',
+                (c) => { c.provision.actor = [{ reference: { reference: otherRelatedPerson, _uuid: otherRelatedPerson } }]; },
+                REASON.ACTOR_MISMATCH
+            ],
+            ['no provision actor', (c) => { delete c.provision.actor; }, REASON.ACTOR_MISMATCH],
+            [
+                'the delegate as the second actor',
+                (c) => { c.provision.actor.unshift({ reference: { reference: otherRelatedPerson, _uuid: otherRelatedPerson } }); },
+                null
+            ]
+        ])('consentGrantsAccess for %s', (_label, mutate, reason) => {
+            const consent = buildValidConsent();
+            mutate(consent);
+            logWarn.mockClear();
+
+            const grantsAccess = manager.consentGrantsAccess({
+                consent,
+                actorReference: ACTOR_REFERENCE,
+                personIdFromJwtToken: GRANTOR_PERSON_UUID,
+                now
+            });
+
+            expect(grantsAccess).toBe(reason === null);
+            expect(logWarn.mock.calls).toEqual(reason === null ? [] : [[
+                'Delegated Consent refused',
+                expect.objectContaining({ reason, args: { consentReference: CONSENT_REFERENCE } })
+            ]]);
+        });
+    });
+    describe('decideResourceAccess', () => {
+        const rulesWith = (entries) => ({ resourcePermissions: new Map(entries) });
+        const observationRs = rulesWith([['Observation', ['r', 's']]]);
+
+        it.each([
+            ['r', true, null],
+            ['s', true, null],
+            ['rs', true, null],
+            ['read', true, null],
+            ['u', false, 'resource_type_not_permitted'],
+            ['ru', false, 'resource_type_not_permitted'],
+            ['write', false, 'resource_type_not_permitted'],
+            ['c', false, 'resource_type_not_permitted']
+        ])('accessRequested %s for a type with letters r and s: allowed %s', (accessRequested, allowed, reason) => {
+            const decision = manager.decideResourceAccess({
+                filteringRules: observationRs,
+                resourceType: 'Observation',
+                accessRequested
+            });
+
+            expect(decision).toEqual({ allowed, reason });
+        });
+
+        it.each([
+            ['write maps to c and u', 'write', ['c', 'u'], true],
+            ['write needs u too', 'write', ['c'], false],
+            ['read maps to r and s', 'read', ['r', 's'], true],
+            ['read needs s too', 'read', ['r'], false],
+            ['d needs d', 'd', ['c', 'r', 'u', 's'], false]
+        ])('legacy and combined letters: %s', (_label, accessRequested, letters, allowed) => {
+            const decision = manager.decideResourceAccess({
+                filteringRules: rulesWith([['Observation', letters]]),
+                resourceType: 'Observation',
+                accessRequested
+            });
+
+            expect(decision.allowed).toBe(allowed);
+        });
+
+        it.each([
+            ['the type has no entry', rulesWith([['Condition', ['r', 's']]])],
+            ['the map is empty', rulesWith([])],
+            ['resourcePermissions is undefined', {}],
+            ['the rules are missing', null]
+        ])('refuses with resource_type_not_permitted when %s', (_label, filteringRules) => {
+            const decision = manager.decideResourceAccess({
+                filteringRules,
+                resourceType: 'Observation',
+                accessRequested: 'r'
+            });
+
+            expect(decision).toEqual({ allowed: false, reason: 'resource_type_not_permitted' });
+        });
+
+        it('does not read the entry of a type by prototype name', () => {
+            const decision = manager.decideResourceAccess({
+                filteringRules: observationRs,
+                resourceType: 'constructor',
+                accessRequested: 'r'
+            });
+
+            expect(decision.allowed).toBe(false);
+        });
+    });
+
+    describe('decideStoredLabels', () => {
+        const SYSTEM = 'https://www.icanbwell.com/sensitivity-category';
+        const buildRules = ({ denied, permitted }) => {
+            const rules = { consentId: 'consent-1' };
+            Object.defineProperty(rules, 'deniedSensitiveCategories', { value: denied, enumerable: false });
+            if (permitted !== undefined) {
+                Object.defineProperty(rules, 'permittedSensitiveCategories', {
+                    value: permitted,
+                    enumerable: false
+                });
+            }
+            return rules;
+        };
+        const wikiRules = buildRules({
+            denied: ['HL-SENS-HIVST', 'HL-SENS-MHSM'],
+            permitted: ['BWELL-SENS-MAMMO', 'HL-SENS-GD', 'HL-SENS-STI']
+        });
+        const storedWith = (...codes) => ({
+            resourceType: 'Observation',
+            meta: { security: codes.map((code) => ({ system: SYSTEM, code })) }
+        });
+
+        beforeEach(() => {
+            Object.defineProperty(mockConfigManager, 'resourceTypesForUnclassifiedTagging', {
+                get: () => new Set(['Observation']),
+                configurable: true
+            });
+        });
+
+        it.each([
+            ['a tagged type with no label', 'Observation', [], true, null],
+            ['a tagged type with a permitted label', 'Observation', ['BWELL-SENS-MAMMO'], true, null],
+            ['an untagged type with no label', 'DiagnosticReport', [], true, null],
+            ['an untagged type with a permitted label', 'DiagnosticReport', ['BWELL-SENS-MAMMO'], true, null],
+            ['an untagged type with two permitted labels', 'DiagnosticReport', ['BWELL-SENS-MAMMO', 'HL-SENS-STI'], true, null],
+            ['an untagged type with a denied label', 'DiagnosticReport', ['HL-SENS-HIVST'], false, 'sensitive_label_denied'],
+            ['an untagged type with a label that is not permitted', 'DiagnosticReport', ['HL-SENS-UNLISTED'], false, 'sensitive_label_not_permitted'],
+            ['an untagged type with the unclassified label', 'DiagnosticReport', ['unclassified'], false, 'unclassified_stored'],
+            ['a stored resource without a resource type and a permitted label', undefined, ['BWELL-SENS-MAMMO'], true, null]
+        ])('decides %s', (_label, resourceType, codes, allowed, reason) => {
+            const storedResource = { ...storedWith(...codes), resourceType };
+
+            const decision = manager.decideStoredLabels({ filteringRules: wikiRules, storedResource });
+
+            expect(decision).toEqual({ allowed, reason });
+        });
+
+        it.each([
+            ['no labels', [], true, null],
+            ['a permitted label', ['BWELL-SENS-MAMMO'], true, null],
+            ['another permitted label', ['HL-SENS-STI'], true, null],
+            ['a denied label', ['HL-SENS-HIVST'], false, 'sensitive_label_denied'],
+            ['a denied and a permitted label', ['HL-SENS-HIVST', 'BWELL-SENS-MAMMO'], false, 'sensitive_label_denied'],
+            ['a permitted then a denied label', ['BWELL-SENS-MAMMO', 'HL-SENS-MHSM'], false, 'sensitive_label_denied'],
+            ['a label that is neither permitted nor denied', ['HL-SENS-UNLISTED'], false, 'sensitive_label_not_permitted'],
+            ['the unclassified label', ['unclassified'], false, 'unclassified_stored'],
+            ['unclassified and a permitted label', ['BWELL-SENS-MAMMO', 'unclassified'], false, 'unclassified_stored']
+        ])('with %s on the stored resource', (_label, codes, allowed, reason) => {
+            const decision = manager.decideStoredLabels({
+                filteringRules: wikiRules,
+                storedResource: storedWith(...codes)
+            });
+
+            expect(decision).toEqual({ allowed, reason });
+        });
+
+        it('treats a missing permitted list as empty so any label is refused', () => {
+            const decision = manager.decideStoredLabels({
+                filteringRules: buildRules({ denied: [] }),
+                storedResource: storedWith('BWELL-SENS-MAMMO')
+            });
+
+            expect(decision).toEqual({ allowed: false, reason: 'sensitive_label_not_permitted' });
+        });
+
+        it('compares the system case-insensitively', () => {
+            const decision = manager.decideStoredLabels({
+                filteringRules: wikiRules,
+                storedResource: {
+                    meta: { security: [{ system: SYSTEM.toUpperCase(), code: 'HL-SENS-HIVST' }] }
+                }
+            });
+
+            expect(decision.reason).toBe('sensitive_label_denied');
+        });
+
+        it.each([
+            ['no meta', {}],
+            ['meta without security', { meta: {} }],
+            ['security that is not an array', { meta: { security: 'x' } }],
+            [
+                'entries of other systems, null entries and a non-string system',
+                {
+                    meta: {
+                        security: [
+                            null,
+                            { system: 'https://www.icanbwell.com/owner', code: 'HL-SENS-HIVST' },
+                            { system: 42, code: 'HL-SENS-HIVST' },
+                            { code: 'HL-SENS-HIVST' },
+                            { system: SYSTEM }
+                        ]
+                    }
+                }
+            ]
+        ])('allows when the stored resource has no sensitivity label (%s)', (_label, storedResource) => {
+            const decision = manager.decideStoredLabels({ filteringRules: wikiRules, storedResource });
+
+            expect(decision).toEqual({ allowed: true, reason: null });
         });
     });
 });

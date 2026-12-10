@@ -1,5 +1,5 @@
 const { BadRequestError, ForbiddenError } = require('../../utils/httpErrors');
-const { RESOURCE_CLOUD_STORAGE_PATH_KEY, AUTH_USER_TYPES } = require('../../constants');
+const { AUTH_USER_TYPES } = require('../../constants');
 const { generateUUIDv5, isUuid } = require('../../utils/uid.util');
 const { IdParser } = require('../../utils/idParser');
 const { HISTORY_MAX_IDS } = require('../../constants/clickHouseConstants');
@@ -133,24 +133,11 @@ function parseSinceArg(value) {
     return ms;
 }
 
-/**
- * A history entry that was moved to cloud storage is only a stub; its body cannot be served from
- * ClickHouse, so fail loudly instead of returning an empty entry.
- * @param {Object[]} entries history BundleEntry objects
- * @throws {Error} when an entry is a cloud storage stub
- */
-function assertNoCloudStorageStubs(entries) {
-    if (entries.some((entry) => entry[RESOURCE_CLOUD_STORAGE_PATH_KEY])) {
-        throw new Error('A history entry is stored in cloud storage and cannot be read from ClickHouse');
-    }
-}
-
 module.exports = {
     assertSupportedHistoryArgs,
     assertNoConflictingInstanceIdArgs,
     resolveHistoryUuid,
     resolveHistoryUuids,
     assertNotDelegatedUser,
-    parseSinceArg,
-    assertNoCloudStorageStubs
+    parseSinceArg
 };

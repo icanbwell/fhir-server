@@ -1,6 +1,3 @@
-const originalWritePipelineOperations = process.env.WRITE_PIPELINE_OPERATIONS;
-process.env.WRITE_PIPELINE_OPERATIONS = 'merge,create,update,patch,admin';
-
 const deepcopy = require('deepcopy');
 const { isDeepStrictEqual } = require('util');
 
@@ -233,11 +230,6 @@ describe('updatePatientReference on the shared write pipeline keeps externally s
             } else {
                 process.env[key] = value;
             }
-        }
-        if (originalWritePipelineOperations === undefined) {
-            delete process.env.WRITE_PIPELINE_OPERATIONS;
-        } else {
-            process.env.WRITE_PIPELINE_OPERATIONS = originalWritePipelineOperations;
         }
     });
 

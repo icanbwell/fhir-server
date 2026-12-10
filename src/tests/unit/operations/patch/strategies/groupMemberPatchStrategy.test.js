@@ -1,7 +1,9 @@
-const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
+const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
+const deepcopy = require('deepcopy');
 const { GroupMemberPatchStrategy } = require('../../../../../operations/patch/strategies/groupMemberPatchStrategy');
 const { USE_EXTERNAL_STORAGE_HEADER } = require('../../../../../utils/contextDataBuilder');
 const { generateUUIDv5 } = require('../../../../../utils/uid.util');
+const { groupMemberRemoveByEntityCounter } = require('../../../../../utils/metrics');
 
 const requestInfoWithHeader = { headers: { [USE_EXTERNAL_STORAGE_HEADER]: 'true' } };
 const SOURCE_AUTHORITY = 'test-owner';
@@ -32,8 +34,6 @@ describe('GroupMemberPatchStrategy', () => {
     let strategy;
     let mockPostSaveHandlerFactory;
     let mockConfigManager;
-    let mockResourceMerger;
-    let mockDatabaseBulkInserter;
 
     beforeEach(() => {
         mockPostSaveHandlerFactory = {
@@ -43,19 +43,10 @@ describe('GroupMemberPatchStrategy', () => {
             groupPatchOperationsLimit: 5000,
             enableExtendedGroup: true
         };
-        mockResourceMerger = {
-            fastUpdateMeta: jest.fn()
-        };
-        mockDatabaseBulkInserter = {
-            replaceOneAsync: jest.fn(),
-            executeAsync: jest.fn()
-        };
 
         strategy = new GroupMemberPatchStrategy({
             postSaveHandlerFactory: mockPostSaveHandlerFactory,
-            configManager: mockConfigManager,
-            resourceMerger: mockResourceMerger,
-            databaseBulkInserter: mockDatabaseBulkInserter
+            configManager: mockConfigManager
         });
     });
 
@@ -174,367 +165,6 @@ describe('GroupMemberPatchStrategy', () => {
             const foundResource = { id: 'group-1', _uuid: 'group-1-uuid', resourceType: 'Group' };
 
             expect(strategy.determineGroupMemberType({ requestInfo: {}, foundResource })).toBe('embedded');
-        });
-    });
-
-    describe('executeMemberOperations', () => {
-        const mockGroupHandler = {
-            writeEventsAsync: jest.fn()
-        };
-
-        beforeEach(() => {
-            mockPostSaveHandlerFactory.getHandlers.mockReturnValue([mockGroupHandler]);
-            mockGroupHandler.writeEventsAsync.mockClear();
-        });
-
-        test('executes add operations', async () => {
-            const memberOperations = [
-                { op: 'add', path: '/member/-', value: { entity: { reference: 'Patient/1' } } },
-                { op: 'add', path: '/member/-', value: { entity: { reference: 'Patient/2' } } }
-            ];
-
-            await strategy.executeMemberOperations({
-                requestInfo: {},
-                resourceType: 'Group',
-                id: 'group-1',
-                base_version: '4_0_0',
-                memberOperations,
-                foundResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-
-            expect(mockGroupHandler.writeEventsAsync).toHaveBeenCalledWith({
-                groupId: 'group-1',
-                added: [
-                    { entity: enrichedEntity('Patient/1'), period: undefined, inactive: false },
-                    { entity: enrichedEntity('Patient/2'), period: undefined, inactive: false }
-                ],
-                removed: [],
-                groupResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-        });
-
-        test('executes remove operations', async () => {
-            const memberOperations = [
-                { op: 'remove', path: '/member/', value: { entity: { reference: 'Patient/1' } } }
-            ];
-
-            await strategy.executeMemberOperations({
-                requestInfo: {},
-                resourceType: 'Group',
-                id: 'group-1',
-                base_version: '4_0_0',
-                memberOperations,
-                foundResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-
-            expect(mockGroupHandler.writeEventsAsync).toHaveBeenCalledWith({
-                groupId: 'group-1',
-                added: [],
-                removed: [
-                    { entity: enrichedEntity('Patient/1'), period: undefined, inactive: false }
-                ],
-                groupResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-        });
-
-        test('add with /member/ path works (same as /member/-)', async () => {
-            const memberOperations = [
-                { op: 'add', path: '/member/', value: { entity: { reference: 'Patient/1' } } }
-            ];
-
-            await strategy.executeMemberOperations({
-                requestInfo: {},
-                resourceType: 'Group',
-                id: 'group-1',
-                base_version: '4_0_0',
-                memberOperations,
-                foundResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-
-            expect(mockGroupHandler.writeEventsAsync).toHaveBeenCalledWith({
-                groupId: 'group-1',
-                added: [
-                    { entity: enrichedEntity('Patient/1'), period: undefined, inactive: false }
-                ],
-                removed: [],
-                groupResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-        });
-
-        test('remove with /member/- path works (same as /member/)', async () => {
-            const memberOperations = [
-                { op: 'remove', path: '/member/-', value: { entity: { reference: 'Patient/1' } } }
-            ];
-
-            await strategy.executeMemberOperations({
-                requestInfo: {},
-                resourceType: 'Group',
-                id: 'group-1',
-                base_version: '4_0_0',
-                memberOperations,
-                foundResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-
-            expect(mockGroupHandler.writeEventsAsync).toHaveBeenCalledWith({
-                groupId: 'group-1',
-                added: [],
-                removed: [
-                    { entity: enrichedEntity('Patient/1'), period: undefined, inactive: false }
-                ],
-                groupResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-        });
-
-        test('throws error when value.entity.reference is missing', async () => {
-            const testCases = [
-                { op: 'add', path: '/member/-' },
-                { op: 'add', path: '/member/-', value: {} },
-                { op: 'add', path: '/member/-', value: { entity: {} } },
-                { op: 'remove', path: '/member/', value: { entity: {} } }
-            ];
-
-            for (const badOp of testCases) {
-                await expect(
-                    strategy.executeMemberOperations({
-                        requestInfo: {},
-                        resourceType: 'Group',
-                        id: 'group-1',
-                        base_version: '4_0_0',
-                        memberOperations: [badOp],
-                        foundResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-                    })
-                ).rejects.toThrow('Missing required value.entity.reference');
-            }
-        });
-
-        test('throws error for unsupported operations', async () => {
-            const memberOperations = [
-                { op: 'remove', path: '/member/0', value: {} }
-            ];
-
-            await expect(
-                strategy.executeMemberOperations({
-                    requestInfo: {},
-                    resourceType: 'Group',
-                    id: 'group-1',
-                    base_version: '4_0_0',
-                    memberOperations,
-                    foundResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-                })
-            ).rejects.toThrow();
-        });
-
-        test('throws error when operations exceed limit', async () => {
-            const memberOperations = Array(5001).fill(
-                { op: 'add', path: '/member/-', value: { entity: { reference: 'Patient/1' } } }
-            );
-
-            await expect(
-                strategy.executeMemberOperations({
-                    requestInfo: {},
-                    resourceType: 'Group',
-                    id: 'group-1',
-                    base_version: '4_0_0',
-                    memberOperations,
-                    foundResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-                })
-            ).rejects.toThrow();
-        });
-
-        test('handles mixed add and remove operations', async () => {
-            const memberOperations = [
-                { op: 'add', path: '/member/-', value: { entity: { reference: 'Patient/1' }, period: { start: '2024-01-01' } } },
-                { op: 'remove', path: '/member/', value: { entity: { reference: 'Patient/2' } } },
-                { op: 'add', path: '/member/-', value: { entity: { reference: 'Patient/3' }, inactive: true } }
-            ];
-
-            await strategy.executeMemberOperations({
-                requestInfo: {},
-                resourceType: 'Group',
-                id: 'group-1',
-                base_version: '4_0_0',
-                memberOperations,
-                foundResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-
-            expect(mockGroupHandler.writeEventsAsync).toHaveBeenCalledWith({
-                groupId: 'group-1',
-                added: [
-                    { entity: enrichedEntity('Patient/1'), period: { start: '2024-01-01' }, inactive: false },
-                    { entity: enrichedEntity('Patient/3'), period: undefined, inactive: true }
-                ],
-                removed: [
-                    { entity: enrichedEntity('Patient/2'), period: undefined, inactive: false }
-                ],
-                groupResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-        });
-
-        test('writes the Group to Mongo before enriching the member references, then writes the events', async () => {
-            const memberOperations = [
-                { op: 'add', path: '/member/-', value: { entity: { reference: 'Patient/1' } } }
-            ];
-            const { entity } = memberOperations[0].value;
-            const steps = [];
-            const record = (step) => async () => {
-                steps.push({ step, entityEnriched: entity._uuid !== undefined });
-            };
-            mockDatabaseBulkInserter.replaceOneAsync.mockImplementation(record('replaceOneAsync'));
-            mockDatabaseBulkInserter.executeAsync.mockImplementation(record('executeAsync'));
-            mockGroupHandler.writeEventsAsync.mockImplementationOnce(record('writeEventsAsync'));
-
-            await strategy.executeMemberOperations({
-                requestInfo: {},
-                resourceType: 'Group',
-                id: 'group-1',
-                base_version: '4_0_0',
-                memberOperations,
-                foundResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-
-            expect(steps).toEqual([
-                { step: 'replaceOneAsync', entityEnriched: false },
-                { step: 'executeAsync', entityEnriched: false },
-                { step: 'writeEventsAsync', entityEnriched: true }
-            ]);
-        });
-
-        test('a non-string entity.reference fails in enrichment, after the Group was written to Mongo and before any event write', async () => {
-            const memberOperations = [
-                { op: 'add', path: '/member/-', value: { entity: { reference: 123 } } }
-            ];
-
-            await expect(
-                strategy.executeMemberOperations({
-                    requestInfo: {},
-                    resourceType: 'Group',
-                    id: 'group-1',
-                    base_version: '4_0_0',
-                    memberOperations,
-                    foundResource: { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-                })
-            ).rejects.toThrow(TypeError);
-
-            expect(mockDatabaseBulkInserter.replaceOneAsync).toHaveBeenCalledTimes(1);
-            expect(mockDatabaseBulkInserter.executeAsync).toHaveBeenCalledTimes(1);
-            expect(mockGroupHandler.writeEventsAsync).not.toHaveBeenCalled();
-        });
-
-        test('writes a version-bumped copy of the Group to Mongo, hands that copy to the event write and returns it', async () => {
-            const foundResource = {
-                id: 'group-1',
-                _uuid: 'group-1-uuid',
-                resourceType: 'Group',
-                _sourceAssigningAuthority: SOURCE_AUTHORITY
-            };
-            const memberOperations = [
-                { op: 'add', path: '/member/-', value: { entity: { reference: 'Patient/1' } } }
-            ];
-
-            const result = await strategy.executeMemberOperations({
-                requestInfo: requestInfoWithHeader,
-                resourceType: 'Group',
-                id: 'group-1',
-                base_version: '4_0_0',
-                memberOperations,
-                foundResource
-            });
-
-            expect(result).not.toBe(foundResource);
-            expect(result).toEqual(foundResource);
-            expect(mockResourceMerger.fastUpdateMeta).toHaveBeenCalledWith({
-                patched_resource_incoming: result,
-                currentResource: foundResource,
-                original_source: undefined,
-                incrementVersion: true
-            });
-            expect(mockDatabaseBulkInserter.replaceOneAsync).toHaveBeenCalledWith({
-                requestInfo: requestInfoWithHeader,
-                resourceType: 'Group',
-                doc: result,
-                uuid: 'group-1-uuid',
-                contextData: {
-                    groupMembers: undefined,
-                    resourceType: 'Group',
-                    resourceId: 'group-1',
-                    useExternalStorage: true,
-                    smartMerge: undefined,
-                    groupMemberEventsWritten: true
-                }
-            });
-            expect(mockDatabaseBulkInserter.executeAsync).toHaveBeenCalledWith({
-                requestInfo: requestInfoWithHeader,
-                base_version: '4_0_0'
-            });
-            expect(mockGroupHandler.writeEventsAsync.mock.calls[0][0].groupResource).toBe(result);
-        });
-
-        test('with no operations it still writes the Group to Mongo, without the events flag and without an event write', async () => {
-            await strategy.executeMemberOperations({
-                requestInfo: {},
-                resourceType: 'Group',
-                id: 'group-1',
-                base_version: '4_0_0',
-                memberOperations: [],
-                foundResource: { id: 'group-1', _uuid: 'group-1-uuid', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY }
-            });
-
-            expect(mockDatabaseBulkInserter.replaceOneAsync).toHaveBeenCalledTimes(1);
-            expect(mockDatabaseBulkInserter.replaceOneAsync.mock.calls[0][0].contextData.groupMemberEventsWritten).toBeUndefined();
-            expect(mockDatabaseBulkInserter.executeAsync).toHaveBeenCalledTimes(1);
-            expect(mockGroupHandler.writeEventsAsync).not.toHaveBeenCalled();
-        });
-
-        test.each([
-            [
-                'the handler lookup runs before the operations limit',
-                false,
-                Array(5001).fill({ op: 'add', path: '/member/-', value: { entity: { reference: 'Patient/1' } } }),
-                { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY },
-                'No post-save handlers available for Group resource'
-            ],
-            [
-                'the operations limit runs before parsing',
-                true,
-                [
-                    { op: 'remove', path: '/member/0', value: {} },
-                    ...Array(5000).fill({ op: 'add', path: '/member/-', value: { entity: { reference: 'Patient/1' } } })
-                ],
-                { id: 'group-1', resourceType: 'Group', _sourceAssigningAuthority: SOURCE_AUTHORITY },
-                'Group operations count exceeds maximum (5001 > 5000)'
-            ],
-            [
-                'parsing runs before the authority check',
-                true,
-                [{ op: 'remove', path: '/member/0', value: {} }],
-                { id: 'group-1', resourceType: 'Group' },
-                'Unsupported PATCH operation on Group.member: remove /member/0.'
-            ],
-            [
-                'the authority check runs before any write',
-                true,
-                [{ op: 'add', path: '/member/-', value: { entity: { reference: 'Patient/1' } } }],
-                { id: 'group-1', resourceType: 'Group' },
-                'Group group-1 has no _sourceAssigningAuthority; cannot enrich member references'
-            ]
-        ])('%s, and nothing is written when a check fails', async (_, hasHandler, memberOperations, foundResource, expectedMessage) => {
-            mockPostSaveHandlerFactory.getHandlers.mockReturnValue(hasHandler ? [mockGroupHandler] : []);
-
-            await expect(
-                strategy.executeMemberOperations({
-                    requestInfo: {},
-                    resourceType: 'Group',
-                    id: 'group-1',
-                    base_version: '4_0_0',
-                    memberOperations,
-                    foundResource
-                })
-            ).rejects.toThrow(expectedMessage);
-
-            expect(mockResourceMerger.fastUpdateMeta).not.toHaveBeenCalled();
-            expect(mockDatabaseBulkInserter.replaceOneAsync).not.toHaveBeenCalled();
-            expect(mockDatabaseBulkInserter.executeAsync).not.toHaveBeenCalled();
-            expect(mockGroupHandler.writeEventsAsync).not.toHaveBeenCalled();
         });
     });
 
@@ -698,10 +328,6 @@ describe('GroupMemberPatchStrategy', () => {
             const groupBefore = { ...foundResource };
 
             prepare([{ op: 'add', path: '/member/-', value: { entity: { reference: 'Patient/1' } } }]);
-
-            expect(mockDatabaseBulkInserter.replaceOneAsync).not.toHaveBeenCalled();
-            expect(mockDatabaseBulkInserter.executeAsync).not.toHaveBeenCalled();
-            expect(mockResourceMerger.fastUpdateMeta).not.toHaveBeenCalled();
             expect(mockGroupHandler.writeEventsAsync).not.toHaveBeenCalled();
             expect(foundResource).toEqual(groupBefore);
         });
@@ -767,10 +393,6 @@ describe('GroupMemberPatchStrategy', () => {
 
         test('never touches Mongo', async () => {
             await writeEvents({ eventsToAdd: [addedEvent], eventsToRemove: [removedEvent] });
-
-            expect(mockDatabaseBulkInserter.replaceOneAsync).not.toHaveBeenCalled();
-            expect(mockDatabaseBulkInserter.executeAsync).not.toHaveBeenCalled();
-            expect(mockResourceMerger.fastUpdateMeta).not.toHaveBeenCalled();
         });
     });
 
@@ -807,8 +429,6 @@ describe('GroupMemberPatchStrategy', () => {
             strategy = new GroupMemberPatchStrategy({
                 postSaveHandlerFactory: mockPostSaveHandlerFactory,
                 configManager: mockConfigManager,
-                resourceMerger: mockResourceMerger,
-                databaseBulkInserter: mockDatabaseBulkInserter,
                 mongoGroupMemberRepository: mockMongoGroupMemberRepository
             });
         });
@@ -848,9 +468,6 @@ describe('GroupMemberPatchStrategy', () => {
                 sourceAssigningAuthority: SOURCE_AUTHORITY
             });
             expect(mockPostSaveHandlerFactory.getHandlers).not.toHaveBeenCalled();
-            expect(mockResourceMerger.fastUpdateMeta).not.toHaveBeenCalled();
-            expect(mockDatabaseBulkInserter.replaceOneAsync).not.toHaveBeenCalled();
-            expect(mockDatabaseBulkInserter.executeAsync).not.toHaveBeenCalled();
             expect(mockMongoGroupMemberRepository.applyResolvedMemberWritesAsync).not.toHaveBeenCalled();
         });
 
@@ -901,7 +518,6 @@ describe('GroupMemberPatchStrategy', () => {
             });
 
             expect(result.hasPendingMemberWrites).toBe(false);
-            expect(mockResourceMerger.fastUpdateMeta).not.toHaveBeenCalled();
         });
 
         test('does not call mongoGroupMemberRepository when the operations fail to parse', async () => {
@@ -950,6 +566,92 @@ describe('GroupMemberPatchStrategy', () => {
                 securityTags: extendedFoundResource.meta.security,
                 resolvedMemberWrites
             });
+        });
+    });
+
+    describe('resolveEmbeddedRemoveByEntityOps', () => {
+        const embeddedFoundResource = () => ({
+            resourceType: 'Group',
+            id: 'group-1',
+            _uuid: 'group-1-uuid',
+            _sourceAssigningAuthority: SOURCE_AUTHORITY,
+            member: [{ entity: { reference: 'Patient/a' } }]
+        });
+        let removeByEntityCounted;
+
+        beforeEach(() => {
+            removeByEntityCounted = jest.spyOn(groupMemberRemoveByEntityCounter, 'add').mockImplementation(() => {});
+        });
+
+        afterEach(() => {
+            removeByEntityCounted.mockRestore();
+        });
+
+        test('returns patchContent itself when it has no remove-by-entity op', () => {
+            const patchContent = [{ op: 'remove', path: '/member/0' }];
+
+            const result = strategy.resolveEmbeddedRemoveByEntityOps({ patchContent, foundResource: embeddedFoundResource() });
+
+            expect(result).toBe(patchContent);
+            expect(removeByEntityCounted).not.toHaveBeenCalled();
+        });
+
+        test('rewrites a remove-by-entity and records removed', () => {
+            const result = strategy.resolveEmbeddedRemoveByEntityOps({
+                patchContent: [{ op: 'remove', path: '/member/-', value: { entity: { reference: 'Patient/a' } } }],
+                foundResource: embeddedFoundResource()
+            });
+
+            expect(result).toEqual([{ op: 'remove', path: '/member/0' }]);
+            expect(removeByEntityCounted).toHaveBeenCalledTimes(1);
+            expect(removeByEntityCounted).toHaveBeenCalledWith(1, { outcome: 'removed' });
+        });
+
+        test('records not_found for a remove-by-entity matching nothing', () => {
+            const result = strategy.resolveEmbeddedRemoveByEntityOps({
+                patchContent: [{ op: 'remove', path: '/member/-', value: { entity: { reference: 'Patient/absent' } } }],
+                foundResource: embeddedFoundResource()
+            });
+
+            expect(result).toEqual([]);
+            expect(removeByEntityCounted).toHaveBeenCalledTimes(1);
+            expect(removeByEntityCounted).toHaveBeenCalledWith(1, { outcome: 'not_found' });
+        });
+
+        test.each([
+            ['Patient/y', []],
+            ['Patient/y|other-owner', [{ op: 'remove', path: '/member/0' }]]
+        ])('%s resolves a stored entry with the owner preSave stamped on it', (reference, expected) => {
+            const foundResource = {
+                ...embeddedFoundResource(),
+                member: [{
+                    entity: {
+                        reference: 'Patient/y',
+                        _uuid: `Patient/${generateUUIDv5('y|other-owner')}`,
+                        _sourceId: 'Patient/y',
+                        _sourceAssigningAuthority: 'other-owner'
+                    }
+                }]
+            };
+
+            const result = strategy.resolveEmbeddedRemoveByEntityOps({
+                patchContent: [{ op: 'remove', path: '/member/-', value: { entity: { reference } } }],
+                foundResource
+            });
+
+            expect(result).toEqual(expected);
+        });
+
+        test('does not modify foundResource', () => {
+            const foundResource = embeddedFoundResource();
+            const before = deepcopy(foundResource);
+
+            strategy.resolveEmbeddedRemoveByEntityOps({
+                patchContent: [{ op: 'remove', path: '/member/-', value: { entity: { reference: 'Patient/a' } } }],
+                foundResource
+            });
+
+            expect(foundResource).toEqual(before);
         });
     });
 });

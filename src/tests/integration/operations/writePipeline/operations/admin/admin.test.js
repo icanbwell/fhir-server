@@ -1,6 +1,3 @@
-const originalWritePipelineOperations = process.env.WRITE_PIPELINE_OPERATIONS;
-process.env.WRITE_PIPELINE_OPERATIONS = 'merge,create,update,patch,admin';
-
 const deepcopy = require('deepcopy');
 
 const personA = require('./fixtures/personA.json');
@@ -296,7 +293,7 @@ const adminPost = (request, operation, body, scope = TENANT_A_SCOPE) =>
 const createRequestWithEventSpyAsync = async () => {
     const request = await createTestRequest(registerRealAuditLogger);
     const produceEventAsync = jest.spyOn(
-        getTestContainer().patientPersonManualLinkingEventProducer,
+        getTestContainer().compositionGenerationEventProducer,
         'produceEventAsync'
     );
     return { request, produceEventAsync };
@@ -993,8 +990,8 @@ const addThenRemoveCases = [
         storedLink: [`Patient/${patientA.id}`, `Patient/${PATIENT_A}`, `Patient/${patientA.id}`],
         removeMessage: `Removed link from Person/${personA.id} to Patient/${patientA.id}`,
         events: [
-            { personId: PERSON_A, patientId: patientA.id, isLinking: true },
-            { personId: PERSON_A, patientId: patientA.id, isLinking: false }
+            { personId: PERSON_A, isLinking: true },
+            { personId: PERSON_A, isLinking: false }
         ]
     },
     {
@@ -1020,8 +1017,8 @@ const addThenRemoveCases = [
         storedLink: [`Patient/${PATIENT_A}`, `Patient/${PATIENT_A}`, `Patient/${PATIENT_A}`],
         removeMessage: `Removed link from Person/${PERSON_A} to Patient/${PATIENT_A}`,
         events: [
-            { personId: PERSON_A, patientId: PATIENT_A, isLinking: true },
-            { personId: PERSON_A, patientId: PATIENT_A, isLinking: false }
+            { personId: PERSON_A, isLinking: true },
+            { personId: PERSON_A, isLinking: false }
         ]
     },
     {
@@ -1053,14 +1050,6 @@ describe('admin writes on the shared write pipeline', () => {
         }
         jest.restoreAllMocks();
         await commonAfterEach();
-    });
-
-    afterAll(() => {
-        if (originalWritePipelineOperations === undefined) {
-            delete process.env.WRITE_PIPELINE_OPERATIONS;
-        } else {
-            process.env.WRITE_PIPELINE_OPERATIONS = originalWritePipelineOperations;
-        }
     });
 
     describe('success and no-op', () => {
@@ -1099,7 +1088,7 @@ describe('admin writes on the shared write pipeline', () => {
         );
 
         test.each(successCases)(
-            '$operation sends the manual-link event of its kind, carrying the Patient _uuid',
+            '$operation requests composition regeneration for the Person, linking or unlinking as its kind',
             async ({ operation, stored, body, linkEvent }) => {
                 const { request, produceEventAsync } = await createRequestWithEventSpyAsync();
                 await storeAsync(request, stored);
@@ -1108,7 +1097,9 @@ describe('admin writes on the shared write pipeline', () => {
 
                 expect(result.status).toBe(200);
                 expect(produceEventAsync.mock.calls.map(([event]) => event)).toEqual(
-                    linkEvent ? [linkEvent] : []
+                    linkEvent
+                        ? [{ personId: linkEvent.personId, isLinking: linkEvent.isLinking }]
+                        : []
                 );
             }
         );
@@ -1166,7 +1157,7 @@ describe('admin writes on the shared write pipeline', () => {
             expect(history[0].request.method).toBe('POST');
         });
 
-        test("links the Patient by the plain id as sent and sends the Patient's _uuid in the linking event", async () => {
+        test("links the Patient by the plain id as sent and sends a linking event for the stored Person", async () => {
             const { request, produceEventAsync } = await createRequestWithEventSpyAsync();
             await storeAsync(request, [patientA]);
 
@@ -1183,7 +1174,7 @@ describe('admin writes on the shared write pipeline', () => {
                 [`Patient/${patientA.id}`, `Patient/${PATIENT_A}`, `Patient/${patientA.id}`]
             ]);
             expect(produceEventAsync.mock.calls.map(([event]) => event)).toEqual([
-                { personId: person._uuid, patientId: PATIENT_A, isLinking: true }
+                { personId: person._uuid, isLinking: true }
             ]);
         });
 
@@ -1203,7 +1194,7 @@ describe('admin writes on the shared write pipeline', () => {
             ]);
         });
 
-        test("sends a linking event with the new Person's _uuid and the Patient's _uuid", async () => {
+        test("sends a linking event with the new Person's _uuid", async () => {
             const { request, produceEventAsync } = await createRequestWithEventSpyAsync();
             await storeAsync(request, [patientA]);
 
@@ -1215,7 +1206,7 @@ describe('admin writes on the shared write pipeline', () => {
             expect(result.status).toBe(200);
             const [person] = await (await collectionOf('Person')).find({}).toArray();
             expect(produceEventAsync.mock.calls.map(([event]) => event)).toEqual([
-                { personId: person._uuid, patientId: PATIENT_A, isLinking: true }
+                { personId: person._uuid, isLinking: true }
             ]);
         });
 
@@ -1295,7 +1286,9 @@ describe('admin writes on the shared write pipeline', () => {
                 expect(stateOf(document)).toEqual(expectedState);
                 expect(document.meta.versionId).toBe('2');
                 expect(produceEventAsync.mock.calls.map(([event]) => event)).toEqual(
-                    linkEvent ? [linkEvent] : []
+                    linkEvent
+                        ? [{ personId: linkEvent.personId, isLinking: linkEvent.isLinking }]
+                        : []
                 );
             }
         );

@@ -23,7 +23,7 @@ const { searchParameterQueries } = require('../../../searchParameters/searchPara
 const { ViewControlSubject } = require('../../../utils/viewControlSubject');
 const { HTTP_CONTEXT_KEYS } = require('../../../constants');
 const { ScopesManager } = require('../../../operations/security/scopesManager');
-const { viewControlOutcomeCounter } = require('../../../utils/metrics');
+const { viewControlOutcomeCounter, viewControlWriteBlockedCounter } = require('../../../utils/metrics');
 const { NotFoundError, ForbiddenError, BadRequestError } = require('../../../utils/httpErrors');
 
 const UUID_A = '5f1e3b2a-1111-4c2b-9d3e-000000000001';
@@ -493,5 +493,312 @@ describe('PatientDataViewControlExclusion', () => {
         const parsedArgs = newParsedArgs();
         await exclusion.applyAsync({ parsedArgs, resourceType: 'CarePlan', base_version: '4_0_0', requestInfo: user });
         expect(idNotItems(parsedArgs)).toHaveLength(1);
+    });
+
+    describe('assertNotHiddenAsync (a user write to a stored resource)', () => {
+        const service = { isUser: false, user: 'svc', scope: 'access/*.*' };
+        const stored = (overrides) => ({
+            resourceType: 'CarePlan', id: 'source-id-9', _uuid: UUID_A, _sourceId: 'source-id-9', ...overrides
+        });
+        const assertNotHidden = (overrides = {}) => exclusion.assertNotHiddenAsync({
+            requestInfo: user,
+            base_version: '4_0_0',
+            resourceType: 'CarePlan',
+            resource: stored(),
+            id: 'requested-id',
+            operation: 'patch',
+            ...overrides
+        });
+        let add;
+        // the test meter hands every counter the same object, so keep only this counter's calls (they carry `operation`)
+        const blockedCalls = () => add.mock.calls.filter(([, labels]) => 'operation' in labels);
+
+        beforeEach(() => {
+            add = jest.spyOn(viewControlWriteBlockedCounter, 'add').mockImplementation(() => {});
+        });
+
+        afterEach(() => {
+            add.mockRestore();
+        });
+
+        test.each([
+            ['its uuid', { _uuid: UUID_A, _sourceId: 'other', id: 'other' }],
+            ['its source id', { _uuid: 'not-hidden-uuid', _sourceId: 'source-id-1', id: 'source-id-1' }],
+            ['its id when no source id is set', { _uuid: 'not-hidden-uuid', _sourceId: undefined, id: 'source-id-1' }]
+        ])('throws a 404 for a stored resource hidden by %s, and records the block', async (_name, overrides) => {
+            const promise = assertNotHidden({ resource: stored(overrides), operation: 'update' });
+
+            await expect(promise).rejects.toMatchObject({ statusCode: 404 });
+            expect(blockedCalls()).toEqual([[1, { operation: 'update' }]]);
+        });
+
+        test('names the id the request used, so it reads like a missing resource', async () => {
+            await expect(assertNotHidden({ id: 'requested-id' })).rejects.toThrow(
+                'Resource not found: CarePlan/requested-id'
+            );
+        });
+
+        test.each([
+            ['a visible resource of a type with hidden resources', {}, { _uuid: 'visible-uuid', _sourceId: 'visible', id: 'visible' }],
+            ['a resource of a type nothing is hidden for', { resourceType: 'Condition' }, {}]
+        ])('passes %s', async (_name, args, overrides) => {
+            await expect(
+                assertNotHidden({ ...args, resource: stored(overrides) })
+            ).resolves.toBeUndefined();
+            expect(blockedCalls()).toEqual([]);
+        });
+
+        test('passes for a service token even when its resource would be hidden, without a Consent lookup', async () => {
+            await expect(assertNotHidden({ requestInfo: service })).resolves.toBeUndefined();
+            expect(getConsentAsync).not.toHaveBeenCalled();
+            expect(blockedCalls()).toEqual([]);
+        });
+
+        test('passes for a user of a client that is not enrolled, without a Consent lookup', async () => {
+            enrolled = [];
+            await expect(assertNotHidden()).resolves.toBeUndefined();
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test('passes for a user whose Person was not found', async () => {
+            getPatientIdsFromScopeAsync.mockImplementation(async ({ personIdFromJwtToken }) => {
+                mockStore.set(`personOwnerFor-${personIdFromJwtToken}`, HTTP_CONTEXT_KEYS.PERSON_NOT_FOUND_MARKER);
+                return [];
+            });
+            await expect(assertNotHidden()).resolves.toBeUndefined();
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test('fails closed: a Consent lookup error propagates and nothing is recorded as blocked', async () => {
+            getConsentAsync.mockRejectedValueOnce(new Error('mongo down'));
+
+            await expect(assertNotHidden()).rejects.toThrow('mongo down');
+            expect(blockedCalls()).toEqual([]);
+        });
+
+        test('shares one Consent lookup with the other callers in the request', async () => {
+            await exclusion.getConsentLookupAsync({ requestInfo: user, base_version: '4_0_0' });
+            await assertNotHidden({ resource: stored({ _uuid: 'visible-uuid', _sourceId: 'v', id: 'v' }) });
+
+            expect(getConsentAsync).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('excludeHiddenAsync (the matches of a user write search)', () => {
+        const service = { isUser: false, user: 'svc', scope: 'access/*.*' };
+        const carePlan = (id, uuid) => ({ resourceType: 'CarePlan', id, _uuid: uuid, _sourceId: id });
+        const hiddenOne = carePlan('source-id-1', UUID_A);
+        const visibleOne = carePlan('visible', 'visible-uuid');
+        const exclude = (overrides = {}) => exclusion.excludeHiddenAsync({
+            requestInfo: user,
+            base_version: '4_0_0',
+            resourceType: 'CarePlan',
+            resources: [hiddenOne, visibleOne],
+            operation: 'patch',
+            ...overrides
+        });
+        let add;
+        const blockedCalls = () => add.mock.calls.filter(([, labels]) => 'operation' in labels);
+
+        beforeEach(() => {
+            add = jest.spyOn(viewControlWriteBlockedCounter, 'add').mockImplementation(() => {});
+        });
+
+        afterEach(() => {
+            add.mockRestore();
+        });
+
+        test('drops the hidden matches, keeps the visible ones and records one block', async () => {
+            await expect(exclude()).resolves.toEqual([visibleOne]);
+            expect(blockedCalls()).toEqual([[1, { operation: 'patch' }]]);
+        });
+
+        test('returns nothing when every match is hidden', async () => {
+            await expect(exclude({ resources: [hiddenOne] })).resolves.toEqual([]);
+        });
+
+        test.each([
+            ['only visible matches', { resources: [visibleOne] }],
+            ['a type nothing is hidden for', { resourceType: 'Condition' }],
+            ['no matches', { resources: [] }]
+        ])('returns every match for %s and records nothing', async (_name, args) => {
+            const resources = args.resources ?? [hiddenOne, visibleOne];
+            await expect(exclude(args)).resolves.toEqual(resources);
+            expect(blockedCalls()).toEqual([]);
+        });
+
+        test('makes no Consent lookup when nothing matched', async () => {
+            await expect(exclude({ resources: [] })).resolves.toEqual([]);
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test('returns every match for a service token, without a Consent lookup', async () => {
+            await expect(exclude({ requestInfo: service })).resolves.toEqual([hiddenOne, visibleOne]);
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test('returns every match for a user of a client that is not enrolled', async () => {
+            enrolled = [];
+            await expect(exclude()).resolves.toEqual([hiddenOne, visibleOne]);
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test('fails closed: a Consent lookup error propagates', async () => {
+            getConsentAsync.mockRejectedValueOnce(new Error('mongo down'));
+
+            await expect(exclude()).rejects.toThrow('mongo down');
+        });
+    });
+
+    describe('prepareWriteResponseAsync (the lookup a write response needs, run before the write)', () => {
+        const service = { isUser: false, user: 'svc', scope: 'access/*.*' };
+        const composition = { resourceType: 'Composition', id: 'c1', section: [] };
+        const prepare = (resource, requestInfo = user) => exclusion.prepareWriteResponseAsync({
+            requestInfo, base_version: '4_0_0', resource
+        });
+
+        test.each([
+            ['a Composition', composition],
+            ['a Composition contained in another resource', { resourceType: 'Bundle', id: 'b1', contained: [composition] }]
+        ])('makes the Consent lookup for %s', async (_name, resource) => {
+            await prepare(resource);
+
+            expect(getConsentAsync).toHaveBeenCalledTimes(1);
+        });
+
+        test.each([
+            ['a resource that holds no Composition', { resourceType: 'CarePlan', id: 'cp1' }],
+            ['an undefined resource', undefined]
+        ])('makes no Consent lookup for %s', async (_name, resource) => {
+            await prepare(resource);
+
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test('makes no Consent lookup for a service token', async () => {
+            await prepare(composition, service);
+
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test('the response then reuses the lookup instead of making a second one', async () => {
+            const resource = {
+                ...composition,
+                section: [{ id: 'hidden', entry: [{ reference: `CarePlan/${UUID_A}` }] }]
+            };
+            await prepare(resource);
+
+            await exclusion.hideBlockedReferencesInWriteResponseAsync({
+                requestInfo: user, base_version: '4_0_0', resource
+            });
+
+            expect(getConsentAsync).toHaveBeenCalledTimes(1);
+            expect(resource.section ?? []).toEqual([]);
+        });
+
+        test('a failed lookup rejects, so the write that would have followed does not start', async () => {
+            getConsentAsync.mockRejectedValue(new Error('consent store unavailable'));
+
+            await expect(prepare(composition)).rejects.toThrow('consent store unavailable');
+        });
+    });
+
+    describe('hiddenMatcher (the hidden-resource predicate of a lookup)', () => {
+        const lookupAsync = () => exclusion.getConsentLookupAsync({ requestInfo: user, base_version: '4_0_0' });
+
+        test('is built once per lookup, so every write of a request shares it', async () => {
+            const lookup = await lookupAsync();
+
+            const first = lookup.hiddenMatcher();
+
+            expect(first).toEqual(expect.any(Function));
+            expect(lookup.hiddenMatcher()).toBe(first);
+            expect((await lookupAsync()).hiddenMatcher()).toBe(first);
+        });
+
+        test('is null when nothing is hidden', async () => {
+            getConsentAsync.mockResolvedValue({ viewControlResourceToExcludeMap: {} });
+
+            expect((await lookupAsync()).hiddenMatcher()).toBeNull();
+        });
+
+        test('is not part of the lookup\'s data fields', async () => {
+            const lookup = await lookupAsync();
+
+            expect(Object.keys(lookup).sort()).toEqual([
+                'viewControlConsentQueries',
+                'viewControlConsentQueryOptions',
+                'viewControlResourceToExcludeMap'
+            ]);
+        });
+    });
+
+    describe('hideBlockedReferencesInWriteResponseAsync (a user write response)', () => {
+        const service = { isUser: false, user: 'svc', scope: 'access/*.*' };
+        const composition = (overrides = {}) => ({
+            resourceType: 'Composition',
+            id: 'c1',
+            section: [
+                { id: 'hidden', entry: [{ reference: `CarePlan/${UUID_A}` }] },
+                { id: 'visible', entry: [{ reference: 'CarePlan/visible-id' }] }
+            ],
+            ...overrides
+        });
+        const hide = (resource, requestInfo = user) => exclusion.hideBlockedReferencesInWriteResponseAsync({
+            requestInfo, base_version: '4_0_0', resource
+        });
+        const sectionIds = (resource) => (resource.section || []).map((x) => x.id);
+
+        test('removes the sections that reference a hidden resource, in place', async () => {
+            const resource = composition();
+
+            await hide(resource);
+
+            expect(sectionIds(resource)).toEqual(['visible']);
+        });
+
+        test('filters a Composition inside a contained resource', async () => {
+            const resource = { resourceType: 'Bundle', id: 'b1', contained: [composition()] };
+
+            await hide(resource);
+
+            expect(sectionIds(resource.contained[0])).toEqual(['visible']);
+        });
+
+        test.each([
+            ['a resource that holds no Composition', { resourceType: 'CarePlan', id: 'cp1' }],
+            ['an undefined resource', undefined]
+        ])('makes no Consent lookup for %s', async (_name, resource) => {
+            await hide(resource);
+
+            expect(getConsentAsync).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            ['a service token', service],
+            ['a user of a client that is not enrolled', user, () => { enrolled = []; }]
+        ])('leaves every section for %s', async (_name, requestInfo, arrange = () => {}) => {
+            arrange();
+            const resource = composition();
+
+            await hide(resource, requestInfo);
+
+            expect(sectionIds(resource)).toEqual(['hidden', 'visible']);
+        });
+
+        test('leaves every section when nothing is hidden for the resource types it references', async () => {
+            getConsentAsync.mockResolvedValue({ viewControlResourceToExcludeMap: { Condition: ['x'] } });
+            const resource = composition();
+
+            await hide(resource);
+
+            expect(sectionIds(resource)).toEqual(['hidden', 'visible']);
+        });
+
+        test('fails closed: a Consent lookup error propagates', async () => {
+            getConsentAsync.mockRejectedValueOnce(new Error('mongo down'));
+
+            await expect(hide(composition())).rejects.toThrow('mongo down');
+        });
     });
 });

@@ -163,8 +163,6 @@ const buildBuilder = ({
                 (clickHouseGroup && resourceType === 'Group' ? [clickHouseHandler] : [])
         },
         configManager,
-        resourceMerger,
-        databaseBulkInserter: bulkInserter,
         mongoGroupMemberRepository
     });
     const builder = new PatchBuilder({
@@ -592,6 +590,39 @@ describe('PatchBuilder', () => {
             { entity: { reference: 'Patient/member-1' }, inactive: true }
         ]);
         expect(item.candidate.meta.versionId).toBe('4');
+    });
+
+    test('a remove-by-entity on an embedded Group removes every entry of that member', async () => {
+        const { item, failure } = await runBuild({
+            stored: storedGroup({
+                member: [
+                    { entity: { reference: 'Patient/member-1' } },
+                    { entity: { reference: 'Patient/member-2' } }
+                ]
+            }),
+            patch: [
+                memberOp('add', 'Patient/member-1|owner', '/member/-', { inactive: true }),
+                memberOp('remove', `Patient/${generateUUIDv5('member-1|owner')}`),
+                RENAME_GROUP
+            ]
+        });
+
+        expect(failure).toBeNull();
+        expect(item.memberWrites).toBeNull();
+        expect(item.candidate.member).toEqual([{ entity: { reference: 'Patient/member-2' } }]);
+        expect(item.candidate.name).toBe('Renamed group');
+        expect(item.candidate.meta.versionId).toBe('4');
+    });
+
+    test('a remove-by-entity of a member an embedded Group does not have builds no write', async () => {
+        const { item, failure } = await runBuild({
+            stored: storedGroup({ member: [{ entity: { reference: 'Patient/member-1' } }] }),
+            patch: [memberOp('remove', 'Patient/member-absent')]
+        });
+
+        expect(failure).toBeNull();
+        expect(item.candidate).toBeNull();
+        expect(item.appliedPatch).toEqual([]);
     });
 
     test('an extended Group keeps only the non-member operations and sets its member writes', async () => {

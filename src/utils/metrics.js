@@ -58,6 +58,11 @@
 
 const { metrics: otelMetrics } = require('@opentelemetry/api');
 const { fhirSchemaValidator } = require('./fhirSchemaValidator');
+const { DELEGATED_ACCESS_REASON } = require('./delegatedAccessDecision');
+const {
+    CLUSTER_CONNECTION_DROP_REASON,
+    CLUSTER_HAND_OFF_RETRY_REASON
+} = require('./cluster/clusterDispatchConstants');
 
 const LABEL = Object.freeze({
     OUTCOME: 'outcome',
@@ -72,14 +77,28 @@ const LABEL = Object.freeze({
     PATH: 'path',
     POOL: 'pool',
     REASON: 'reason',
+    WORKER_SLOT: 'worker_slot',
+    STATISTIC: 'statistic',
     STATUS: 'status',
     GROUP_ID: 'group_id',
-    SUBJECT: 'subject'
+    SUBJECT: 'subject',
+    DECISION: 'decision'
+});
+
+const PRIMARY_EVENT_LOOP_DELAY_STATISTIC = Object.freeze({
+    P99: 'p99',
+    MAX: 'max'
 });
 
 const OUTCOME = Object.freeze({
     CREATED: 'created',
     UPDATED: 'updated',
+    ERROR: 'error'
+});
+
+const HISTORY_STUB_OUTCOME = Object.freeze({
+    FOUND: 'found',
+    MISSING: 'missing',
     ERROR: 'error'
 });
 
@@ -152,6 +171,14 @@ const GROUP_MEMBER_MERGE_OUTCOME = Object.freeze({
     REJECTED: 'rejected'
 });
 
+// What a remove-by-entity PATCH op did on an embedded Group.
+const GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME = Object.freeze({
+    // an entry the op removed
+    REMOVED: 'removed',
+    // an op that matched no entry
+    NOT_FOUND: 'not_found'
+});
+
 // What the data view control lookup did for one subject in one request. hidden: the Consent hides
 // at least one resource. no_consent: an enrolled owner with nothing hidden. not_enrolled: the
 // owner is not in clientsWithDataConnectionViewControl, so no Consent was searched. no_person:
@@ -180,11 +207,32 @@ const VIEW_CONTROL_FAIL_REASON = Object.freeze({
     ERROR: 'error'
 });
 
+// The user write the data view control refused because it targeted a resource the Consent hides.
+const VIEW_CONTROL_WRITE_OPERATION = Object.freeze({
+    PATCH: 'patch',
+    UPDATE: 'update',
+    MERGE: 'merge'
+});
+
 // Where a Consent-save cache invalidation failed after its retries.
 const CACHE_INVALIDATION_FAILURE = Object.freeze({
     INCREMENT: 'increment',
     LINKED_PATIENT_LOOKUP: 'linked_patient_lookup'
 });
+
+// The outcome of one delegated access check. The reason label is DELEGATED_ACCESS_REASON, or
+// NONE for an allow.
+const DELEGATED_ACCESS_DECISION = Object.freeze({
+    ALLOW: 'allow',
+    REFUSE: 'refuse'
+});
+
+const DELEGATED_ACCESS_OPERATION = Object.freeze({
+    READ: 'read',
+    WRITE: 'write'
+});
+
+const DELEGATED_ACCESS_NO_REASON = 'none';
 
 const UNKNOWN = 'unknown';
 
@@ -322,6 +370,15 @@ const historyClickHouseReadRowsHistogram = meter.createHistogram('fhir_history_c
     description: 'History rows returned by one ClickHouse _history query, by resource_type.'
 });
 
+const historyStubDownloadsCounter = meter.createCounter('fhir_history_stub_downloads_total', {
+    description: 'History cloud-storage stubs requested from the history bucket on a ClickHouse _history read, by resource_type and outcome (found/missing/error).'
+});
+
+const historyStubDownloadDurationHistogram = meter.createHistogram('fhir_history_stub_download_duration_seconds', {
+    description: 'Wall-clock duration of one history-bucket stub download on a ClickHouse _history read, by resource_type.',
+    unit: 's'
+});
+
 const historyMongoFallbackCounter = meter.createCounter('fhir_history_mongo_fallback_total', {
     description: 'History documents written to MongoDB because the Kafka produce failed while the MongoDB history write is disabled, by resource_type and reason.'
 });
@@ -393,6 +450,10 @@ const groupMemberMergeEntriesCounter = meter.createCounter('fhir_group_member_me
     description: 'Group member entries a write did not store as sent, by outcome: merged_away (merged into the first entry of the same member), left_as_is (not merged, entity.reference is not a relative Type/id reference; counted only when the same write merged other entries), no_change (an extended Group add equal to the stored member, so nothing was written) and rejected (sent for a member over the per-member entry limit, so the write was rejected).'
 });
 
+const groupMemberRemoveByEntityCounter = meter.createCounter('fhir_group_member_remove_by_entity_total', {
+    description: 'Group member remove-by-entity PATCH ops on embedded Groups, by outcome: removed (entries a remove-by-entity removed) and not_found (remove-by-entity ops that matched no entry).'
+});
+
 const mongoCheckoutTimeoutSelfExitCounter = meter.createCounter('fhir_mongo_checkout_timeout_self_exit_total', {
     description: 'Workers that shut themselves down after repeated MongoDB checkout timeouts on one pool, by pool. Each is a wedged pool that the cluster primary (or Kubernetes, in single-process mode) replaced with a fresh process.'
 });
@@ -436,8 +497,69 @@ const mongoPoolWaitQueueSizeUpDownCounter = meter.createUpDownCounter('fhir_mong
     description: 'Requests currently waiting to check a connection out of a MongoDB pool, by pool. Any sustained non-zero value means requests are queued behind fhir_mongo_pool_connections_in_use before their query starts. Derived from checkout started/finished events, so alert on it staying above 0 for a sustained period, not on a single sample.'
 });
 
+// Recorded by every process that serves HTTP (each cluster worker, or the single process), in
+// every CLUSTER_SCHEDULING mode. No label of its own: the resource's process_pid, with the pod,
+// tells the workers apart.
+const httpServerInFlightRequestsUpDownCounter = meter.createUpDownCounter('fhir_http_server_in_flight_requests', {
+    description: 'HTTP requests this process is handling right now, from the request starting to its response closing (including a client that went away first). Read it by k8s_pod_name and process_pid to see how load spreads across the workers of a pod. A worker that exits keeps its last value until its series goes stale, so aggregate over a recent window (max by k8s_pod_name, process_pid), not an unbounded sum.'
+});
+
 const viewControlOutcomeCounter = meter.createCounter('fhir_view_control_outcome_total', {
     description: 'Data view control lookups, once per subject per request, by outcome (hidden|no_consent|not_enrolled|no_person|fail_closed), subject (user|opt_in) and, for fail_closed, reason. hidden / (hidden + no_consent) is how often the block changes a response; fail_closed is a read refused because the Consent could not be checked; opt_in is service-token use of _applyDataViewControl.'
+});
+
+const delegatedAccessDecisionCounter = meter.createCounter('fhir_delegated_access_decision_total', {
+    description: 'Delegated (RelatedPerson) access decisions by decision (allow/refuse), reason (none for an allow), resource_type and operation (read/write).'
+});
+
+// The five cluster instruments below are recorded by the cluster primary only, when it hands
+// connections to workers itself (CLUSTER_SCHEDULING=least_busy). They carry no worker label:
+// worker ids grow with every re-fork, so they would be an unbounded label.
+const clusterConnectionsDispatchedCounter = meter.createCounter('fhir_cluster_connections_dispatched_total', {
+    description: 'Socket hand-offs from the cluster primary to a worker; a retried connection counts once per hand-off. When most requests arrive on their own connection this tracks the pod request rate; callers that reuse connections (cluster-local service calls) make it lower than http_server_request_duration_seconds_count.'
+});
+
+const clusterConnectionsDroppedCounter = meter.createCounter('fhir_cluster_connections_dropped_total', {
+    description: 'Connections the cluster primary closed without serving, by reason (no_worker: every worker is starting, draining or gone; send_failed: the hand-off to the chosen worker failed; worker_exited: the worker exited before taking a connection sent to it). send_failed and worker_exited count only failures no other worker could take; a connection already written to a worker that died counts in fhir_cluster_connections_unconfirmed_total instead. Expected briefly at pod start and at the end of shutdown; anything else means the pod is refusing traffic.'
+});
+
+const clusterConnectionsRetriedCounter = meter.createCounter('fhir_cluster_connections_retried_total', {
+    description: 'Connections the cluster primary handed to another worker after a hand-off failed, by reason (send_failed or worker_exited, as in fhir_cluster_connections_dropped_total). docs/adr/0008-least-busy-connection-dispatch-in-cluster-primary.md explains why a retried request is never seen twice.'
+});
+
+const clusterConnectionsUnconfirmedCounter = meter.createCounter('fhir_cluster_connections_unconfirmed_total', {
+    description: 'Connections the cluster primary had written to a worker that exited before its load reports showed it received them. They may be lost, and are not retried. A crash is the usual cause; a worker that exits cleanly right after taking connections can also add a few. See docs/adr/0008-least-busy-connection-dispatch-in-cluster-primary.md.'
+});
+
+const clusterDispatchWorkerScoreHistogram = meter.createHistogram('fhir_cluster_dispatch_worker_score', {
+    description: 'Load score of the worker the cluster primary picked for each connection: in-flight requests, plus connections sent but not yet taken, plus blocked time (overdue load report / CLUSTER_BLOCKED_MS_PER_REQUEST), plus recent server errors. This is the least loaded worker, so a rising value means every worker in the pod is busy.',
+    unit: '1',
+    advice: {
+        explicitBucketBoundaries: [0, 1, 2, 4, 8, 16, 32, 64]
+    }
+});
+
+// Observed by the cluster primary in least_busy mode at each export (see observeClusterPrimary).
+const clusterAvailableWorkersGauge = meter.createObservableGauge('fhir_cluster_available_workers', {
+    description: 'Workers the cluster primary can send connections to right now: started (sent a load report) and not draining. Below the pod worker count outside start-up and shutdown means workers are restarting.',
+    unit: '1'
+});
+
+// worker_slot is bounded by the worker count: a replacement worker takes the slot of the one it
+// replaces. The primary logs each worker's slot and pid when it forks the worker.
+const clusterWorkerScoreGauge = meter.createObservableGauge('fhir_cluster_worker_score', {
+    description: 'Load score of each worker the cluster primary can send connections to, by worker_slot (0 to the worker count - 1; a replacement worker takes the slot of the one it replaces), at export time. The spread between the workers of a pod shows how evenly load is shared; read it by k8s_pod_name, worker_slot.',
+    unit: '1'
+});
+
+// statistic is one of PRIMARY_EVENT_LOOP_DELAY_STATISTIC.
+const clusterPrimaryEventLoopDelayGauge = meter.createObservableGauge('fhir_cluster_primary_event_loop_delay_seconds', {
+    description: 'Event-loop delay of the cluster primary since the previous export, by statistic (p99|max). The primary hands every connection of the pod to a worker, so a sustained delay here delays every new connection.',
+    unit: 's'
+});
+
+const viewControlWriteBlockedCounter = meter.createCounter('fhir_view_control_write_blocked_total', {
+    description: 'User writes refused with a 404 because the target resource is hidden by the data view control Consent, by operation (patch|update|merge). A PATCH that drops a hidden duplicate and still writes the visible one is counted too. A request whose Consent lookup failed is not counted here: it is counted as fail_closed in fhir_view_control_outcome_total.'
 });
 
 const everythingCacheInvalidationFailedCounter = meter.createCounter('fhir_everything_cache_invalidation_failed_total', {
@@ -643,6 +765,39 @@ function recordHistoryClickHouseRead (resourceType, success, rows, durationSecon
 }
 
 /**
+ * Record one download of history cloud-storage stubs for a ClickHouse _history read.
+ * @param {string} resourceType
+ * @param {number} requested stubs requested
+ * @param {number} found stubs the bucket returned a body for
+ * @param {number} durationSeconds
+ */
+function recordHistoryStubDownload (resourceType, requested, found, durationSeconds) {
+    const labels = { [LABEL.RESOURCE_TYPE]: resourceType || UNKNOWN };
+    historyStubDownloadsCounter.add(found, {
+        ...labels, [LABEL.OUTCOME]: HISTORY_STUB_OUTCOME.FOUND
+    });
+    historyStubDownloadsCounter.add(requested - found, {
+        ...labels, [LABEL.OUTCOME]: HISTORY_STUB_OUTCOME.MISSING
+    });
+    historyStubDownloadDurationHistogram.record(durationSeconds, labels);
+}
+
+/**
+ * Record a download of history cloud-storage stubs for a ClickHouse _history read that threw: every
+ * stub requested counts as `error`.
+ * @param {string} resourceType
+ * @param {number} requested stubs requested
+ * @param {number} durationSeconds
+ */
+function recordHistoryStubDownloadError (resourceType, requested, durationSeconds) {
+    const labels = { [LABEL.RESOURCE_TYPE]: resourceType || UNKNOWN };
+    historyStubDownloadsCounter.add(requested, {
+        ...labels, [LABEL.OUTCOME]: HISTORY_STUB_OUTCOME.ERROR
+    });
+    historyStubDownloadDurationHistogram.record(durationSeconds, labels);
+}
+
+/**
  * Emit fhir_import_operations_triggered_total once per TaskCreated event the
  * orchestrator begins processing.
  */
@@ -765,6 +920,21 @@ function recordGroupMemberMergeEntries (outcome, count = 1) {
 }
 
 /**
+ * Emit fhir_group_member_remove_by_entity_total. An outcome outside
+ * GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME collapses to UNKNOWN so a typo cannot widen label
+ * cardinality.
+ * @param {string} outcome - one of GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME
+ * @param {number} [count]
+ */
+function recordGroupMemberRemoveByEntity (outcome, count = 1) {
+    if (!(count > 0)) {
+        return;
+    }
+    const isKnown = Object.values(GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME).includes(outcome);
+    groupMemberRemoveByEntityCounter.add(count, { [LABEL.OUTCOME]: isKnown ? outcome : UNKNOWN });
+}
+
+/**
  * Emit fhir_mongo_checkout_timeout_self_exit_total.
  * @param {string} pool
  */
@@ -818,6 +988,14 @@ function recordMongoPoolConnectionCreated (pool) {
 }
 
 /**
+ * Apply a change to fhir_http_server_in_flight_requests.
+ * @param {number} delta +1 when a request starts, -1 when its response closes
+ */
+function recordHttpServerInFlightRequestsChange (delta) {
+    httpServerInFlightRequestsUpDownCounter.add(delta);
+}
+
+/**
  * Apply a change to fhir_mongo_pool_connections_in_use. The caller owns the occupancy
  * state and passes only real changes, so a zero or non-finite delta is dropped here.
  * @param {string} pool
@@ -844,6 +1022,24 @@ function recordMongoPoolWaitQueueSizeChange (pool, delta) {
 }
 
 /**
+ * Emit fhir_delegated_access_decision_total. Decision, reason and operation are bounded: a value
+ * outside its vocabulary collapses to UNKNOWN. An allow has no reason, so it is labelled `none`.
+ * @param {string} decision one of DELEGATED_ACCESS_DECISION
+ * @param {string|null} reason one of DELEGATED_ACCESS_REASON, null for an allow
+ * @param {string|undefined} resourceType a FHIR R4 resource type; anything else is labelled unknown
+ * @param {string} operation one of DELEGATED_ACCESS_OPERATION
+ */
+function recordDelegatedAccessDecisionCount (decision, reason, resourceType, operation) {
+    const known = (vocabulary, value) => (Object.values(vocabulary).includes(value) ? value : UNKNOWN);
+    delegatedAccessDecisionCounter.add(1, {
+        [LABEL.DECISION]: known(DELEGATED_ACCESS_DECISION, decision),
+        [LABEL.REASON]: reason ? known(DELEGATED_ACCESS_REASON, reason) : DELEGATED_ACCESS_NO_REASON,
+        [LABEL.RESOURCE_TYPE]: getValidResourceTypesSet().has(resourceType) ? resourceType : UNKNOWN,
+        [LABEL.OPERATION]: known(DELEGATED_ACCESS_OPERATION, operation)
+    });
+}
+
+/**
  * Emit fhir_view_control_outcome_total. Every label is bounded: a value outside its vocabulary
  * collapses to UNKNOWN.
  * @param {string} outcome one of VIEW_CONTROL_OUTCOME
@@ -860,6 +1056,16 @@ function recordViewControlOutcome (outcome, subject, reason) {
         labels[LABEL.REASON] = known(VIEW_CONTROL_FAIL_REASON, reason);
     }
     viewControlOutcomeCounter.add(1, labels);
+}
+
+/**
+ * Emit fhir_view_control_write_blocked_total.
+ * @param {string} operation one of VIEW_CONTROL_WRITE_OPERATION
+ */
+function recordViewControlWriteBlocked (operation) {
+    viewControlWriteBlockedCounter.add(1, {
+        [LABEL.OPERATION]: Object.values(VIEW_CONTROL_WRITE_OPERATION).includes(operation) ? operation : UNKNOWN
+    });
 }
 
 /**
@@ -897,6 +1103,73 @@ function recordGraphQlPartialResponse ({ endpoint, operationType }) {
     });
 }
 
+/**
+ * Emit fhir_cluster_connections_dispatched_total and fhir_cluster_dispatch_worker_score for one
+ * connection the cluster primary handed to a worker.
+ * @param {number} workerScore load score of the chosen worker
+ */
+function recordClusterConnectionDispatched (workerScore) {
+    clusterConnectionsDispatchedCounter.add(1);
+    clusterDispatchWorkerScoreHistogram.record(workerScore);
+}
+
+/**
+ * Registers the cluster primary's gauges (fhir_cluster_available_workers,
+ * fhir_cluster_worker_score, fhir_cluster_primary_event_loop_delay_seconds), read at each export.
+ * Call once, in the primary, when it dispatches connections itself.
+ * @param {Object} params
+ * @param {() => Array<{slot: number, score: number}>} params.readAvailableWorkerScores
+ * @param {() => {p99Seconds: number, maxSeconds: number}} params.takeEventLoopDelaySample
+ */
+function observeClusterPrimary ({ readAvailableWorkerScores, takeEventLoopDelaySample }) {
+    meter.addBatchObservableCallback((result) => {
+        const scores = readAvailableWorkerScores();
+        result.observe(clusterAvailableWorkersGauge, scores.length);
+        for (const { slot, score } of scores) {
+            result.observe(clusterWorkerScoreGauge, score, { [LABEL.WORKER_SLOT]: String(slot) });
+        }
+        const delay = takeEventLoopDelaySample();
+        result.observe(clusterPrimaryEventLoopDelayGauge, delay.p99Seconds, { [LABEL.STATISTIC]: PRIMARY_EVENT_LOOP_DELAY_STATISTIC.P99 });
+        result.observe(clusterPrimaryEventLoopDelayGauge, delay.maxSeconds, { [LABEL.STATISTIC]: PRIMARY_EVENT_LOOP_DELAY_STATISTIC.MAX });
+    }, [clusterAvailableWorkersGauge, clusterWorkerScoreGauge, clusterPrimaryEventLoopDelayGauge]);
+}
+
+/**
+ * Adds 1 to a counter labelled by reason, keeping the label bounded.
+ * @param {import('@opentelemetry/api').Counter} counter
+ * @param {Readonly<Record<string, string>>} vocabulary the reasons the counter accepts
+ * @param {string} reason recorded as UNKNOWN when it is not in the vocabulary
+ */
+function addWithBoundedReason (counter, vocabulary, reason) {
+    counter.add(1, {
+        [LABEL.REASON]: Object.values(vocabulary).includes(reason) ? reason : UNKNOWN
+    });
+}
+
+/**
+ * Emit fhir_cluster_connections_dropped_total.
+ * @param {string} reason one of CLUSTER_CONNECTION_DROP_REASON (cluster/clusterDispatchConstants.js)
+ */
+function recordClusterConnectionDropped (reason) {
+    addWithBoundedReason(clusterConnectionsDroppedCounter, CLUSTER_CONNECTION_DROP_REASON, reason);
+}
+
+/**
+ * Emit fhir_cluster_connections_retried_total.
+ * @param {string} reason one of CLUSTER_HAND_OFF_RETRY_REASON (cluster/clusterDispatchConstants.js)
+ */
+function recordClusterConnectionRetried (reason) {
+    addWithBoundedReason(clusterConnectionsRetriedCounter, CLUSTER_HAND_OFF_RETRY_REASON, reason);
+}
+
+/**
+ * Emit fhir_cluster_connections_unconfirmed_total.
+ * @param {number} count connections written to a worker that exited before reporting them
+ */
+function recordClusterConnectionsUnconfirmed (count) {
+    clusterConnectionsUnconfirmedCounter.add(count);
+}
+
 module.exports = {
     // Instruments — exported so integration tests can spy on `.add` / `.record`.
     mergeOutcomeCounter,
@@ -921,6 +1194,8 @@ module.exports = {
     importTaskDurationHistogram,
     kafkaConsumerGroupJoinsCounter,
     groupMemberMergeEntriesCounter,
+    groupMemberRemoveByEntityCounter,
+    httpServerInFlightRequestsUpDownCounter,
     mongoPoolCheckoutDurationHistogram,
     mongoPoolCheckoutFailedCounter,
     mongoPoolClearedCounter,
@@ -928,9 +1203,16 @@ module.exports = {
     mongoPoolConnectionsInUseUpDownCounter,
     mongoPoolWaitQueueSizeUpDownCounter,
     viewControlOutcomeCounter,
+    delegatedAccessDecisionCounter,
+    viewControlWriteBlockedCounter,
     everythingCacheInvalidationFailedCounter,
     graphqlErrorsCounter,
     graphqlPartialResponsesCounter,
+    clusterConnectionsDispatchedCounter,
+    clusterConnectionsDroppedCounter,
+    clusterConnectionsRetriedCounter,
+    clusterConnectionsUnconfirmedCounter,
+    clusterDispatchWorkerScoreHistogram,
 
     // Recording functions — production code calls these.
     recordMergeOutcomes,
@@ -941,6 +1223,10 @@ module.exports = {
     recordKafkaRetryExhausted,
     recordHistoryKafkaProduce,
     recordHistoryClickHouseRead,
+    recordHistoryStubDownload,
+    recordHistoryStubDownloadError,
+    historyStubDownloadsCounter,
+    historyStubDownloadDurationHistogram,
     recordHistoryMongoFallback,
     recordHistoryMongoFallbackFailed,
     recordImportOperationTriggered,
@@ -952,6 +1238,7 @@ module.exports = {
     recordImportTaskFinished,
     recordKafkaConsumerGroupJoin,
     recordGroupMemberMergeEntries,
+    recordGroupMemberRemoveByEntity,
     recordMongoCheckoutTimeoutSelfExit,
     recordMongoPoolCheckoutDuration,
     recordMongoPoolCheckoutFailed,
@@ -960,9 +1247,21 @@ module.exports = {
     recordMongoPoolConnectionsInUseChange,
     recordMongoPoolWaitQueueSizeChange,
     recordViewControlOutcome,
+    recordDelegatedAccessDecisionCount,
+    recordViewControlWriteBlocked,
     recordEverythingCacheInvalidationFailed,
     recordGraphQlError,
     recordGraphQlPartialResponse,
+    recordClusterConnectionDispatched,
+    recordClusterConnectionDropped,
+    recordClusterConnectionRetried,
+    recordClusterConnectionsUnconfirmed,
+    observeClusterPrimary,
+    PRIMARY_EVENT_LOOP_DELAY_STATISTIC,
+    clusterAvailableWorkersGauge,
+    clusterWorkerScoreGauge,
+    clusterPrimaryEventLoopDelayGauge,
+    recordHttpServerInFlightRequestsChange,
 
     // Pure helpers — exported for direct unit testing.
     tallyMergeOutcomes,
@@ -980,9 +1279,14 @@ module.exports = {
     VIEW_CONTROL_OUTCOME,
     VIEW_CONTROL_SUBJECT,
     VIEW_CONTROL_FAIL_REASON,
+    VIEW_CONTROL_WRITE_OPERATION,
     CACHE_INVALIDATION_FAILURE,
+    DELEGATED_ACCESS_DECISION,
+    DELEGATED_ACCESS_OPERATION,
+    DELEGATED_ACCESS_NO_REASON,
     IMPORT_RANGE_OUTCOME,
     IMPORT_TASK_STATUS,
     GROUP_MEMBER_MERGE_OUTCOME,
+    GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME,
     UNKNOWN
 };

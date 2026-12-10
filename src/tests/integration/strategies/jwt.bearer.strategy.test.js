@@ -467,6 +467,112 @@ describe('JWT Bearer Strategy', () => {
         });
     });
 
+    describe('enableDelegatedV2ScopesOnly', () => {
+        const delegatedActorReference = 'RelatedPerson/8c655e20-e9fc-45f7-8803-b0fade71ff69';
+
+        /**
+         * Signs a RelatedPerson delegated token with the given scope and runs it through the
+         * JWT bearer strategy with enableDelegatedV2ScopesOnly on.
+         * @param {string} scope
+         * @returns {Promise<{error: *, user: *, info: *}>}
+         */
+        async function authenticateDelegatedTokenAsync(scope) {
+            const delegatedToken = jwt.sign(
+                {
+                    iss: 'https://example.com',
+                    sub: 'john',
+                    client_id: 'testClientId',
+                    username: 'testUser',
+                    scope,
+                    clientFhirPersonId: 'clientFhirPerson',
+                    clientFhirPatientId: 'clientFhirPatient',
+                    bwellFhirPersonId: 'bwellFhirPerson',
+                    bwellFhirPatientId: 'bwellFhirPatient',
+                    managingOrganization: 'org1',
+                    token_use: 'access',
+                    act: {
+                        reference: delegatedActorReference,
+                        sub: 'delegated-sub-123'
+                    }
+                },
+                privateKey,
+                {algorithm: 'RS256', expiresIn: '1h', keyid: '123'}
+            );
+
+            nock('https://example.com')
+                .get('/jwks')
+                .reply(200, {keys: [await createJwksKeyAsync({pub: publicKey, kid: '123'})]});
+
+            class MockConfigManager extends ConfigManager {
+                get authJwksUrl() {
+                    return 'https://example.com/jwks';
+                }
+
+                get externalAuthJwksUrls() {
+                    return ['https://example.com/jwks'];
+                }
+
+                get externalAuthWellKnownUrls() {
+                    return [];
+                }
+
+                get enableDelegatedAccessDetection() {
+                    return true;
+                }
+
+                get enableSmartV2CrudsScopes() {
+                    return true;
+                }
+
+                get enableDelegatedV2ScopesOnly() {
+                    return true;
+                }
+            }
+
+            const configManager = new MockConfigManager();
+            passport.use(
+                new MyJwtStrategy({
+                    authService: new AuthService({
+                        configManager: configManager,
+                        wellKnownConfigurationManager: new WellKnownConfigurationManager({
+                            configManager: configManager
+                        }),
+                        delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                    }),
+                    configManager: configManager
+                })
+            );
+
+            const req = {headers: {authorization: `Bearer ${delegatedToken}`}};
+            return new Promise((resolve) => {
+                passport.authenticate('jwt', {}, (error, user, info) => {
+                    resolve({error, user, info});
+                })(req);
+            });
+        }
+
+        test('rejects a RelatedPerson delegated token carrying only v1 scopes when enableDelegatedV2ScopesOnly is on', async () => {
+            const {error, user, info} = await authenticateDelegatedTokenAsync(
+                'patient/*.read access/*.read'
+            );
+
+            expect(error).toBeFalsy();
+            expect(user).toBeFalsy();
+            expect(info).toEqual({reason: 'delegated_actor_no_v2_scope'});
+        });
+
+        test('accepts a RelatedPerson delegated token carrying v2 scopes when enableDelegatedV2ScopesOnly is on', async () => {
+            const {error, user, info} = await authenticateDelegatedTokenAsync(
+                'openid patient/*.rs patient/*.read access/*.rs access/*.read'
+            );
+
+            expect(error).toBeNull();
+            expect(user).toBeTruthy();
+            expect(info.scope).toBe('openid patient/*.rs access/*.rs');
+            expect(info.context.actor.reference).toBe(delegatedActorReference);
+        });
+    });
+
     test('should reject non-RelatedPerson act.reference when detection is enabled', async () => {
         const mockJwtPayload = {
             iss: 'https://example.com',
@@ -1649,7 +1755,7 @@ describe('AuthService.processUserInfo - purposeOfUse claim parsing', () => {
 
     })
 
-    test('resolves a Consent/<id> entitlement to the Consent purpose codes for a delegated user', (done) => {
+    test('resolves a Consent/<id> entitlement to the Consent purpose codes for an Organization delegated user', (done) => {
         const mockDelegatedAccessRulesManager = makeMockDelegatedAccessRulesManager();
         mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync.mockResolvedValue(['TREAT']);
         const authService = makeAuthService({ delegatedAccessRulesManager: mockDelegatedAccessRulesManager });
@@ -1664,7 +1770,7 @@ describe('AuthService.processUserInfo - purposeOfUse claim parsing', () => {
             // `entitlements` as a Consent/<id> reference instead of a bare ActReason code.
             entitlements: ['Consent/consent-uuid-123'],
             act: {
-                reference: 'RelatedPerson/8d5fcbff-3707-405c-b0b2-3053a3adc013',
+                reference: 'Organization/8d5fcbff-3707-405c-b0b2-3053a3adc013',
                 sub: 'patient-1'
             }
         };
@@ -1685,7 +1791,7 @@ describe('AuthService.processUserInfo - purposeOfUse claim parsing', () => {
         });
     });
 
-    test('rejects (401-style) when a Consent/<id> entitlement cannot be resolved', (done) => {
+    test('rejects (401-style) when an Organization actor\'s Consent/<id> entitlement cannot be resolved', (done) => {
         const mockDelegatedAccessRulesManager = makeMockDelegatedAccessRulesManager();
         // null signals "could not resolve" (Consent not found / lookup error) -- distinct from
         // [] ("resolved successfully to no codes"). Only null must fail the request closed.
@@ -1699,7 +1805,7 @@ describe('AuthService.processUserInfo - purposeOfUse claim parsing', () => {
             ...basePayload(),
             entitlements: ['Consent/does-not-exist'],
             act: {
-                reference: 'RelatedPerson/8d5fcbff-3707-405c-b0b2-3053a3adc013',
+                reference: 'Organization/8d5fcbff-3707-405c-b0b2-3053a3adc013',
                 sub: 'patient-1'
             }
         };
@@ -1712,6 +1818,89 @@ describe('AuthService.processUserInfo - purposeOfUse claim parsing', () => {
                 expect(user).toBe(false);
                 expect(info).toEqual({ reason: 'delegated_actor_consent_not_found' });
                 done();
+            }
+        });
+    });
+
+    test('resolves a RelatedPerson token\'s Consent/<id> to the Consent purpose codes and records it as the policy', (done) => {
+        const mockDelegatedAccessRulesManager = makeMockDelegatedAccessRulesManager();
+        mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync.mockResolvedValue(['TREAT', 'FAMRQT']);
+        const authService = makeAuthService({ delegatedAccessRulesManager: mockDelegatedAccessRulesManager });
+
+        authService.configManager = new (class extends ConfigManager {
+            get enableDelegatedAccessDetection() { return true; }
+        });
+        const entitlements = ['Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b', 'FAMRQT'];
+        const jwt_payload = {
+            ...basePayload(),
+            entitlements,
+            act: {
+                reference: 'RelatedPerson/8d5fcbff-3707-405c-b0b2-3053a3adc013',
+                sub: 'patient-1'
+            }
+        };
+
+        authService.processUserInfo({
+            username: 'u', subject: 's', isUser: true,
+            jwt_payload, client_id: 'c', scope: 'patient/*.read',
+            done: (err, user, info) => {
+                try {
+                    expect(err).toBeNull();
+                    expect(user).not.toBe(false);
+                    expect(mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync).toHaveBeenCalledWith({
+                        entitlements,
+                        actor: expect.any(Object)
+                    });
+                    expect(info.context.actor.entitlements).toEqual(entitlements);
+                    expect(info.context.actor.consentPolicy).toBe('Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b');
+                    expect(info.context.purposeOfUse).toEqual(['TREAT', 'FAMRQT']);
+                    done();
+                } catch (error) {
+                    done(error);
+                }
+            }
+        });
+    });
+
+    test('refuses with 403, never 401, a RelatedPerson token whose Consent/<id> cannot be resolved', (done) => {
+        const mockDelegatedAccessRulesManager = makeMockDelegatedAccessRulesManager();
+        mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync.mockResolvedValue(null);
+        const authService = makeAuthService({ delegatedAccessRulesManager: mockDelegatedAccessRulesManager });
+
+        authService.configManager = new (class extends ConfigManager {
+            get enableDelegatedAccessDetection() { return true; }
+        });
+        const entitlements = ['Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b', 'FAMRQT'];
+        const jwt_payload = {
+            ...basePayload(),
+            entitlements,
+            act: {
+                reference: 'RelatedPerson/8d5fcbff-3707-405c-b0b2-3053a3adc013',
+                sub: 'patient-1'
+            }
+        };
+
+        authService.processUserInfo({
+            username: 'u', subject: 's', isUser: true,
+            jwt_payload, client_id: 'c', scope: 'patient/*.read',
+            done: (err, user) => {
+                try {
+                    // httpErrors instances are plain ServerErrors (ServerError resets the
+                    // prototype), so check the status and issue code, not the class.
+                    expect(err).toMatchObject({
+                        statusCode: 403,
+                        message: 'User does not have valid permission for delegated access',
+                        issue: [expect.objectContaining({ code: 'forbidden' })]
+                    });
+                    expect(user).toBeUndefined();
+                    expect(mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync).toHaveBeenCalledWith({
+                        entitlements,
+                        actor: expect.any(Object)
+                    });
+                    done();
+                } catch (error) {
+                    done(error);
+                }
             }
         });
     });

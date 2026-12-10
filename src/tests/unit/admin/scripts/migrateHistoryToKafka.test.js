@@ -13,8 +13,10 @@ const {
     parseArgs,
     buildWindows,
     resolveRecorded,
-    historyRetentionCutoff,
+    historyTableHasTtlAsync,
+    resolveHistoryTableHasTtlAsync,
     findRefusalReason,
+    checkRefusalAsync,
     processDocsAsync,
     migrateWindowAsync,
     runWorkersAsync
@@ -82,17 +84,17 @@ describe('migrateHistoryToKafka script', () => {
         test('reads every option', () => {
             const options = parseArgs([
                 '--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00', '--resource-type', 'Observation',
-                '--workers', '8', '--read-batch-size', '100', '--kafka-batch-size', '25', '--dry-run'
+                '--window-minutes', '5', '--workers', '8', '--read-batch-size', '100', '--kafka-batch-size', '25', '--dry-run'
             ]);
             expect(options).toMatchObject({
-                resourceType: 'Observation', workers: 8, readBatchSize: 100, kafkaBatchSize: 25, dryRun: true
+                resourceType: 'Observation', windowMinutes: 5, workers: 8, readBatchSize: 100, kafkaBatchSize: 25, dryRun: true
             });
             expect(options.end.toISOString()).toBe('2026-11-01T01:00:00.000Z');
         });
 
         test('defaults to Composition, 4 workers and 100 documents per read batch', () => {
             expect(parseArgs(['--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00'])).toMatchObject({
-                resourceType: 'Composition', workers: 4, readBatchSize: 100, kafkaBatchSize: null, dryRun: false
+                resourceType: 'Composition', windowMinutes: 1, workers: 4, readBatchSize: 100, kafkaBatchSize: null, dryRun: false
             });
         });
 
@@ -100,6 +102,7 @@ describe('migrateHistoryToKafka script', () => {
             ['missing --end', ['--start', '01-11-2026T00:00'], '--start and --end are required'],
             ['start not before end', ['--start', '01-11-2026T01:00', '--end', '01-11-2026T01:00'], 'before'],
             ['zero Kafka batch size', ['--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00', '--kafka-batch-size', '0'], '--kafka-batch-size'],
+            ['zero window minutes', ['--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00', '--window-minutes', '0'], '--window-minutes'],
             ['zero workers', ['--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00', '--workers', '0'], '--workers'],
             ['unknown argument', ['--foo'], 'Unknown argument'],
             ['bad resource type', ['--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00', '--resource-type', 'x;y'], 'resource type']
@@ -114,6 +117,15 @@ describe('migrateHistoryToKafka script', () => {
             ['2026-11-01T00:00:00.000Z', '2026-11-01T00:01:00.000Z'],
             ['2026-11-01T00:01:00.000Z', '2026-11-01T00:02:00.000Z'],
             ['2026-11-01T00:02:00.000Z', '2026-11-01T00:02:30.000Z']
+        ]);
+    });
+
+    test('buildWindows uses the given window length', () => {
+        const windows = buildWindows(new Date('2026-11-01T00:00:00Z'), new Date('2026-11-01T00:12:00Z'), 5 * 60 * 1000);
+        expect(windows.map((w) => [w.start.toISOString(), w.end.toISOString()])).toEqual([
+            ['2026-11-01T00:00:00.000Z', '2026-11-01T00:05:00.000Z'],
+            ['2026-11-01T00:05:00.000Z', '2026-11-01T00:10:00.000Z'],
+            ['2026-11-01T00:10:00.000Z', '2026-11-01T00:12:00.000Z']
         ]);
     });
 
@@ -142,38 +154,112 @@ describe('migrateHistoryToKafka script', () => {
         });
     });
 
-    test.each([
-        ['a type with a ClickHouse TTL gets now minus 13 months', 'Composition', '2025-10-12T08:30:00.000Z'],
-        ['a type without a TTL has no cutoff', 'Consent', null]
-    ])('historyRetentionCutoff: %s', (_name, resourceType, expected) => {
-        const cutoff = historyRetentionCutoff(resourceType, new Date('2026-11-12T08:30:00.000Z'));
-        expect(cutoff ? cutoff.toISOString() : null).toBe(expected);
+    describe('historyTableHasTtlAsync', () => {
+        const managerReturning = (rows) => ({ queryAsync: jest.fn().mockResolvedValue(rows) });
+
+        test.each([
+            ['a table created with the old TTL', 'CREATE TABLE fhir.Resource_4_0_0_History (...) ENGINE = ReplacingMergeTree TTL toDateTime(_recorded) + toIntervalMonth(1) WHERE resource_type IN (...)', true],
+            ['a table without a TTL', 'CREATE TABLE fhir.Resource_4_0_0_History (...) ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(_recorded)', false]
+        ])('for %s', async (_name, createTableQuery, expected) => {
+            const manager = managerReturning([{ create_table_query: createTableQuery }]);
+
+            await expect(historyTableHasTtlAsync(manager)).resolves.toBe(expected);
+            expect(manager.queryAsync.mock.calls[0][0].query_params).toEqual({ database: 'fhir', table: 'Resource_4_0_0_History' });
+        });
+
+        test.each([
+            ['the table does not exist', [], 'does not exist'],
+            ['the row has no definition', [{}], 'no definition']
+        ])('throws when %s', async (_name, rows, error) => {
+            await expect(historyTableHasTtlAsync(managerReturning(rows))).rejects.toThrow(error);
+        });
+    });
+
+    describe('resolveHistoryTableHasTtlAsync', () => {
+        const manager = (queryAsync) => ({ queryAsync, closeAsync: jest.fn().mockResolvedValue(undefined) });
+        const ttlRow = [{ create_table_query: 'CREATE TABLE t (...) TTL toDateTime(_recorded) + toIntervalMonth(1)' }];
+        const noTtlRow = [{ create_table_query: 'CREATE TABLE t (...) PARTITION BY toYYYYMM(_recorded)' }];
+
+        test('a dry run checks nothing', async () => {
+            const m = manager(jest.fn());
+
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: true, clickHouseClientManager: m })).resolves.toBe(false);
+            expect(m.queryAsync).not.toHaveBeenCalled();
+        });
+
+        test('refuses when ClickHouse is not enabled', async () => {
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: false, clickHouseClientManager: null }))
+                .rejects.toThrow('ENABLE_CLICKHOUSE is off');
+        });
+
+        test.each([
+            ['the table still has a TTL', ttlRow, true],
+            ['the table has no TTL', noTtlRow, false]
+        ])('reports whether %s and closes the client', async (_name, rows, expected) => {
+            const m = manager(jest.fn().mockResolvedValue(rows));
+
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: false, clickHouseClientManager: m })).resolves.toBe(expected);
+            expect(m.closeAsync).toHaveBeenCalledTimes(1);
+        });
+
+        test('refuses and closes the client when the check fails', async () => {
+            const m = manager(jest.fn().mockRejectedValue(new Error('connection refused')));
+
+            await expect(resolveHistoryTableHasTtlAsync({ dryRun: false, clickHouseClientManager: m }))
+                .rejects.toThrow('cannot check the ClickHouse history table TTL: connection refused');
+            expect(m.closeAsync).toHaveBeenCalledTimes(1);
+        });
     });
 
     describe('findRefusalReason', () => {
         const allowed = {
             resourceType: 'Composition',
-            start: new Date('2026-11-01T00:00:00Z'),
             dryRun: false,
-            retentionCutoff: new Date('2025-10-12T00:00:00Z'),
             historyKafkaProducer: { isEnabledFor: () => true },
             historyReadRouter: { readsFromClickHouse: () => true },
-            configManager: { cloudStorageHistoryResources: ['Binary'] }
+            historyTableHasTtl: false
         };
 
         test.each([
             ['every condition holds', {}, null],
             ['Kafka produce is off for the type', { historyKafkaProducer: { isEnabledFor: () => false } }, 'RESOURCE_HISTORY_KAFKA_RESOURCES'],
             ['history is still read from MongoDB', { historyReadRouter: { readsFromClickHouse: () => false } }, 'RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES'],
-            ['history is kept in cloud storage', { resourceType: 'Binary' }, 'cloud storage'],
-            ['--start is past the ClickHouse retention', { start: new Date('2025-01-01T00:00:00Z') }, 'retention'],
+            ['history is kept in cloud storage', { resourceType: 'Binary' }, null],
+            ['the ClickHouse history table still has a TTL', { historyTableHasTtl: true }, 'REMOVE TTL'],
             ['a dry run, even when nothing else holds', {
                 dryRun: true,
                 historyKafkaProducer: { isEnabledFor: () => false },
-                historyReadRouter: { readsFromClickHouse: () => false }
+                historyReadRouter: { readsFromClickHouse: () => false },
+                historyTableHasTtl: true
             }, null]
         ])('when %s', (_name, overrides, expected) => {
             const reason = findRefusalReason({ ...allowed, ...overrides });
+            if (expected === null) {
+                expect(reason).toBeNull();
+            } else {
+                expect(reason).toContain(expected);
+            }
+        });
+    });
+
+    describe('checkRefusalAsync', () => {
+        const ddlRow = (ddl) => [{ create_table_query: ddl }];
+        const dependenciesWith = (queryAsync) => ({
+            historyKafkaProducer: { isEnabledFor: () => true },
+            historyReadRouter: { readsFromClickHouse: () => true },
+            clickHouseClientManager: queryAsync && { queryAsync, closeAsync: jest.fn().mockResolvedValue(undefined) }
+        });
+
+        test.each([
+            ['the table has no TTL', jest.fn().mockResolvedValue(ddlRow('CREATE TABLE t (...) PARTITION BY x')), null],
+            ['the table still has a TTL', jest.fn().mockResolvedValue(ddlRow('CREATE TABLE t (...) TTL x')), 'REMOVE TTL'],
+            ['the TTL check fails', jest.fn().mockRejectedValue(new Error('connection refused')), 'connection refused'],
+            ['ClickHouse is not enabled', null, 'ENABLE_CLICKHOUSE is off']
+        ])('when %s', async (_name, queryAsync, expected) => {
+            const reason = await checkRefusalAsync({
+                resourceType: 'Composition', dryRun: false, ...dependenciesWith(queryAsync)
+            });
+
             if (expected === null) {
                 expect(reason).toBeNull();
             } else {
@@ -190,7 +276,7 @@ describe('migrateHistoryToKafka script', () => {
         beforeEach(() => {
             savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
             ENV_KEYS.forEach((k) => delete process.env[k]);
-            Object.assign(process.env, { ENABLE_EVENTS_KAFKA_V2: '1', RESOURCE_HISTORY_KAFKA_RESOURCES: 'Composition' });
+            Object.assign(process.env, { ENABLE_EVENTS_KAFKA_V2: '1', RESOURCE_HISTORY_KAFKA_RESOURCES: 'Composition,Binary' });
             jest.spyOn(metrics, 'recordHistoryKafkaProduce').mockImplementation(() => {});
             kafkaClientV2 = Object.assign(Object.create(KafkaClientV2.prototype), {
                 sendCloudEventMessageAsync: jest.fn().mockResolvedValue(undefined)
@@ -292,22 +378,78 @@ describe('migrateHistoryToKafka script', () => {
             expect(collection.deleteMany).toHaveBeenCalledWith({ 'resource._uuid': { $in: ['u2'] }, _id: { $in: ['m2'] } });
         });
 
-        test.each([
-            ['a cloud-storage stub', (doc) => Object.assign(doc, { _ref: 'synthetic-blob-pointer' }), 'cloud storage'],
-            ['a record older than the ClickHouse retention', (doc) => Object.assign(doc, { _recorded: new Date('2024-01-01T00:00:00Z') }), 'retention']
-        ])('leaves %s in MongoDB and still moves the rest', async (_name, makeBad, error) => {
+        test('leaves a cloud-storage stub in MongoDB and still moves the rest', async () => {
             const collection = fakeCollection();
+            const stub = Object.assign(historyDoc({ mongoId: 'bad', uuid: 'u1' }), { _ref: 'synthetic-blob-pointer' });
 
             const result = await processDocsAsync({
-                docs: [makeBad(historyDoc({ mongoId: 'bad', uuid: 'u1' })), historyDoc({ mongoId: 'm2', uuid: 'u2' })],
-                resourceType: 'Composition', collection, historyKafkaProducer: producer, requestId: 'r1',
-                retentionCutoff: new Date('2025-10-01T00:00:00Z')
+                docs: [stub, historyDoc({ mongoId: 'm2', uuid: 'u2' })],
+                resourceType: 'Composition', collection, historyKafkaProducer: producer, requestId: 'r1'
             });
 
             expect(result).toEqual({ produced: 1, deleted: 1, failed: 1 });
             expect(collection.deleteMany).toHaveBeenCalledWith({ 'resource._uuid': { $in: ['u2'] }, _id: { $in: ['m2'] } });
             expect(kafkaClientV2.sendCloudEventMessageAsync.mock.calls[0][0].messages.map((m) => m.key)).toEqual(['Composition:u2']);
-            expect(logError.mock.calls.some(([, args]) => args?.mongoId === 'bad' && args.error.includes(error))).toBe(true);
+            expect(logError.mock.calls.some(([, args]) => args?.mongoId === 'bad' && args.error.includes('cloud storage'))).toBe(true);
+        });
+
+        test('produces a cloud-storage stub as it is when the type accepts stubs', async () => {
+            const collection = fakeCollection();
+            const stub = {
+                _id: 'm1',
+                id: 'u1',
+                resource: {
+                    _uuid: 'u1',
+                    _sourceId: 'synthetic-u1',
+                    meta: {
+                        versionId: '3',
+                        lastUpdated: new Date('2026-11-01T10:00:30.000Z'),
+                        security: [{ system: 'https://www.icanbwell.com/access', code: 'synthetic-client' }]
+                    }
+                },
+                _recorded: new Date('2026-11-01T10:00:31.000Z'),
+                _ref: 'synthetic-file-id'
+            };
+
+            const result = await processDocsAsync({
+                docs: [stub],
+                resourceType: 'Binary',
+                collection,
+                historyKafkaProducer: producer,
+                requestId: 'r1',
+                acceptsCloudStorageStubs: true
+            });
+
+            expect(result).toEqual({ produced: 1, deleted: 1, failed: 0 });
+            const body = JSON.parse(kafkaClientV2.sendCloudEventMessageAsync.mock.calls[0][0].messages[0].value);
+            expect(body).toMatchObject({
+                resource_type: 'Binary',
+                _uuid: 'u1',
+                version_id: '3',
+                _recorded: '2026-11-01T10:00:31.000Z',
+                access_tags: ['synthetic-client']
+            });
+            expect(body.raw).toEqual({
+                id: 'u1',
+                resource: {
+                    ...stub.resource,
+                    meta: { ...stub.resource.meta, lastUpdated: '2026-11-01T10:00:30.000Z' }
+                },
+                _recorded: '2026-11-01T10:00:31.000Z',
+                _ref: 'synthetic-file-id'
+            });
+        });
+
+        test('moves a record of any age, since ClickHouse history has no TTL', async () => {
+            const collection = fakeCollection();
+            const old = Object.assign(historyDoc({ mongoId: 'm1', uuid: 'u1' }), { _recorded: new Date('2020-01-01T00:00:00Z') });
+
+            const result = await processDocsAsync({
+                docs: [old], resourceType: 'Composition', collection, historyKafkaProducer: producer, requestId: 'r1'
+            });
+
+            expect(result).toEqual({ produced: 1, deleted: 1, failed: 0 });
+            expect(collection.deleteMany).toHaveBeenCalledWith({ 'resource._uuid': { $in: ['u1'] }, _id: { $in: ['m1'] } });
         });
 
         test('refuses to delete anything when the produce is not enabled for the type', async () => {
@@ -321,6 +463,113 @@ describe('migrateHistoryToKafka script', () => {
             expect(collection.deleteMany).not.toHaveBeenCalled();
             expect(kafkaClientV2.sendCloudEventMessageAsync).not.toHaveBeenCalled();
         });
+
+        test.each([
+            ['moves the stub when the flag is true', true, { produced: 1, deleted: 1, failed: 0 }, 1],
+            ['leaves the stub in MongoDB when the flag is false', false, { produced: 0, deleted: 0, failed: 1 }, 0]
+        ])('forwards acceptsCloudStorageStubs to each batch: %s', async (_name, accepts, expected, sends) => {
+            const stub = Object.assign(
+                historyDoc({ mongoId: 'm1', uuid: 'u1', recorded: '2026-11-01T10:00:31.000Z' }),
+                { _ref: 'synthetic-file-id' }
+            );
+            const cursor = {
+                async *[Symbol.asyncIterator] () {
+                    yield stub;
+                },
+                close: jest.fn(async () => {})
+            };
+            const collection = {
+                ...fakeCollection(),
+                find: jest.fn(() => ({ batchSize: () => cursor }))
+            };
+            const window = { start: new Date('2026-11-01T10:00:00Z'), end: new Date('2026-11-01T10:01:00Z') };
+
+            const result = await migrateWindowAsync({
+                window,
+                resourceType: 'Binary',
+                collection,
+                historyKafkaProducer: producer,
+                readBatchSize: 10,
+                dryRun: false,
+                acceptsCloudStorageStubs: accepts
+            });
+
+            expect(result).toEqual({ read: 1, ...expected });
+            expect(kafkaClientV2.sendCloudEventMessageAsync).toHaveBeenCalledTimes(sends);
+            expect(cursor.close).toHaveBeenCalled();
+        });
+
+        test('migrateWindowAsync stops reading when the abort flag is set and flushes what it already read', async () => {
+            const abortFlag = { aborted: false };
+            const docs = ['m1', 'm2', 'm3'].map((mongoId, i) =>
+                historyDoc({ mongoId, uuid: `u${i}`, recorded: '2026-11-01T10:00:31.000Z' }));
+            const cursor = {
+                async *[Symbol.asyncIterator] () {
+                    yield docs[0];
+                    abortFlag.aborted = true;
+                    yield docs[1];
+                    yield docs[2];
+                },
+                close: jest.fn(async () => {})
+            };
+            const collection = { ...fakeCollection(), find: jest.fn(() => ({ batchSize: () => cursor })) };
+
+            const result = await migrateWindowAsync({
+                window: { start: new Date('2026-11-01T10:00:00Z'), end: new Date('2026-11-01T10:01:00Z') },
+                resourceType: 'Composition',
+                collection,
+                historyKafkaProducer: producer,
+                readBatchSize: 10,
+                dryRun: false,
+                abortFlag
+            });
+
+            expect(result.read).toBe(1);
+            expect(result.produced).toBe(1);
+            expect(cursor.close).toHaveBeenCalled();
+        });
+
+        test.each([
+            ['Binary', true, { read: 1, produced: 1, deleted: 1, failed: 0 }, 1],
+            ['Composition', false, { read: 1, produced: 0, deleted: 0, failed: 1 }, 0]
+        ])(
+            'moves a %s stub only when stubs are accepted (accepted: %s)',
+            async (resourceType, acceptsCloudStorageStubs, expected, sends) => {
+                const stub = Object.assign(
+                    historyDoc({ mongoId: 'm1', uuid: 'u1', recorded: '2026-11-01T10:00:31.000Z' }),
+                    { _ref: 'synthetic-file-id' }
+                );
+                stub.resource.resourceType = resourceType;
+                const cursor = {
+                    async *[Symbol.asyncIterator] () {
+                        yield stub;
+                    },
+                    close: jest.fn(async () => {})
+                };
+                const collection = { ...fakeCollection(), find: jest.fn(() => ({ batchSize: () => cursor })) };
+                const window = { start: new Date('2026-11-01T10:00:00Z'), end: new Date('2026-11-01T10:01:00Z') };
+
+                const result = await migrateWindowAsync({
+                    window,
+                    resourceType,
+                    collection,
+                    historyKafkaProducer: producer,
+                    readBatchSize: 10,
+                    dryRun: false,
+                    acceptsCloudStorageStubs
+                });
+
+                expect(result).toEqual(expected);
+                expect(kafkaClientV2.sendCloudEventMessageAsync).toHaveBeenCalledTimes(sends);
+                if (sends > 0) {
+                    const { messages } = kafkaClientV2.sendCloudEventMessageAsync.mock.calls[0][0];
+                    expect(messages.map((m) => m.key)).toEqual([`${resourceType}:u1`]);
+                    expect(JSON.parse(messages[0].value).raw._ref).toBe('synthetic-file-id');
+                } else {
+                    expect(collection.deleteMany).not.toHaveBeenCalled();
+                }
+            }
+        );
 
         test('a dry run counts the window and neither produces nor deletes', async () => {
             const collection = fakeCollection();

@@ -9,6 +9,7 @@ const { FhirOperationsManager } = require('../operations/fhirOperationsManager')
 const { get_all_args } = require('../operations/common/get_all_args');
 const { getCircularReplacer } = require('./getCircularReplacer');
 const { truncateUtf8 } = require('./truncateUtf8');
+const { getAuthTokenLogMetadata } = require('./authTokenLogMetadata');
 const {
     OPERATIONS: { READ, WRITE }
 } = require('../constants');
@@ -131,6 +132,8 @@ class AccessLogger {
      * @property {string|undefined} [streamRequestBody]
      * @property {boolean} [streamingMerge]
      * @property {string|undefined} [authorizationHeader]
+     * @property {boolean} [skipBody] leave the request body out of the entry (metadata, status and operationResult are
+     *           still logged; this gates the access log only, not other loggers)
      *
      * @param {logAccessLogAsyncParams}
      */
@@ -142,7 +145,8 @@ class AccessLogger {
         streamRequestBody,
         streamingMerge,
         operationResult,
-        authorizationHeader
+        authorizationHeader,
+        skipBody = false
     }) {
         if (!this.enableAccessLogs) {
             return;
@@ -197,7 +201,11 @@ class AccessLogger {
         // for this logging-only pass.
         if (resourceType) {
             let combined_args = get_all_args(req, req.sanitized_args);
-            combined_args = this.fhirOperationsManager.parseParametersFromBody({ req, combined_args });
+            if (!skipBody) {
+                // Parameters and form bodies carry values that parseParametersFromBody copies into the
+                // args; a request that keeps its body out of the log must not log them either.
+                combined_args = this.fhirOperationsManager.parseParametersFromBody({ req, combined_args });
+            }
 
             const params = {};
             Object.entries(combined_args)
@@ -226,8 +234,10 @@ class AccessLogger {
             details['originService'] = req.headers['origin-service'];
         }
 
-        if (authorizationHeader) {
-            details['authorizationHeader'] = authorizationHeader;
+        const authTokenMetadata = getAuthTokenLogMetadata(authorizationHeader);
+        if (authTokenMetadata) {
+            // never log the credential: only the scheme and unverified iss/aud/client id/exp/kid
+            details['authTokenMetadata'] = JSON.stringify(authTokenMetadata);
         }
 
         if (operationResult) {
@@ -246,7 +256,7 @@ class AccessLogger {
             }
         }
 
-        if (requestInfo.body) {
+        if (requestInfo.body && !skipBody) {
             // Resolve the body string. Prefer the raw Buffer captured by the
             // express.json verify hook (avoids re-stringifying a parsed object).
             // Falls back to streamRequestBody (ndjson) or a JSON.stringify of
