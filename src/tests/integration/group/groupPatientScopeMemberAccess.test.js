@@ -315,9 +315,9 @@ describe('Group.member under a patient-scoped token', () => {
             expect(group.quantity).toBe(1);
         });
 
-        test.each(GROUP_REGIMES)('search of an $regime Group with _elements=id,quantity returns no member and the caller\'s quantity', async ({ createGroup, patientQuantity }) => {
+        test('search with _elements=id,quantity returns neither member nor quantity', async () => {
             await seedPersonAndPatients();
-            const groupId = await createGroup([OWN_MEMBER, OTHER_MEMBER]);
+            const groupId = await createEmbeddedGroup([OWN_MEMBER, OTHER_MEMBER]);
 
             const resp = await request
                 .get(`/4_0_0/Group?_id=${groupId}&_elements=id,quantity&_bundle=1`)
@@ -327,7 +327,7 @@ describe('Group.member under a patient-scoped token', () => {
             const group = groupFromBundle(JSON.parse(resp.text), groupId);
             expect(group).toBeDefined();
             expect(group.member).toBeUndefined();
-            expect(group.quantity).toBe(patientQuantity);
+            expect(group.quantity).toBeUndefined();
         });
 
         test('search of an extended Group returns no member array and no quantity', async () => {

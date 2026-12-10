@@ -33,7 +33,7 @@ dropped, including other patients, non-Patient members, and entries with no refe
 | Response Group | `member` | `quantity` |
 |---|---|---|
 | Has a `member` array | Only the caller's entries | Number of entries kept (only if `quantity` was present) |
-| No `member` array (extended Group, ClickHouse header mode) | Absent, or streamed separately for an extended Group | Removed |
+| No `member` array (extended Group, ClickHouse header mode, `_elements` without `member`) | Absent, or streamed separately for an extended Group | Removed |
 
 The filter runs on the per-request copy that is returned. The stored Group is never changed.
 
@@ -41,7 +41,7 @@ The filter runs on the per-request copy that is returned. The stored Group is ne
 | Path | Covered by |
 |---|---|
 | Read by id, search, streaming search, GraphQL v1/v2 Groups | Enrichment provider, context set in `searchById`, `searchBundle`, `searchStreaming` |
-| Search with `_elements` | The provider is called in `ResourcePreparer`'s `_elements` branch on the whole Group, before element selection, so `quantity` is the caller's count even when `member` isn't selected |
+| Search with `_elements` | The provider is called in `ResourcePreparer`'s `_elements` branch, after element selection |
 | `Patient/$everything`, `Person/$everything` | Provider, context set in `everythingHelper` |
 | `$graph` | Provider, context set in `graphHelpers` |
 | GraphQL `member` of an extended Group | `getMemberPageAsync` filters on `member.entity._uuid` in the caller's set |

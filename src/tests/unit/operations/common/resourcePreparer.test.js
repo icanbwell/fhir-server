@@ -339,17 +339,10 @@ describe('ResourcePreparer', () => {
             expect(result.section).toBeUndefined();
         });
 
-        const groupMembers = () => [
-            { entity: { reference: 'Patient/own-uuid' } },
-            { entity: { reference: 'Patient/other-uuid' } }
-        ];
-
         test.each([
-            ['member,quantity', ['member', 'quantity'], groupMembers, { member: ['Patient/own-uuid'], quantity: 1 }],
-            ['quantity', ['quantity'], groupMembers, { member: undefined, quantity: 1 }],
-            ['quantity on a Group with no member array', ['quantity'], () => undefined,
-                { member: undefined, quantity: undefined }]
-        ])('narrows Group members for a patient scope when _elements is %s', async (_name, values, membersOf, expected) => {
+            ['member,quantity', ['member', 'quantity'], { member: ['Patient/own-uuid'], quantity: 1 }],
+            ['quantity', ['quantity'], { member: undefined, quantity: undefined }]
+        ])('narrows Group members for a patient scope when _elements is %s', async (_name, values, expected) => {
             const parsedArgs = {
                 get: jestObj.fn((key) => (
                     key === '_elements' ? { queryParameterValue: { values: [...values] } } : null
@@ -358,12 +351,14 @@ describe('ResourcePreparer', () => {
             mockDeps.compositionSectionFilterEnrichmentProvider.enrichAsync.mockImplementation(
                 async ({ resources }) => resources
             );
-            const members = membersOf();
             const element = {
                 resourceType: 'Group',
                 id: 'group-1',
                 quantity: 2,
-                ...(members ? { member: members } : {})
+                member: [
+                    { entity: { reference: 'Patient/own-uuid' } },
+                    { entity: { reference: 'Patient/other-uuid' } }
+                ]
             };
 
             const [result] = await resourcePreparer.prepareResourceAsync({
