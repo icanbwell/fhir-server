@@ -267,7 +267,7 @@ class ResourceValidator {
      */
     async validatePatientReference ({ currentResource, resourceToValidateJson, isUser, user, scope, base_version, resourceObj = null, accessRequested = 'write' }) {
         if (!currentResource) {
-            // mergeInsertAsync/create.js never pass a currentResource (there's nothing
+            // A write that inserts never passes a currentResource (there's nothing
             // to diff a brand-new resource against), so this is the only place a non-user caller
             // creating a new Person with the cross-tenant link already inlined would otherwise
             // skip the check entirely. Every link on a newly-inserted resource counts as added.

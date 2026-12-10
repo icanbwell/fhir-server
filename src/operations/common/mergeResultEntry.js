@@ -170,8 +170,7 @@ class MergeResultEntry {
     /**
      * Creates the MergeResultEntry for an error thrown while merging a resource: the details text
      * holds the resource as JSON, the diagnostics hold the error and the expression is
-     * `<resourceType>/<id>`. `MergeManager.mergeResourceAsync` attaches it to the error it
-     * rethrows.
+     * `<resourceType>/<id>`.
      * @param {Error} error
      * @param {Resource} resource
      * @param {string} resourceType

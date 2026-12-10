@@ -1,5 +1,11 @@
 # Unified write pipeline
 
+> **Update:** the old write flows and the `WRITE_PIPELINE_OPERATIONS` rollout switch have been
+> removed. Every operation below runs only on the write pipeline, and the environment variable is
+> ignored. This document keeps the design and rollout as they were decided, so it still describes
+> the switch, the old path and the `oldWrite` test copies. The link cleanup the admin deletes do
+> also runs on the pipeline now (the `adminLinkCleanup` profile), and `AdminResourceWriter` is gone.
+
 ## Why
 
 POST, PUT, PATCH, `$merge`, the `$import` worker and the admin resource writer each run their own
@@ -172,6 +178,12 @@ Every operation runs these steps in this order:
    check, for every operation, then the schema check
 5. **Find existing**: load the stored doc
 6. **Validate new resource**: the meta check for an item with no stored doc
+6a. **Delegated access check** (`delegatedAccessCheck`): for a request from a delegated user, once for
+   the batch, refuse an item whose stored doc carries a sensitivity label the actor's Consent does
+   not permit, or `unclassified`, with a 403 at the access stage. A create has no stored doc and
+   passes, with the sensitivity labels the delegate sent removed from its body first. It does
+   nothing for any other caller. No profile can turn it off: a profile that lists
+   it in `off` stops the boot
 7. **Access before build** (stored doc, and for PUT, POST, merge and import also the incoming
    body: its access and its access-tag change)
 7a. **Validate against stored** (PUT only, and temporary): `validateResourceAsync` on the body
@@ -225,6 +237,11 @@ Every operation runs these steps in this order:
   error instead of the pipe-in-id or size error.
 - **"Validate new resource" comes after "find existing".** The meta check (owner tag) applies only to
   a resource that isn't stored yet, so it needs the load. That is also where the old path runs it.
+- **"Delegated access check" comes after "find existing" and before "access before build".** It
+  needs the stored doc, which the scope check cannot see, and it is its own step so that the one
+  check runs in the one place every operation passes through, not copied into the two access
+  checkers. It runs before the build, so a refused item never reaches the merger. See
+  `docs/specs/delegated-writes.md`.
 
 **Batches.** The pipeline works on a batch of items. POST, PUT and PATCH are a batch of one. Steps
 run per item, except "find existing" and "write", which run once for the batch: `$merge` and

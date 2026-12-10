@@ -9,7 +9,7 @@
  *
  *   1. Detection            - AuthService.processForDelegatedActor / processUserInfo
  *   2. Operation restriction - DelegatedAccessManager.verifyAccess
- *   3. Pre-query consent gate - DelegatedAccessScopeManager.isAccessAllowedAsync
+ *   3. Pre-query consent gate - DelegatedAccessScopeManager.decideAccessAsync
  *   4. Query path            - not re-tested here (covered by the patient-scope routing tests)
  *   5. Sensitive-data exclusion - DataSharingManager.updateQueryForDelegatedAccessSensitiveData,
  *      composed with the REAL DelegatedAccessRulesManager (only its DB/tracer collaborators are
@@ -23,7 +23,7 @@
  * from CI (see jest.config.js testPathIgnorePatterns) because it asserts against an inline
  * stand-in class instead of the real DelegatedAccessScopeManager, producing a fabricated
  * "CRITICAL: null actor fail-open" finding that does NOT reproduce against the real code. The
- * real `isAccessAllowedAsync` already returns `false` for a null/undefined actor or personId -
+ * real `decideAccessAsync` already refuses a null/undefined actor or personId -
  * this file proves that against the real class instead of repeating the fabrication.
  */
 const { describe, test, it, expect, beforeEach, jest } = require('@jest/globals');
@@ -62,9 +62,10 @@ jest.mock('../../../operations/common/logging', () => ({
     logWarn: jest.fn()
 }));
 
-// Only the DB-shaped internals of DelegatedAccessRulesManager.fetchConsentResourcesAsync are
-// stubbed out (query-filter builders); the caching, parsing, and error-handling logic under test
-// is the real class, exercised end-to-end through DataSharingManager.
+// These mocks are registered after the modules above are required, so those modules keep the
+// real implementations. DelegatedAccessRulesManager's caching, Consent checks, and parsing under
+// test are the real class, exercised end-to-end through DataSharingManager; only the database is
+// stubbed (mockDatabaseQueryFactory).
 jest.mock('../../../operations/query/filters/searchFilterFromReference', () => ({
     SearchFilterFromReference: {
         buildFilter: jest.fn().mockReturnValue([{ 'patient._uuid': { $in: ['person.person-1'] } }])
@@ -240,7 +241,7 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             );
         });
 
-        test('a `Consent/<id>` entitlement is resolved via delegatedAccessRulesManager instead of passed through verbatim', async () => {
+        test('an Organization actor\'s `Consent/<id>` entitlement is resolved via delegatedAccessRulesManager instead of passed through verbatim', async () => {
             mockDelegatedAccessRulesManagerForAuth.resolvePurposeOfEventCodesAsync.mockResolvedValue(['TREAT']);
 
             const done = jest.fn();
@@ -250,7 +251,7 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
                 isUser: true,
                 jwt_payload: {
                     ...requiredJwtFields,
-                    act: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub' },
+                    act: { reference: 'Organization/org-1', sub: 'delegate-sub' },
                     entitlements: ['Consent/consent-uuid-1']
                 },
                 done,
@@ -389,7 +390,9 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
         let delegatedAccessManager;
 
         beforeEach(() => {
-            delegatedAccessManager = new DelegatedAccessManager({ configManager: new ConfigManager() });
+            delegatedAccessManager = new DelegatedAccessManager({
+                configManager: new ConfigManager()
+            });
         });
 
         test.each(DELEGATED_ACCESS.ALLOWED_OPERATIONS)(
@@ -445,84 +448,109 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
     });
 
     // ------------------------------------------------------------------
-    // 3. Pre-query consent gate - DelegatedAccessScopeManager.isAccessAllowedAsync
+    // 3. Pre-query consent gate - DelegatedAccessScopeManager.decideAccessAsync
     // ------------------------------------------------------------------
     describe('3. Pre-query consent gate (DelegatedAccessScopeManager)', () => {
         /** @type {DelegatedAccessScopeManager} */
         let delegatedAccessScopeManager;
         /** @type {{ hasValidConsentAsync: jest.Mock }} */
         let mockDelegatedAccessRulesManager;
+        const NO_CONSENT = { allowed: false, reason: 'no_consent' };
 
         beforeEach(() => {
             // The collaborator (DelegatedAccessRulesManager) is mocked here per the assignment -
             // DelegatedAccessScopeManager is the class under test, not its collaborator.
             mockDelegatedAccessRulesManager = createMockInstance(DelegatedAccessRulesManager);
             mockDelegatedAccessRulesManager.hasValidConsentAsync = jest.fn();
+            mockDelegatedAccessRulesManager.getFilteringRulesAsync = jest.fn();
+
+            const mockConfigManager = createMockInstance(ConfigManager);
+            Object.defineProperty(mockConfigManager, 'enableDelegatedReadConsentResourcePermissions', {
+                get: () => false,
+                configurable: true
+            });
 
             delegatedAccessScopeManager = new DelegatedAccessScopeManager({
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                configManager: mockConfigManager
             });
         });
 
-        test('null actor is denied WITHOUT calling into the rules manager (fails closed, not open)', async () => {
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+        test('null actor is refused WITHOUT calling into the rules manager (fails closed, not open)', async () => {
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor: null,
-                personIdFromJwtToken: 'person-1'
+                personIdFromJwtToken: 'person-1',
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
-            expect(result).toBe(false);
+            expect(result).toEqual(NO_CONSENT);
             expect(mockDelegatedAccessRulesManager.hasValidConsentAsync).not.toHaveBeenCalled();
         });
 
-        test('undefined actor is denied without throwing', async () => {
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+        test('undefined actor is refused without throwing', async () => {
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor: undefined,
-                personIdFromJwtToken: 'person-1'
+                personIdFromJwtToken: 'person-1',
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
-            expect(result).toBe(false);
+            expect(result).toEqual(NO_CONSENT);
         });
 
-        test('null personIdFromJwtToken is denied WITHOUT calling into the rules manager', async () => {
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+        test('null personIdFromJwtToken is refused WITHOUT calling into the rules manager', async () => {
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor: { reference: 'RelatedPerson/rp-1' },
-                personIdFromJwtToken: null
+                personIdFromJwtToken: null,
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
-            expect(result).toBe(false);
+            expect(result).toEqual(NO_CONSENT);
             expect(mockDelegatedAccessRulesManager.hasValidConsentAsync).not.toHaveBeenCalled();
         });
 
-        test('empty-string personIdFromJwtToken is denied (falsy check)', async () => {
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+        test('empty-string personIdFromJwtToken is refused (falsy check)', async () => {
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor: { reference: 'RelatedPerson/rp-1' },
-                personIdFromJwtToken: ''
+                personIdFromJwtToken: '',
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
-            expect(result).toBe(false);
+            expect(result).toEqual(NO_CONSENT);
         });
 
-        test('valid actor + personId with consent found delegates to hasValidConsentAsync and returns true', async () => {
+        test('valid actor + personId with consent found delegates to hasValidConsentAsync and allows a read while the read flag is off', async () => {
             mockDelegatedAccessRulesManager.hasValidConsentAsync.mockResolvedValue(true);
+            mockDelegatedAccessRulesManager.getFilteringRulesAsync.mockResolvedValue({
+                filteringRules: { consentId: 'consent-1' }
+            });
             const actor = { reference: 'RelatedPerson/rp-1' };
 
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor,
-                personIdFromJwtToken: 'person-1'
+                personIdFromJwtToken: 'person-1',
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
 
-            expect(result).toBe(true);
+            expect(result).toEqual({ allowed: true, reason: null });
             expect(mockDelegatedAccessRulesManager.hasValidConsentAsync).toHaveBeenCalledWith({
                 actor,
-                personIdFromJwtToken: 'person-1'
+                personIdFromJwtToken: 'person-1',
+                base_version: undefined
             });
         });
 
-        test('valid actor + personId with NO consent found returns false', async () => {
+        test('valid actor + personId with NO consent found is refused with no_consent', async () => {
             mockDelegatedAccessRulesManager.hasValidConsentAsync.mockResolvedValue(false);
 
-            const result = await delegatedAccessScopeManager.isAccessAllowedAsync({
+            const result = await delegatedAccessScopeManager.decideAccessAsync({
                 actor: { reference: 'RelatedPerson/rp-1' },
-                personIdFromJwtToken: 'person-1'
+                personIdFromJwtToken: 'person-1',
+                resourceType: 'Observation',
+                accessRequested: 'read'
             });
 
-            expect(result).toBe(false);
+            expect(result).toEqual(NO_CONSENT);
         });
     });
 
@@ -537,6 +565,24 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
         let delegatedAccessRulesManager;
         let mockDatabaseQueryFactory;
         let mockConfigManagerForRules;
+
+        const consentUuid = '6db13a4f-fee5-485a-b245-18881c0232ac';
+        // A stored Consent that passes every check for RelatedPerson/rp-1 acting for person-1.
+        const grantingConsent = (provisionOverrides = {}) => ({
+            _uuid: consentUuid,
+            meta: { versionId: '1' },
+            status: 'active',
+            category: [{ coding: [{ system: 'http://www.icanbwell.com/consent-category', code: 'dataSharingAccess' }] }],
+            patient: { reference: 'Patient/person.person-1', _sourceId: 'Patient/person.person-1' },
+            provision: {
+                type: 'permit',
+                period: { start: '2024-01-01' },
+                actor: [{ reference: { reference: 'RelatedPerson/rp-1', _sourceId: 'RelatedPerson/rp-1' } }],
+                ...provisionOverrides
+            }
+        });
+        // A RelatedPerson actor whose token names that Consent in its entitlements.
+        const relatedPersonActor = () => ({ reference: 'RelatedPerson/rp-1', entitlements: [`Consent/${consentUuid}`] });
 
         beforeEach(() => {
             mockConfigManagerForRules = createMockInstance(ConfigManager);
@@ -585,7 +631,7 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             const result = await dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
                 base_version: '4_0_0',
                 query: { resourceType: 'Observation' },
-                actor: { reference: 'RelatedPerson/rp-1' },
+                actor: relatedPersonActor(),
                 personIdFromJwtToken: 'person-1'
             });
 
@@ -610,52 +656,44 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             expect(excludedCode).toBe('unclassified');
         });
 
-        test('MORE THAN ONE active Consent found -> throws ForbiddenError (ambiguous, fails closed)', async () => {
+        test('the named Consent id matching MORE THAN ONE Consent -> impossible query (ambiguous, fails closed)', async () => {
             mockDatabaseQueryFactory.createQuery.mockReturnValue({
                 findAsync: jest.fn().mockResolvedValue(
-                    createCursor([
-                        { _uuid: 'consent-1', meta: { versionId: '1' } },
-                        { _uuid: 'consent-2', meta: { versionId: '1' } }
-                    ])
+                    createCursor([grantingConsent(), { ...grantingConsent(), _uuid: 'consent-2' }])
                 )
             });
 
-            await expect(
-                dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
-                    base_version: '4_0_0',
-                    query: { resourceType: 'Observation' },
-                    actor: { reference: 'RelatedPerson/rp-1' },
-                    personIdFromJwtToken: 'person-1'
-                })
-            ).rejects.toThrow(/ambiguous permissions/);
+            const result = await dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
+                base_version: '4_0_0',
+                query: { resourceType: 'Observation' },
+                actor: relatedPersonActor(),
+                personIdFromJwtToken: 'person-1'
+            });
+
+            expect(result).toEqual({ _uuid: '__invalid__' });
         });
 
         test('a single Consent with deny provisions excludes those sensitivity-category codes PLUS unclassified', async () => {
             mockDatabaseQueryFactory.createQuery.mockReturnValue({
                 findAsync: jest.fn().mockResolvedValue(
                     createCursor([
-                        {
-                            _uuid: 'consent-1',
-                            meta: { versionId: '1' },
-                            provision: {
-                                period: { start: '2024-01-01' },
-                                provision: [
-                                    {
-                                        type: 'deny',
-                                        securityLabel: [
-                                            {
-                                                system: SENSITIVE_CATEGORY.SYSTEM,
-                                                code: 'mental-health'
-                                            },
-                                            {
-                                                system: SENSITIVE_CATEGORY.SYSTEM,
-                                                code: 'substance-abuse'
-                                            }
-                                        ]
-                                    }
-                                ]
-                            }
-                        }
+                        grantingConsent({
+                            provision: [
+                                {
+                                    type: 'deny',
+                                    securityLabel: [
+                                        {
+                                            system: SENSITIVE_CATEGORY.SYSTEM,
+                                            code: 'mental-health'
+                                        },
+                                        {
+                                            system: SENSITIVE_CATEGORY.SYSTEM,
+                                            code: 'substance-abuse'
+                                        }
+                                    ]
+                                }
+                            ]
+                        })
                     ])
                 )
             });
@@ -663,7 +701,7 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             const result = await dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
                 base_version: '4_0_0',
                 query: { resourceType: 'Observation' },
-                actor: { reference: 'RelatedPerson/rp-1' },
+                actor: relatedPersonActor(),
                 personIdFromJwtToken: 'person-1'
             });
 
@@ -680,12 +718,8 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             mockDatabaseQueryFactory.createQuery.mockReturnValue({
                 findAsync: jest.fn().mockResolvedValue(
                     createCursor([
-                        {
-                            _uuid: 'consent-1',
-                            meta: { versionId: '1' },
-                            provision: { period: { start: '2024-01-01' } }
-                            // no nested `provision.provision` deny entries at all
-                        }
+                        grantingConsent()
+                        // no nested `provision.provision` deny entries at all
                     ])
                 )
             });
@@ -693,7 +727,7 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             const result = await dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
                 base_version: '4_0_0',
                 query: { resourceType: 'Observation' },
-                actor: { reference: 'RelatedPerson/rp-1' },
+                actor: relatedPersonActor(),
                 personIdFromJwtToken: 'person-1'
             });
 
@@ -706,16 +740,12 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
 
         test('getFilteringRulesAsync is cached on the request-scoped actor object: a second call with the SAME actor does not re-fetch', async () => {
             const cursor = createCursor([
-                {
-                    _uuid: 'consent-1',
-                    meta: { versionId: '1' },
-                    provision: { period: { start: '2024-01-01' } }
-                }
+                grantingConsent()
             ]);
             const findAsync = jest.fn().mockResolvedValue(cursor);
             mockDatabaseQueryFactory.createQuery.mockReturnValue({ findAsync });
 
-            const actor = { reference: 'RelatedPerson/rp-1' };
+            const actor = relatedPersonActor();
 
             await dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
                 base_version: '4_0_0',
@@ -743,20 +773,12 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
                 .fn()
                 .mockResolvedValueOnce(
                     createCursor([
-                        {
-                            _uuid: 'consent-1',
-                            meta: { versionId: '1' },
-                            provision: { period: { start: '2024-01-01' } }
-                        }
+                        grantingConsent()
                     ])
                 )
                 .mockResolvedValueOnce(
                     createCursor([
-                        {
-                            _uuid: 'consent-1',
-                            meta: { versionId: '1' },
-                            provision: { period: { start: '2024-01-01' } }
-                        }
+                        grantingConsent()
                     ])
                 );
             mockDatabaseQueryFactory.createQuery.mockReturnValue({ findAsync });
@@ -764,13 +786,13 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             await dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
                 base_version: '4_0_0',
                 query: { resourceType: 'Observation' },
-                actor: { reference: 'RelatedPerson/rp-1' },
+                actor: relatedPersonActor(),
                 personIdFromJwtToken: 'person-1'
             });
             await dataSharingManager.updateQueryForDelegatedAccessSensitiveData({
                 base_version: '4_0_0',
                 query: { resourceType: 'Observation' },
-                actor: { reference: 'RelatedPerson/rp-1' }, // new object, request-scoped cache does not persist
+                actor: relatedPersonActor(), // new object, request-scoped cache does not persist
                 personIdFromJwtToken: 'person-1'
             });
 

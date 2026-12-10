@@ -1,18 +1,12 @@
 const { DatabaseQueryFactory } = require('../dataLayer/databaseQueryFactory');
-const { AdminResourceWriter } = require('./adminResourceWriter');
 const { FhirOperationsManager } = require('../operations/fhirOperationsManager');
-const { PatientFilterManager } = require('../fhir/patientFilterManager');
 const { PostSaveProcessor } = require('../dataLayer/postSaveProcessor');
-const { ReferenceParser } = require('../utils/referenceParser');
-const { logInfo } = require('../operations/common/logging');
 const { assertTypeEquals } = require('../utils/assertType');
-const { generateUUID, isUuid, generateUUIDv5 } = require('../utils/uid.util');
-const { COLLECTION } = require('../constants');
+const { isUuid } = require('../utils/uid.util');
 const { SecurityTagSystem } = require('../utils/securityTagSystem');
 const { VERSIONS } = require('../middleware/fhir/utils/constants');
 const { RemoveHelper } = require('../operations/remove/removeHelper');
 const { CompositionGenerationEventProducer } = require('../utils/compositionGenerationEventProducer');
-const { WritePipelineSwitch } = require('../operations/writePipeline/writePipelineSwitch');
 const { AdminWriteRunner } = require('./adminWriteRunner');
 
 const maximumRecursionDepth = 5;
@@ -25,25 +19,19 @@ class AdminPersonPatientLinkManager {
     /**
      * constructor
      * @param {DatabaseQueryFactory} databaseQueryFactory
-     * @param {AdminResourceWriter} adminResourceWriter
      * @param {FhirOperationsManager} fhirOperationsManager
      * @param {PostSaveProcessor} postSaveProcessor
-     * @param {PatientFilterManager} patientFilterManager
      * @param {RemoveHelper} removeHelper
      * @param {CompositionGenerationEventProducer} compositionGenerationEventProducer
-     * @param {WritePipelineSwitch} writePipelineSwitch
      * @param {AdminWriteRunner} adminWriteRunner
      */
     constructor (
         {
             databaseQueryFactory,
-            adminResourceWriter,
             fhirOperationsManager,
             postSaveProcessor,
-            patientFilterManager,
             removeHelper,
             compositionGenerationEventProducer,
-            writePipelineSwitch,
             adminWriteRunner
         }
     ) {
@@ -52,12 +40,6 @@ class AdminPersonPatientLinkManager {
          */
         this.databaseQueryFactory = databaseQueryFactory;
         assertTypeEquals(databaseQueryFactory, DatabaseQueryFactory);
-
-        /**
-         * @type {AdminResourceWriter}
-         */
-        this.adminResourceWriter = adminResourceWriter;
-        assertTypeEquals(adminResourceWriter, AdminResourceWriter);
 
         /**
          * @type {FhirOperationsManager}
@@ -72,12 +54,6 @@ class AdminPersonPatientLinkManager {
         assertTypeEquals(postSaveProcessor, PostSaveProcessor);
 
         /**
-         * @type {PatientFilterManager}
-         */
-        this.patientFilterManager = patientFilterManager;
-        assertTypeEquals(patientFilterManager, PatientFilterManager);
-
-        /**
          * @type {RemoveHelper}
          */
         this.removeHelper = removeHelper;
@@ -88,12 +64,6 @@ class AdminPersonPatientLinkManager {
          */
         this.compositionGenerationEventProducer = compositionGenerationEventProducer;
         assertTypeEquals(compositionGenerationEventProducer, CompositionGenerationEventProducer);
-
-        /**
-         * @type {WritePipelineSwitch}
-         */
-        this.writePipelineSwitch = writePipelineSwitch;
-        assertTypeEquals(writePipelineSwitch, WritePipelineSwitch);
 
         /**
          * @type {AdminWriteRunner}
@@ -129,72 +99,11 @@ class AdminPersonPatientLinkManager {
      * @return {Promise<Object>}
      */
     async createPersonToPersonLinkAsync ({ req, bwellPersonId, externalPersonId }) {
-        if (this.writePipelineSwitch.useNewPathFor('admin')) {
-            return await this.runOnWritePipelineAsync({
-                operation: 'createPersonToPersonLink',
-                req,
-                input: { bwellPersonId, externalPersonId }
-            });
-        }
-        bwellPersonId = bwellPersonId.replace('Person/', '');
-        externalPersonId = externalPersonId.replace('Person/', '');
-        /**
-         * @type {DatabaseQueryManager}
-         */
-        const databaseQueryManager = this.databaseQueryFactory.createQuery({
-            resourceType: 'Person',
-            base_version
+        return await this.runOnWritePipelineAsync({
+            operation: 'createPersonToPersonLink',
+            req,
+            input: { bwellPersonId, externalPersonId }
         });
-        const requestInfo = this.fhirOperationsManager.getRequestInfo(req);
-
-        /**
-         * @type {Person}
-         */
-        const bwellPerson = await databaseQueryManager.fastFindOneAsync({
-            query: { id: bwellPersonId }
-        });
-        if (bwellPerson) {
-            if (bwellPerson.link) {
-                // check if a link target already exists in bwellPerson for externalPersonId
-                if (!bwellPerson.link.some(l => l.target && l.target.reference === `Person/${externalPersonId}`)) {
-                    logInfo('link before (non-empty)', { link: bwellPerson.link });
-                    bwellPerson.link = bwellPerson.link.concat([
-                        { target: { reference: `Person/${externalPersonId}` } }
-                    ]);
-                    logInfo('link after (non-empty)', { link: bwellPerson.link });
-                } else {
-                    return {
-                        message: `Link already exists from ${bwellPersonId} to ${externalPersonId}`,
-                        bwellPersonId,
-                        externalPersonId
-                    };
-                }
-            } else {
-                // no existing link array so create one
-                logInfo('link before (empty)', { link: bwellPerson.link });
-                bwellPerson.link = [{ target: { reference: `Person/${externalPersonId}` } }];
-                logInfo('link after (empty)', { link: bwellPerson.link });
-            }
-
-            await this.adminResourceWriter.writeAsync({
-                requestInfo,
-                base_version,
-                resourceType: 'Person',
-                resource: bwellPerson
-            });
-
-            return {
-                message: `Added link from Person/${bwellPersonId} to Person/${externalPersonId}`,
-                bwellPersonId,
-                externalPersonId
-            };
-        } else {
-            return {
-                message: `No Person found with id ${bwellPersonId}`,
-                bwellPersonId,
-                externalPersonId
-            };
-        }
     }
 
     /**
@@ -205,95 +114,11 @@ class AdminPersonPatientLinkManager {
      * @return {Promise<Object>}
      */
     async removePersonToPersonLinkAsync ({ req, bwellPersonId, externalPersonId }) {
-        if (this.writePipelineSwitch.useNewPathFor('admin')) {
-            return await this.runOnWritePipelineAsync({
-                operation: 'removePersonToPersonLink',
-                req,
-                input: { bwellPersonId, externalPersonId }
-            });
-        }
-        return await this.removePersonToPersonLinkOldPathAsync({
+        return await this.runOnWritePipelineAsync({
+            operation: 'removePersonToPersonLink',
             req,
-            bwellPersonId,
-            externalPersonId
+            input: { bwellPersonId, externalPersonId }
         });
-    }
-
-    /**
-     * Removes a person to person link on the old write path, through the admin resource writer,
-     * whatever the write pipeline switch says. Finds the parent Person by `_uuid` or `_sourceId`
-     * and removes its links that name the child Person by `reference` or by `_uuid`.
-     * @param {import('http').IncomingMessage} req
-     * @param {string} bwellPersonId
-     * @param {string} externalPersonId
-     * @return {Promise<Object>}
-     */
-    async removePersonToPersonLinkOldPathAsync ({ req, bwellPersonId, externalPersonId }) {
-        bwellPersonId = bwellPersonId.replace('Person/', '');
-        externalPersonId = externalPersonId.replace('Person/', '');
-
-        /**
-         * @type {DatabaseQueryManager}
-         */
-        const databaseQueryManager = this.databaseQueryFactory.createQuery({
-            resourceType: 'Person',
-            base_version
-        });
-        const requestInfo = this.fhirOperationsManager.getRequestInfo(req);
-
-        /**
-         * @type {Person}
-         */
-        const bwellPerson = await databaseQueryManager.fastFindOneAsync({
-            query: { [isUuid(bwellPersonId) ? '_uuid' : '_sourceId']: bwellPersonId }
-        });
-        if (bwellPerson) {
-            if (bwellPerson.link) {
-                // check if a link target already exists in bwellPerson for externalPersonId
-                if (!bwellPerson.link.some(l => l.target && (
-                    l.target.reference === `Person/${externalPersonId}` ||
-                    l.target._uuid === `Person/${externalPersonId}`
-                ))) {
-                    return {
-                        message: `No Link exists from Person/${bwellPersonId} to Person/${externalPersonId}`,
-                        bwellPersonId,
-                        externalPersonId
-                    };
-                } else {
-                    logInfo('link before', { link: bwellPerson.link });
-                    bwellPerson.link = bwellPerson.link.filter(l => (
-                        l.target.reference !== `Person/${externalPersonId}` &&
-                        l.target._uuid !== `Person/${externalPersonId}`
-                    ));
-                    logInfo('link after', { link: bwellPerson.link });
-                }
-            } else {
-                return {
-                    message: `No Link exists from Person/${bwellPersonId} to Person/${externalPersonId}`,
-                    bwellPersonId,
-                    externalPersonId
-                };
-            }
-            await this.adminResourceWriter.writeAsync({
-                requestInfo,
-                base_version,
-                resourceType: 'Person',
-                resource: bwellPerson,
-                smartMerge: false
-            });
-
-            return {
-                message: `Removed link from Person/${bwellPersonId} to Person/${externalPersonId}`,
-                bwellPersonId,
-                externalPersonId
-            };
-        } else {
-            return {
-                message: `No Person found with id ${bwellPersonId}`,
-                bwellPersonId,
-                externalPersonId
-            };
-        }
     }
 
     /**
@@ -304,124 +129,11 @@ class AdminPersonPatientLinkManager {
      * @return {Promise<Object>}
      */
     async createPersonToPatientLinkAsync ({ req, externalPersonId, patientId }) {
-        if (this.writePipelineSwitch.useNewPathFor('admin')) {
-            return await this.runOnWritePipelineAsync({
-                operation: 'createPersonToPatientLink',
-                req,
-                input: { externalPersonId, patientId }
-            });
-        }
-        externalPersonId = externalPersonId.replace('Person/', '');
-        patientId = patientId.replace('Patient/', '');
-
-        /**
-         * @type {DatabaseQueryManager}
-         */
-        const databaseQueryManager = this.databaseQueryFactory.createQuery({
-            resourceType: 'Person',
-            base_version
+        return await this.runOnWritePipelineAsync({
+            operation: 'createPersonToPatientLink',
+            req,
+            input: { externalPersonId, patientId }
         });
-        const requestInfo = this.fhirOperationsManager.getRequestInfo(req);
-
-        /**
-         * @type {Person}
-         */
-        let sourcePerson = await databaseQueryManager.fastFindOneAsync({
-            query: { [isUuid(externalPersonId) ? '_uuid' : 'id']: externalPersonId }
-        });
-        if (!sourcePerson) {
-            // create it
-            // first read the meta tags from the patient
-            const patientDatabaseQueryManager = this.databaseQueryFactory.createQuery({
-                resourceType: 'Patient',
-                base_version
-            });
-            /**
-             * @type {Patient|null}
-             */
-            const patient = await patientDatabaseQueryManager.fastFindOneAsync({
-                query: { [isUuid(patientId) ? '_uuid' : 'id']: patientId }
-            });
-            if (!patient) {
-                return {
-                    message: `No Patient found for id: ${patientId}`,
-                    patientId,
-                    externalPersonId
-                };
-            }
-            /**
-             * @type {Meta}
-             */
-            const meta = patient.meta;
-            const sourcePersonId = generateUUID();
-            sourcePerson = {
-                resourceType: 'Person',
-                id: sourcePersonId,
-                _uuid: sourcePersonId,
-                meta: {
-                    id: generateUUID(),
-                    source: meta.source,
-                    security: meta.security
-                },
-                link: [{ target: { reference: `Patient/${patientId}` } }]
-            };
-            await this.adminResourceWriter.writeAsync({
-                requestInfo,
-                base_version,
-                resourceType: 'Person',
-                resource: sourcePerson
-            });
-
-            await this.compositionGenerationEventProducer.produceEventAsync({
-                personId: sourcePerson._uuid,
-                isLinking: true
-            });
-
-            return {
-                message: `Created Person and added link from Person/${externalPersonId} to Patient/${patientId}`,
-                patientId,
-                externalPersonId
-            };
-        } else {
-            if (sourcePerson.link) {
-                // check if a link target already exists in sourcePerson for externalPersonId
-                if (!sourcePerson.link.some(l => l.target && l.target.reference === `Patient/${patientId}`)) {
-                    logInfo('link before (non-empty)', { link: sourcePerson.link });
-                    sourcePerson.link = sourcePerson.link.concat([
-                        { target: { reference: `Patient/${patientId}` } }
-                    ]);
-                    logInfo('link before (non-empty)', { link: sourcePerson.link });
-                } else {
-                    return {
-                        message: `Link already exists from Person/${externalPersonId} to Patient/${patientId}`,
-                        patientId,
-                        externalPersonId
-                    };
-                }
-            } else {
-                logInfo('link before (empty)', { link: sourcePerson.link });
-                sourcePerson.link = [{ target: { reference: `Patient/${patientId}` } }];
-                logInfo('link after', { link: sourcePerson.link });
-            }
-
-            await this.adminResourceWriter.writeAsync({
-                requestInfo,
-                base_version,
-                resourceType: 'Person',
-                resource: sourcePerson
-            });
-
-            await this.compositionGenerationEventProducer.produceEventAsync({
-                personId: sourcePerson._uuid,
-                isLinking: true
-            });
-
-            return {
-                message: `Added link from Person/${externalPersonId} to Patient/${patientId}`,
-                patientId,
-                externalPersonId
-            };
-        }
     }
 
     /**
@@ -432,84 +144,11 @@ class AdminPersonPatientLinkManager {
      * @return {Promise<Object>}
      */
     async removePersonToPatientLinkAsync ({ req, personId, patientId }) {
-        if (this.writePipelineSwitch.useNewPathFor('admin')) {
-            return await this.runOnWritePipelineAsync({
-                operation: 'removePersonToPatientLink',
-                req,
-                input: { personId, patientId }
-            });
-        }
-        personId = personId.replace('Person/', '');
-        patientId = patientId.replace('Patient/', '');
-
-        /**
-         * @type {import('../dataLayer/databaseQueryManager').DatabaseQueryManager}
-         */
-        const databaseQueryManager = this.databaseQueryFactory.createQuery({
-            resourceType: 'Person',
-            base_version
+        return await this.runOnWritePipelineAsync({
+            operation: 'removePersonToPatientLink',
+            req,
+            input: { personId, patientId }
         });
-        const requestInfo = this.fhirOperationsManager.getRequestInfo(req);
-
-        /**
-         * @type {Person}
-         */
-        const person = await databaseQueryManager.fastFindOneAsync({
-            query: { [isUuid(personId) ? '_uuid' : '_sourceId']: personId }
-        });
-        if (person) {
-            if (person.link) {
-                // check if a link target already exists in person for patientId
-                if (!person.link.some(l => l.target && (
-                        l.target.reference === `Patient/${patientId}` ||
-                        l.target._uuid === `Patient/${patientId}`
-                    ))
-                ) {
-                    return {
-                        message: `No Link exists from Person/${personId} to Patient/${patientId}`,
-                        personId,
-                        patientId
-                    };
-                } else {
-                    logInfo('link before', { link: person.link });
-                    person.link = person.link.filter(l => (
-                        l.target.reference !== `Patient/${patientId}` &&
-                        l.target._uuid !== `Patient/${patientId}`
-                    ));
-                    logInfo('link after', { link: person.link });
-                }
-            } else {
-                return {
-                    message: `No Link exists from Person/${personId} to Patient/${patientId}`,
-                    personId,
-                    patientId
-                };
-            }
-            await this.adminResourceWriter.writeAsync({
-                requestInfo,
-                base_version,
-                resourceType: 'Person',
-                resource: person,
-                smartMerge: false
-            });
-
-            await this.compositionGenerationEventProducer.produceEventAsync({
-                personId: person._uuid,
-                isLinking: false
-            });
-
-            return {
-                message: `Removed link from Person/${personId} to Patient/${patientId}`,
-                personId,
-                patientId
-            };
-        } else {
-            return {
-                message: `No Person found with id ${personId}`,
-                personId,
-                patientId
-            };
-        }
     }
 
     /**
@@ -653,7 +292,9 @@ class AdminPersonPatientLinkManager {
     }
 
     /**
-     * deletes a Person and remove any links to it
+     * deletes a Person and remove any links to it. Each Person that links to it, in any tenant,
+     * has the link removed through the admin write runner's cleanup operation, and is answered
+     * with the id it is stored with.
      * @param {import('http').IncomingMessage} req
      * @param {string} requestId
      * @param {string} personId
@@ -685,12 +326,16 @@ class AdminPersonPatientLinkManager {
         // iterate and remove links to this person
         while (await personsLinkingToThisPersonId.hasNext()) {
             const parentPerson = await personsLinkingToThisPersonId.next();
-            const removePersonResult = await this.removePersonToPersonLinkOldPathAsync({
+            await this.adminWriteRunner.runAsync({
+                operation: 'removeLinkToDeletedPerson',
                 req,
+                input: { personId: parentPerson._uuid, deletedPersonId: personId }
+            });
+            parentPersonResponses.push({
+                message: `Removed link from Person/${parentPerson.id} to Person/${personId}`,
                 bwellPersonId: parentPerson.id,
                 externalPersonId: personId
             });
-            parentPersonResponses.push(removePersonResult);
         }
 
         const personToDelete = await databaseQueryManager.fastFindOneAsync({
@@ -737,110 +382,11 @@ class AdminPersonPatientLinkManager {
      * @param {UpdatePatientLinkAsyncParams}
      */
     async updatePatientLinkAsync ({ req, resourceId, resourceType, patientId }) {
-        if (this.writePipelineSwitch.useNewPathFor('admin')) {
-            return await this.runOnWritePipelineAsync({
-                operation: 'updatePatientReference',
-                req,
-                input: { resourceId, resourceType, patientId }
-            });
-        }
-        if (!Object.values(COLLECTION).includes(resourceType)) {
-            return {
-                message: `ResourceType ${resourceType} not supported`
-            };
-        }
-
-        const requestInfo = this.fhirOperationsManager.getRequestInfo(req);
-
-        // if id and sourceAssigningAuthority is passed convert to uuid
-        const { id, sourceAssigningAuthority } = ReferenceParser.parseReference(resourceId);
-        if (id && !isUuid(id) && sourceAssigningAuthority) {
-            resourceId = generateUUIDv5(resourceId);
-        } else {
-            resourceId = id;
-        }
-        /**
-         * @type {import('../dataLayer/databaseQueryManager').DatabaseQueryManager}
-         */
-        const databaseQueryManager = this.databaseQueryFactory.createQuery({
-            resourceType,
-            base_version
+        return await this.runOnWritePipelineAsync({
+            operation: 'updatePatientReference',
+            req,
+            input: { resourceId, resourceType, patientId }
         });
-        /**
-         * @type {Object}
-         */
-        const relatedResource = await databaseQueryManager.fastFindOneAsync({
-            query: {
-                [isUuid(resourceId) ? '_uuid' : '_sourceId']: resourceId
-            }
-        });
-
-        if (!relatedResource) {
-            return {
-                message: `${resourceType} with id ${resourceId} does not exist`
-            };
-        }
-
-        const isReferenceUpdated = this.updatePatientReference({
-            reference: ReferenceParser.createReference({ resourceType: 'Patient', id: patientId }),
-            currentResource: relatedResource
-        });
-
-        if (isReferenceUpdated) {
-            await this.adminResourceWriter.writeAsync({
-                requestInfo,
-                base_version,
-                resourceType,
-                resource: relatedResource,
-                smartMerge: false
-            });
-
-            return {
-                message: `Patient reference updated for ${resourceType} with id ${resourceId}`,
-                patientId
-            };
-        }
-
-        return {
-            message: `Couldn't update Patient reference in ${resourceType} with id ${resourceId}`,
-            patientId
-        };
-    }
-
-    /**
-     * Updates main patient reference in currentResource
-     * @typedef {Object} UpdatePatientReferenceParams
-     * @property {string} reference
-     * @property {Object} currentResource
-     *
-     * @param {UpdatePatientReferenceParams}
-     * @returns {boolean}
-     */
-    updatePatientReference ({ reference, currentResource }) {
-        // Patient reference from resources: Account, Appointment, Contract, Group, Person, Provenance, Schedule are not updated here
-        if (!reference) {
-            return;
-        }
-
-        const patientField = this.patientFilterManager.getPatientPropertyForResource({
-            resourceType: currentResource.resourceType
-        });
-
-        if (patientField) {
-            const fields = patientField.replace('.reference', '').split('.');
-            let referenceObj = currentResource;
-            for (const field of fields) {
-                referenceObj = referenceObj[`${field}`];
-                if (!referenceObj) {
-                    return;
-                }
-            }
-            if (referenceObj && referenceObj.reference !== reference) {
-                referenceObj.reference = reference;
-                return true;
-            }
-        }
-        return false;
     }
 }
 

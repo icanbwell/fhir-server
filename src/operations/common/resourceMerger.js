@@ -16,6 +16,7 @@ const deepcopy = require('deepcopy');
 const { logInfo } = require('./logging');
 const { FhirResourceWriteNormalizeSerializer } = require('../../fhir/fhirResourceWriteNormalizeSerializer');
 const { DELETE, RETRIEVE } = require('../../constants').GRIDFS;
+const { SENSITIVE_CATEGORY } = require('../../constants');
 
 /**
  * @typedef {Object} UpdateSecurityTagProps
@@ -28,7 +29,47 @@ const { DELETE, RETRIEVE } = require('../../constants').GRIDFS;
  * @typedef {Object} OverWriteNonWritableFieldsProp
  * @property {Object} currentResource
  * @property {Object} resourceToMerge
+ * @property {PreSaveOptions} [preSaveOptions]
  */
+
+/**
+ * @typedef {Object} UpdateSensitivityTagsProp
+ * @property {Object} currentResource
+ * @property {Object} resourceToMerge
+ * @property {PreSaveOptions} [preSaveOptions]
+ */
+
+/**
+ * Returns whether a `meta.security` entry is in the sensitivity-category system, comparing the
+ * system case-insensitively.
+ * @param {Object} entry
+ * @returns {boolean}
+ */
+const isSensitivityTag = (entry) =>
+    typeof entry?.system === 'string' &&
+    entry.system.toLowerCase() === SENSITIVE_CATEGORY.SYSTEM.toLowerCase();
+
+/**
+ * Returns whether a `meta.security` entry is the `unclassified` sensitivity-category tag.
+ * @param {Object} entry
+ * @returns {boolean}
+ */
+const isUnclassifiedTag = (entry) =>
+    isSensitivityTag(entry) && entry.code === SENSITIVE_CATEGORY.UNCLASSIFIED_CODE;
+
+/**
+ * Returns whether two lists of `meta.security` entries hold the same system and code pairs,
+ * compared exactly and as a set.
+ * @param {Object[]} left
+ * @param {Object[]} right
+ * @returns {boolean}
+ */
+const sameTagKeys = (left, right) => {
+    const keyOf = (entry) => `${entry.system}|${entry.code}`;
+    const leftKeys = new Set(left.map(keyOf));
+    const rightKeys = new Set(right.map(keyOf));
+    return leftKeys.size === rightKeys.size && [...leftKeys].every((key) => rightKeys.has(key));
+};
 
 /**
  * @typedef {Object} CompareObjectsProp
@@ -132,11 +173,65 @@ class ResourceMerger {
     }
 
     /**
-     * Overwrites resourceToMerge with currentResources fields which should not be updated
+     * Keeps the stored resource's sensitivity-category tags on an update. When the suppress header
+     * is sent and honoured the update's tags are kept as sent. For a delegated caller every
+     * sensitivity-category tag of the update is governed, for any other caller, or when no options
+     * are given, only the `unclassified` tag is. When the governed tags of the update already match
+     * the stored ones (same system and code, as a set) `meta.security` is left as sent, so an
+     * unchanged body stays unchanged. Otherwise the governed tags of the update are removed and
+     * copies of the stored ones are put where the first removed tag was, or at the end. Every
+     * other `meta.security` entry is kept as sent, and a `meta.security` that is present but not
+     * an array is left alone.
+     * @param {UpdateSensitivityTagsProp}
+     */
+    updateSensitivityTags ({ currentResource, resourceToMerge, preSaveOptions }) {
+        if (preSaveOptions?.suppressUnclassifiedTag === true) {
+            return;
+        }
+        const isCarried = preSaveOptions?.replaceSensitivityTags === true
+            ? isSensitivityTag
+            : isUnclassifiedTag;
+        const storedSecurity = currentResource.meta?.security;
+        const storedTags = Array.isArray(storedSecurity)
+            ? storedSecurity.filter(isCarried).map((s) => ({ ...s }))
+            : [];
+        const incomingSecurity = resourceToMerge.meta.security;
+        if (incomingSecurity === undefined || incomingSecurity === null) {
+            if (storedTags.length > 0) {
+                resourceToMerge.meta.security = storedTags;
+            }
+            return;
+        }
+        if (!Array.isArray(incomingSecurity)) {
+            return;
+        }
+        if (sameTagKeys(incomingSecurity.filter(isCarried), storedTags)) {
+            return;
+        }
+        const security = [];
+        let storedTagsPlaced = false;
+        for (const entry of incomingSecurity) {
+            if (!isCarried(entry)) {
+                security.push(entry);
+            } else if (!storedTagsPlaced) {
+                security.push(...storedTags);
+                storedTagsPlaced = true;
+            }
+        }
+        if (!storedTagsPlaced) {
+            security.push(...storedTags);
+        }
+        resourceToMerge.meta.security = security;
+    }
+
+    /**
+     * Overwrites resourceToMerge with currentResources fields which should not be updated,
+     * including the stored sensitivity-category tags the caller may not change
+     * (see `updateSensitivityTags`)
      * @param {OverWriteNonWritableFieldsProp}
      * @returns {Object}
      */
-    overWriteNonWritableFields ({ currentResource, resourceToMerge }) {
+    overWriteNonWritableFields ({ currentResource, resourceToMerge, preSaveOptions }) {
         // create metadata structure if not present
         if (!resourceToMerge.meta) {
             resourceToMerge.meta = {};
@@ -160,6 +255,7 @@ class ResourceMerger {
             currentResource,
             resourceToMerge
         });
+        this.updateSensitivityTags({ currentResource, resourceToMerge, preSaveOptions });
 
         // deduplicate meta.security by system+code
         if (resourceToMerge.meta && resourceToMerge.meta.security && Array.isArray(resourceToMerge.meta.security)) {
@@ -400,7 +496,7 @@ class ResourceMerger {
         const original_source = resourceToMerge?.meta?.source;
 
         // overwrite fields that should not be changed once resource is created
-        resourceToMerge = this.overWriteNonWritableFields({ currentResource, resourceToMerge });
+        resourceToMerge = this.overWriteNonWritableFields({ currentResource, resourceToMerge, preSaveOptions });
 
         resourceToMerge = await this.preSaveManager.preSaveAsync({ resource: resourceToMerge, options: preSaveOptions });
 

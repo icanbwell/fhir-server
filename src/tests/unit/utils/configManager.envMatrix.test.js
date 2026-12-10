@@ -161,6 +161,63 @@ describe('ConfigManager — env var matrix (set / unset / empty / malformed)', (
             expect(new ConfigManager().enableDelegatedConsentResourcePermissions).toBe(true);
         });
 
+        test.each([
+            ['enableDelegatedAccessWrites', 'ENABLE_DELEGATED_ACCESS_WRITES'],
+            [
+                'enableDelegatedReadConsentResourcePermissions',
+                'ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS'
+            ]
+        ])('%s defaults to FALSE when unset, "0" or "false" and is TRUE for "1" and "true"', (getter, envName) => {
+            setEnv('ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS', 'true');
+            setEnv(envName, undefined);
+            expect(new ConfigManager()[getter]).toBe(false);
+            setEnv(envName, '0');
+            expect(new ConfigManager()[getter]).toBe(false);
+            setEnv(envName, 'false');
+            expect(new ConfigManager()[getter]).toBe(false);
+            setEnv(envName, '1');
+            expect(new ConfigManager()[getter]).toBe(true);
+            setEnv(envName, 'true');
+            expect(new ConfigManager()[getter]).toBe(true);
+        });
+
+        test.each([
+            ['enableDelegatedAccessWrites', 'ENABLE_DELEGATED_ACCESS_WRITES'],
+            [
+                'enableDelegatedReadConsentResourcePermissions',
+                'ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS'
+            ]
+        ])('%s is FALSE when turned on but ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS is off', (getter, envName) => {
+            setEnv(envName, 'true');
+            setEnv('ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS', undefined);
+            expect(new ConfigManager()[getter]).toBe(false);
+            setEnv('ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS', 'false');
+            expect(new ConfigManager()[getter]).toBe(false);
+        });
+
+        test.each([
+            ['both flags on', 'true', 'true', 'false', [
+                'ENABLE_DELEGATED_ACCESS_WRITES',
+                'ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS'
+            ]],
+            ['only writes on', 'true', 'false', 'false', ['ENABLE_DELEGATED_ACCESS_WRITES']],
+            ['only read permissions on', 'false', 'true', 'false', [
+                'ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS'
+            ]],
+            ['both flags on with the extraction flag on', 'true', 'true', 'true', []],
+            ['all off', 'false', 'false', 'false', []]
+        ])(
+            'delegatedFlagsIgnoredWithoutConsentResourcePermissions lists the ignored flags: %s',
+            (description, writes, readPermissions, extraction, expected) => {
+                setEnv('ENABLE_DELEGATED_ACCESS_WRITES', writes);
+                setEnv('ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS', readPermissions);
+                setEnv('ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS', extraction);
+                expect(new ConfigManager().delegatedFlagsIgnoredWithoutConsentResourcePermissions).toEqual(
+                    expected
+                );
+            }
+        );
+
         test('enableDelegatedV2ScopesOnly defaults to FALSE when unset and for "false"', () => {
             setEnv('ENABLE_DELEGATED_V2_SCOPES_ONLY', undefined);
             expect(new ConfigManager().enableDelegatedV2ScopesOnly).toBe(false);
@@ -246,13 +303,6 @@ describe('ConfigManager — env var matrix (set / unset / empty / malformed)', (
             expect(new ConfigManager().useEnvironmentValueForK8sNamespace).toBe(false);
             setEnv('USE_ENVIRONMENT_VALUE_FOR_K8S_NAMESPACE', '1');
             expect(new ConfigManager().useEnvironmentValueForK8sNamespace).toBe(true);
-        });
-
-        test('logUpdatedMergeValidations uses isTrueWithFallback with a TRUE fallback', () => {
-            setEnv('LOG_UPDATED_MERGE_VALIDATION_ERRORS', undefined);
-            expect(new ConfigManager().logUpdatedMergeValidations).toBe(true);
-            setEnv('LOG_UPDATED_MERGE_VALIDATION_ERRORS', '0');
-            expect(new ConfigManager().logUpdatedMergeValidations).toBe(false);
         });
 
         test('supportLegacyIds / rewritePatientReference / enableHistoryToCloudStorageMigration all default TRUE and flip on "0"', () => {

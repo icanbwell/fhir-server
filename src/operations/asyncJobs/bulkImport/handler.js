@@ -6,20 +6,14 @@ const { assertTypeEquals } = require('../../../utils/assertType');
 const { ConfigManager } = require('../../../utils/configManager');
 const { KafkaClientV2 } = require('../../../utils/kafkaClientV2');
 const { DatabaseQueryFactory } = require('../../../dataLayer/databaseQueryFactory');
-const { FastDatabaseBulkInserter } = require('../../../dataLayer/fastDatabaseBulkInserter');
 const { S3NdjsonReader } = require('./s3NdjsonReader');
 const { BulkImportEventProducer } = require('./bulkImportEventProducer');
 const { BulkImportTaskStateMachine } = require('./bulkImportTaskStateMachine');
 const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
 const { FhirRequestInfo } = require('../../../utils/fhirRequestInfo');
 const { generateUUID, isUuid } = require('../../../utils/uid.util');
-const { MergeManager } = require('../../merge/mergeManager');
-const { DatabaseBulkLoader } = require('../../../dataLayer/databaseBulkLoader');
 const { SourceAssigningAuthorityColumnHandler } = require('../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
 const { UuidColumnHandler } = require('../../../preSaveHandlers/handlers/uuidColumnHandler');
-const { WriteAllowedByScopesValidator } = require('../../merge/validators/writeAllowedByScopesValidator');
-const { ResourceValidator } = require('../../common/resourceValidator');
-const { OwnerColumnHandler } = require('../../../preSaveHandlers/handlers/ownerColumnHandler');
 const { SecurityTagSystem } = require('../../../utils/securityTagSystem');
 const { removeUnderscoreFieldsRecursive } = require('../../../utils/removeUnderscoreFields');
 const { BWELL_PERSON_SOURCE_ASSIGNING_AUTHORITY, STRICT_SEARCH_HANDLING } = require('../../../constants');
@@ -41,7 +35,6 @@ const { AuditLogger } = require('../../../utils/auditLogger');
 const { groupByLambda } = require('../../../utils/list.util');
 const { R4ArgsParser } = require('../../query/r4ArgsParser');
 const { SearchQueryBuilder } = require('../../search/searchQueryBuilder');
-const { WritePipelineSwitch } = require('../../writePipeline/writePipelineSwitch');
 const { ImportBatchWriter } = require('../../writePipeline/operations/import/importBatchWriter');
 const { ImportBatchFlushError } = require('../../writePipeline/operations/import/importBatchFlushError');
 
@@ -96,22 +89,15 @@ class BulkImportHandler {
      * @property {BulkImportEventProducer} bulkImportEventProducer
      * @property {BulkImportTaskStateMachine} bulkImportTaskStateMachine
      * @property {DatabaseQueryFactory} databaseQueryFactory
-     * @property {FastDatabaseBulkInserter} fastDatabaseBulkInserter
      * @property {S3NdjsonReader} s3NdjsonReader
      * @property {PostRequestProcessor} postRequestProcessor
      * @property {RequestSpecificCache} requestSpecificCache
      * @property {AuditLogger} auditLogger
      * @property {R4ArgsParser} r4ArgsParser
      * @property {SearchQueryBuilder} searchQueryBuilder
-     * @property {MergeManager} mergeManager
-     * @property {DatabaseBulkLoader} databaseBulkLoader
      * @property {SourceAssigningAuthorityColumnHandler} sourceAssigningAuthorityColumnHandler
      * @property {UuidColumnHandler} uuidColumnHandler
-     * @property {WriteAllowedByScopesValidator} writeAllowedByScopesValidator
-     * @property {ResourceValidator} resourceValidator
-     * @property {OwnerColumnHandler} ownerColumnHandler
-     * @property {WritePipelineSwitch} [writePipelineSwitch] chooses the write path of a flush
-     * @property {ImportBatchWriter} [importBatchWriter] writes a flush on the shared write pipeline
+     * @property {ImportBatchWriter} importBatchWriter writes a flush on the shared write pipeline
      *
      * @param {ConstructorParams}
      */
@@ -121,21 +107,14 @@ class BulkImportHandler {
         bulkImportEventProducer,
         bulkImportTaskStateMachine,
         databaseQueryFactory,
-        fastDatabaseBulkInserter,
         s3NdjsonReader,
         postRequestProcessor,
         requestSpecificCache,
         auditLogger,
         r4ArgsParser,
         searchQueryBuilder,
-        mergeManager,
-        databaseBulkLoader,
         sourceAssigningAuthorityColumnHandler,
         uuidColumnHandler,
-        writeAllowedByScopesValidator,
-        resourceValidator,
-        ownerColumnHandler,
-        writePipelineSwitch,
         importBatchWriter
     }) {
         this.configManager = configManager;
@@ -152,9 +131,6 @@ class BulkImportHandler {
 
         this.databaseQueryFactory = databaseQueryFactory;
         assertTypeEquals(databaseQueryFactory, DatabaseQueryFactory);
-
-        this.fastDatabaseBulkInserter = fastDatabaseBulkInserter;
-        assertTypeEquals(fastDatabaseBulkInserter, FastDatabaseBulkInserter);
 
         this.s3NdjsonReader = s3NdjsonReader;
         assertTypeEquals(s3NdjsonReader, S3NdjsonReader);
@@ -174,36 +150,14 @@ class BulkImportHandler {
         this.searchQueryBuilder = searchQueryBuilder;
         assertTypeEquals(searchQueryBuilder, SearchQueryBuilder);
 
-        this.mergeManager = mergeManager;
-        assertTypeEquals(mergeManager, MergeManager);
-
-        this.databaseBulkLoader = databaseBulkLoader;
-        assertTypeEquals(databaseBulkLoader, DatabaseBulkLoader);
-
         this.sourceAssigningAuthorityColumnHandler = sourceAssigningAuthorityColumnHandler;
         assertTypeEquals(sourceAssigningAuthorityColumnHandler, SourceAssigningAuthorityColumnHandler);
 
         this.uuidColumnHandler = uuidColumnHandler;
         assertTypeEquals(uuidColumnHandler, UuidColumnHandler);
 
-        this.writeAllowedByScopesValidator = writeAllowedByScopesValidator;
-        assertTypeEquals(writeAllowedByScopesValidator, WriteAllowedByScopesValidator);
-
-        this.resourceValidator = resourceValidator;
-        assertTypeEquals(resourceValidator, ResourceValidator);
-
-        this.ownerColumnHandler = ownerColumnHandler;
-        assertTypeEquals(ownerColumnHandler, OwnerColumnHandler);
-
-        this.writePipelineSwitch = writePipelineSwitch;
-        if (writePipelineSwitch) {
-            assertTypeEquals(writePipelineSwitch, WritePipelineSwitch);
-        }
-
         this.importBatchWriter = importBatchWriter;
-        if (importBatchWriter) {
-            assertTypeEquals(importBatchWriter, ImportBatchWriter);
-        }
+        assertTypeEquals(importBatchWriter, ImportBatchWriter);
     }
 
     /**
@@ -244,59 +198,6 @@ class BulkImportHandler {
      */
     async loadTaskAsync(taskId) {
         return this.bulkImportTaskStateMachine.loadTaskAsync(taskId);
-    }
-
-    /**
-     * Runs, for one imported resource, the same pre-merge checks the $merge API applies before it
-     * writes a resource. The worker calls MergeManager.mergeResourceAsync directly, which trusts its
-     * caller to have run these, so without them an imported resource skipped every check below.
-     *
-     * - MergeManager.preMergeChecksMultipleAsync: id and resourceType present, supported resource
-     *   type, uuid id or an owner/sourceAssigningAuthority tag, `u` on the resource type for the
-     *   requester's scope (the resource gate), and the resource size limit
-     * - the `|`-in-id rule from MergeResourceValidator
-     * - ResourceValidator.validateResourceMetaSync for a resource that does not exist yet (meta.source
-     *   and exactly one owner tag), as MergeResourceValidator does for new resources
-     *
-     * The access gate (`u` on the resource's access tags) is checked separately afterwards by
-     * WriteAllowedByScopesValidator, in the same order as the $merge validator chain.
-     * @param {FhirRequestInfo} requestInfo
-     * @param {Resource} fhirResource
-     * @param {string} base_version
-     * @param {boolean} isNew
-     * @returns {Promise<MergeResultEntry[]>}
-     */
-    async getPreMergeErrorsAsync ({ requestInfo, fhirResource, base_version, isNew }) {
-        const { mergePreCheckErrors } = await this.mergeManager.preMergeChecksMultipleAsync({
-            requestInfo,
-            resourcesToMerge: [fhirResource],
-            base_version
-        });
-        if (mergePreCheckErrors.length > 0) {
-            return mergePreCheckErrors;
-        }
-        if (typeof fhirResource.id === 'string' && fhirResource.id.includes('|')) {
-            return [MergeResultEntry.createFromError({
-                error: new Error('Pipe | is not allowed in id field'),
-                resource: fhirResource
-            })];
-        }
-        if (isNew) {
-            const metaOperationOutcome = this.resourceValidator.validateResourceMetaSync(fhirResource);
-            if (metaOperationOutcome) {
-                return [new MergeResultEntry({
-                    id: fhirResource.id,
-                    uuid: fhirResource._uuid,
-                    sourceAssigningAuthority: fhirResource._sourceAssigningAuthority,
-                    created: false,
-                    updated: false,
-                    issue: metaOperationOutcome.issue?.[0] || null,
-                    operationOutcome: metaOperationOutcome,
-                    resourceType: fhirResource.resourceType
-                })];
-            }
-        }
-        return [];
     }
 
     /**
@@ -915,203 +816,29 @@ class BulkImportHandler {
         let skipped = 0;
         const mergeResultEntries = [];
 
-        // fastDatabaseBulkInserter buffers queued resources and only builds their
-        // MergeResultEntry once a batch actually flushes to Mongo, by which point the
-        // line's byteOffset is no longer in scope there -- so we track it here, keyed by
-        // resourceType+id, and re-attach it to the returned entry in flushBatchAsync below.
-        // Restores output ordering to match the source file regardless of when within a
-        // batch a given line's write actually commits.
-        const byteOffsetByUuid = new Map();
-
         // Set once this attempt's first flush actually writes to Mongo (and possibly
         // ClickHouse/Kafka-ClickPipe for clickHouseOnlyResources) -- see
         // readRangeWithRetryAsync's docstring for why retry must stop once this is true.
         let hasFlushedThisAttempt = false;
 
-        // Buffers a batch's successfully-serialized (non-skipped) resources so their
-        // create/update status can be resolved with one pre-loaded databaseBulkLoader lookup
-        // per resourceType instead of a fastFindOneAsync round trip per line -- see Shubham's
-        // PR #2528 review comment (per-line existence-check cost tradeoff).
+        // Buffers a batch's successfully-serialized (non-skipped) resources so the import batch
+        // writer can preload their stored copies once per resourceType instead of once per line.
         let pendingMergeResources = [];
 
         // ifNoneExist criteria "claimed" by a resource already queued for merge in this
         // attempt but not yet flushed to Mongo. findExistingResourceForIfNoneExistAsync only
         // sees committed state, so two wrapped lines with the same match criteria landing in
         // the same unflushed batch would otherwise both pass the existence check and both get
-        // created. Declared here (not inside readAndProcessRangeAsync) so
-        // mergeBufferedResourceAsync -- a sibling closure, invoked later from
-        // flushBatchAsync -- can unclaim a key if the deferred merge it queued fails.
+        // created. Declared here (not inside readAndProcessRangeAsync) so foldBatchEntries -- a
+        // sibling closure, invoked later from flushBatchAsync -- can unclaim a key if the write it
+        // queued fails.
         let claimedIfNoneExistKeys = new Set();
-
-        const flushBatchAsync = async () => {
-            if (this.importBatchWriter && this.writePipelineSwitch?.useNewPathFor('import')) {
-                await writeBatchOnPipelineAsync();
-                return;
-            }
-            if (pendingMergeResources.length > 0) {
-                // Pre-load once for the whole batch (grouped by resourceType internally) so
-                // mergeBufferedResourceAsync's getResourceFromExistingList() calls below are
-                // in-memory lookups instead of a query per line.
-                await this.databaseBulkLoader.loadResourcesAsync({
-                    requestId: requestInfo.requestId,
-                    base_version,
-                    requestedResources: pendingMergeResources.map((p) => p.fhirResource)
-                });
-                // Tracks _uuids already processed earlier in THIS flush -- databaseBulkLoader's
-                // preload only reflects committed DB state, so two lines in the same unflushed
-                // batch that resolve to the same _uuid (a literal duplicate, or two lines whose
-                // id+sourceAssigningAuthority hash to the same UUID) would otherwise both see
-                // wasExisting=false and both get counted/audited as created, even though
-                // fastDatabaseBulkInserter correctly routes the second write to an update.
-                const uuidsSeenThisFlush = new Set();
-                for (const { fhirResource, byteOffset, ifNoneExistKey } of pendingMergeResources) {
-                    const wasSeenEarlierThisFlush = uuidsSeenThisFlush.has(fhirResource._uuid);
-                    uuidsSeenThisFlush.add(fhirResource._uuid);
-                    await mergeBufferedResourceAsync({
-                        fhirResource, byteOffset, ifNoneExistKey, forceUpdated: wasSeenEarlierThisFlush
-                    });
-                }
-                pendingMergeResources = [];
-            }
-            await this.fastDatabaseBulkInserter.executeAsync({ requestInfo, base_version });
-            hasFlushedThisAttempt = true;
-            sinceLastFlush = 0;
-        };
-
-        /**
-         * Merges one already-serialized resource via mergeManager.mergeResourceAsync
-         * (schema validation + real upsert, instead of fastDatabaseBulkInserter.insertOneAsync's
-         * unconditional $setOnInsert) and folds its null/MergeResultEntry return contract into
-         * this range's counters/mergeResultEntries.
-         * @param {Object} params
-         * @param {Object} params.fhirResource
-         * @param {number} params.byteOffset
-         * @param {string|null} [params.ifNoneExistKey] - already claimed in
-         *   claimedIfNoneExistKeys by the caller; unclaimed here on any failure path so a
-         *   later duplicate line in this same range isn't permanently blocked from trying
-         *   again for a resource that was never actually created.
-         * @param {boolean} [params.forceUpdated] - true when an earlier line in this same
-         *   unflushed batch already resolved to the same _uuid. databaseBulkLoader's preload
-         *   only reflects committed state, so without this override every same-batch
-         *   duplicate would see wasExisting=false and get double-counted/audited as created,
-         *   even though the underlying ordered bulk write correctly applies the second one as
-         *   an update against the first's just-buffered document.
-         * @returns {Promise<void>}
-         */
-        const mergeBufferedResourceAsync = async ({ fhirResource, byteOffset, ifNoneExistKey = null, forceUpdated = false }) => {
-            const wasExisting = forceUpdated || !!this.databaseBulkLoader.getResourceFromExistingList({
-                requestId: requestInfo.requestId,
-                resourceType: fhirResource.resourceType,
-                uuid: fhirResource._uuid
-            });
-
-            try {
-                // Import accepts a line that carries only an access tag: the owner tag is backfilled
-                // from the first access tag, as OwnerColumnHandler does during preSave. Run that
-                // backfill before the checks below, which require an owner tag on a new resource, so
-                // such a line keeps importing as it did before these checks were added.
-                await this.ownerColumnHandler.preSaveAsync({ resource: fhirResource });
-
-                // Same pre-merge checks as $merge (see getPreMergeErrorsAsync). A failure is
-                // recorded for this line only; the rest of the range carries on.
-                const preMergeErrors = await this.getPreMergeErrorsAsync({
-                    requestInfo, fhirResource, base_version, isNew: !wasExisting
-                });
-                if (preMergeErrors.length > 0) {
-                    failed++;
-                    mergeResultEntries.push(...preMergeErrors.map((e) => e.withSourceByteOffset(byteOffset)));
-                    if (ifNoneExistKey) {
-                        claimedIfNoneExistKeys.delete(ifNoneExistKey);
-                    }
-                    return;
-                }
-
-                // mergeManager.mergeResourceAsync trusts its caller to have already enforced
-                // scopes -- the real $merge API path always runs WriteAllowedByScopesValidator
-                // before ever reaching mergeManager. Without this, an id colliding with
-                // another tenant's real _uuid (e.g. isUuid(fhirResource.id) above) could be
-                // merged into that tenant's resource with no access-tag check at all.
-                const { preCheckErrors: scopeErrors } = await this.writeAllowedByScopesValidator.validate({
-                    requestInfo,
-                    incomingResources: [fhirResource],
-                    base_version,
-                    effectiveSmartMerge: true
-                });
-                if (scopeErrors.length > 0) {
-                    failed++;
-                    mergeResultEntries.push(...scopeErrors.map((e) => e.withSourceByteOffset(byteOffset)));
-                    if (ifNoneExistKey) {
-                        claimedIfNoneExistKeys.delete(ifNoneExistKey);
-                    }
-                    return;
-                }
-
-                const validationFailure = await this.mergeManager.mergeResourceAsync({
-                    resourceToMerge: fhirResource,
-                    resourceType: fhirResource.resourceType,
-                    base_version,
-                    requestInfo
-                });
-
-                if (validationFailure) {
-                    failed++;
-                    mergeResultEntries.push(validationFailure.withSourceByteOffset(byteOffset));
-                    if (ifNoneExistKey) {
-                        claimedIfNoneExistKeys.delete(ifNoneExistKey);
-                    }
-                } else if (wasExisting) {
-                    updated++;
-                    mergeResultEntries.push(new MergeResultEntry({
-                        id: fhirResource.id,
-                        uuid: fhirResource._uuid,
-                        sourceAssigningAuthority: fhirResource._sourceAssigningAuthority,
-                        resourceType: fhirResource.resourceType,
-                        created: false,
-                        updated: true,
-                        issue: null,
-                        operationOutcome: null,
-                        sourceByteOffset: byteOffset
-                    }));
-                } else {
-                    created++;
-                    mergeResultEntries.push(new MergeResultEntry({
-                        id: fhirResource.id,
-                        uuid: fhirResource._uuid,
-                        sourceAssigningAuthority: fhirResource._sourceAssigningAuthority,
-                        resourceType: fhirResource.resourceType,
-                        created: true,
-                        updated: false,
-                        issue: null,
-                        operationOutcome: null,
-                        sourceByteOffset: byteOffset
-                    }));
-                }
-            } catch (mergeError) {
-                failed++;
-                const entryFromError = mergeError.args instanceof MergeResultEntry
-                    ? mergeError.args
-                    : MergeResultEntry.createFromError({
-                        error: mergeError, resource: fhirResource, sourceByteOffset: byteOffset
-                    });
-                mergeResultEntries.push(entryFromError);
-                if (ifNoneExistKey) {
-                    claimedIfNoneExistKeys.delete(ifNoneExistKey);
-                }
-                logError('Failed to merge bulk import resource', {
-                    taskId,
-                    filepath,
-                    resourceType: fhirResource.resourceType,
-                    byteOffset,
-                    error: mergeError.message
-                });
-            }
-        };
 
         /**
          * Folds the entries of one flush, one per buffered line in line order, into this range's
-         * counters and entries: an entry with an issue or an OperationOutcome is failed, as the old
-         * flush counts every check failure failed, and an entry neither created nor updated (an
-         * unchanged line, or a write that found the stored resource already equal) is skipped.
+         * counters and entries: an entry with an issue or an OperationOutcome is failed, and an
+         * entry neither created nor updated (an unchanged line, or a write that found the stored
+         * resource already equal) is skipped.
          * Unclaims the ifNoneExist key of each failed line, matched to its entry by position, and
          * logs each failed line.
          * @param {{fhirResource: Object, byteOffset: number, ifNoneExistKey: string|null}[]} bufferedLines
@@ -1150,18 +877,17 @@ class BulkImportHandler {
          * lines repeat an earlier line's resource, then folds its entries into this range's
          * counters and entries. Marks the attempt as flushed only when the batch had a buffered
          * line, since a batch of none writes nothing. When the flush throws, the writer's
-         * `ImportBatchFlushError` carries the batch's entries as the old flush recorded them before
-         * it flushed: they are folded in, and the flush's own error is rethrown. A flush of more
-         * than one resource type writes the types in parallel and may have committed some of them,
-         * so it marks the attempt as flushed and the range is not read again; its failure path
-         * audits the recorded entries. A flush of one resource type is treated as the old flush
-         * is, so the range may be read again if no earlier batch of it was flushed; it may in fact
-         * have committed part of its writes, and a retry may then report those lines as skipped
-         * (unchanged) instead of created, where the old flush reports them updated. Any other error thrown by the writer propagates with nothing of the
-         * batch counted.
+         * `ImportBatchFlushError` carries the batch's entries as recorded before it flushed: they
+         * are folded in, and the flush's own error is rethrown. A flush of more than one resource
+         * type writes the types in parallel and may have committed some of them, so it marks the
+         * attempt as flushed and the range is not read again; its failure path audits the recorded
+         * entries. A flush of one resource type may be read again if no earlier batch of the range
+         * was flushed; it may in fact have committed part of its writes, and a retry may then
+         * report those lines as skipped (unchanged) instead of created. Any other error thrown by
+         * the writer propagates with nothing of the batch counted.
          * @returns {Promise<void>}
          */
-        const writeBatchOnPipelineAsync = async () => {
+        const flushBatchAsync = async () => {
             const bufferedLines = pendingMergeResources;
             pendingMergeResources = [];
             const resources = bufferedLines.map(({ fhirResource, byteOffset }) => ({
@@ -1201,7 +927,6 @@ class BulkImportHandler {
             failed = 0;
             skipped = 0;
             mergeResultEntries.length = 0;
-            byteOffsetByUuid.clear();
             hasFlushedThisAttempt = false;
             pendingMergeResources = [];
             claimedIfNoneExistKeys = new Set();
@@ -1253,9 +978,8 @@ class BulkImportHandler {
                                 obj: this.applyDefaultSecurityTagsIfMissing(innerResource)
                             });
 
-                            // mergeManager.mergeResourceAsync requires _uuid to already be set --
-                            // mirrors MergeResourceValidator's own pre-merge assignment (the same
-                            // rule $merge's API path uses) since serialize() doesn't compute it.
+                            // The write pipeline requires _uuid to already be set -- same
+                            // assignment $merge makes, since serialize() doesn't compute it.
                             if (isUuid(fhirResource.id)) {
                                 fhirResource._uuid = fhirResource.id;
                             } else {
@@ -1312,9 +1036,7 @@ class BulkImportHandler {
                                 });
                             } else {
                                 // Large attachment externalization (DocumentReference GridFS,
-                                // Binary S3) is handled by mergeManager.mergeResourceAsync
-                                // internally (performMergeDbInsertAsync/performMergeDbUpdateAsync
-                                // both call transformAttachments + base64DataManager.transformAsync).
+                                // Binary S3) is handled by the write pipeline's attachments step.
                                 // By pushing to pendingMergeResources here -- after the ifNoneExist
                                 // check above -- we guarantee transforms only run when the write
                                 // is actually going to happen. An ifNoneExist match skips this
@@ -1324,8 +1046,8 @@ class BulkImportHandler {
 
                                 // Claim immediately so a duplicate line later in this same
                                 // unflushed batch sees it, but pass the key through to
-                                // mergeBufferedResourceAsync (run later, from flushBatchAsync)
-                                // so it can UNCLAIM if the deferred merge itself fails --
+                                // foldBatchEntries (run later, from flushBatchAsync) so it can
+                                // UNCLAIM if the deferred write itself fails --
                                 // otherwise a validation/scope failure here would permanently
                                 // (for the rest of this range) block any later duplicate line
                                 // with the same criteria from ever being tried again, since
@@ -1491,8 +1213,7 @@ class BulkImportHandler {
 
     /**
      * Queues AuditEvent entries for every resource this range created/updated/failed,
-     * grouped by resourceType, mirroring MergeManager.logAuditEntriesForMergeResults --
-     * the same pattern the $merge operation uses. Deferred via postRequestProcessor so it
+     * grouped by resourceType, as WriteAuditor audits the results of a $merge. Deferred via postRequestProcessor so it
      * runs alongside the other end-of-range cleanup in the finally block below.
      * @param {Object} params
      * @param {FhirRequestInfo} params.requestInfo
@@ -1542,7 +1263,7 @@ class BulkImportHandler {
                         }
                     }
                     // error audits are logged for all resource types, including AuditEvent,
-                    // to match mergeManager's logAuditEntriesForMergeResults.
+                    // to match WriteAuditor.
                     for (const entry of failedItems) {
                         await this.auditLogger.logErrorAuditEntryAsync({
                             requestInfo,

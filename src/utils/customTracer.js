@@ -28,28 +28,6 @@ class CustomTracer {
             }
         });
     }
-
-    /**
-     * Adds a span around a synchronous function. Unlike trace(), this stays synchronous
-     * so it can wrap sync hot paths (e.g. code inside forEach loops) without forcing the
-     * caller to become async. The span is a no-op when the OTel SDK isn't running.
-     * @typedef traceSyncParams
-     * @property {string} name name of the span
-     * @property {() => T} func synchronous function to add a span for
-     *
-     * @template T
-     * @param {traceSyncParams} traceSyncParams
-     * @returns {T}
-     */
-    traceSync({ name, func }) {
-        return this.otelTracer.startActiveSpan(name, (span) => {
-            try {
-                return func();
-            } finally {
-                span.end();
-            }
-        });
-    }
 }
 
 module.exports = {

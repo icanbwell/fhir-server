@@ -24,11 +24,6 @@ const {
 } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-
-/**
  * How many times to take a storage snapshot while waiting for two in a row to agree.
  */
 const SETTLE_POLL_ATTEMPTS = 20;
@@ -37,11 +32,6 @@ const SETTLE_POLL_ATTEMPTS = 20;
  * How long to wait between two storage snapshots, in milliseconds.
  */
 const SETTLE_POLL_INTERVAL_MS = 100;
-
-/**
- * The environment variable the path switch changes, restored after every test.
- */
-const ENVIRONMENT_KEYS = ['WRITE_PIPELINE_OPERATIONS'];
 
 /**
  * The environment variables that externalize Binary.data to a mocked cloud storage bucket for the
@@ -123,19 +113,6 @@ const addOtherAccessTagOperation = {
 const invalidStatusOperation = { op: 'replace', path: '/status', value: 'not-a-status' };
 
 /**
- * Sends PATCH to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (writePath) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = writePath === 'new' ? 'patch' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((writePath) => ({ ...testCase, path: writePath })));
-
-/**
  * Registers mocked cloud storage clients for the base64 live and history buckets.
  */
 const registerMockClients = (container) => {
@@ -159,11 +136,10 @@ const registerMockClients = (container) => {
 };
 
 /**
- * Stores a resource that a case needs to exist already, through `$merge` on the old path, and
+ * Stores a resource that a case needs to exist already, through `$merge`, and
  * waits for every post-request task it queued.
  */
 const storeResourceAsync = async (request, resource) => {
-    useWritePath('old');
     const resp = await request
         .post(`/4_0_0/${resource.resourceType}/$merge`)
         .send(resource)
@@ -287,12 +263,9 @@ const liveKeyOf = (document) =>
         ? `Binary_4_0_0/${document._uuid}/${new Date(document._blobMeta.lastUpdated).getTime()}`
         : null;
 
-describe('PATCH attachments on the old and the new write path', () => {
+describe('PATCH attachments', () => {
     const originalEnvironment = Object.fromEntries(
-        [...ENVIRONMENT_KEYS, ...Object.keys(BASE64_ENVIRONMENT)].map((key) => [
-            key,
-            process.env[key]
-        ])
+        Object.keys(BASE64_ENVIRONMENT).map((key) => [key, process.env[key]])
     );
 
     /**
@@ -321,7 +294,6 @@ describe('PATCH attachments on the old and the new write path', () => {
     });
 
     afterEach(async () => {
-        restoreEnvironment(ENVIRONMENT_KEYS);
         await commonAfterEach();
     });
 
@@ -355,14 +327,13 @@ describe('PATCH attachments on the old and the new write path', () => {
         }
     ];
 
-    test.each(withEachPath(writtenCases))(
-        '$name on the $path path',
-        async ({ path: writePath, body, expected }) => {
+    test.each(writtenCases)(
+        '$name',
+        async ({ body, expected }) => {
             const request = await createTestRequest(registerMockClients);
             await storeResourceAsync(request, documentReferenceWithTwoAttachments);
             const storedBefore = await readStoredDocument('DocumentReference');
             const storedFileIds = attachmentFileIds(storedBefore);
-            useWritePath(writePath);
 
             const resp = await request
                 .patch(`/4_0_0/DocumentReference/${documentReferenceResource.id}`)
@@ -413,14 +384,13 @@ describe('PATCH attachments on the old and the new write path', () => {
         }
     ];
 
-    test.each(withEachPath(rejectedCases))(
-        '$name on the $path path',
-        async ({ path: writePath, body, headers, status }) => {
+    test.each(rejectedCases)(
+        '$name',
+        async ({ body, headers, status }) => {
             const request = await createTestRequest(registerMockClients);
             await storeResourceAsync(request, documentReferenceWithTwoAttachments);
             const storedBefore = await readStoredDocument('DocumentReference');
             const storageBefore = await snapshotSettledStorage();
-            useWritePath(writePath);
 
             const resp = await request
                 .patch(`/4_0_0/DocumentReference/${documentReferenceResource.id}`)
@@ -454,15 +424,14 @@ describe('PATCH attachments on the old and the new write path', () => {
         }
     ];
 
-    test.each(withEachPath(base64Cases))(
-        '$name on the $path path',
-        async ({ path: writePath, body, expectedData, keepsHash }) => {
+    test.each(base64Cases)(
+        '$name',
+        async ({ body, expectedData, keepsHash }) => {
             const request = await createTestRequest(registerMockClients);
             await storeResourceAsync(request, binaryResource);
             const storedBefore = await readStoredDocument('Binary');
             const liveKeyBefore = liveKeyOf(storedBefore);
             const storageBefore = await snapshotSettledStorage();
-            useWritePath(writePath);
 
             const resp = await request
                 .patch(`/4_0_0/Binary/${binaryResource.id}`)

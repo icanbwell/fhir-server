@@ -265,6 +265,7 @@ describe('Resource Authorization §9 — Sensitivity classification', () => {
 
         test('(2a) the x-suppress-unclassified-tag header, via the real PreSaveOptions.fromRequestInfo, suppresses the tag end-to-end', async () => {
             const options = PreSaveOptions.fromRequestInfo({
+                scope: 'user/*.* access/*.*',
                 headers: { [SENSITIVE_CATEGORY.SUPPRESS_HEADER]: 'true' }
             });
             expect(options.suppressUnclassifiedTag).toBe(true);
@@ -344,12 +345,18 @@ describe('Resource Authorization §9 — Sensitivity classification', () => {
             expect(twice.meta.security.filter(isUnclassifiedTag)).toHaveLength(1);
         });
 
-        test('guard: does nothing when the resource has no meta.security array at all (even for a configured resource type)', async () => {
+        test('creates meta.security with only the unclassified tag when a configured resource type has none', async () => {
             const resource = { resourceType: 'Observation', meta: {} };
 
             const result = await handler.preSaveAsync({ resource, options: {} });
 
-            expect(result.meta.security).toBeUndefined();
+            expect(result.meta.security).toEqual([
+                {
+                    id: generateUUIDv5(`${SENSITIVE_CATEGORY.SYSTEM}|${SENSITIVE_CATEGORY.UNCLASSIFIED_CODE}`),
+                    system: SENSITIVE_CATEGORY.SYSTEM,
+                    code: SENSITIVE_CATEGORY.UNCLASSIFIED_CODE
+                }
+            ]);
         });
 
         test('pushes a plain tag object', async () => {

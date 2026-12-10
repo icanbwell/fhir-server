@@ -14,6 +14,7 @@ const { PrepareBodyStep } = require('./steps/prepareBodyStep');
 const { ValidateIncomingStep } = require('./steps/validateIncomingStep');
 const { FindExistingStep } = require('./steps/findExistingStep');
 const { ValidateNewResourceStep } = require('./steps/validateNewResourceStep');
+const { DelegatedAccessCheckStep } = require('./steps/delegatedAccessCheckStep');
 const { AccessCheckStep } = require('./steps/accessCheckStep');
 const { ValidateAgainstStoredStep } = require('./steps/validateAgainstStoredStep');
 const { BuildDocumentStep } = require('./steps/buildDocumentStep');
@@ -36,6 +37,7 @@ const WRITE_STEP_NAMES = Object.freeze([
     'validateIncoming',
     'findExisting',
     'validateNewResource',
+    'delegatedAccessCheck',
     'accessBeforeBuild',
     'validateAgainstStored',
     'buildDocument',
@@ -124,7 +126,7 @@ const isObjectMap = (value) => value !== null && typeof value === 'object' && !A
  */
 class WritePipeline {
     /**
-     * Takes the fourteen shared steps, the variants a profile can name in place of a default step,
+     * Takes the fifteen shared steps, the variants a profile can name in place of a default step,
      * the profiles the pipeline can run, the bulk inserter that flushes the writes, the auditor that
      * audits every run's results, the operation logging manager and the tracer. Throws when
      * `stepVariants` is not an object of step names to variant objects, names a step that is not in
@@ -138,6 +140,7 @@ class WritePipeline {
      * @param {ValidateIncomingStep} validateIncomingStep
      * @param {FindExistingStep} findExistingStep
      * @param {ValidateNewResourceStep} validateNewResourceStep
+     * @param {DelegatedAccessCheckStep} delegatedAccessCheckStep
      * @param {AccessCheckStep} accessCheckStep
      * @param {ValidateAgainstStoredStep} validateAgainstStoredStep
      * @param {BuildDocumentStep} buildDocumentStep
@@ -160,6 +163,7 @@ class WritePipeline {
         validateIncomingStep,
         findExistingStep,
         validateNewResourceStep,
+        delegatedAccessCheckStep,
         accessCheckStep,
         validateAgainstStoredStep,
         buildDocumentStep,
@@ -205,6 +209,11 @@ class WritePipeline {
          */
         this.validateNewResourceStep = validateNewResourceStep;
         assertTypeEquals(validateNewResourceStep, ValidateNewResourceStep);
+        /**
+         * @type {DelegatedAccessCheckStep}
+         */
+        this.delegatedAccessCheckStep = delegatedAccessCheckStep;
+        assertTypeEquals(delegatedAccessCheckStep, DelegatedAccessCheckStep);
         /**
          * @type {AccessCheckStep}
          */
@@ -411,6 +420,7 @@ class WritePipeline {
                 await this._runStepAsync({ run, name: 'validateIncoming', step: this.validateIncomingStep });
                 await this._runStepAsync({ run, name: 'findExisting', step: this.findExistingStep });
                 await this._runStepAsync({ run, name: 'validateNewResource', step: this.validateNewResourceStep });
+                await this._runStepAsync({ run, name: 'delegatedAccessCheck', step: this.delegatedAccessCheckStep });
                 await this._runStepAsync({ run, name: 'accessBeforeBuild', step: this.accessCheckStep });
                 await this._runStepAsync({ run, name: 'validateAgainstStored', step: this.validateAgainstStoredStep });
                 await this._runStepAsync({ run, name: 'buildDocument', step: this.buildDocumentStep });
@@ -654,6 +664,9 @@ class WritePipeline {
         const unknownStepsOff = (profile.off ?? []).filter((name) => !WRITE_STEP_NAMES.includes(name));
         if (unknownStepsOff.length > 0) {
             throw new Error(`Write profile "${profile.name}" turns off unknown step(s): ${unknownStepsOff.join(', ')}`);
+        }
+        if ((profile.off ?? []).includes('delegatedAccessCheck')) {
+            throw new Error(`Write profile "${profile.name}" cannot turn off the delegatedAccessCheck step`);
         }
         if (profile.variants === undefined) {
             return;

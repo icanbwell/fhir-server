@@ -5,10 +5,10 @@ const { COLLECTION } = require('../../constants');
 /**
  * Keeps one entry per member in an embedded Group's member[], on every write that stores one:
  * a POST and a PUT that creates the Group (CreateOperation, UpdateOperation), a PUT or $merge
- * combining the stored Group with the sent one (MergeManager.mergeExistingAsync merges the stored
- * Group's own repeated members first, then ResourceMerger the combined result), a $merge that
- * creates the Group, from one entry or several (MergeManager.mergeInsertAsync), and a PATCH
- * applied to the stored Group (PatchOperation). Entries of the same member are merged with
+ * combining the stored Group with the sent one (SmartMergeBuilder merges the stored Group's own
+ * repeated members first, then ResourceMerger the combined result), a $merge that creates the
+ * Group, from one entry or several (InsertBuilder), and a PATCH applied to the stored Group
+ * (PatchBuilder). Entries of the same member are merged with
  * mergeDuplicateMembers, so a payload that lists a member twice is stored with one entry for it.
  *
  * A write that sends its members to ClickHouse is left as it is: that path tracks members by

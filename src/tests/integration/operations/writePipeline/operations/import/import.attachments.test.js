@@ -10,8 +10,6 @@ const {
     registerImportTestHooks,
     fixture,
     fixtureChanged,
-    useWritePath,
-    withEachPath,
     expectedFileOf,
     writesExpectedFile,
     expectMatchesExpectedFile,
@@ -171,14 +169,13 @@ const withTimesInTextsReplaced = (recorded) => JSON.parse(
     )
 );
 
-describe('$import attachments on the old and the new write path', () => {
+describe('$import attachments', () => {
     registerImportTestHooks();
 
     /**
      * Each case has a stable `key`, which names its expected file under `expected/attachments`, the
      * `lines`, the `env` they need and an optional `prepare` that changes the worker's container
-     * before the range runs. A case that differs on the new path sets `expectedNew` to the row of the
-     * plan's differences that it shows.
+     * before the range runs.
      */
     const cases = [
         {
@@ -207,7 +204,6 @@ describe('$import attachments on the old and the new write path', () => {
         {
             key: 'uploadFailsForOneLine',
             name: 'fails the line whose attachment GridFS refuses and imports the line next to it',
-            expectedNew: 'difference 8: the text of a thrown merge error lists _uuid before _sourceAssigningAuthority',
             prepare: failUploadsOfOneDocument,
             lines: [
                 documentReferenceWith(UPLOAD_FAILS_ID, (attachment) => {
@@ -227,17 +223,14 @@ describe('$import attachments on the old and the new write path', () => {
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $writePath path', async ({
+    test.each(cases)('$name', async ({
         key,
-        writePath,
-        expectedNew,
         lines,
         env = {},
         prepare = async () => {}
     }) => {
         const request = await createTestRequest();
         Object.assign(process.env, env);
-        useWritePath(writePath);
         await startImportAsync(request);
         const container = createImportContainer(lines);
         await prepare(container);
@@ -252,8 +245,8 @@ describe('$import attachments on the old and the new write path', () => {
                 readBack: await readBackAsync(request, lines),
                 ...(await cloudStorageOfAsync(container))
             }),
-            file: expectedFileOf({ directory: ATTACHMENTS_EXPECTED_DIRECTORY, key, expectedNew, writePath }),
-            write: writesExpectedFile({ expectedNew, writePath })
+            file: expectedFileOf({ directory: ATTACHMENTS_EXPECTED_DIRECTORY, key }),
+            write: writesExpectedFile()
         });
     });
 });
