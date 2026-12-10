@@ -9,22 +9,22 @@ field held in S3, the same way `Binary.data` is today. Writes that are rejected 
 return the full resource, and nothing is truncated or dropped.
 
 **Scope: the Composition resource and its whole `section` field only.** No other resource type and no
-other Composition field is offloaded, and there is no generic "any resource over 15 MiB" fallback.
+other Composition field is offloaded, and there is no generic "any-oversized-resource" fallback.
 
 ## Resolved decisions
 
 1. **`Composition.section` is a configured externalized field**, onboarded the way `Binary.data` is
    (`src/dataLayer/base64DataResources.json` → `{ dataPath, blobMetaPath }`), reusing `Base64DataManager`.
-2. **Size trigger: configurable, default 15 MiB.** The threshold is set by `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`
-   (default 15,728,640). The gate is on the **size of `section` itself**, as for `Binary.data`: when the
-   serialized `section` reaches the threshold it is moved to S3. 15 rather than 16 MiB leaves about
-   1 MiB for the rest of the document, the sidecar and the history wrapper.
+2. **Size trigger: configurable, default 14 MiB.** The threshold is set by `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`
+   (default 14,680,064). The gate is on the **size of `section` itself**, as for `Binary.data`: when the
+   serialized `section` reaches the threshold it is moved to S3. 14 rather than 16 MiB leaves about
+   2 MiB for the rest of the document, the sidecar and the history wrapper.
 3. **Sticky.** Once a field is in S3 (`_blobMeta` present), every later write of that field goes to
-   S3, even if the resource shrinks below 15 MiB. No flip-flopping between inline and S3.
+   S3, even if the resource shrinks below 14 MiB. No flip-flopping between inline and S3.
 4. **S3 is preferred on read and write.** When `_blobMeta` is present, the S3 object is the source of
    truth. An inline copy of the field found beside it is ignored on read and removed on the next write.
 5. **Live objects, history objects, hash-skip, supersede sweep, rollback and delete cleanup are the
-   existing Binary mechanics.** This design adds a JSON codec and the sticky/15 MiB rules; it does not
+   existing Binary mechanics.** This design adds a JSON codec and the sticky/14 MiB rules; it does not
    add a second storage mechanism.
 
 ## Non-goals
@@ -96,7 +96,7 @@ options. It is the same `{ dataPath, blobMetaPath }` shape as Binary:
 
 New env vars (read in `configManager.js`, wired like the existing base64 settings):
 
-- `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`, default `15728640` (15 MiB). Validated at startup: must be a positive
+- `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`, default `14680064` (14 MiB). Validated at startup: must be a positive
   integer below the 16 MiB BSON limit minus headroom for the sidecar and history wrapper; otherwise the
   server logs an error and falls back to the default.
 - `COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off. Sits under the existing
@@ -113,7 +113,7 @@ the canonical JSON that is serialized anyway for hashing and upload, so there is
 pass and no BSON calculation. Types without a configured entry are never touched.
 
 Residual risk: the gate does not see the rest of the document. A Composition whose non-`section` fields
-exceed about 1 MiB (16 MiB minus the 15 MiB default) can still fail the Mongo write while `section` is
+exceed about 2 MiB (16 MiB minus the 14 MiB default) can still fail the Mongo write while `section` is
 just under the threshold. This is rare, and an operator can lower `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`. The
 existing `isDocumentSizeError` handling still reports such a write as failed rather than dropping it.
 
@@ -173,7 +173,7 @@ Requirements for Composition specifically:
 `transformHistoryAsync` mirrors the bytes to `{Type}_4_0_0_History/{uuid}/{hash}` and stores
 `_blobMeta` on the history entry, so a history document stays small. History patch
 diagnostics for the path are replaced by a placeholder, as `<data_value>` is for Binary, and
-`rehydrateHistoryDiagnostics` / `historyRead: true` restore them. Without this a 15 MiB resource would
+`rehydrateHistoryDiagnostics` / `historyRead: true` restore them. Without this a 14 MiB resource would
 produce a >16 MiB history document, so history handling is in scope, not optional.
 
 ### 6. Search
@@ -188,7 +188,7 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
 - Default behavior: a query that uses `section` or `entry` still runs, but a Composition whose
   `section` is offloaded cannot match. The Bundle carries an `OperationOutcome` warning entry
   ("`section`/`entry` do not match offloaded Compositions") so the gap is visible, not silent. Offloaded
-  documents are rare (over 15 MiB), so most results are unaffected.
+  documents are rare (over 14 MiB), so most results are unaffected.
 - If the `entry` callers need full results, the follow-up is a bounded side index of
   `section.code` values only (small). `entry` references are what makes the section large, so they are
   not indexed.
@@ -202,7 +202,7 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
   deletes objects older than a grace period whose uuid/key is not referenced by the document's
   `_blobMeta`. No S3 lifecycle expiry on the live bucket (it would delete live data).
 - **Backfill:** none required. Compositions over 16 MiB were never stored, and v3 re-sends them
-  (`$merge`). Under-limit Compositions stay inline until they grow past 15 MiB; sticky applies from
+  (`$merge`). Under-limit Compositions stay inline until they grow past 14 MiB; sticky applies from
   then on. An optional admin script can offload existing large inline Compositions to relieve Mongo.
 - **Rollback of the feature:** disabling the flag stops new offloads but keeps reads working. Turning
   off reads would make offloaded Compositions appear without `section`; the flag for reads must stay on
@@ -235,7 +235,7 @@ Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download
 - JSON codec round-trip: nested sections, unicode, empty array, key-order independence of the hash.
 - Create/PUT/PATCH/`$merge` with a Composition whose `section` is over the threshold: stored with `_blobMeta`, no inline
   `section`, read returns the full resource, history entry is small and its version reads back.
-- **Sticky:** shrink the same Composition below 15 MiB; it stays in S3 and a read still works.
+- **Sticky:** shrink the same Composition below 14 MiB; it stays in S3 and a read still works.
 - `section` under the threshold from the start: stays inline, no S3 calls. A large non-`section` field
   with a small `section` does not trigger an offload.
 - `$merge` with identical content: no upload (hash-skip). With `section` omitted under smartMerge: kept.

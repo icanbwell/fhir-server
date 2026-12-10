@@ -33,7 +33,7 @@ then restored unfiltered.
 ## Task 2 — Config and flags
 
 - `src/utils/configManager.js`: `compositionSectionOffloadThresholdBytes` (`COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`,
-  default 15728640, configurable; reject values at or above the BSON limit headroom), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
+  default 14680064, configurable; reject values at or above the BSON limit headroom), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
   a per-request hydration byte budget.
 - Unit tests for defaults, parsing, an override and an invalid threshold falling back to the default next to the existing configManager tests.
 - Add the plain `{ dataPath: "/section", blobMetaPath: "/_blobMeta" }` Composition entry to
@@ -56,7 +56,7 @@ Files: `src/dataLayer/base64DataManager.js`, `src/utils/contentHash.js` (reuse),
    threshold stays inline with no S3 call; at/above uploads; a large non-`section` field with a small
    `section` stays inline; Binary behavior unchanged.
 4. Sticky: before the "below threshold, clear sidecar" return, keep uploading for a non-string leaf when a prior
-   sidecar exists. Tests: grow past 15 MiB, shrink, still in S3 and still reads; explicit removal still
+   sidecar exists. Tests: grow past 14 MiB, shrink, still in S3 and still reads; explicit removal still
    clears the sidecar and sweeps the live object; omission under `smartMerge` keeps it.
 5. S3-preferred read: when the sidecar exists, ignore an inline value and drop it on the next write.
 6. Memory guard: bounded concurrency and the byte budget in `_processRetrieveEntry`; over budget returns
@@ -105,7 +105,7 @@ only. Alert on `resource_hydrate_missing_total`.
 
 1. Merge with the flag off; run the full suite (`JEST_MAX_OLD_SPACE_SIZE=6144 make tests`) and lint.
 2. Enable in a lower environment; replay a >16 MiB Composition through `$merge`; check the metrics and
-   the 15 MiB boundary; benchmark canonical-JSON serialize + hash on a 14 MB `section`.
+   the 14 MiB boundary; benchmark canonical-JSON serialize + hash on a 14 MiB `section`.
 3. Enable in production after EA approval; watch hydrate latency and memory on the reader pods.
 4. Tell the composition service team when writes over 16 MiB start succeeding (their 16 MB
    rejection handling then stops firing).
@@ -114,6 +114,6 @@ only. Alert on `resource_hydrate_missing_total`.
 
 - Read order (Task 1) is the only item that can leak data; do not enable the flag before it lands.
 - Serialize and hash cost on 14 MB sections (Task 8 benchmark).
-- Non-`section` fields over about 1 MiB can still breach 16 MiB (spec §2); such writes fail as today.
+- Non-`section` fields over about 2 MiB can still breach 16 MiB (spec §2); such writes fail as today.
 - Reader memory under fan-out (Task 3.6).
 - Request body limit (~100 MB) is unchanged; larger Compositions still return 413.
