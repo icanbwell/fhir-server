@@ -66,7 +66,6 @@ const { FhirOperationsManager } = require('../../operations/fhirOperationsManage
 const { SearchBundleOperation } = require('../../operations/search/searchBundle');
 const { MergeOperation } = require('../../operations/merge/merge');
 const { MergeManager } = require('../../operations/merge/mergeManager');
-const { FastDatabaseBulkInserter } = require('../../dataLayer/fastDatabaseBulkInserter');
 const { MongoBulkWriteExecutor } = require('../../dataLayer/bulkWriteExecutors/mongoBulkWriteExecutor');
 const { SourceAssigningAuthorityColumnHandler } = require('../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
 const { UuidColumnHandler } = require('../../preSaveHandlers/handlers/uuidColumnHandler');
@@ -274,11 +273,11 @@ describe('createContainer', () => {
         expect(manager.mergeOperation).toBe(container.mergeOperation);
     });
 
-    test('mergeManager is wired to the fast bulk inserter under the databaseBulkInserter property', () => {
+    test('the bulk import Task state machine writes through the import Task writer', () => {
         const container = createContainer();
         expect(container.mergeManager).toBeInstanceOf(MergeManager);
-        expect(container.mergeManager.databaseBulkInserter).toBeInstanceOf(FastDatabaseBulkInserter);
-        expect(container.mergeManager.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
+        expect(container.bulkImportTaskStateMachine.importTaskWriter).toBe(container.importTaskWriter);
+        expect(container.importTaskWriter.writePipeline).toBe(container.writePipeline);
     });
 
     test('createOperation is wired to the write pipeline and the create responder', () => {

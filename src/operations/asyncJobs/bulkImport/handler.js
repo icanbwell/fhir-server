@@ -1213,8 +1213,7 @@ class BulkImportHandler {
 
     /**
      * Queues AuditEvent entries for every resource this range created/updated/failed,
-     * grouped by resourceType, mirroring MergeManager.logAuditEntriesForMergeResults --
-     * the same pattern the $merge operation uses. Deferred via postRequestProcessor so it
+     * grouped by resourceType, as WriteAuditor audits the results of a $merge. Deferred via postRequestProcessor so it
      * runs alongside the other end-of-range cleanup in the finally block below.
      * @param {Object} params
      * @param {FhirRequestInfo} params.requestInfo
@@ -1264,7 +1263,7 @@ class BulkImportHandler {
                         }
                     }
                     // error audits are logged for all resource types, including AuditEvent,
-                    // to match mergeManager's logAuditEntriesForMergeResults.
+                    // to match WriteAuditor.
                     for (const entry of failedItems) {
                         await this.auditLogger.logErrorAuditEntryAsync({
                             requestInfo,

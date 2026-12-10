@@ -6,7 +6,10 @@ jestObj.mock('@icanbwell/fhirpatientsummary', () => ({
 }));
 
 const { createContainer } = require('../../../../../../createContainer');
-const { IMPORT_WRITE_PROFILE } = require('../../../../../../operations/writePipeline/operations/import/profile');
+const {
+    IMPORT_WRITE_PROFILE,
+    IMPORT_TASK_WRITE_PROFILE
+} = require('../../../../../../operations/writePipeline/operations/import/profile');
 const {
     ADMIN_LINK_WRITE_PROFILE,
     ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
@@ -59,5 +62,28 @@ describe('IMPORT_WRITE_PROFILE', () => {
 
         expect(container.importResponder).toBeInstanceOf(ImportResponder);
         expect(container.importResponder).toBe(container.importResponder);
+    });
+});
+
+describe('IMPORT_TASK_WRITE_PROFILE', () => {
+    test('is the import profile under its own name, with the stored Task supplied by the caller and an insert that fails when the Task exists', () => {
+        expect(IMPORT_TASK_WRITE_PROFILE).toStrictEqual({
+            ...IMPORT_WRITE_PROFILE,
+            name: 'importTask',
+            variants: { findExisting: 'supplied', write: 'rejectIfExists' }
+        });
+    });
+
+    test('is frozen, with a frozen variants map', () => {
+        expect(Object.isFrozen(IMPORT_TASK_WRITE_PROFILE)).toBe(true);
+        expect(Object.isFrozen(IMPORT_TASK_WRITE_PROFILE.variants)).toBe(true);
+    });
+
+    test('is registered with the write pipeline the container builds, with the primary variant', () => {
+        const container = createContainer();
+
+        expect(container.writePipeline.registeredProfiles.has(IMPORT_TASK_WRITE_PROFILE)).toBe(true);
+        expect(container.writePipeline.stepVariants.findExisting.supplied).toBeDefined();
+        expect(container.writePipeline.stepVariants.write.rejectIfExists).toBeDefined();
     });
 });

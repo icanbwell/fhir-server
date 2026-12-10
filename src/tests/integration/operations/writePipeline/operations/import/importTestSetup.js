@@ -277,7 +277,8 @@ const normalizeAuditEvents = (auditEvents, fileIds) => {
 
 /**
  * Collects what a run left behind: the stored resources, their history, the AuditEvents, and the
- * GridFS files, with the generated ids and times normalized.
+ * GridFS files, with the generated ids and times normalized. The `$import` Task is left out of the
+ * stored resources, their history and the AuditEvents: the orchestrator writes it, not the range.
  */
 const collectStateAsync = async (container) => {
     const manager = container.mongoDatabaseManager;
@@ -285,10 +286,11 @@ const collectStateAsync = async (container) => {
         await manager.getClientDbAsync(), '_4_0_0', ['Task_4_0_0']
     );
     const history = await collectDocumentsAsync(
-        await manager.getResourceHistoryDbAsync(), '_4_0_0_History'
+        await manager.getResourceHistoryDbAsync(), '_4_0_0_History', ['Task_4_0_0_History']
     );
     const auditDb = await manager.getAuditDbAsync();
-    const auditEvents = await auditDb.collection('AuditEvent_4_0_0').find({}).toArray();
+    const auditEvents = (await auditDb.collection('AuditEvent_4_0_0').find({}).toArray())
+        .filter((event) => !event.entity?.some((entity) => entity.what?.reference?.startsWith('Task/')));
     const gridFsFiles = await (await manager.getGridFsBucket()).find({}).toArray();
     const fileIds = gridFsFiles.map((file) => String(file._id));
 
