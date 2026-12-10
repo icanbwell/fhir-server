@@ -37,6 +37,10 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
 11. **Bucket policy is confirmed.** The resource bucket's retention, encryption and access policy satisfy
     the PHI requirements for Composition, and neither the history prefix nor the ClickHouse history store
     expires data.
+12. **Hydrate before enrich, on every read path.** The S3 read (`RETRIEVE`) runs before enrichment, so the
+    section filters and the data view control see the real `section`. Today `searchById` enriches first,
+    which would restore an offloaded section unfiltered (§4). This is a security requirement, not an
+    optimization, and the flag stays off until it is fixed on every path.
 
 ## Non-goals
 

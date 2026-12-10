@@ -21,8 +21,8 @@ then restored unfiltered.
   a view-control-excluded section, force it into S3 (low threshold in the test), read by id, search and
   `$everything`; assert the sections are removed. Fails today only once Task 3 exists, so write it
   against a Binary-style stub first and keep it as the regression guard.
-- Move `base64DataManager.transformAsync(RETRIEVE)` ahead of `enrichmentManager.enrichAsync` in
-  `src/operations/searchById/searchById.js`. Audit `mongoStreamReader.js` (~247), `searchManager.js`
+- Rule: hydrate (`RETRIEVE`) always runs before enrichment. Move `base64DataManager.transformAsync(RETRIEVE)`
+  ahead of `enrichmentManager.enrichAsync` in `src/operations/searchById/searchById.js`. Audit `mongoStreamReader.js` (~247), `searchManager.js`
   (~1734), `everythingHelper.js` (~2145), `graphHelpers.js` and `resourcePreparer.js` (~131–156) for the
   same order and fix each.
 - Skip the download when `section` is not projected (`_elements`) — assert zero downloads.
