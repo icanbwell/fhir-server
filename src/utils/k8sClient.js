@@ -1,9 +1,85 @@
 const k8s = require('@kubernetes/client-node');
 const { assertTypeEquals } = require('./assertType');
 const { ConfigManager } = require('./configManager');
-const { logError, logInfo } = require('../operations/common/logging');
+const { logError, logInfo, logWarn } = require('../operations/common/logging');
 const { generateUUID } = require('./uid.util');
 const { RethrownError } = require('./rethrownError');
+
+const MEMORY_UNITS = { '': 1, k: 1e3, M: 1e6, G: 1e9, Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3 };
+const MAX_MEMORY_BYTES = 16 * 1e9; // 16G
+const MAX_CPU = 4;
+const MAX_TTL_SECONDS_AFTER_FINISHED = 7 * 24 * 60 * 60; // 7 days
+
+/**
+ * Parses a memory quantity into bytes
+ * @param {*} value
+ * @return {number|null} bytes, or null if value is not a well-formed quantity
+ */
+function memoryBytes(value) {
+    const match = typeof value === 'string' && /^([0-9]+)(k|M|G|Ki|Mi|Gi)?$/.exec(value);
+    return match ? Number(match[1]) * MEMORY_UNITS[match[2] || ''] : null;
+}
+
+/**
+ * Returns value if it is a bounded memory quantity, otherwise the default
+ * @param {string} paramName name of the context param, used when logging a replaced value
+ * @param {*} value
+ * @param {string} defaultValue
+ * @return {string}
+ */
+function safeMemory(paramName, value, defaultValue) {
+    if (value === undefined || value === null) {
+        return defaultValue;
+    }
+    const bytes = memoryBytes(value);
+    if (bytes !== null && bytes > 0 && bytes <= MAX_MEMORY_BYTES) {
+        return value;
+    }
+    logWarn(`Ignoring invalid or too large export job param ${paramName}, using ${defaultValue}`);
+    return defaultValue;
+}
+
+/**
+ * Returns value if it is a bounded cpu quantity, otherwise the default
+ * @param {string} paramName name of the context param, used when logging a replaced value
+ * @param {*} value
+ * @param {string} defaultValue
+ * @return {string}
+ */
+function safeCpu(paramName, value, defaultValue) {
+    if (value === undefined || value === null) {
+        return defaultValue;
+    }
+    if (typeof value === 'string' && /^[0-9]+$/.test(value)) {
+        const cpu = Number(value);
+        if (cpu > 0 && cpu <= MAX_CPU) {
+            return value;
+        }
+    }
+    logWarn(`Ignoring invalid or too large export job param ${paramName}, using ${defaultValue}`);
+    return defaultValue;
+}
+
+/**
+ * Returns value as an integer number of seconds if it is within bounds, otherwise the default
+ * @param {*} value
+ * @param {number} defaultValue
+ * @return {number}
+ */
+function safeTtlSeconds(value, defaultValue) {
+    if (value === undefined || value === null) {
+        return defaultValue;
+    }
+    const isIntegerLike =
+        (typeof value === 'string' && /^[0-9]+$/.test(value)) || Number.isInteger(value);
+    const seconds = isIntegerLike ? Number(value) : NaN;
+    if (seconds >= 0) {
+        // a well-formed but too long ttl is clamped to the maximum instead of replaced by the default
+        return Math.min(seconds, MAX_TTL_SECONDS_AFTER_FINISHED);
+    }
+    logWarn(`Ignoring invalid export job param ttlSecondsAfterFinished, using ${defaultValue}`);
+    return defaultValue;
+}
 
 class K8sClient {
     /**
@@ -115,12 +191,19 @@ class K8sClient {
             container.env = envVars;
             container.envFrom = [envFromSource];
             const resourceRequirements = new k8s.V1ResourceRequirements();
+            const limitsMemory = safeMemory('limitsMemory', context?.limitsMemory, '8G');
+            let requestsMemory = safeMemory('requestsMemory', context?.requestsMemory, '2G');
+            // Kubernetes rejects a pod whose memory request is above its limit
+            if (memoryBytes(requestsMemory) > memoryBytes(limitsMemory)) {
+                logWarn(`Lowering export job requestsMemory to limitsMemory ${limitsMemory}`);
+                requestsMemory = limitsMemory;
+            }
             resourceRequirements.requests = {
-                cpu: context?.ram ?? '1',
-                memory: context?.requestsMemory ?? '2G'
+                cpu: safeCpu('ram', context?.ram, '1'),
+                memory: requestsMemory
             };
             resourceRequirements.limits = {
-                memory: context?.limitsMemory ?? '8G'
+                memory: limitsMemory
             };
             container.resources = resourceRequirements;
             container.args = scriptCommand.split(' ');
@@ -142,7 +225,7 @@ class K8sClient {
             const jobSpec = new k8s.V1JobSpec();
             jobSpec.template = template;
             jobSpec.backoffLimit = 0;
-            jobSpec.ttlSecondsAfterFinished = context?.ttlSecondsAfterFinished ?? 60;
+            jobSpec.ttlSecondsAfterFinished = safeTtlSeconds(context?.ttlSecondsAfterFinished, 60);
             job.spec = jobSpec;
 
             return job;
