@@ -16,9 +16,9 @@ other Composition field is offloaded, and there is no generic "any resource over
 1. **`Composition.section` is a configured externalized field**, onboarded the way `Binary.data` is
    (`src/dataLayer/base64DataResources.json` → `{ dataPath, blobMetaPath }`), reusing `Base64DataManager`.
 2. **Size trigger: configurable, default 15 MiB.** The threshold is set by `RESOURCE_OFFLOAD_THRESHOLD_BYTES`
-   (default 15,728,640). When the Composition about to be written reaches the threshold,
-   its `section` is moved to S3. 15 rather than 16 leaves room for the sidecar, the
-   history wrapper and BSON overhead.
+   (default 15,728,640). The gate is on the **size of `section` itself**, as for `Binary.data`: when the
+   serialized `section` reaches the threshold it is moved to S3. 15 rather than 16 MiB leaves about
+   1 MiB for the rest of the document, the sidecar and the history wrapper.
 3. **Sticky.** Once a field is in S3 (`_blobMeta` present), every later write of that field goes to
    S3, even if the resource shrinks below 15 MiB. No flip-flopping between inline and S3.
 4. **S3 is preferred on read and write.** When `_blobMeta` is present, the S3 object is the source of
@@ -86,7 +86,7 @@ other Composition field is offloaded, and there is no generic "any resource over
     "dataPath": "/section",
     "blobMetaPath": "/_sectionBlobMeta",
     "encoding": "json",
-    "mode": "sizeGated",
+    "thresholdSetting": "resourceOffloadThresholdBytes",
     "sticky": true
   }]
 }
@@ -95,7 +95,7 @@ other Composition field is offloaded, and there is no generic "any resource over
 | Field | Default | Meaning |
 |---|---|---|
 | `encoding` | `base64` | `base64`: the leaf is a string (today). `json`: the leaf is any JSON value, stored as canonical UTF-8 JSON. |
-| `mode` | `threshold` | `threshold`: offload when the leaf exceeds `BASE64_FIELD_DATA_THRESHOLD_KB` (today). `sizeGated`: offload only when the whole document reaches the resource threshold. |
+| `thresholdSetting` | `base64FieldDataThresholdKb` | Name of the `configManager` setting holding the leaf-size threshold. Default is today's 64 KB setting; Composition points at the 15 MiB one. The leaf is offloaded when its serialized size reaches it. |
 | `sticky` | `false` | Once externalized, always externalized (decision 3). |
 
 New env vars (read in `configManager.js`, wired like the existing base64 settings):
@@ -109,20 +109,19 @@ New env vars (read in `configManager.js`, wired like the existing base64 setting
 A separate sidecar name (`_sectionBlobMeta`) keeps Composition's sidecar from colliding with any
 future Binary-style field. The sidecar is `{ hash, rawSize, lastUpdated }` as today.
 
-### 2. Measuring the 15 MiB trigger
+### 2. Size gate on `section`
 
-`sizeGated` needs the size of the document that will be written. Use `BSON.calculateObjectSize(doc)`
-(from `mongodb`, already a dependency) on the finalized document, in `Base64DataManager` just before
-the field is processed. It is exact for the limit that matters, unlike `JSON.stringify().length`.
+Same shape as Binary: compare the size of the leaf against the entry's threshold. For `json` encoding
+the size is the byte length of the canonical JSON that is serialized anyway for hashing and upload, so
+there is no extra measurement pass and no BSON calculation. Types without a configured entry are never
+touched.
 
-Cost: one pass over the document, and only for resource types that have a `sizeGated` entry
-(Composition). All other types skip it. Benchmark on a 14 MB Composition before enabling; if it shows
-up, short-circuit with a cheap pre-check (skip when the incoming payload byte length is under 4 MiB
-and no existing `_sectionBlobMeta`).
+Residual risk: the gate does not see the rest of the document. A Composition whose non-`section` fields
+exceed about 1 MiB (16 MiB minus the 15 MiB default) can still fail the Mongo write while `section` is
+just under the threshold. This is rare, and an operator can lower `RESOURCE_OFFLOAD_THRESHOLD_BYTES`. The
+existing `isDocumentSizeError` handling still reports such a write as failed rather than dropping it.
 
-Because a write measures the final merged document, a small `$merge` that grows an existing
-near-limit Composition crosses the trigger correctly, and a write over an existing `_sectionBlobMeta`
-never needs to measure (sticky).
+A write over an existing `_sectionBlobMeta` skips the size check entirely (sticky).
 
 ### 3. Write path
 
@@ -130,8 +129,8 @@ Inside `_processEntry` for an entry with `encoding: json`:
 
 1. Value absent → unchanged behavior (explicit removal clears the sidecar and sweeps the live
    object; omission under `smartMerge` keeps it, via `reconcileLeavesAsync`).
-2. Decide whether to externalize: `sticky && priorBlobMeta` → yes; else `mode === sizeGated` →
-   `BSON size ≥ RESOURCE_OFFLOAD_THRESHOLD_BYTES`; else the existing leaf-size rule.
+2. Decide whether to externalize: `sticky && priorBlobMeta` → yes; else serialized `section` size
+   `≥` the entry's threshold (`RESOURCE_OFFLOAD_THRESHOLD_BYTES` for Composition).
 3. Serialize with a canonical, key-sorted `JSON.stringify` so the same content always hashes the same,
    regardless of key order in the request versus Mongo. `computeContentHashAsync(bytes)`.
 4. If `!alwaysCreateNew` (`$merge`) and the hash equals `priorBlobMeta.hash` and the live object still
@@ -238,10 +237,11 @@ hydrate carry size and key prefix, never content.
 Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download-count spies):
 
 - JSON codec round-trip: nested sections, unicode, empty array, key-order independence of the hash.
-- Create/PUT/PATCH/`$merge` with a Composition over 15 MiB: stored with `_sectionBlobMeta`, no inline
+- Create/PUT/PATCH/`$merge` with a Composition whose `section` is over the threshold: stored with `_sectionBlobMeta`, no inline
   `section`, read returns the full resource, history entry is small and its version reads back.
 - **Sticky:** shrink the same Composition below 15 MiB; it stays in S3 and a read still works.
-- Under 15 MiB from the start: stays inline, no S3 calls, no size measurement for other types.
+- `section` under the threshold from the start: stays inline, no S3 calls. A large non-`section` field
+  with a small `section` does not trigger an offload.
 - `$merge` with identical content: no upload (hash-skip). With `section` omitted under smartMerge: kept.
 - Explicit `section` removal clears the sidecar and the live object.
 - Failed Mongo write after upload: uploaded object deleted. Version conflict: reconcile as for Binary.

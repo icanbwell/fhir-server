@@ -36,7 +36,7 @@ then restored unfiltered.
   default 15728640, configurable; reject values at or above the BSON limit headroom), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
   a per-request hydration byte budget.
 - Unit tests for defaults, parsing, an override and an invalid threshold falling back to the default next to the existing configManager tests.
-- Extend `src/dataLayer/base64DataResources.json` loading to read the optional `encoding`, `mode` and
+- Extend `src/dataLayer/base64DataResources.json` loading to read the optional `encoding`, `thresholdSetting` and
   `sticky` fields (defaults keep Binary identical). Add the Composition entry behind the flag: when the
   flag is off the entry is ignored.
 
@@ -51,9 +51,10 @@ Files: `src/dataLayer/base64DataManager.js`, `src/utils/contentHash.js` (reuse),
    `_uploadFreshLiveObjectAsync`, `_processRetrieveEntry`, `reconcileLeavesAsync`, `_processHistoryEntry`
    with codec calls. Existing Binary tests must pass unchanged (run the full blobStorage unit and
    integration suites after this step).
-3. Size gate: for `mode: sizeGated`, offload only when `BSON.calculateObjectSize(resource)` reaches the
-   threshold; skip measuring when `sticky && priorBlobMeta`. Tests: below threshold stays inline with no
-   S3 call; at/above uploads; other resource types never measured.
+3. Size gate: offload when the serialized `section` size reaches the entry's `thresholdSetting` value
+   (default stays the 64 KB Binary setting); skip the check when `sticky && priorBlobMeta`. Tests: below
+   threshold stays inline with no S3 call; at/above uploads; a large non-`section` field with a small
+   `section` stays inline; Binary behavior unchanged.
 4. Sticky: before the "below threshold, clear sidecar" return, keep uploading when `sticky` and a prior
    sidecar exists. Tests: grow past 15 MiB, shrink, still in S3 and still reads; explicit removal still
    clears the sidecar and sweeps the live object; omission under `smartMerge` keeps it.
@@ -104,7 +105,7 @@ only. Alert on `resource_hydrate_missing_total`.
 
 1. Merge with the flag off; run the full suite (`JEST_MAX_OLD_SPACE_SIZE=6144 make tests`) and lint.
 2. Enable in a lower environment; replay a >16 MiB Composition through `$merge`; check the metrics and
-   the 15 MiB boundary; benchmark `calculateObjectSize` on a 14 MB document.
+   the 15 MiB boundary; benchmark canonical-JSON serialize + hash on a 14 MB `section`.
 3. Enable in production after EA approval; watch hydrate latency and memory on the reader pods.
 4. Tell the composition service team when writes over 16 MiB start succeeding (their 16 MB
    rejection handling then stops firing).
@@ -112,6 +113,7 @@ only. Alert on `resource_hydrate_missing_total`.
 ## Risks to watch
 
 - Read order (Task 1) is the only item that can leak data; do not enable the flag before it lands.
-- Hash cost and BSON measurement on 14 MB documents (Task 8 benchmark).
+- Serialize and hash cost on 14 MB sections (Task 8 benchmark).
+- Non-`section` fields over about 1 MiB can still breach 16 MiB (spec §2); such writes fail as today.
 - Reader memory under fan-out (Task 3.6).
 - Request body limit (~100 MB) is unchanged; larger Compositions still return 413.
