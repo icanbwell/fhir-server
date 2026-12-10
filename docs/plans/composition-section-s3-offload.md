@@ -11,8 +11,6 @@ Conventions: CommonJS, camelCase files, no ticket IDs in code or tests, new clas
 ## Task 0 — Blockers before code (no code)
 
 - Start the Tech Design Doc and the ADR (`docs/adr/`). Code may proceed on the branch; merge waits on EA.
-- Link the Tech Design Review (Jira) and the ADR on the PR before any code merges.
-- The ADR records the one-way door (spec §8: an offloaded Composition over 16 MiB inline cannot be rehydrated) and the other-readers table (spec §7).
 
 ## Task 1 — Read-order fix (security, do first)
 
