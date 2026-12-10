@@ -60,7 +60,8 @@ jestObj.mock('../../../utils/configManager', () => ({
 
 jestObj.mock('../../../operations/common/logging', () => ({
     logError: jestObj.fn(),
-    logInfo: jestObj.fn()
+    logInfo: jestObj.fn(),
+    logWarn: jestObj.fn()
 }));
 
 jestObj.mock('../../../utils/uid.util', () => ({
@@ -78,7 +79,7 @@ jestObj.mock('../../../utils/rethrownError', () => ({
 }));
 
 const { K8sClient } = require('../../../utils/k8sClient');
-const { logError, logInfo } = require('../../../operations/common/logging');
+const { logError, logInfo, logWarn } = require('../../../operations/common/logging');
 
 describe('K8sClient', () => {
     let k8sClient;
@@ -211,6 +212,60 @@ describe('K8sClient', () => {
             };
             const job = await k8sClient.createJobBody({ scriptCommand, context: contextWithResources });
             expect(job).toBeDefined();
+        });
+
+        describe('resource bounds', () => {
+            const resourcesFor = async (ctx) => {
+                const job = await k8sClient.createJobBody({ scriptCommand, context: ctx });
+                const container = job.spec.template.spec.containers[0];
+                return container.resources;
+            };
+
+            test.each([
+                ['defaults when unset', {}, '1', '2G', '8G'],
+                ['valid values pass through', { ram: '2', requestsMemory: '4G', limitsMemory: '16G' }, '2', '4G', '16G'],
+                ['upper bounds are allowed', { ram: '4', requestsMemory: '16G', limitsMemory: '16G' }, '4', '16G', '16G'],
+                ['binary and decimal units', { requestsMemory: '512Mi', limitsMemory: '4Gi' }, '1', '512Mi', '4Gi'],
+                ['lowercase k kilo unit', { requestsMemory: '500000k' }, '1', '500000k', '8G'],
+                ['over-max cpu falls back', { ram: '5' }, '1', '2G', '8G'],
+                ['millicpu falls back', { ram: '500m' }, '1', '2G', '8G'],
+                ['decimal cpu falls back', { ram: '1.5' }, '1', '2G', '8G'],
+                ['zero cpu falls back', { ram: '0' }, '1', '2G', '8G'],
+                ['over-max memory falls back', { limitsMemory: '32G' }, '1', '2G', '8G'],
+                ['unsupported unit T falls back', { requestsMemory: '1T' }, '1', '2G', '8G'],
+                ['uppercase K is not a kubernetes unit', { requestsMemory: '500000K' }, '1', '2G', '8G'],
+                ['decimal memory falls back', { requestsMemory: '1.5G' }, '1', '2G', '8G'],
+                ['non-string values fall back', { ram: 2, requestsMemory: 4e9, limitsMemory: {} }, '1', '2G', '8G'],
+                ['request above limit is lowered to limit', { requestsMemory: '10G', limitsMemory: '32G' }, '1', '8G', '8G'],
+                ['request above default limit is lowered', { requestsMemory: '16G' }, '1', '8G', '8G'],
+                ['request above explicit limit is lowered', { requestsMemory: '4G', limitsMemory: '2G' }, '1', '2G', '2G']
+            ])('%s', async (_name, ctx, cpu, requests, limits) => {
+                const resources = await resourcesFor(ctx);
+                expect(resources.requests).toEqual({ cpu, memory: requests });
+                expect(resources.limits).toEqual({ memory: limits });
+            });
+
+            test('logs a warning when a value is replaced', async () => {
+                await resourcesFor({ limitsMemory: '32G' });
+                expect(logWarn).toHaveBeenCalledWith(expect.stringContaining('limitsMemory'));
+            });
+
+            test.each([
+                ['unset', undefined, 60],
+                ['valid integer', 120, 120],
+                ['valid numeric string', '120', 120],
+                ['zero', 0, 0],
+                ['non-numeric string', 'abc', 60],
+                ['above max', 99999999999, 60],
+                ['negative', -1, 60],
+                ['decimal', 1.5, 60]
+            ])('ttlSecondsAfterFinished %s', async (_name, ttl, expected) => {
+                const job = await k8sClient.createJobBody({
+                    scriptCommand,
+                    context: { ttlSecondsAfterFinished: ttl }
+                });
+                expect(job.spec.ttlSecondsAfterFinished).toBe(expected);
+            });
         });
 
         test('sets metadata labels with app and version', async () => {
