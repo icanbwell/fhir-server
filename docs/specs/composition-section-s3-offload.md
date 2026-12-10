@@ -1,7 +1,5 @@
 # Composition `section` in S3 — Design
 
-**Status:** Accepted
-
 ## Goal
 
 A Composition that would exceed MongoDB's 16 MiB document limit is stored with its whole `section`
