@@ -26,6 +26,17 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
 5. **Live objects, history objects, hash-skip, supersede sweep, rollback and delete cleanup are the
    existing Binary mechanics.** This design adds a JSON codec and the sticky/14 MiB rules; it does not
    add a second storage mechanism.
+6. **Reads fail rather than return a partial Composition.** A missing live object, an S3 failure or an
+   over-budget request fails the request (`500`, `503` with `Retry-After`, `413`); a Composition is never
+   returned without its `section` (§4).
+7. **Hydration budget: 1 GiB per request** (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`), sized for about
+   10 sections of 100 MB.
+8. **No compression.** The object is stored as plain canonical JSON (gzip is a non-goal).
+9. **Search on `section`/`entry` does not match offloaded Compositions**; the Bundle carries a warning (§6).
+10. **Orphaned objects from a crash between upload and commit are out of scope**, as for Binary (§7).
+11. **Bucket policy is confirmed.** The resource bucket's retention, encryption and access policy satisfy
+    the PHI requirements for Composition, and neither the history prefix nor the ClickHouse history store
+    expires data.
 
 ## Non-goals
 
