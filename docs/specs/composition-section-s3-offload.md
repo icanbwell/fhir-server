@@ -83,7 +83,7 @@ options. It is the same `{ dataPath, blobMetaPath }` shape as Binary:
 ```json
 {
   "Binary": [{ "dataPath": "/data", "blobMetaPath": "/_blobMeta" }],
-  "Composition": [{ "dataPath": "/section", "blobMetaPath": "/_sectionBlobMeta" }]
+  "Composition": [{ "dataPath": "/section", "blobMetaPath": "/_blobMeta" }]
 }
 ```
 
@@ -102,8 +102,9 @@ New env vars (read in `configManager.js`, wired like the existing base64 setting
 - `COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off. Sits under the existing
   `BASE64_FIELD_CLOUD_STORAGE_ENABLED` (the clients and buckets are the same).
 
-A separate sidecar name (`_sectionBlobMeta`) keeps Composition's sidecar from colliding with any
-future Binary-style field. The sidecar is `{ hash, rawSize, lastUpdated }` as today.
+Composition reuses the sidecar name `_blobMeta`; with one offloaded field per type there is nothing to
+collide with. The sidecar is `{ hash, rawSize, lastUpdated }` as today. It still needs a Composition
+response-serializer exclusion, since the existing one only covers Binary.
 
 ### 2. Size gate on `section`
 
@@ -116,7 +117,7 @@ exceed about 1 MiB (16 MiB minus the 15 MiB default) can still fail the Mongo wr
 just under the threshold. This is rare, and an operator can lower `RESOURCE_OFFLOAD_THRESHOLD_BYTES`. The
 existing `isDocumentSizeError` handling still reports such a write as failed rather than dropping it.
 
-A write over an existing `_sectionBlobMeta` skips the size check entirely (sticky).
+A write over an existing `_blobMeta` skips the size check entirely (sticky).
 
 ### 3. Write path
 
@@ -131,7 +132,7 @@ Inside `_processEntry` for a non-string leaf (`section`):
 4. If `!alwaysCreateNew` (`$merge`) and the hash equals `priorBlobMeta.hash` and the live object still
    exists → no upload, strip the inline value (existing hash-skip path).
 5. Otherwise `_uploadFreshLiveObjectAsync` with the serialized bytes, set
-   `_sectionBlobMeta = { hash, rawSize, lastUpdated }`, and clear the inline `section`.
+   `_blobMeta = { hash, rawSize, lastUpdated }`, and clear the inline `section`.
 6. The Mongo write happens after the upload, as today. On a failed or conflicting write,
    `deleteOwnUploadedLiveObjectsAsync` removes what this request uploaded; on success
    `cleanupPreviousLiveObjectAsync` sweeps superseded keys.
@@ -143,7 +144,7 @@ rollback, key claim, version-conflict reconcile and sweep are reused unchanged.
 ### 4. Read path
 
 `_processRetrieveEntry` for a non-string leaf downloads the live object by key derived from
-`_sectionBlobMeta.lastUpdated`, parses it, and sets `section`. The S3 object wins over any inline value
+`_blobMeta.lastUpdated`, parses it, and sets `section`. The S3 object wins over any inline value
 (decision 4). A missing object degrades as `Binary.data` does: the field is omitted and a metric and
 error log fire; it is never an error response that hides the rest of the resource.
 
@@ -157,7 +158,7 @@ Requirements for Composition specifically:
   stream, `$everything` and `$graph` paths for the same order, and add a test that a sensitive-category
   section is still removed from an offloaded Composition on every read path. Not hydrating where `section` is not needed
   (`_elements` without `section`, list searches that project it away) must still skip the download.
-- **Projection.** Add `_sectionBlobMeta` whenever `section` is projected (the existing generic loop in
+- **Projection.** Add `_blobMeta` whenever `section` is projected (the existing generic loop in
   `searchManager` already does this from the config entry) and keep `projection.section = 1` for the
   view-control case.
 - **Bounded memory and fan-out.** Hydration of several 15–100 MB sections in one search page is the
@@ -170,7 +171,7 @@ Requirements for Composition specifically:
 ### 5. History
 
 `transformHistoryAsync` mirrors the bytes to `{Type}_4_0_0_History/{uuid}/{hash}` and stores
-`_sectionBlobMeta` on the history entry, so a history document stays small. History patch
+`_blobMeta` on the history entry, so a history document stays small. History patch
 diagnostics for the path are replaced by a placeholder, as `<data_value>` is for Binary, and
 `rehydrateHistoryDiagnostics` / `historyRead: true` restore them. Without this a 15 MiB resource would
 produce a >16 MiB history document, so history handling is in scope, not optional.
@@ -199,7 +200,7 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
 - **Orphans:** an upload followed by a process crash before the Mongo write leaves an unreferenced
   object (rollback only runs when the process survives). Add an admin script that lists a prefix and
   deletes objects older than a grace period whose uuid/key is not referenced by the document's
-  `_sectionBlobMeta`. No S3 lifecycle expiry on the live bucket (it would delete live data).
+  `_blobMeta`. No S3 lifecycle expiry on the live bucket (it would delete live data).
 - **Backfill:** none required. Compositions over 16 MiB were never stored, and v3 re-sends them
   (`$merge`). Under-limit Compositions stay inline until they grow past 15 MiB; sticky applies from
   then on. An optional admin script can offload existing large inline Compositions to relieve Mongo.
@@ -232,7 +233,7 @@ hydrate carry size and key prefix, never content.
 Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download-count spies):
 
 - JSON codec round-trip: nested sections, unicode, empty array, key-order independence of the hash.
-- Create/PUT/PATCH/`$merge` with a Composition whose `section` is over the threshold: stored with `_sectionBlobMeta`, no inline
+- Create/PUT/PATCH/`$merge` with a Composition whose `section` is over the threshold: stored with `_blobMeta`, no inline
   `section`, read returns the full resource, history entry is small and its version reads back.
 - **Sticky:** shrink the same Composition below 15 MiB; it stays in S3 and a read still works.
 - `section` under the threshold from the start: stays inline, no S3 calls. A large non-`section` field
@@ -247,7 +248,7 @@ Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download
   bounded concurrency and byte budget.
 - Searching `entry` returns the warning entry. Cross-tenant: an offloaded Composition is not readable
   through another tenant's token (tenant filter runs on the Mongo read before any download).
-- Contract: serialized responses never contain `_sectionBlobMeta`.
+- Contract: serialized responses never contain `_blobMeta`.
 
 ## Open questions
 

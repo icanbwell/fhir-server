@@ -36,7 +36,7 @@ then restored unfiltered.
   default 15728640, configurable; reject values at or above the BSON limit headroom), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
   a per-request hydration byte budget.
 - Unit tests for defaults, parsing, an override and an invalid threshold falling back to the default next to the existing configManager tests.
-- Add the plain `{ dataPath: "/section", blobMetaPath: "/_sectionBlobMeta" }` Composition entry to
+- Add the plain `{ dataPath: "/section", blobMetaPath: "/_blobMeta" }` Composition entry to
   `src/dataLayer/base64DataResources.json`, behind the flag: when the flag is off the entry is ignored.
   No new config keys; behavior follows the leaf type (see spec §1).
 
@@ -68,18 +68,18 @@ Files: `src/dataLayer/base64DataManager.js`, `src/utils/contentHash.js` (reuse),
 - Verify `create`, `update`, `patch`, `mergeManager`/`resourceMerger` and the write-pipeline builders
   need no change beyond the manager (they already call it for Binary); add an integration test per path
   with a Composition over the threshold (use a low test threshold; also one real >16 MiB case).
-- History: assert the history entry holds `_sectionBlobMeta` and stays small, `_history` and vread
+- History: assert the history entry holds `_blobMeta` and stays small, `_history` and vread
   return the full section (`historyRead: true`), and patch diagnostics use the placeholder.
 - Failure paths: Mongo write fails after upload (object deleted), version conflict (reconcile),
   duplicate `$merge` (hash-skip, no upload).
 
 ## Task 5 — Search, projection and serialization
 
-- Confirm the generic `searchManager` loop projects `_sectionBlobMeta` when `section` is projected,
+- Confirm the generic `searchManager` loop projects `_blobMeta` when `section` is projected,
   including the view-control `projection.section = 1` case.
 - Add the `OperationOutcome` warning entry when a search uses `section` or `entry` on a type with an
   offloaded-eligible entry and the flag is on. Test with an offloaded and an inline Composition.
-- Test that responses never contain `_sectionBlobMeta` (check the write serializers; add one next to
+- Test that responses never contain `_blobMeta` (check the write serializers; add one next to
   `src/fhir/writeSerializers/4_0_0/customSerializers/blobMeta.js` if the generated Composition class
   needs it, via the generator, not by editing generated files).
 - Tenant isolation integration test: another tenant's token cannot read an offloaded Composition.
@@ -90,7 +90,7 @@ In `src/admin/scripts/` with a runner in `src/admin/runners/`, following
 `migrateBinaryDataToCloudStorage.js`:
 
 - Orphan sweeper: list the live prefix, delete objects past a grace period that no
-  `_sectionBlobMeta` references; `--dryRun` default on.
+  `_blobMeta` references; `--dryRun` default on.
 - Optional offload of existing large inline Compositions; and rehydrate-to-inline (documents under
   16 MiB only) for rollback.
 
