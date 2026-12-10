@@ -30,7 +30,11 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
    over-budget request fails the request (`500`, `503` with `Retry-After`, `413`); a Composition is never
    returned without its `section` (§4).
 7. **Hydration budget: 1 GiB per request** (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`), sized for about
-   10 sections of 100 MB.
+   10 sections of 100 MB. The budget only protects the process if the pod heap can hold it: the repo
+   default heap (`k8s-start.sh`, `MAX_OLD_SPACE_SIZE_BYTES` 512 MiB split across workers, about 460 MB
+   each) cannot. The effective budget is therefore `min(configured, 25% of the worker's V8 heap limit)`,
+   and the rollout must confirm and, if needed, raise the production heap and worker count before the
+   flag is enabled (§4).
 8. **No compression.** The object is stored as plain canonical JSON (gzip is a non-goal).
 9. **Search on `section`/`entry` does not match offloaded Compositions**; the Bundle carries a warning (§6).
 10. **Orphaned objects from a crash between upload and commit are out of scope**, as for Binary (§7).
@@ -122,8 +126,16 @@ New env vars (read in `configManager.js`, wired like the existing base64 setting
   `BASE64_FIELD_CLOUD_STORAGE_ENABLED` (the clients and buckets are the same).
 
 Composition reuses the sidecar name `_blobMeta`; with one offloaded field per type there is nothing to
-collide with. The sidecar is `{ hash, rawSize, lastUpdated }` as today. It still needs a Composition
-response-serializer exclusion, since the existing one only covers Binary.
+collide with. The sidecar is `{ hash, rawSize, lastUpdated }` as today, where `rawSize` is in **KiB**
+(`Math.ceil(bytes / 1024)`), not bytes; any byte comparison must use `rawSize * 1024`.
+
+**Persistence, not just response hiding.** The generated write serializer for Composition does not list
+`_blobMeta`, and `baseSerialize` deletes keys missing from the serializer map, so a Composition's sidecar
+would be stripped when the prior document is loaded or a history entry is written, losing the pointer to
+S3. After adding the config entry, rerun `generatorScripts/serializers/generate_fast_serializers.py` so
+Composition's `allPropertyToSerializerMap` includes `_blobMeta` (the generator adds it for every type in
+`base64DataResources.json`). Responses must still never contain `_blobMeta`, via the same custom
+serializer mechanism Binary uses.
 
 ### 2. Size gate on `section`
 
@@ -156,6 +168,14 @@ Inside `_processEntry` for a non-string leaf (`section`):
    `deleteOwnUploadedLiveObjectsAsync` removes what this request uploaded; on success
    `cleanupPreviousLiveObjectAsync` sweeps superseded keys.
 
+**Partial `$merge` into an offloaded Composition.** A smart merge of a body carrying only some sections
+must keep the stored sections it leaves out, as for an inline Composition (`mergeArrays` matches by `id`,
+appends new items and honours `-delete`). The stored document reaching the merge has `_blobMeta` but no
+`section`, and `excludeExternalizedLeaves` drops `section` from the diff, so `reconcileLeavesAsync` would
+overwrite the leaf with the incoming value and delete the omitted sections. For a non-string leaf under
+`smartMerge`, hydrate the stored `section` first, run it through the normal array merge, and offload only
+the merged result.
+
 The only code that changes in the existing flow: value typing (`string` → bytes of the codec), the
 sticky branch before the "below threshold, clear sidecar" return, and the size gate. Stash,
 rollback, key claim, version-conflict reconcile and sweep are reused unchanged.
@@ -177,9 +197,10 @@ Requirements for Composition specifically:
   see the real `section`. `searchById` currently runs enrichment first and `RETRIEVE` after
   (`src/operations/searchById/searchById.js`, enrich ~line 258, RETRIEVE ~line 297), so an offloaded
   Composition would be filtered while empty and then have its **unfiltered** section restored: a
-  sensitive-data leak. The order must be reversed for types with a configured entry. Check the search,
-  stream, `$everything` and `$graph` paths for the same order, and add a test that a sensitive-category
-  section is still removed from an offloaded Composition on every read path. Not hydrating where `section` is not needed
+  sensitive-data leak. The order must be reversed for types with a configured entry. Check every caller of `BLOB_OP.RETRIEVE` that
+  enriches: `searchById`, `searchByVersionId` (vread; enrich ~line 420, `RETRIEVE` ~line 430, with
+  `historyRead: true`), search, stream, `$everything`, `$graph` and bulk export, and add a test that a sensitive-category
+  section is still removed from an offloaded Composition on every read path, vread included. Not hydrating where `section` is not needed
   (`_elements` without `section`, list searches that project it away) must still skip the download.
 - **Projection.** Add `_blobMeta` whenever `section` is projected (the existing generic loop in
   `searchManager` already does this from the config entry) and keep `projection.section = 1` for the
@@ -188,11 +209,21 @@ Requirements for Composition specifically:
   main new risk. Cap concurrent retrievals per request (reuse `cloudStorageBatchDownloadSize`),
   and add a per-request byte budget for hydrated JSON (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`,
   default 1 GiB, sized for about 10 sections of 100 MB), checked up front from each sidecar's `rawSize`
-  before anything is downloaded. Over budget fails the whole request with an error `OperationOutcome`
-  (`413`, asking the caller to reduce `_count` or fetch by id) and increments
+  before anything is downloaded. The budget is a **request-scoped counter owned by the caller** of the
+  `RETRIEVE` hook (search, stream reader, `$everything`, `$graph`), not by `_processRetrieveEntry`, which
+  sees one document at a time and has no request context. Over budget fails the request with an error
+  `OperationOutcome` (`413`, asking the caller to reduce `_count` or fetch by id) and increments
   `resource_hydrate_budget_exceeded_total`. It never returns a Composition without `section`.
-- `$everything`, `$graph`, export and bulk export call the same `RETRIEVE` hooks; no new wiring beyond
-  the config entry, but each needs the memory check above.
+  - *Buffered responses:* the total is known from the sidecars before any bytes are written, so the
+    `413` is clean.
+  - *Streamed responses (cursor readers, `_streamResponse`):* the total is not known up front. The
+    counter runs as documents are hydrated; once exceeded, the response is **aborted** (the connection
+    is destroyed and the error logged and counted) instead of being ended normally, so the client sees a
+    failed transfer, never a clean `200` with a truncated body.
+  - *Bulk export:* the budget bounds the in-memory batch, not the whole job; a job is bounded by its
+    batch size and processes batches sequentially.
+- `$everything`, `$graph`, export and bulk export call the same `RETRIEVE` hooks and each needs the
+  request-scoped budget above wired in its caller.
 
 ### 5. History
 
@@ -228,8 +259,10 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
 - **Backfill:** none required. Compositions over 16 MiB were never stored, and the writer can re-send them
   (`$merge`). Under-limit Compositions stay inline until they grow past 14 MiB; sticky applies from
   then on. An optional admin script can offload existing large inline Compositions to relieve Mongo.
-- **Rollback of the feature:** disabling the flag stops new offloads but keeps reads working. Turning
-  off reads would make offloaded Compositions appear without `section`; the flag for reads must stay on
+- **Rollback of the feature:** `COMPOSITION_SECTION_OFFLOAD_ENABLED` gates only **new** offloads. With it
+  off, the Composition entry stays active for reads (`RETRIEVE`, projection of `_blobMeta`) and for writes
+  over an existing `_blobMeta` (sticky), so offloaded Compositions keep their `section` and a write never
+  leaves an inline `section` beside a stale sidecar. Reads of offloaded documents cannot be switched off
   until an admin "rehydrate to inline" script has run (only possible for documents under 16 MiB).
 
 ## Failure modes
@@ -263,7 +296,8 @@ Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download
 - **Sticky:** shrink the same Composition below 14 MiB; it stays in S3 and a read still works.
 - `section` under the threshold from the start: stays inline, no S3 calls. A large non-`section` field
   with a small `section` does not trigger an offload.
-- `$merge` with identical content: no upload (hash-skip). With `section` omitted under smartMerge: kept.
+- `$merge` with only some sections into an offloaded Composition: omitted sections are kept, new ones
+  appended, `-delete` honoured. `$merge` with identical content: no upload (hash-skip). With `section` omitted under smartMerge: kept.
 - Explicit `section` removal clears the sidecar and the live object.
 - Failed Mongo write after upload: uploaded object deleted. Version conflict: reconcile as for Binary.
 - Missing live object: request fails with an error and the metric fires; S3 failure returns `503` with
@@ -274,4 +308,8 @@ Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download
   bounded concurrency; over the byte budget the request fails with `413` before any download.
 - Searching `entry` returns the warning entry. Cross-tenant: an offloaded Composition is not readable
   through another tenant's token (tenant filter runs on the Mongo read before any download).
-- Contract: serialized responses never contain `_blobMeta`.
+- Contract: serialized responses never contain `_blobMeta`, and the sidecar survives create, update,
+  `$merge` and history (the persisted document keeps it).
+- Flag off with an offloaded Composition present: reads still return `section`; a write keeps it in S3.
+- Streamed search over budget: the response is aborted, not ended as a clean `200`.
+- Budget check uses bytes: a sidecar with `rawSize` (KiB) over a small byte budget fails (unit test).

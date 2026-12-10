@@ -14,15 +14,16 @@ Conventions: CommonJS, camelCase files, no ticket IDs in code or tests, new clas
 
 ## Task 1 — Read-order fix (security, do first)
 
-`searchById` enriches before `RETRIEVE`, so an offloaded Composition would be filtered while empty and
+`searchById` and `searchByVersionId` (vread) enrich before `RETRIEVE`, so an offloaded Composition would be filtered while empty and
 then restored unfiltered.
 
 - Test (integration): store a Composition with a section carrying a denied sensitive-category code and
-  a view-control-excluded section, force it into S3 (low threshold in the test), read by id, search and
+  a view-control-excluded section, force it into S3 (low threshold in the test), read by id, vread (`/_history/<vid>`), search and
   `$everything`; assert the sections are removed. Fails today only once Task 3 exists, so write it
   against a Binary-style stub first and keep it as the regression guard.
 - Rule: hydrate (`RETRIEVE`) always runs before enrichment. Move `base64DataManager.transformAsync(RETRIEVE)`
-  ahead of `enrichmentManager.enrichAsync` in `src/operations/searchById/searchById.js`. Audit `mongoStreamReader.js` (~247), `searchManager.js`
+  ahead of `enrichmentManager.enrichAsync` in `src/operations/searchById/searchById.js` and
+  `src/operations/searchByVersionId/searchByVersionId.js` (enrich ~420, `RETRIEVE` ~430). Audit `mongoStreamReader.js` (~247), `searchManager.js`
   (~1734), `everythingHelper.js` (~2145), `graphHelpers.js` and `resourcePreparer.js` (~131–156) for the
   same order and fix each.
 - Skip the download when `section` is not projected (`_elements`) — assert zero downloads.
@@ -32,11 +33,15 @@ then restored unfiltered.
 - `src/utils/configManager.js`: `compositionSectionOffloadThresholdBytes` (`COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`,
   default 14680064, configurable; reject values at or above the BSON limit headroom), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
   `compositionSectionHydrateBudgetBytes` (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`, default 1073741824,
-  about 10 sections of 100 MB).
+  about 10 sections of 100 MB; effective value is `min(configured, 25% of the worker V8 heap limit)`).
 - Unit tests for defaults, parsing, an override and an invalid threshold falling back to the default next to the existing configManager tests.
 - Add the plain `{ dataPath: "/section", blobMetaPath: "/_blobMeta" }` Composition entry to
-  `src/dataLayer/base64DataResources.json`, behind the flag: when the flag is off the entry is ignored.
-  No new config keys; behavior follows the leaf type (see spec §1).
+  `src/dataLayer/base64DataResources.json`. The flag gates only **new** offloads: with it off the entry stays
+  active for `RETRIEVE`, `_blobMeta` projection and writes over an existing `_blobMeta` (sticky), so a
+  rollback never returns a Composition without `section`. No new config keys; behavior follows the leaf
+  type (see spec §1). Test: flag off with an offloaded Composition present still reads and writes via S3.
+- Rerun `generatorScripts/serializers/generate_fast_serializers.py` so Composition's write serializer map
+  includes `_blobMeta` (generated file, not edited by hand).
 
 ## Task 3 — JSON codec and size gate in `Base64DataManager`
 
@@ -57,16 +62,24 @@ Files: `src/dataLayer/base64DataManager.js`, `src/utils/contentHash.js` (reuse),
    sidecar exists. Tests: grow past 14 MiB, shrink, still in S3 and still reads; explicit removal still
    clears the sidecar and sweeps the live object; omission under `smartMerge` keeps it.
 5. S3-preferred read: when the sidecar exists, ignore an inline value and drop it on the next write.
-6. Memory guard: bounded concurrency and the byte budget in `_processRetrieveEntry`; check the budget up
-   front from `rawSize`; over budget fails the request (`413`). Test with a mocked client.
+6. Memory guard: bounded concurrency in `_processRetrieveEntry`; the byte budget is a request-scoped
+   counter owned by each `RETRIEVE` caller (search, `mongoStreamReader`, `$everything`, `$graph`, export
+   batch), checked from `rawSize * 1024` (`rawSize` is KiB). Buffered: `413` before any download.
+   Streamed: abort the response, never a clean truncated `200`. Tests: a sidecar over a small byte
+   budget fails; streamed over budget aborts. Mocked client.
 7. Missing live object: fail the request (`500`) with an error log, metric and alert; S3 download
    failure or timeout: `503` with `Retry-After`. Never return a Composition without `section`. Test each.
 
 ## Task 4 — Write paths and history
 
-- Verify `create`, `update`, `patch`, `mergeManager`/`resourceMerger` and the write-pipeline builders
+- `$merge` with a partial `section`: for a non-string leaf under `smartMerge`, hydrate the stored section,
+  run it through the array merge (id match, append, `-delete`), offload only the merged result. This
+  needs a change in `resourceMerger` / `smartMergeBuilder` (not just the manager). Test: partial-section
+  `$merge` into an offloaded Composition keeps omitted sections.
+- Verify `create`, `update`, `patch` and the other write-pipeline builders
   need no change beyond the manager (they already call it for Binary); add an integration test per path
   with a Composition over the threshold (use a low test threshold; also one real >16 MiB case).
+- Sidecar persistence: assert `_blobMeta` survives create, update, `$merge` and history (serializer map).
 - History: assert the history entry holds `_blobMeta` and stays small, `_history` and vread
   return the full section (`historyRead: true`), and patch diagnostics use the placeholder.
 - Failure paths: Mongo write fails after upload (object deleted), version conflict (reconcile),
@@ -103,7 +116,9 @@ only. Alert on `resource_hydrate_missing_total` and on a sustained `resource_hyd
 1. Merge with the flag off; run the full suite (`JEST_MAX_OLD_SPACE_SIZE=6144 make tests`) and lint.
 2. Enable in a lower environment; replay a >16 MiB Composition through `$merge`; check the metrics and
    the 14 MiB boundary; benchmark canonical-JSON serialize + hash on a 14 MiB `section`.
-3. Enable in production after EA approval; watch hydrate latency and memory on the reader pods.
+3. Before enabling in production, confirm the production `MAX_OLD_SPACE_SIZE_BYTES` and `WORKER_COUNT`
+   for every reader deployment and raise them if the heap cannot hold the effective hydrate budget.
+   Enable after EA approval; watch hydrate latency and memory on the reader pods.
 4. Tell the upstream writers when writes over 16 MiB start succeeding, so their handling of the
    16 MiB rejection can be revisited.
 
@@ -112,5 +127,5 @@ only. Alert on `resource_hydrate_missing_total` and on a sustained `resource_hyd
 - Read order (Task 1) is the only item that can leak data; do not enable the flag before it lands.
 - Serialize and hash cost on 14 MB sections (Task 8 benchmark).
 - Non-`section` fields over about 2 MiB can still breach 16 MiB (spec §2); such writes fail as today.
-- Reader memory under fan-out (Task 3.6).
+- Reader memory under fan-out (Task 3.6) and the pod heap size (Task 8).
 - Request body limit (~100 MB) is unchanged; larger Compositions still return 413.
