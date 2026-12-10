@@ -40,7 +40,11 @@ function createMockDeps() {
             enrichAsync: jestObj.fn(async ({ resources }) => resources)
         },
         dataViewControlCompositionEnrichmentProvider: new DataViewControlCompositionEnrichmentProvider(),
-        groupMemberPatientScopeFilterEnrichmentProvider: new GroupMemberPatientScopeFilterEnrichmentProvider()
+        groupMemberPatientScopeFilterEnrichmentProvider: new GroupMemberPatientScopeFilterEnrichmentProvider({
+            patientScopeManager: {
+                getPatientScopeIdsForRequestAsync: jestObj.fn().mockResolvedValue(['own-uuid'])
+            }
+        })
     };
 }
 
@@ -365,7 +369,7 @@ describe('ResourcePreparer', () => {
                 parsedArgs,
                 element,
                 resourceType: 'Group',
-                enrichmentContext: { patientScopeIds: ['own-uuid'] }
+                enrichmentContext: { base_version: '4_0_0', requestInfo: { isUser: true } }
             });
 
             expect(result.member?.map((m) => m.entity.reference)).toEqual(expected.member);

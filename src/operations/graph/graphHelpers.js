@@ -7,7 +7,6 @@ const {DatabaseQueryFactory} = require('../../dataLayer/databaseQueryFactory');
 const {ResourceEntityAndContained} = require('./resourceEntityAndContained');
 const {NonResourceEntityAndContained} = require('./nonResourceEntityAndContained');
 const {ScopesValidator} = require('../security/scopesValidator');
-const { PatientScopeManager } = require('../security/patientScopeManager');
 const {ConfigManager} = require('../../utils/configManager');
 const {FhirResourceSerializer} = require('../../fhir/fhirResourceSerializer');
 const BundleSerializer = require('../../fhir/serializers/4_0_0/resources/bundle');
@@ -78,7 +77,6 @@ class GraphHelper {
      * @param {PostRequestProcessor} postRequestProcessor
      * @param {MongoGroupMemberRepository} mongoGroupMemberRepository
      * @param {PatientDataViewControlExclusion} patientDataViewControlExclusion
-     * @param {PatientScopeManager} patientScopeManager
      */
     constructor({
                     databaseQueryFactory,
@@ -95,8 +93,7 @@ class GraphHelper {
                     auditLogger,
                     postRequestProcessor,
                     mongoGroupMemberRepository,
-                    patientDataViewControlExclusion,
-                    patientScopeManager
+                    patientDataViewControlExclusion
                 }) {
         /**
          * @type {DatabaseQueryFactory}
@@ -187,12 +184,6 @@ class GraphHelper {
          */
         this.patientDataViewControlExclusion = patientDataViewControlExclusion;
         assertTypeEquals(patientDataViewControlExclusion, PatientDataViewControlExclusion);
-
-        /**
-         * @type {PatientScopeManager}
-         */
-        this.patientScopeManager = patientScopeManager;
-        assertTypeEquals(patientScopeManager, PatientScopeManager);
     }
 
     /**
@@ -1779,10 +1770,6 @@ class GraphHelper {
                 requestInfo,
                 base_version
             });
-            // the caller's patient ids when the token has a patient/ scope, else undefined
-            const patientScopeIds = await this.patientScopeManager.getPatientScopeIdsForRequestAsync({
-                base_version, requestInfo
-            });
 
             /**
              * @type {ResourceIdentifier[]}
@@ -1832,7 +1819,8 @@ class GraphHelper {
                             userType: requestInfo.userType,
                             actor: requestInfo.actor,
                             viewControlExcludeMap,
-                            patientScopeIds
+                            base_version,
+                            requestInfo
                         }
                     }
                 );

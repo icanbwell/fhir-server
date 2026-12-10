@@ -84,7 +84,6 @@ describe('EverythingHelper.processCursorAsync - extended Group parent match', ()
 
         const { EverythingHelper } = require('../../../../operations/everything/everythingHelper');
         everythingHelper = Object.create(EverythingHelper.prototype);
-        everythingHelper.patientScopeManager = { getPatientScopeIdsForRequestAsync: async () => undefined };
         everythingHelper.configManager = mockConfigManager;
         everythingHelper.mongoGroupMemberRepository = { findGroupUuidsByMemberQueryAsync };
         everythingHelper.databaseAttachmentManager = {

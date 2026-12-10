@@ -42,10 +42,11 @@ Two questions:
 
 - **A.** The new `GroupMemberPatientScopeFilterEnrichmentProvider` is the last enrichment provider,
   so it runs after the ClickHouse count. It is also called in `ResourcePreparer`'s `_elements`
-  branch, which skips the enrichment manager. It narrows the per-request copy using
-  `EnrichmentContext.patientScopeIds`, which every Group-returning operation sets from
-  `PatientScopeManager.getPatientScopeIdsForRequestAsync`: the same per-request id set the query
-  filter uses. Extended Groups are filtered in `MongoGroupMemberRepository.getMemberPageAsync` and
+  branch, which skips the enrichment manager. It narrows the per-request copy. When a Group is
+  present, it looks up the caller's patient ids with
+  `PatientScopeManager.getPatientScopeIdsForRequestAsync`, using the `base_version` and
+  `requestInfo` that every response path puts on `EnrichmentContext`. This is the same
+  per-request id set the query filter uses, and responses without a Group make no lookup. Extended Groups are filtered in `MongoGroupMemberRepository.getMemberPageAsync` and
   `getMemberCursorAsync` on `member.entity._uuid`, because their members never pass through
   enrichment. B is rejected because
   `$elemMatch` projection returns only the first match, and an aggregation would change the find
@@ -58,5 +59,5 @@ Two questions:
 
 - A patient token sees its own entries only, on every path that returns a Group.
 - `quantity` for a patient token is the size of its own view, not the group size.
-- A new response path that returns Group must set `patientScopeIds` on its enrichment context, or
-  call the provider. The integration suite checks each existing path.
+- A new response path that returns Group must set `base_version` and `requestInfo` on its
+  enrichment context, or call the provider. The integration suite checks each existing path.

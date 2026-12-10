@@ -114,7 +114,6 @@ describe('EverythingHelper - branch coverage & security (Category A)', () => {
 
         const { EverythingHelper } = require('../../../../operations/everything/everythingHelper');
         everythingHelper = Object.create(EverythingHelper.prototype);
-        everythingHelper.patientScopeManager = { getPatientScopeIdsForRequestAsync: async () => undefined };
         everythingHelper.configManager = mockConfigManager;
         everythingHelper.searchManager = mockSearchManager;
         everythingHelper.scopesValidator = mockScopesValidator;

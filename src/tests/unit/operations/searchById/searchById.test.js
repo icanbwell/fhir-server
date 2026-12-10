@@ -385,11 +385,13 @@ describe('SearchByIdOperation', () => {
                 mocks.mongoGroupMemberRepository.getMemberCursorAsync = jest.fn().mockResolvedValue({ toArrayAsync: jest.fn() });
                 mocks.patientScopeManager.getPatientScopeIdsForRequestAsync = jest.fn().mockResolvedValue(patientScopeIds);
 
+                const requestInfo = makeRequestInfo();
+
                 const savedEnableExtendedGroup = process.env.ENABLE_EXTENDED_GROUP;
                 process.env.ENABLE_EXTENDED_GROUP = '1';
                 try {
                     await searchByIdOp.searchByIdAsync({
-                        requestInfo: makeRequestInfo(),
+                        requestInfo,
                         parsedArgs: mockParsedArgs,
                         resourceType: 'Group',
                         res: { on: jest.fn() }
@@ -397,8 +399,12 @@ describe('SearchByIdOperation', () => {
 
                     const [[cursorArgs]] = mocks.mongoGroupMemberRepository.getMemberCursorAsync.mock.calls;
                     expect(cursorArgs.memberUuids).toEqual(expectedMemberUuids);
+                    expect(mocks.patientScopeManager.getPatientScopeIdsForRequestAsync).toHaveBeenCalledWith({
+                        base_version: '4_0_0',
+                        requestInfo
+                    });
                     expect(mocks.enrichmentManager.enrichAsync).toHaveBeenCalledWith(expect.objectContaining({
-                        enrichmentContext: expect.objectContaining({ patientScopeIds })
+                        enrichmentContext: expect.objectContaining({ base_version: '4_0_0', requestInfo })
                     }));
                 } finally {
                     process.env.ENABLE_EXTENDED_GROUP = savedEnableExtendedGroup;
@@ -428,6 +434,7 @@ describe('SearchByIdOperation', () => {
 
                 expect(result).toBeDefined();
                 expect(result.id).toBe('group-2');
+                expect(mocks.patientScopeManager.getPatientScopeIdsForRequestAsync).not.toHaveBeenCalled();
                 expect(mocks.mongoGroupMemberRepository.getMemberCursorAsync).not.toHaveBeenCalled();
                 expect(mocks.searchManager.streamGroupMemberArrayAsync).not.toHaveBeenCalled();
             });

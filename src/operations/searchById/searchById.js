@@ -265,11 +265,6 @@ class SearchByIdOperation {
                 // remove any nulls or empty objects or arrays
                 resource = removeNull(resource);
 
-                // the caller's patient ids when the token has a patient/ scope, else undefined
-                const patientScopeIds = await this.patientScopeManager.getPatientScopeIdsForRequestAsync({
-                    base_version, requestInfo
-                });
-
                 // run any enrichment
                 resource = (await this.enrichmentManager.enrichAsync({
                             resources: [resource],
@@ -278,7 +273,8 @@ class SearchByIdOperation {
                                 userType,
                                 actor,
                                 viewControlExcludeMap: parsedArgs.viewControlExcludeMap,
-                                patientScopeIds
+                                base_version,
+                                requestInfo
                             }
                         }
                     )
@@ -318,6 +314,9 @@ class SearchByIdOperation {
 
                 if (isExtendedGroupRead && res) {
                     // a patient-scoped caller gets only its own roster rows
+                    const patientScopeIds = await this.patientScopeManager.getPatientScopeIdsForRequestAsync({
+                        base_version, requestInfo
+                    });
                     const memberCursor = await this.mongoGroupMemberRepository.getMemberCursorAsync({
                         base_version,
                         groupUuid: resourceUuid,

@@ -330,7 +330,9 @@ const createContainer = function () {
         fhirTypesManager: c.fhirTypesManager
     }));
     container.register('groupExtendedTagEnrichmentProvider', () => new GroupExtendedTagEnrichmentProvider());
-    container.register('groupMemberPatientScopeFilterEnrichmentProvider', () => new GroupMemberPatientScopeFilterEnrichmentProvider());
+    container.register('groupMemberPatientScopeFilterEnrichmentProvider', (c) => new GroupMemberPatientScopeFilterEnrichmentProvider({
+        patientScopeManager: c.patientScopeManager
+    }));
     container.register('compositionSectionFilterEnrichmentProvider', (c) => new CompositionSectionFilterEnrichmentProvider({
         configManager: c.configManager
     }));
@@ -1143,8 +1145,7 @@ const createContainer = function () {
                 auditLogger: c.auditLogger,
                 postRequestProcessor: c.postRequestProcessor,
                 mongoGroupMemberRepository: c.mongoGroupMemberRepository,
-                patientDataViewControlExclusion: c.patientDataViewControlExclusion,
-                patientScopeManager: c.patientScopeManager
+                patientDataViewControlExclusion: c.patientDataViewControlExclusion
             }
         )
     );
@@ -1167,8 +1168,7 @@ const createContainer = function () {
         auditLogger: c.auditLogger,
         postRequestProcessor: c.postRequestProcessor,
         redisStreamManager: c.redisStreamManager,
-        redisManager: c.redisManager,
-        patientScopeManager: c.patientScopeManager
+        redisManager: c.redisManager
     }));
 
     container.register('everythingRelatedResourceMapper', (c) => new EverythingRelatedResourcesMapper());
@@ -1186,8 +1186,7 @@ const createContainer = function () {
                 scopesValidator: c.scopesValidator,
                 bundleManager: c.bundleManager,
                 configManager: c.configManager,
-                postRequestProcessor: c.postRequestProcessor,
-                patientScopeManager: c.patientScopeManager
+                postRequestProcessor: c.postRequestProcessor
             }
         )
     );
@@ -1200,8 +1199,7 @@ const createContainer = function () {
                 scopesValidator: c.scopesValidator,
                 bundleManager: c.bundleManager,
                 configManager: c.configManager,
-                postRequestProcessor: c.postRequestProcessor,
-                patientScopeManager: c.patientScopeManager
+                postRequestProcessor: c.postRequestProcessor
             }
         )
     );

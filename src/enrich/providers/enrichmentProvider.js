@@ -4,9 +4,10 @@
  * @property {import('../../utils/fhirRequestInfo').JwtActor|undefined|null} actor
  * @property {Readonly<{[resourceType: string]: ReadonlyArray<string>}>|undefined} [viewControlExcludeMap]
  *  ids the dataConnectionViewControl Consent hides, by resourceType; set only where view control applies
- * @property {ReadonlyArray<string>|undefined} [patientScopeIds]
- *  the caller's patient ids (PatientScopeManager.getPatientScopeIdsForRequestAsync); set only when the
- *  token has a patient/ scope
+ * @property {string|undefined} [base_version]
+ * @property {import('../../utils/fhirRequestInfo').FhirRequestInfo|undefined} [requestInfo]
+ *  the request, for a provider that looks up request data only when it needs it (e.g. the caller's
+ *  patient ids, when a Group is present)
  */
 
 /**

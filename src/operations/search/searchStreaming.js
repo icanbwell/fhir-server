@@ -3,7 +3,6 @@ const { isTrue } = require('../../utils/isTrue');
 const { fhirContentTypes, hasNdJsonContentType } = require('../../utils/contentTypes');
 const { assertTypeEquals } = require('../../utils/assertType');
 const { SearchManager } = require('./searchManager');
-const { PatientScopeManager } = require('../security/patientScopeManager');
 const { ResourceLocatorFactory } = require('../common/resourceLocatorFactory');
 const { AuditLogger } = require('../../utils/auditLogger');
 const { FhirLoggingManager } = require('../common/fhirLoggingManager');
@@ -28,7 +27,6 @@ class SearchStreamingOperation {
      * @param {BundleManager} bundleManager
      * @param {ConfigManager} configManager
      * @param {PostRequestProcessor} postRequestProcessor
-     * @param {PatientScopeManager} patientScopeManager
      */
     constructor (
         {
@@ -39,8 +37,7 @@ class SearchStreamingOperation {
             scopesValidator,
             bundleManager,
             configManager,
-            postRequestProcessor,
-            patientScopeManager
+            postRequestProcessor
         }
     ) {
         /**
@@ -89,12 +86,6 @@ class SearchStreamingOperation {
          */
         this.postRequestProcessor = postRequestProcessor;
         assertTypeEquals(postRequestProcessor, PostRequestProcessor);
-
-        /**
-         * @type {PatientScopeManager}
-         */
-        this.patientScopeManager = patientScopeManager;
-        assertTypeEquals(patientScopeManager, PatientScopeManager);
     }
 
     /**
@@ -400,9 +391,8 @@ class SearchStreamingOperation {
                             userType: requestInfo.userType,
                             actor: requestInfo.actor,
                             viewControlExcludeMap: parsedArgs.viewControlExcludeMap,
-                            patientScopeIds: await this.patientScopeManager.getPatientScopeIdsForRequestAsync({
-                                base_version, requestInfo
-                            })
+                            base_version,
+                            requestInfo
                         }
                     });
 

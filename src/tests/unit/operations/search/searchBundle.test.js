@@ -11,7 +11,6 @@ const { ScopesValidator } = require('../../../../operations/security/scopesValid
 const { BundleManager } = require('../../../../operations/common/bundleManager');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { PostRequestProcessor } = require('../../../../utils/postRequestProcessor');
-const { PatientScopeManager } = require('../../../../operations/security/patientScopeManager');
 const { ParsedArgs } = require('../../../../operations/query/parsedArgs');
 
 jest.mock('../../../../operations/common/logging', () => ({
@@ -38,7 +37,6 @@ describe('SearchBundleOperation', () => {
     let mockBundleManager;
     let mockConfigManager;
     let mockPostRequestProcessor;
-    let mockPatientScopeManager;
 
     beforeEach(() => {
         mockSearchManager = Object.create(SearchManager.prototype);
@@ -72,9 +70,6 @@ describe('SearchBundleOperation', () => {
         mockPostRequestProcessor = Object.create(PostRequestProcessor.prototype);
         mockPostRequestProcessor.add = jest.fn();
 
-        mockPatientScopeManager = Object.create(PatientScopeManager.prototype);
-        mockPatientScopeManager.getPatientScopeIdsForRequestAsync = jest.fn().mockResolvedValue(undefined);
-
         searchBundleOp = new SearchBundleOperation({
             searchManager: mockSearchManager,
             resourceLocatorFactory: mockResourceLocatorFactory,
@@ -83,8 +78,7 @@ describe('SearchBundleOperation', () => {
             scopesValidator: mockScopesValidator,
             bundleManager: mockBundleManager,
             configManager: mockConfigManager,
-            postRequestProcessor: mockPostRequestProcessor,
-            patientScopeManager: mockPatientScopeManager
+            postRequestProcessor: mockPostRequestProcessor
         });
     });
 

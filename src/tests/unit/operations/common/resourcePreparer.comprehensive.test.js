@@ -34,7 +34,11 @@ function createMockDeps() {
             enrichAsync: jestObj.fn(async ({ resources }) => resources)
         },
         dataViewControlCompositionEnrichmentProvider: new DataViewControlCompositionEnrichmentProvider(),
-        groupMemberPatientScopeFilterEnrichmentProvider: new GroupMemberPatientScopeFilterEnrichmentProvider()
+        groupMemberPatientScopeFilterEnrichmentProvider: new GroupMemberPatientScopeFilterEnrichmentProvider({
+            patientScopeManager: {
+                getPatientScopeIdsForRequestAsync: jestObj.fn().mockResolvedValue(undefined)
+            }
+        })
     };
 }
 
