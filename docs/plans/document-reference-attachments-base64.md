@@ -44,8 +44,8 @@ datastore (the live and history buckets already serve Binary).
   existing document can still read its live object. A key is deleted only if neither the document
   as this request first read it nor the resulting document references it, and it is older than
   that first read. Resource DELETE: for a path inside an array the bound is the later of the
-  pointer's ms and the delete time, so objects of attachments removed earlier go too; Binary keeps
-  its pointer bound.
+  pointer's ms and the deleted version's `lastUpdated`, so objects of attachments removed earlier go
+  too and a write racing the DELETE keeps its own; Binary keeps its pointer bound.
 - **Logs**: S3 keys are logged as they are, like Binary; no masking in this change. Binary already
   logs the content hash (history key `{Type}_4_0_0_History/{uuid}/{hash}` on every history upload
   and vread), and the same history-key logs carry the hash for DocumentReference, so masking only
@@ -68,13 +68,17 @@ datastore (the live and history buckets already serve Binary).
   element with the same hash and metadata as a stored one takes the stored pointer, so an
   attachment that a concurrent PATCH or PUT uploaded again under a new key is not appended twice.
   This retry path runs only when the stored or the written document has a pointer inside an
-  array; a DocumentReference only on GridFS retries as before. There each element keeps the GridFS
-  file of the merged element when the current version holds it or the version this request first
-  read did not (this request's own upload); a file this request read yields to the current file of
-  the element with the same `id`. Next to a pointer only a file the current version holds next to
-  the same pointer, and none next to this request's own inline data; this request's own upload
-  drops the pointer, as without a conflict. With the global flag off no
-  leaf is reconciled, so the retry never calls the live bucket. Binary keeps the old retry path.
+  array, or one of them has inline data and the other a GridFS file (on any attachment, for the
+  written one a file the stored one does not hold); a DocumentReference only on GridFS retries as
+  before. There each element keeps the GridFS file of the merged element when the current version
+  holds it or the version this request first read did not (this request's own upload); a file this
+  request read yields to the current file of the element with the same `id`, also when that element
+  has none, and an element without `id` drops it. Next to a pointer only a file the current version
+  holds next to the same pointer, and none next to this request's own inline data; this request's
+  own upload drops the pointer and stored inline data, as without a conflict. A file that a retry
+  saw in the current version is never taken for this request's own upload in a later retry. With
+  the global flag off no leaf is reconciled, so the retry never calls the live bucket. Binary keeps
+  the old retry path.
 - **Rollback of a failed write** deletes only this request's own uploads, by the key in its stash
   entry, never by the pointer at a position, so a retry that moved elements never deletes another
   attachment's object. It reads every stash entry of the resource, so an upload the retry moved to
@@ -193,7 +197,8 @@ the baseline:
   objects.
 - With the global flag on, a DocumentReference DELETE lists the live prefix once per attachment,
   also with the DocumentReference flag off (an empty prefix, nothing is deleted).
-- A race can leave live objects that no version references. They are never read; cleanup, like
+- A race can leave live objects that no version references, for example the object of a write that
+  a concurrent DELETE removed together with the document. They are never read; cleanup, like
   Binary, does not look for them.
 - A `$merge` retried after a version conflict re-asserts an attachment it did not send, from its
   first pass, as the retry does for every other field: a 500 when the concurrent write's cleanup
