@@ -91,10 +91,6 @@ class FhirLogger {
 
         return logger;
     }
-
-    static addLogging () {
-        winston.add(winston.transports.Logstash);
-    }
 }
 
 module.exports = {

@@ -15,6 +15,7 @@ const { WritePipeline } = require('../../../operations/writePipeline/writePipeli
 const { AdminResponder } = require('../../../operations/writePipeline/operations/admin/responder');
 const {
     ADMIN_LINK_WRITE_PROFILE,
+    ADMIN_LINK_CLEANUP_WRITE_PROFILE,
     ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
 } = require('../../../operations/writePipeline/operations/admin/profile');
 const {
@@ -147,6 +148,22 @@ describe('AdminWriteRunner', () => {
             ADMIN_LINK_WRITE_PROFILE,
             'Person',
             { personId: PERSON_UUID, patientId: PATIENT_UUID }
+        ],
+        [
+            'removeLinkToDeletedPerson',
+            ADMIN_LINK_CLEANUP_WRITE_PROFILE,
+            'Person',
+            { personId: PERSON_UUID, deletedPersonId: OTHER_PERSON_UUID }
+        ],
+        [
+            'removeLinksToResources',
+            ADMIN_LINK_CLEANUP_WRITE_PROFILE,
+            'Person',
+            {
+                personId: PERSON_UUID,
+                linkTargetResourceType: 'Patient',
+                linkTargetIds: [PATIENT_UUID]
+            }
         ],
         [
             'updatePatientReference',

@@ -3,7 +3,8 @@
 > **Update:** the old write flows and the `WRITE_PIPELINE_OPERATIONS` rollout switch have been
 > removed. Every operation below runs only on the write pipeline, and the environment variable is
 > ignored. This document keeps the design and rollout as they were decided, so it still describes
-> the switch, the old path and the `oldWrite` test copies.
+> the switch, the old path and the `oldWrite` test copies. The link cleanup the admin deletes do
+> also runs on the pipeline now (the `adminLinkCleanup` profile), and `AdminResourceWriter` is gone.
 
 ## Why
 

@@ -90,8 +90,8 @@ class DelegatedAccessManager {
     /**
      * Verifies that a delegated access user performs only an allowed operation. A read operation
      * is always allowed here; create, update, patch and merge are allowed only when delegated
-     * writes are enabled, the operation runs on the write pipeline and the actor is not an
-     * Organization. Every other operation, and any request with the DELETE method, is refused.
+     * writes are enabled and the actor is not an Organization. Every other operation, and any
+     * request with the DELETE method, is refused.
      * An Organization actor's operation that is not on its allowlist is refused too. A refusal is
      * recorded and thrown as a ForbiddenError; a non-delegated user is never refused.
      * @param {FhirRequestInfo} requestInfo

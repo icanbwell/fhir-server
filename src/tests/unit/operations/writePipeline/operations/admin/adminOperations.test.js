@@ -6,7 +6,7 @@ const {
 } = require('../../../../../../operations/writePipeline/operations/admin/adminOperations');
 
 /**
- * What each of the five operations is: its change kind, the profile it runs under, whether it
+ * What each of the seven operations is: its change kind, the profile it runs under, whether it
  * smart merges, which of its two resources is the target and which the linked one, when the
  * target loader looks the linked resource up, whether a missing target is created, and the access
  * letter the linked resource is checked with.
@@ -53,6 +53,29 @@ const EXPECTED_OPERATIONS = [
         linkTarget: { idParameter: 'patientId', resourceType: 'Patient' }
     },
     {
+        name: 'removeLinkToDeletedPerson',
+        profile: 'adminLinkCleanup',
+        kind: 'removeLink',
+        smartMerge: false,
+        linkTargetLookup: 'never',
+        createsMissingTarget: false,
+        target: { idParameter: 'personId', resourceType: 'Person' },
+        linkTarget: { idParameter: 'deletedPersonId', resourceType: 'Person' }
+    },
+    {
+        name: 'removeLinksToResources',
+        profile: 'adminLinkCleanup',
+        kind: 'removeLinks',
+        smartMerge: false,
+        linkTargetLookup: 'never',
+        createsMissingTarget: false,
+        target: { idParameter: 'personId', resourceType: 'Person' },
+        linkTarget: {
+            idsParameter: 'linkTargetIds',
+            resourceTypeParameter: 'linkTargetResourceType'
+        }
+    },
+    {
         name: 'updatePatientReference',
         profile: 'adminPatientReference',
         kind: 'rewritePatientReference',
@@ -77,7 +100,7 @@ const isDeeplyFrozen = (value) =>
     (Object.isFrozen(value) && Object.values(value).every(isDeeplyFrozen));
 
 describe('ADMIN_OPERATIONS', () => {
-    test('has exactly the five admin operations, each keyed by its own name', () => {
+    test('has exactly the seven admin operations, each keyed by its own name', () => {
         expect(Object.keys(ADMIN_OPERATIONS).sort()).toEqual(
             EXPECTED_OPERATIONS.map(({ name }) => name).sort()
         );
@@ -107,6 +130,8 @@ describe('ADMIN_OPERATIONS', () => {
             ['removePersonToPersonLink', 'never'],
             ['createPersonToPatientLink', 'whenTargetMissing'],
             ['removePersonToPatientLink', 'never'],
+            ['removeLinkToDeletedPerson', 'never'],
+            ['removeLinksToResources', 'never'],
             ['updatePatientReference', 'never']
         ]);
     });
@@ -133,9 +158,13 @@ describe('ADMIN_OPERATIONS', () => {
         ({ name, target, linkTarget }) => {
             const operation = ADMIN_OPERATIONS[name];
             const known = new Set(
-                [target.idParameter, target.resourceTypeParameter, linkTarget.idParameter].filter(
-                    Boolean
-                )
+                [
+                    target.idParameter,
+                    target.resourceTypeParameter,
+                    linkTarget.idParameter,
+                    linkTarget.idsParameter,
+                    linkTarget.resourceTypeParameter
+                ].filter(Boolean)
             );
             for (const template of Object.values(operation.messages)) {
                 const placeholders = [...template.matchAll(/\{(\w+)\}/g)].map((match) => match[1]);
@@ -153,9 +182,13 @@ describe('ADMIN_OPERATIONS', () => {
         '$name echoes only parameters it reads',
         ({ name, target, linkTarget }) => {
             const known = new Set(
-                [target.idParameter, target.resourceTypeParameter, linkTarget.idParameter].filter(
-                    Boolean
-                )
+                [
+                    target.idParameter,
+                    target.resourceTypeParameter,
+                    linkTarget.idParameter,
+                    linkTarget.idsParameter,
+                    linkTarget.resourceTypeParameter
+                ].filter(Boolean)
             );
             for (const parameter of ADMIN_OPERATIONS[name].responseParameters) {
                 expect(known.has(parameter)).toBe(true);

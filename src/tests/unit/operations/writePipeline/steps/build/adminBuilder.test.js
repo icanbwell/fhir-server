@@ -223,7 +223,7 @@ const buildContext = (method) => new WriteContext({
  * @param {Array<{resourceType: string, resource: Object}>} linked
  * @returns {WriteItem}
  */
-const buildItem = ({ kind, target, linkTarget, storedDoc, linked = [] }) => {
+const buildItem = ({ kind, target, linkTarget, linkTargets, storedDoc, linked = [] }) => {
     const item = new WriteItem({
         index: 0,
         incoming: { resourceType: target.resourceType, id: target.id, _uuid: target.id }
@@ -231,7 +231,8 @@ const buildItem = ({ kind, target, linkTarget, storedDoc, linked = [] }) => {
     item.adminChange = {
         kind,
         target,
-        linkTarget,
+        ...(linkTarget ? { linkTarget } : {}),
+        ...(linkTargets ? { linkTargets } : {}),
         linkTargetLookup: linked.length > 0 ? 'always' : 'never',
         createsMissingTarget: storedDoc === null
     };
@@ -422,6 +423,26 @@ describe('AdminBuilder', () => {
             }
         },
         {
+            name: 'removeLinks drops every link whose _uuid is a listed id, keeps the others, including a link matched only on its reference, and is built by the replace as the next version',
+            item: () => buildItem({
+                kind: 'removeLinks',
+                target: PERSON,
+                linkTargets: [PATIENT, { resourceType: 'Patient', id: OLD_PATIENT_UUID }],
+                storedDoc: storedPerson([
+                    { target: storedPatientReference(OTHER_PATIENT_UUID) },
+                    { target: { reference: 'Patient/patient-1', _uuid: `Patient/${PATIENT_UUID}` } },
+                    { target: { reference: `Patient/${PATIENT_UUID}`, _uuid: 'Patient/other' } }
+                ])
+            }),
+            builder: 'replaceBuilder',
+            expected: {
+                writeMode: 'update',
+                versionId: '3',
+                links: [`Patient/${OTHER_PATIENT_UUID}`, `Patient/${PATIENT_UUID}`],
+                method: 'PATCH'
+            }
+        },
+        {
             name: 'rewritePatientReference points the patient field at the id as sent, keeps its global id fields for preSave, and is built by the replace as the next version',
             item: () => buildItem({
                 kind: 'rewritePatientReference',
@@ -526,6 +547,33 @@ describe('AdminBuilder', () => {
                 kind: 'removeLink',
                 target: PERSON,
                 linkTarget: PATIENT,
+                storedDoc: storedPerson(undefined)
+            })
+        },
+        {
+            name: 'removeLinks with no link to any listed resource',
+            item: () => buildItem({
+                kind: 'removeLinks',
+                target: PERSON,
+                linkTargets: [PATIENT, { resourceType: 'Patient', id: OLD_PATIENT_UUID }],
+                storedDoc: storedPerson([{ target: storedPatientReference(OTHER_PATIENT_UUID) }])
+            })
+        },
+        {
+            name: 'removeLinks with a link that names a listed resource only on its reference',
+            item: () => buildItem({
+                kind: 'removeLinks',
+                target: PERSON,
+                linkTargets: [PATIENT],
+                storedDoc: storedPerson([{ target: { reference: `Patient/${PATIENT_UUID}` } }])
+            })
+        },
+        {
+            name: 'removeLinks from a Person with no links',
+            item: () => buildItem({
+                kind: 'removeLinks',
+                target: PERSON,
+                linkTargets: [PATIENT],
                 storedDoc: storedPerson(undefined)
             })
         },

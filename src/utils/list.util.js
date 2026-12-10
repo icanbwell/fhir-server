@@ -22,46 +22,12 @@ const findDuplicates = (listToCheck, fnKey) => {
 };
 
 /**
- * @param {Object[]} listToCheck
- * @param {FnKeyCallback} fnKey
- * @returns {Object[]}
- */
-const findUniques = (listToCheck, fnKey) => {
-    // https://stackoverflow.com/questions/53212020/get-list-of-duplicate-objects-in-an-array-of-objects
-    /**
-     * @type {Object}
-     */
-    const lookup_by_id = listToCheck.reduce((a, e) => {
-        a[fnKey(e)] = ++a[fnKey(e)] || 0;
-        return a;
-    }, {});
-    return listToCheck.filter(e => !lookup_by_id[fnKey(e)]);
-};
-
-/**
- * @param {Resource[]} listToCheck
- * @returns {Resource[]}
- */
-const findDuplicateResourcesByUuid = (listToCheck) => {
-    // noinspection JSValidateTypes
-    return findDuplicates(listToCheck, r => `${r.resourceType}/${r._uuid}`);
-};
-
-/**
  * @param {Resource[]} listToCheck
  * @returns {Resource[]}
  */
 const findDuplicateResourcesById = (listToCheck) => {
     // noinspection JSValidateTypes
     return findDuplicates(listToCheck, r => `${r.resourceType}/${r.id}`);
-};
-/**
- * @param {Resource[]} listToCheck
- * @returns {Resource[]}
- */
-const findUniqueResourcesByUuid = (listToCheck) => {
-    // noinspection JSValidateTypes
-    return findUniques(listToCheck, r => `${r.resourceType}/${r._uuid}`);
 };
 
 /**
@@ -132,21 +98,6 @@ const getFirstElementOrNull = (sourceArray) => sourceArray.length === 0 ? null :
  * @return {Resource | null}
  */
 const getFirstResourceOrNull = (sourceArray) => sourceArray.length === 0 ? null : sourceArray[0];
-
-/**
- * Gets the first element in an array if exists else returns null
- * @param {BundleEntry[]} sourceArray
- * @return {BundleEntry | null}
- */
-const getFirstBundleEntryOrNull = (sourceArray) => sourceArray.length === 0 ? null : sourceArray[0];
-
-/**
- * @param {(*[])[]} array_of_arrays
- * @returns {Promise<*>}
- */
-async function removeEmptyEntriesAsync (array_of_arrays) {
-    return array_of_arrays.filter(a => a.length > 0);
-}
 
 /**
  * removes duplicate items from array
@@ -232,16 +183,11 @@ function addElementsToSet(set, arr, condition) {
 
 module.exports = {
     findDuplicates,
-    findDuplicateResourcesByUuid,
     findDuplicateResourcesById,
-    findUniques,
-    findUniqueResourcesByUuid,
     groupBy,
     groupByLambda,
     getFirstElementOrNull,
     getFirstResourceOrNull,
-    getFirstBundleEntryOrNull,
-    removeEmptyEntriesAsync,
     removeDuplicatesWithLambda,
     removeDuplicatesByKey,
     sliceIntoChunks,

@@ -92,7 +92,7 @@ without calling it.
 
 | # | Check | Where | Fails with |
 |---|-------|-------|------------|
-| 1 | Writes flag on, operation on the pipeline, operation is create/update/patch/merge, method is not DELETE, actor is not an Organization | `DelegatedAccessManager.verifyAccess` | 403, before the operation runs |
+| 1 | Writes flag on, operation is create/update/patch/merge, method is not DELETE, actor is not an Organization | `DelegatedAccessManager.verifyAccess` | 403, before the operation runs |
 | 2 | Scope carries the operation letter for the type (v2 letters) | existing `ScopesValidator` | 403 |
 | 3 | Consent is valid, and its letters for the type include the operation letter (`c` for create, `u` for update, patch and merge) | `scopeCheck` step, through `isScopesValidAsync` and the decision function | 403 |
 | 4 | Update, patch, merge onto a stored resource the caller may access: every sensitivity label on it is permitted by the Consent and none is denied. A label neither permitted nor denied, and `unclassified`, refuse. The resource type does not matter. A create skips this | new `delegatedAccessCheck` step | 403 |
@@ -220,7 +220,7 @@ three places that decide: the gate, the delegated branch of `isScopesValidAsync`
 - **Metric:** `fhir_delegated_access_decision_total`, labelled `decision`, `reason`, `resource_type`
   and `operation` (a short, fixed set: read, write). Refusals per hour by reason and the success
   rate by resource type come from it. The actor and the Consent id are never labels.
-- **Reasons:** `writes_disabled`, `pipeline_not_enabled`, `operation_not_allowed`, `delete_refused`,
+- **Reasons:** `writes_disabled`, `operation_not_allowed`, `delete_refused`,
   `organization_actor_write`, `no_consent`, `consent_not_active` (revoked or outside its period),
   `scope_missing`, `resource_type_not_permitted`, `sensitive_label_denied`,
   `sensitive_label_not_permitted`, `unclassified_stored`. `consent_not_active` is in the
@@ -273,8 +273,8 @@ Consent id) are added when that change lands.
 
 - **Where the operation gate lives.** Chosen: `DelegatedAccessManager`, because it already owns
   the operation allowlist and the Organization refusal and its refusal happens before the
-  operation runs. Rejected: a pipeline step, because the gate must also stop an operation that is
-  still on its old path, which never reaches the pipeline.
+  operation runs. Rejected: a pipeline step, because the gate also stops operations that are not
+  writes on the pipeline (read-only and unsupported operations), which never reach it.
 - **Where the stored-label check lives.** Chosen: a new `delegatedAccessCheck` step. Rejected:
   adding it to both access checkers, because the two copies would drift and the check would not
   show in the step list. Rejected: putting it in `scopeCheck`, because the stored resource is not

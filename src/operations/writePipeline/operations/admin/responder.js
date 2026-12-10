@@ -128,7 +128,6 @@ class AdminResponder extends WriteResponder {
         const operation = getAdminOperation(body?.operation);
         this._assertNoMissingParameter({ operation, body });
         const target = this._resourceFor({ definition: operation.target, body });
-        const linkTarget = this._resourceFor({ definition: operation.linkTarget, body });
         const item = new WriteItem({
             index: 0,
             incoming: { resourceType: target.resourceType, id: target.id }
@@ -136,7 +135,7 @@ class AdminResponder extends WriteResponder {
         item.adminChange = {
             kind: operation.kind,
             target,
-            linkTarget,
+            ...this._linkTargetsOf({ operation, body }),
             linkTargetLookup: operation.linkTargetLookup,
             createsMissingTarget: operation.createsMissingTarget
         };
@@ -150,6 +149,40 @@ class AdminResponder extends WriteResponder {
     }
 
     /**
+     * Returns the part of the change that names the linked resources: `{ linkTarget }` for an
+     * operation whose link target is one id, `{ linkTargets }` for one whose link target is a list
+     * of ids of one resource type (see `AdminResourceDefinition.idsParameter`).
+     * @param {import('./adminOperations').AdminOperation} operation
+     * @param {Object} body
+     * @returns {{linkTarget: {resourceType: string, id: string}}|{linkTargets: {resourceType: string, id: string}[]}}
+     */
+    _linkTargetsOf ({ operation, body }) {
+        const definition = operation.linkTarget;
+        if (!definition.idsParameter) {
+            return { linkTarget: this._resourceFor({ definition, body }) };
+        }
+        const resourceType = body[`${definition.resourceTypeParameter}`];
+        if (!SUPPORTED_RESOURCE_TYPES.has(resourceType)) {
+            throw new BadRequestError(new Error(`ResourceType ${resourceType} not supported`));
+        }
+        const ids = body[`${definition.idsParameter}`];
+        const name = definition.idsParameter;
+        if (!Array.isArray(ids)) {
+            throw invalidIdError(name, 'must be a list of ids');
+        }
+        if (ids.length === 0) {
+            throw invalidIdError(name, 'must not be empty');
+        }
+        if (ids.some((id) => typeof id !== 'string' || id.length === 0)) {
+            throw invalidIdError(name, 'must hold only ids');
+        }
+        if (ids.some((id) => id.length > MAX_ID_LENGTH)) {
+            throw invalidIdError(name, `must hold only ids of at most ${MAX_ID_LENGTH} characters`);
+        }
+        return { linkTargets: ids.map((id) => ({ resourceType, id })) };
+    }
+
+    /**
      * Throws a `BadRequestError` that names every parameter of the operation the body leaves out.
      * @param {import('./adminOperations').AdminOperation} operation
      * @param {Object} body
@@ -160,7 +193,8 @@ class AdminResponder extends WriteResponder {
             operation.target.idParameter,
             operation.target.resourceTypeParameter,
             operation.linkTarget.idParameter,
-            operation.linkTarget.resourceTypeParameter
+            operation.linkTarget.resourceTypeParameter,
+            operation.linkTarget.idsParameter
         ].filter(Boolean);
         const missing = parameters.filter((name) => isMissing(body[`${name}`]));
         if (missing.length > 0) {
@@ -319,10 +353,10 @@ class AdminResponder extends WriteResponder {
      */
     _parameterValues ({ operation, item }) {
         const { target, linkTarget } = item.adminChange;
-        const values = {
-            [operation.target.idParameter]: target.id,
-            [operation.linkTarget.idParameter]: linkTarget.id
-        };
+        const values = { [operation.target.idParameter]: target.id };
+        if (linkTarget) {
+            values[operation.linkTarget.idParameter] = linkTarget.id;
+        }
         if (operation.target.resourceTypeParameter) {
             values[operation.target.resourceTypeParameter] = target.resourceType;
         }
