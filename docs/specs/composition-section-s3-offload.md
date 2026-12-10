@@ -181,10 +181,8 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
 `section` and `entry` Composition search parameters (`Composition.section.code`,
 `Composition.section.entry`) cannot match inside an offloaded `section`.
 
-- Real use (groundcover, 7 days, 1.92M `GET /Composition`): `entry` is on 3.5% of requests, `section` on
-  none. `type`, `_sort`, `_source`, `_count`, `patient`/`subject` carry nearly all traffic, and none of
-  them touch `section`. 3.5% is about 67k requests, so `entry` users must be identified before
-  enabling.
+- Most Composition searches use `type`, `_sort`, `_source`, `_count` and `patient`/`subject`, none of
+  which touch `section`. Callers that search by `entry` or `section` must be identified before enabling.
 - Default behavior: a query that uses `section` or `entry` still runs, but a Composition whose
   `section` is offloaded cannot match. The Bundle carries an `OperationOutcome` warning entry
   ("`section`/`entry` do not match offloaded Compositions") so the gap is visible, not silent. Offloaded
@@ -201,7 +199,7 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
   object (rollback only runs when the process survives). Add an admin script that lists a prefix and
   deletes objects older than a grace period whose uuid/key is not referenced by the document's
   `_blobMeta`. No S3 lifecycle expiry on the live bucket (it would delete live data).
-- **Backfill:** none required. Compositions over 16 MiB were never stored, and v3 re-sends them
+- **Backfill:** none required. Compositions over 16 MiB were never stored, and the writer can re-send them
   (`$merge`). Under-limit Compositions stay inline until they grow past 14 MiB; sticky applies from
   then on. An optional admin script can offload existing large inline Compositions to relieve Mongo.
 - **Rollback of the feature:** disabling the flag stops new offloads but keeps reads working. Turning
@@ -252,7 +250,7 @@ Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download
 
 ## Open questions
 
-1. Who sends the `entry` queries (3.5% of Composition GETs), and can they work with the §6 warning?
+1. Who sends `entry` queries on Composition, and can they work with the §6 warning?
 2. Is gzip of the stored JSON wanted? `section` is highly repetitive, so it would cut S3 size and
    download time sharply; the hash stays over the uncompressed canonical bytes. Recommended, but it adds
    a codec flag to the sidecar.

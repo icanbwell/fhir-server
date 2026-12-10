@@ -10,7 +10,7 @@ Conventions: CommonJS, camelCase files, no ticket IDs in code or tests, new clas
 
 ## Task 0 — Blockers before code (no code)
 
-- Confirm with the team who sends `entry` queries on Composition (3.5% of GETs) and agree the §6
+- Confirm with the team who sends `entry` queries on Composition and agree the §6
   warning behavior.
 - Start the Tech Design Doc and the ADR (`docs/adr/`). Code may proceed on the branch; merge waits on EA.
 - Confirm resource bucket policy and encryption cover Composition PHI.
@@ -107,8 +107,8 @@ only. Alert on `resource_hydrate_missing_total`.
 2. Enable in a lower environment; replay a >16 MiB Composition through `$merge`; check the metrics and
    the 14 MiB boundary; benchmark canonical-JSON serialize + hash on a 14 MiB `section`.
 3. Enable in production after EA approval; watch hydrate latency and memory on the reader pods.
-4. Tell the composition service team when writes over 16 MiB start succeeding (their 16 MB
-   rejection handling then stops firing).
+4. Tell the upstream writers when writes over 16 MiB start succeeding, so their handling of the
+   16 MiB rejection can be revisited.
 
 ## Risks to watch
 
