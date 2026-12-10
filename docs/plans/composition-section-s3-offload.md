@@ -59,9 +59,10 @@ Files: `src/dataLayer/base64DataManager.js`, `src/utils/contentHash.js` (reuse),
    sidecar exists. Tests: grow past 14 MiB, shrink, still in S3 and still reads; explicit removal still
    clears the sidecar and sweeps the live object; omission under `smartMerge` keeps it.
 5. S3-preferred read: when the sidecar exists, ignore an inline value and drop it on the next write.
-6. Memory guard: bounded concurrency and the byte budget in `_processRetrieveEntry`; over budget returns
-   the resource without `section` plus a warning. Test with a mocked client.
-7. Missing live object: omit `section`, log and count, never throw. Test.
+6. Memory guard: bounded concurrency and the byte budget in `_processRetrieveEntry`; check the budget up
+   front from `rawSize`; over budget fails the request (`413`). Test with a mocked client.
+7. Missing live object: fail the request (`500`) with an error log, metric and alert; S3 download
+   failure or timeout: `503` with `Retry-After`. Never return a Composition without `section`. Test each.
 
 ## Task 4 — Write paths and history
 
@@ -95,9 +96,9 @@ In `src/admin/scripts/` with a runner in `src/admin/runners/`, following
 ## Task 7 — Observability
 
 Metrics in `src/utils/metrics.js`: `resource_offload_total{outcome}`, `resource_offload_bytes`,
-`resource_hydrate_duration_seconds`, `resource_hydrate_missing_total`,
+`resource_hydrate_duration_seconds`, `resource_hydrate_missing_total`, `resource_hydrate_failed_total`,
 `resource_hydrate_budget_exceeded_total`. Logs carry type, uuid and sizes
-only. Alert on `resource_hydrate_missing_total`.
+only. Alert on `resource_hydrate_missing_total` and on a sustained `resource_hydrate_failed_total`.
 
 ## Task 8 — Rollout
 

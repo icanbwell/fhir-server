@@ -147,8 +147,12 @@ rollback, key claim, version-conflict reconcile and sweep are reused unchanged.
 
 `_processRetrieveEntry` for a non-string leaf downloads the live object by key derived from
 `_blobMeta.lastUpdated`, parses it, and sets `section`. The S3 object wins over any inline value
-(decision 4). A missing object degrades as `Binary.data` does: the field is omitted and a metric and
-error log fire; it is never an error response that hides the rest of the resource.
+(decision 4). A Composition is **never returned without its `section`**: a partial clinical
+document that looks complete is worse than an error. If the live object is missing or the download fails
+or times out, the request fails with an error `OperationOutcome` (`503` with `Retry-After` for a download
+failure or timeout, so clients retry; `500` for a missing object, which retrying will not fix). An
+error log and `resource_hydrate_missing_total` / `resource_hydrate_failed_total` fire, and the missing
+case alerts an operator.
 
 Requirements for Composition specifically:
 
@@ -165,8 +169,10 @@ Requirements for Composition specifically:
   view-control case.
 - **Bounded memory and fan-out.** Hydration of several 15–100 MB sections in one search page is the
   main new risk. Cap concurrent retrievals per request (reuse `cloudStorageBatchDownloadSize`),
-  and add a per-request byte budget for hydrated JSON; over budget returns the Composition without
-  `section` plus an `OperationOutcome` warning instead of risking the process heap.
+  and add a per-request byte budget for hydrated JSON, checked up front from each sidecar's `rawSize`
+  before anything is downloaded. Over budget fails the whole request with an error `OperationOutcome`
+  (`413`, asking the caller to reduce `_count` or fetch by id) and increments
+  `resource_hydrate_budget_exceeded_total`. It never returns a Composition without `section`.
 - `$everything`, `$graph`, export and bulk export call the same `RETRIEVE` hooks; no new wiring beyond
   the config entry, but each needs the memory check above.
 
@@ -216,15 +222,16 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
 | Mongo write fails after upload | Rollback deletes the object this request uploaded. |
 | Crash between upload and commit | Orphan object left in S3 (out of scope, see §7). |
 | Two writers race | Existing `If-None-Match` key claim plus version-conflict reconcile. |
-| Live object missing on read | `section` omitted, metric and error log, resource still returned. |
-| Hydrated size over the request budget | Resource returned without `section` plus a warning. |
+| Live object missing on read | Request fails (`500` error `OperationOutcome`), error log, metric, operator alert. |
+| S3 download fails or times out | Request fails (`503` with `Retry-After`), so the client retries; metric and error log. |
+| Hydrated size over the request budget | Request fails (`413`, reduce `_count`), metric; nothing is half-returned. |
 | Offloaded but over the request limit (~100 MB) | 413 as today; not addressed here. |
 
 ## Observability
 
 Metrics (tenant-free, low cardinality, per resource type): `resource_offload_total`
 (`outcome=uploaded|hash_skipped|failed`), `resource_offload_bytes`, `resource_hydrate_duration_seconds`,
-`resource_hydrate_missing_total`, `resource_hydrate_budget_exceeded_total`. Reuse the existing logging helpers and
+`resource_hydrate_missing_total`, `resource_hydrate_failed_total`, `resource_hydrate_budget_exceeded_total`. Reuse the existing logging helpers and
 propagate trace context through the S3 calls as the Binary path already does. Spans for upload and
 hydrate carry size and key prefix, never content.
 
@@ -241,11 +248,12 @@ Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download
 - `$merge` with identical content: no upload (hash-skip). With `section` omitted under smartMerge: kept.
 - Explicit `section` removal clears the sidecar and the live object.
 - Failed Mongo write after upload: uploaded object deleted. Version conflict: reconcile as for Binary.
-- Missing live object: resource returned without `section`, metric fires.
+- Missing live object: request fails with an error and the metric fires; S3 failure returns `503` with
+  `Retry-After`; the resource is never returned without `section`.
 - Sensitive-category section removal and data view control exclusion still apply to an offloaded
   Composition.
 - `_elements` excluding `section`: zero downloads. Search page with several offloaded Compositions:
-  bounded concurrency and byte budget.
+  bounded concurrency; over the byte budget the request fails with `413` before any download.
 - Searching `entry` returns the warning entry. Cross-tenant: an offloaded Composition is not readable
   through another tenant's token (tenant filter runs on the Mongo read before any download).
 - Contract: serialized responses never contain `_blobMeta`.
