@@ -22,8 +22,46 @@ function createMockConfigManager(overrides = {}) {
         get: () => overrides.enableAccessLogs !== undefined ? overrides.enableAccessLogs : false,
         configurable: true
     });
+    Object.defineProperty(instance, 'payloadLimit', {
+        get: () => overrides.payloadLimit !== undefined ? overrides.payloadLimit : '50mb',
+        configurable: true
+    });
     return instance;
 }
+
+describe('NdjsonParser line length limit', () => {
+    /**
+     * Writes chunks to a parser and returns the first error it emits, if any
+     * @param {string[]} chunks
+     * @returns {Promise<Error|null>}
+     */
+    async function writeChunksAsync(chunks) {
+        const parser = new NdjsonParser({
+            configManager: createMockConfigManager({ payloadLimit: '10b' })
+        });
+        const error = new Promise((resolve) => parser.once('error', resolve));
+        parser.resume();
+        for (const chunk of chunks) {
+            parser.write(chunk);
+        }
+        parser.end();
+        return Promise.race([error, new Promise((resolve) => parser.once('end', () => resolve(null)))]);
+    }
+
+    test.each([
+        ['a single chunk without a newline', ['{"a":"1234567890"']],
+        ['chunks without a newline that add up', ['{"a":"12', '3456', '7890"}']],
+        ['an unterminated tail after a complete line', ['{"a":1}\n{"a":"1234567890"']]
+    ])('rejects a line over the limit: %s', async (_name, chunks) => {
+        const error = await writeChunksAsync(chunks);
+        expect(error).toBeInstanceOf(Error);
+        expect(error.statusCode).toBe(413);
+    });
+
+    test('accepts lines within the limit', async () => {
+        expect(await writeChunksAsync(['{"a":1}\n', '{"a":2}\n'])).toBeNull();
+    });
+});
 
 describe('NdjsonParser', () => {
     let configManager;

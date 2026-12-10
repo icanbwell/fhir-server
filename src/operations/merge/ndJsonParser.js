@@ -1,14 +1,11 @@
 const { Transform } = require('stream');
+const { StringDecoder } = require('string_decoder');
 const httpContext = require('express-http-context');
 const { ACCESS_LOGS_ENTRY_DATA, STREAM_ACCESS_LOG_BODY_LIMIT } = require('../../constants');
 const { ConfigManager } = require('../../utils/configManager');
 const { assertTypeEquals } = require('../../utils/assertType');
-
-/**
- * Maximum number of characters allowed in a single NDJSON line (matches default payloadLimit of 50mb)
- * @type {number}
- */
-const MAX_NDJSON_LINE_LENGTH = 50 * 1024 * 1024;
+const { resolveMaxBytes } = require('../../utils/requestDecompressor');
+const { PayloadTooLargeError } = require('../../utils/httpErrors');
 
 class NdjsonParser extends Transform {
     /**
@@ -17,6 +14,8 @@ class NdjsonParser extends Transform {
     constructor({ configManager }) {
         super({ readableObjectMode: true, writableObjectMode: false });
         this._buffer = '';
+        // holds back an incomplete multi-byte UTF-8 sequence until the rest arrives in the next chunk
+        this._decoder = new StringDecoder('utf8');
         this.access_log_request_body = [];
 
         /**
@@ -24,15 +23,31 @@ class NdjsonParser extends Transform {
          */
         this.configManager = configManager;
         assertTypeEquals(configManager, ConfigManager);
+        /**
+         * Maximum number of characters (UTF-16 code units, so never stricter than the byte limit)
+         * allowed in a single NDJSON line: one line can never be larger than the whole request
+         * body, so it follows the payload limit
+         * @type {number}
+         */
+        this.maxLineLength = resolveMaxBytes(configManager.payloadLimit);
+    }
+
+    /**
+     * @returns {PayloadTooLargeError}
+     */
+    _lineTooLongError() {
+        return new PayloadTooLargeError(
+            new Error(`Invalid NDJSON: line exceeds maximum length of ${this.maxLineLength}`)
+        );
     }
 
     _transform(chunk, encoding, callback) {
-        const text = chunk.toString();
-        if (this._buffer.length + text.length > MAX_NDJSON_LINE_LENGTH && text.indexOf('\n') === -1) {
-            return callback(new Error(`Invalid NDJSON: line exceeds maximum length of ${MAX_NDJSON_LINE_LENGTH}`));
-        }
+        const text = this._decoder.write(chunk);
         if (text.indexOf('\n') === -1) {
             // no complete line yet; avoid re-splitting the whole buffer
+            if (this._buffer.length + text.length > this.maxLineLength) {
+                return callback(this._lineTooLongError());
+            }
             this._buffer += text;
             return callback();
         }
@@ -40,11 +55,14 @@ class NdjsonParser extends Transform {
 
         let lines = this._buffer.split('\n');
         this._buffer = lines.pop(); // leave incomplete line in buffer
-        if (this._buffer.length > MAX_NDJSON_LINE_LENGTH) {
-            return callback(new Error(`Invalid NDJSON: line exceeds maximum length of ${MAX_NDJSON_LINE_LENGTH}`));
+        if (this._buffer.length > this.maxLineLength) {
+            return callback(this._lineTooLongError());
         }
 
         for (const line of lines) {
+            if (line.length > this.maxLineLength) {
+                return callback(this._lineTooLongError());
+            }
             if (line.trim()) {
                 try {
                     if (
@@ -64,6 +82,7 @@ class NdjsonParser extends Transform {
     }
 
     _flush(callback) {
+        this._buffer += this._decoder.end();
         if (this._buffer.trim()) {
             try {
                 if (this.configManager.enableAccessLogs) {
