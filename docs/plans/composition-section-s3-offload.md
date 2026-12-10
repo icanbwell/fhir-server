@@ -89,8 +89,6 @@ Files: `src/dataLayer/base64DataManager.js`, `src/utils/contentHash.js` (reuse),
 In `src/admin/scripts/` with a runner in `src/admin/runners/`, following
 `migrateBinaryDataToCloudStorage.js`:
 
-- Orphan sweeper: list the live prefix, delete objects past a grace period that no
-  `_blobMeta` references; `--dryRun` default on.
 - Optional offload of existing large inline Compositions; and rehydrate-to-inline (documents under
   16 MiB only) for rollback.
 

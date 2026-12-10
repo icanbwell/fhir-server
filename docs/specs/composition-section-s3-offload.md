@@ -34,6 +34,8 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
 - Raising fhir-server's request body limit (~100 MB). Offload fixes the MongoDB limit only; a
   Composition larger than the request limit is still rejected with 413.
 - Searching inside an offloaded `section` (see §6).
+- A sweeper for orphaned S3 objects left by a crash between upload and Mongo commit. Binary has none
+  today; a shared sweeper can cover both types later.
 - Offloading any other Composition field, or any other resource type (a future type needs its own
   config entry, review and trade-off acceptance).
 - Changing the 200-with-per-entry-`issue` shape of `$merge` results.
@@ -196,9 +198,9 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
 - **Delete:** `removeHelper` already sweeps the live prefix for a removed resource and relies on
   history objects remaining for the history rows. Same for Composition.
 - **Orphans:** an upload followed by a process crash before the Mongo write leaves an unreferenced
-  object (rollback only runs when the process survives). Add an admin script that lists a prefix and
-  deletes objects older than a grace period whose uuid/key is not referenced by the document's
-  `_blobMeta`. No S3 lifecycle expiry on the live bucket (it would delete live data).
+  object (in-process rollback only runs when the process survives). Out of scope, same as Binary, which
+  has no crash-orphan sweeper either. Do not add an S3 lifecycle expiry on the live bucket (it would
+  delete live data).
 - **Backfill:** none required. Compositions over 16 MiB were never stored, and the writer can re-send them
   (`$merge`). Under-limit Compositions stay inline until they grow past 14 MiB; sticky applies from
   then on. An optional admin script can offload existing large inline Compositions to relieve Mongo.
@@ -212,7 +214,7 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
 |---|---|
 | S3 upload fails | Write fails; Mongo is untouched (upload is before the commit). |
 | Mongo write fails after upload | Rollback deletes the object this request uploaded. |
-| Crash between upload and commit | Orphan object; removed by the §7 script. |
+| Crash between upload and commit | Orphan object left in S3 (out of scope, see §7). |
 | Two writers race | Existing `If-None-Match` key claim plus version-conflict reconcile. |
 | Live object missing on read | `section` omitted, metric and error log, resource still returned. |
 | Hydrated size over the request budget | Resource returned without `section` plus a warning. |
