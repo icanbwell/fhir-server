@@ -53,7 +53,8 @@ const {
     AUTH_USER_TYPES,
     UNSUPPORTED_SORT_FIELDS,
     CUSTOM_SORT_FIELDS,
-    FULL_TEXT_SEARCH_SUPPORTED_RESOURCE_TYPES
+    FULL_TEXT_SEARCH_SUPPORTED_RESOURCE_TYPES,
+    PERSON_PROXY_PREFIX
 } = require('../../constants');
 
 class SearchManager {
@@ -301,7 +302,8 @@ class SearchManager {
      */
     async getPatientUuidsBySourceIdAsync ({ base_version, patientIds }) {
         const uuidsBySourceId = new Map();
-        const patientUuids = (patientIds || []).filter((id) => isUuid(id));
+        // isUuid also accepts `person.<uuid>`, so proxy ids are excluded by prefix
+        const patientUuids = (patientIds || []).filter((id) => isUuid(id) && !id.startsWith(PERSON_PROXY_PREFIX));
         if (patientUuids.length === 0) {
             return uuidsBySourceId;
         }
