@@ -11,6 +11,14 @@
 
 const { describe, beforeEach, afterEach, it, expect, jest } = require('@jest/globals');
 
+// With injectGlobals off, jest.mock is not hoisted: this mock has to run before the requires
+// below, or the modules under test keep the real logInfo.
+const mockLogInfo = jest.fn();
+jest.mock('../../../../operations/common/logging', () => ({
+    ...jest.requireActual('../../../../operations/common/logging'),
+    logInfo: (...args) => mockLogInfo(...args)
+}));
+
 const { ResourceValidator } = require('../../../../operations/common/resourceValidator');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { RemoteFhirValidator } = require('../../../../utils/remoteFhirValidator');
@@ -20,7 +28,6 @@ const { ScopesManager } = require('../../../../operations/security/scopesManager
 const { PatientFilterManager } = require('../../../../fhir/patientFilterManager');
 const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
 const BaseSerializer = require('../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
-const { logInfo } = require('../../../../operations/common/logging');
 
 jest.mock('../../../../operations/common/logging', () => ({
     logError: jest.fn(),
@@ -814,7 +821,7 @@ describe('ResourceValidator', () => {
         });
 
         beforeEach(() => {
-            logInfo.mockClear();
+            mockLogInfo.mockClear();
             for (const [name, value] of Object.entries({
                 enableExtendedGroup: true,
                 groupMemberPromotionLimit: 3,
@@ -875,7 +882,7 @@ describe('ResourceValidator', () => {
                 return group;
             };
             const skipLogCalls = () =>
-                logInfo.mock.calls.filter(([message]) => message === skipMessage);
+                mockLogInfo.mock.calls.filter(([message]) => message === skipMessage);
 
             it('is allowed and logs the skip for a write, which passes its operation', async () => {
                 const resourceObj = buildGroupWithoutReference();
