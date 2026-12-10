@@ -58,7 +58,8 @@ const REVIEWED_NON_CALLERS = {
     'operations/asyncJobs/bulkImport/bulkImportTaskStateMachine.js': 'reads the server own import Task from the job queue; no caller-controlled resource type',
     'operations/asyncJobs/bulkImport/handler.js': 'import worker; the import operation validated the caller scopes and the owner scope is applied to every lookup',
     'operations/writePipeline/steps/load/accessFilteredFinder.js': 'write pipeline lookup filtered by access tags, run after scopeCheckStep',
-    'operations/writePipeline/steps/load/adminTargetLoader.js': 'admin write lookup through accessFilteredFinder, run after scopeCheckStep',
+    'operations/writePipeline/steps/load/adminTargetLoader.js': 'admin write lookup through the finder it is given, run after scopeCheckStep',
+    'operations/writePipeline/steps/load/anyTenantFinder.js': 'finds the Person in any tenant for the admin link cleanup profile, which removes the links to a deleted resource from every Person that holds one; the route checked the admin scope and no other profile uses it',
     'operations/writePipeline/steps/load/bulkPreloadLoader.js': 'write pipeline preload, run after scopeCheckStep',
     'operations/writePipeline/steps/load/searchExistingLoader.js': 'write pipeline lookup of the stored resource, run after scopeCheckStep'
 };

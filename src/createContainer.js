@@ -80,7 +80,6 @@ const {BwellPersonFinder} = require('./utils/bwellPersonFinder');
 const {RequestSpecificCache} = require('./utils/requestSpecificCache');
 const {PatientFilterManager} = require('./fhir/patientFilterManager');
 const {AdminPersonPatientDataManager} = require('./admin/adminPersonPatientDataManager');
-const {AdminResourceWriter} = require('./admin/adminResourceWriter');
 const { AdminWriteRunner } = require('./admin/adminWriteRunner');
 const {ProxyPatientReferenceEnrichmentProvider} = require('./enrich/providers/proxyPatientReferenceEnrichmentProvider');
 const {KafkaClient} = require('./utils/kafkaClient');
@@ -177,6 +176,7 @@ const { ViewControlGuardedLoader } = require('./operations/writePipeline/steps/l
 const { VIEW_CONTROL_WRITE_OPERATION } = require('./utils/metrics');
 const { AccessFilteredFinder } = require('./operations/writePipeline/steps/load/accessFilteredFinder');
 const { AdminTargetLoader } = require('./operations/writePipeline/steps/load/adminTargetLoader');
+const { AnyTenantFinder } = require('./operations/writePipeline/steps/load/anyTenantFinder');
 const { PrepareBodyStep } = require('./operations/writePipeline/steps/prepareBodyStep');
 const { ValidateIncomingStep } = require('./operations/writePipeline/steps/validateIncomingStep');
 const { DelegatedAccessCheckStep } = require('./operations/writePipeline/steps/delegatedAccessCheckStep');
@@ -209,6 +209,7 @@ const { UPDATE_WRITE_PROFILE } = require('./operations/writePipeline/operations/
 const { PATCH_WRITE_PROFILE } = require('./operations/writePipeline/operations/patch/profile');
 const {
     ADMIN_LINK_WRITE_PROFILE,
+    ADMIN_LINK_CLEANUP_WRITE_PROFILE,
     ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
 } = require('./operations/writePipeline/operations/admin/profile');
 const {
@@ -762,7 +763,7 @@ const createContainer = function () {
     }));
 
     container.register('adminTargetLoader', (c) => new AdminTargetLoader({
-        accessFilteredFinder: c.accessFilteredFinder,
+        targetFinder: c.accessFilteredFinder,
         r4ArgsParser: c.r4ArgsParser
     }));
 
@@ -886,6 +887,12 @@ const createContainer = function () {
                     idFromItem: true
                 }),
                 adminTargets: new FindExistingStep({ existingResourceLoader: c.adminTargetLoader }),
+                adminTargetsAnyTenant: new FindExistingStep({
+                    existingResourceLoader: new AdminTargetLoader({
+                        targetFinder: new AnyTenantFinder({ databaseQueryFactory: c.databaseQueryFactory }),
+                        r4ArgsParser: c.r4ArgsParser
+                    })
+                }),
                 supplied: new FindExistingStep({ existingResourceLoader: new SuppliedExistingLoader() })
             },
             identify: {
@@ -1001,6 +1008,7 @@ const createContainer = function () {
             UPDATE_WRITE_PROFILE,
             PATCH_WRITE_PROFILE,
             ADMIN_LINK_WRITE_PROFILE,
+            ADMIN_LINK_CLEANUP_WRITE_PROFILE,
             ADMIN_PATIENT_REFERENCE_WRITE_PROFILE,
             IMPORT_WRITE_PROFILE,
             IMPORT_TASK_WRITE_PROFILE
@@ -1532,14 +1540,6 @@ const createContainer = function () {
         return null;
     });
 
-    container.register('adminResourceWriter', (c) => new AdminResourceWriter({
-        databaseQueryFactory: c.databaseQueryFactory,
-        resourceMerger: c.resourceMerger,
-        fastDatabaseBulkInserter: c.fastDatabaseBulkInserter,
-        postRequestProcessor: c.postRequestProcessor,
-        requestSpecificCache: c.requestSpecificCache
-    }));
-
     container.register('adminWriteRunner', (c) => new AdminWriteRunner({
         fhirOperationsManager: c.fhirOperationsManager,
         writePipeline: c.writePipeline,
@@ -1550,7 +1550,6 @@ const createContainer = function () {
 
     container.register('adminPersonPatientLinkManager', (c) => new AdminPersonPatientLinkManager({
         databaseQueryFactory: c.databaseQueryFactory,
-        adminResourceWriter: c.adminResourceWriter,
         fhirOperationsManager: c.fhirOperationsManager,
         postSaveProcessor: c.postSaveProcessor,
         removeHelper: c.removeHelper,
@@ -1567,7 +1566,7 @@ const createContainer = function () {
             fhirOperationsManager: c.fhirOperationsManager,
             everythingOperation: c.everythingOperation,
             databaseQueryFactory: c.databaseQueryFactory,
-            adminResourceWriter: c.adminResourceWriter,
+            adminWriteRunner: c.adminWriteRunner,
             r4ArgsParser: c.r4ArgsParser
         }));
 
