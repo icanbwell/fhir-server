@@ -28,19 +28,22 @@ then restored unfiltered.
   `src/operations/searchByVersionId/searchByVersionId.js` (enrich ~420, `RETRIEVE` ~430). Audit `mongoStreamReader.js` (~247), `searchManager.js`
   (~1734), `everythingHelper.js` (~2145), `graphHelpers.js` and `resourcePreparer.js` (~131–156) for the
   same order and fix each.
+- Put hydrate-then-enrich in one shared read-pipeline helper that every caller uses (and that owns the request budget), so the ordering is enforced and tested once.
 - Skip the download when `section` is not projected (`_elements`) — assert zero downloads.
 
 ## Task 2 — Config and flags
+
+Defaults, failure behavior and metrics are defined in the spec; this plan does not restate them.
 
 - `src/utils/configManager.js`: `compositionSectionOffloadThresholdBytes` (`COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`,
   default 14680064, configurable; reject values at or above the BSON limit headroom), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
   `compositionSectionHydrateBudgetBytes` (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`, default 1073741824,
   estimated heap bytes; effective value is `min(configured, 25% of the worker V8 heap limit)`), and `compositionSectionHydrateHeapFactor` (`COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR`, default 4, set from the Task 8 benchmark).
-- Unit tests for defaults, parsing, an override and an invalid threshold falling back to the default next to the existing configManager tests.
+- Unit tests for defaults, parsing, an override and an invalid threshold, budget or factor failing startup next to the existing configManager tests.
 - Add the plain `{ dataPath: "/section", blobMetaPath: "/_blobMeta" }` Composition entry to
   `src/dataLayer/base64DataResources.json`. The flag gates only **new** offloads: with it off the entry stays
   active for `RETRIEVE`, `_blobMeta` projection and writes over an existing `_blobMeta` (sticky), so a
-  rollback never returns a Composition without `section`. No new config keys; behavior follows the leaf
+  rollback never returns a Composition without `section`. No per-field config keys; behavior follows the leaf
   type (see spec §1). Test: flag off with an offloaded Composition present still reads and writes via S3.
 - Rerun `generatorScripts/serializers/generate_fast_serializers.py` so Composition's write serializer map
   includes `_blobMeta` (generated file, not edited by hand).
@@ -112,7 +115,7 @@ In `src/admin/scripts/` with a runner in `src/admin/runners/`, following
 
 Metrics in `src/utils/metrics.js`: `resource_offload_total{outcome}`, `resource_offload_bytes`,
 `resource_hydrate_duration_seconds`, `resource_hydrate_missing_total`, `resource_hydrate_failed_total`,
-`resource_hydrate_budget_exceeded_total`. Logs carry type, uuid and sizes
+`resource_hydrate_budget_exceeded_total`, `resource_offload_bson_bytes`, `resource_offload_inline_shadow_total`, `composition_section_search_warning_total`, per-stage hydrate durations. Logs carry type, uuid and sizes
 only. Alert on `resource_hydrate_missing_total` and on a sustained `resource_hydrate_failed_total`.
 
 ## Task 8 — Rollout

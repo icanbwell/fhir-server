@@ -22,7 +22,8 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
 3. **Sticky.** Once a field is in S3 (`_blobMeta` present), every later write of that field goes to
    S3, even if the resource shrinks below 14 MiB. No flip-flopping between inline and S3.
 4. **S3 is preferred on read and write.** When `_blobMeta` is present, the S3 object is the source of
-   truth. An inline copy of the field found beside it is ignored on read and removed on the next write.
+   truth. An inline copy of the field found beside it is ignored on read and removed on the next write; the state
+   should be impossible, so it is logged as an error and counted (`resource_offload_inline_shadow_total`).
 5. **Live objects, history objects, hash-skip, supersede sweep, rollback and delete cleanup are the
    existing Binary mechanics.** This design adds a JSON codec and the sticky/14 MiB rules; it does not
    add a second storage mechanism.
@@ -31,7 +32,7 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
    returned without its `section` (§4).
 7. **Hydration budget: 1 GiB per request** (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`), sized in estimated heap bytes (see the factor below). The budget only protects the process if the pod heap can hold it: the repo
    default heap (`k8s-start.sh`, `MAX_OLD_SPACE_SIZE_BYTES` 512 MiB split across workers, about 460 MB
-   each) cannot. The budget is counted in **estimated heap bytes**, not JSON bytes: each document is charged
+   per worker: 512 MiB × 0.9 divided by `WORKER_COUNT`, default 1) cannot. The budget is counted in **estimated heap bytes**, not JSON bytes: each document is charged
    `rawSize * 1024 * COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR` (S3 buffer, decoded string, parsed object
    graph and serialized response all coexist; the factor is set from the Task 8 benchmark, default 4).
    The effective budget is `min(configured, 25% of the worker's V8 heap limit)`,
@@ -72,7 +73,8 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
   its retention, encryption and access policy satisfy the PHI requirements for Composition. Neither the
   resource bucket's history prefix nor the ClickHouse history store expires data.
 - **Public contract.** No schema change and no change to existing responses for any Composition that
-  stays inline. Two additive, client-visible behaviors appear: a Bundle warning entry for `section`/`entry`
+  stays inline. A Composition between 14 MiB and 16 MiB that is inline today is offloaded on its next write
+  and then stops matching `section`/`entry` searches (§6); this is an accepted trade-off that needs EA sign-off. Two additive, client-visible behaviors appear: a Bundle warning entry for `section`/`entry`
   searches (§6) and `413`/`503` error responses on reads of offloaded Compositions (§4). `_blobMeta`
   is internal and is not serialized in
   responses (it already isn't for Binary: `src/fhir/writeSerializers/4_0_0/customSerializers/blobMeta.js`).
@@ -125,8 +127,11 @@ options. It is the same `{ dataPath, blobMetaPath }` shape as Binary:
 New env vars (read in `configManager.js`, wired like the existing base64 settings):
 
 - `COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`, default `14680064` (14 MiB of BSON). Validated at startup: must be a positive
-  integer below the 16 MiB BSON limit minus headroom for the sidecar and history wrapper; otherwise the
-  server logs an error and falls back to the default.
+  integer below the 16 MiB BSON limit minus headroom for the sidecar and history wrapper; otherwise
+  **startup fails** with a clear error (no silent fallback for operator config).
+- `COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES` (positive integer) and
+  `COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR` (number `>= 1`) are validated the same way; the effective
+  budget is also capped at 25% of the worker heap, so neither can disable the guard.
 - `COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off. Sits under the existing
   `BASE64_FIELD_CLOUD_STORAGE_ENABLED` (the clients and buckets are the same).
 
@@ -260,9 +265,15 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
 - Most Composition searches use `type`, `_sort`, `_source`, `_count` and `patient`/`subject`, none of
   which touch `section`.
 - Default behavior: a query that uses `section` or `entry` still runs, but a Composition whose
-  `section` is offloaded cannot match. The Bundle carries an `OperationOutcome` warning entry
-  ("`section`/`entry` do not match offloaded Compositions") so the gap is visible, not silent. Offloaded
-  documents are rare (over 14 MiB), so most results are unaffected.
+  `section` is offloaded cannot match. While the flag is on, the Bundle carries an `OperationOutcome`
+  warning entry with `entry.search.mode = outcome` ("`section`/`entry` do not match offloaded
+  Compositions") for every such query, so the gap is visible, not silent; clients that read only
+  `match` entries are unaffected. A counter (`composition_section_search_warning_total`) records emissions.
+- **This is a behavior change for existing data.** A Composition between 14 MiB and the 16 MiB limit that
+  is inline today moves to S3 on its next write (sticky) and then stops matching `section`/`entry`
+  searches. The accepted trade-off is part of the EA sign-off; the mitigation is the `section.code`
+  side index below, which should land before the flag is enabled for any consumer that searches on
+  `section` or `entry`.
 - If the `entry` callers need full results, the follow-up is a bounded side index of
   `section.code` values only (small). `entry` references are what makes the section large, so they are
   not indexed.
@@ -316,8 +327,9 @@ document directly, not through the API read path, sees that shape:
 
 Metrics (tenant-free, low cardinality, per resource type): `resource_offload_total`
 (`outcome=uploaded|hash_skipped|failed`), `resource_offload_bytes`, `resource_hydrate_duration_seconds`,
-`resource_hydrate_missing_total`, `resource_hydrate_failed_total`, `resource_hydrate_budget_exceeded_total`, `resource_offload_bson_bytes` (gated BSON size). Reuse the existing logging helpers and
-propagate trace context through the S3 calls as the Binary path already does. Spans for upload and
+`resource_hydrate_missing_total`, `resource_hydrate_failed_total`, `resource_hydrate_budget_exceeded_total`, `resource_offload_bson_bytes` (gated BSON size). Metric names use the generic `resource_` prefix with a `resource_type` label so another type can reuse them; the scope is still `Composition.section` only. Reuse the existing logging helpers and
+propagate trace context through the S3 calls as the Binary path already does. Hydrate latency is split per stage (S3 fetch, parse, enrich) and the benchmark also records event-loop lag for
+serialize/parse at 14 MiB; add a lag metric if it is material. Spans for upload and
 hydrate carry size and key prefix, never content.
 
 ## Testing
