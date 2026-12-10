@@ -10,10 +10,7 @@ Conventions: CommonJS, camelCase files, no ticket IDs in code or tests, new clas
 
 ## Task 0 — Blockers before code (no code)
 
-- Confirm with the team who sends `entry` queries on Composition and agree the §6
-  warning behavior.
 - Start the Tech Design Doc and the ADR (`docs/adr/`). Code may proceed on the branch; merge waits on EA.
-- Confirm resource bucket policy and encryption cover Composition PHI.
 
 ## Task 1 — Read-order fix (security, do first)
 
@@ -34,7 +31,8 @@ then restored unfiltered.
 
 - `src/utils/configManager.js`: `compositionSectionOffloadThresholdBytes` (`COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES`,
   default 14680064, configurable; reject values at or above the BSON limit headroom), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
-  a per-request hydration byte budget.
+  `compositionSectionHydrateBudgetBytes` (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`, default 1073741824,
+  about 10 sections of 100 MB).
 - Unit tests for defaults, parsing, an override and an invalid threshold falling back to the default next to the existing configManager tests.
 - Add the plain `{ dataPath: "/section", blobMetaPath: "/_blobMeta" }` Composition entry to
   `src/dataLayer/base64DataResources.json`, behind the flag: when the flag is off the entry is ignored.

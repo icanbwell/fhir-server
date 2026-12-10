@@ -34,6 +34,7 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
 - Raising fhir-server's request body limit (~100 MB). Offload fixes the MongoDB limit only; a
   Composition larger than the request limit is still rejected with 413.
 - Searching inside an offloaded `section` (see §6).
+- Compressing the stored JSON (gzip). The object is stored as plain canonical JSON.
 - A sweeper for orphaned S3 objects left by a crash between upload and Mongo commit. Binary has none
   today; a shared sweeper can cover both types later.
 - Offloading any other Composition field, or any other resource type (a future type needs its own
@@ -47,7 +48,8 @@ other Composition field is offloaded, and there is no generic "any-oversized-res
 - **Tenancy.** No new access path: S3 is only reached through `_blobMeta` on a document already
   returned by an access-checked Mongo read. The S3 key is built server-side from `resourceType` and
   `_uuid` (as for Binary); a client never supplies a key. The bucket is the existing resource bucket;
-  confirm its bucket policy and encryption cover Composition.
+  its retention, encryption and access policy satisfy the PHI requirements for Composition. Neither the
+  resource bucket's history prefix nor the ClickHouse history store expires data.
 - **Public contract.** No API or schema change. `_blobMeta` is internal and is not serialized in
   responses (it already isn't for Binary: `src/fhir/writeSerializers/4_0_0/customSerializers/blobMeta.js`).
 - **Org review.** Putting a new resource type's payload in S3 is a new use of a datastore: it needs a
@@ -169,7 +171,8 @@ Requirements for Composition specifically:
   view-control case.
 - **Bounded memory and fan-out.** Hydration of several 15–100 MB sections in one search page is the
   main new risk. Cap concurrent retrievals per request (reuse `cloudStorageBatchDownloadSize`),
-  and add a per-request byte budget for hydrated JSON, checked up front from each sidecar's `rawSize`
+  and add a per-request byte budget for hydrated JSON (`COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES`,
+  default 1 GiB, sized for about 10 sections of 100 MB), checked up front from each sidecar's `rawSize`
   before anything is downloaded. Over budget fails the whole request with an error `OperationOutcome`
   (`413`, asking the caller to reduce `_count` or fetch by id) and increments
   `resource_hydrate_budget_exceeded_total`. It never returns a Composition without `section`.
@@ -190,7 +193,7 @@ produce a >16 MiB history document, so history handling is in scope, not optiona
 `Composition.section.entry`) cannot match inside an offloaded `section`.
 
 - Most Composition searches use `type`, `_sort`, `_source`, `_count` and `patient`/`subject`, none of
-  which touch `section`. Callers that search by `entry` or `section` must be identified before enabling.
+  which touch `section`.
 - Default behavior: a query that uses `section` or `entry` still runs, but a Composition whose
   `section` is offloaded cannot match. The Bundle carries an `OperationOutcome` warning entry
   ("`section`/`entry` do not match offloaded Compositions") so the gap is visible, not silent. Offloaded
@@ -257,14 +260,3 @@ Reuse the blob storage test setup (`src/tests/binary/blobStorage/`, the download
 - Searching `entry` returns the warning entry. Cross-tenant: an offloaded Composition is not readable
   through another tenant's token (tenant filter runs on the Mongo read before any download).
 - Contract: serialized responses never contain `_blobMeta`.
-
-## Open questions
-
-1. Who sends `entry` queries on Composition, and can they work with the §6 warning?
-2. Is gzip of the stored JSON wanted? `section` is highly repetitive, so it would cut S3 size and
-   download time sharply; the hash stays over the uncompressed canonical bytes. Recommended, but it adds
-   a codec flag to the sidecar.
-3. Per-request hydration byte budget value, and whether very large responses should stream.
-4. Does the existing resource bucket's retention, encryption and access policy satisfy the PHI
-   requirements for Composition, and does the history bucket's no-expiry rule hold (the ClickHouse
-   history work already depends on it)?
