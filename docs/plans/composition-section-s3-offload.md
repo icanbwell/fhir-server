@@ -36,26 +36,26 @@ then restored unfiltered.
   default 15728640, configurable; reject values at or above the BSON limit headroom), `compositionSectionOffloadEnabled` (`COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off), and
   a per-request hydration byte budget.
 - Unit tests for defaults, parsing, an override and an invalid threshold falling back to the default next to the existing configManager tests.
-- Extend `src/dataLayer/base64DataResources.json` loading to read the optional `encoding`, `thresholdSetting` and
-  `sticky` fields (defaults keep Binary identical). Add the Composition entry behind the flag: when the
-  flag is off the entry is ignored.
+- Add the plain `{ dataPath: "/section", blobMetaPath: "/_sectionBlobMeta" }` Composition entry to
+  `src/dataLayer/base64DataResources.json`, behind the flag: when the flag is off the entry is ignored.
+  No new config keys; behavior follows the leaf type (see spec §1).
 
 ## Task 3 — JSON codec and size gate in `Base64DataManager`
 
 Files: `src/dataLayer/base64DataManager.js`, `src/utils/contentHash.js` (reuse), unit tests in
 `src/tests/unit/dataLayer/blobStorage/base64DataManager.unit.test.js`.
 
-1. Codec: `encode(value, encoding)` → bytes and `decode(bytes, encoding)`; `json` uses a canonical
-   key-sorted stringify. Tests: round-trip, unicode, empty array, key-order independent hash.
+1. Codec: string leaf → as today; non-string leaf → canonical key-sorted JSON bytes (and parse on read). Tests: round-trip, unicode, empty array, key-order independent hash.
 2. Replace the `typeof value === 'string'` / `Buffer.byteLength` assumptions in `_processEntry`,
    `_uploadFreshLiveObjectAsync`, `_processRetrieveEntry`, `reconcileLeavesAsync`, `_processHistoryEntry`
-   with codec calls. Existing Binary tests must pass unchanged (run the full blobStorage unit and
+   with codec calls keyed on the leaf type. Existing Binary tests must pass unchanged (run the full blobStorage unit and
    integration suites after this step).
-3. Size gate: offload when the serialized `section` size reaches the entry's `thresholdSetting` value
-   (default stays the 64 KB Binary setting); skip the check when `sticky && priorBlobMeta`. Tests: below
+3. Size gate: offload a non-string leaf when its serialized size reaches
+   `RESOURCE_OFFLOAD_THRESHOLD_BYTES` (string leaves keep the 64 KB Binary threshold); skip the check
+   when a prior sidecar exists. Tests: below
    threshold stays inline with no S3 call; at/above uploads; a large non-`section` field with a small
    `section` stays inline; Binary behavior unchanged.
-4. Sticky: before the "below threshold, clear sidecar" return, keep uploading when `sticky` and a prior
+4. Sticky: before the "below threshold, clear sidecar" return, keep uploading for a non-string leaf when a prior
    sidecar exists. Tests: grow past 15 MiB, shrink, still in S3 and still reads; explicit removal still
    clears the sidecar and sweeps the live object; omission under `smartMerge` keeps it.
 5. S3-preferred read: when the sidecar exists, ignore an inline value and drop it on the next write.

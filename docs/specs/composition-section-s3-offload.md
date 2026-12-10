@@ -77,26 +77,22 @@ other Composition field is offloaded, and there is no generic "any resource over
 
 ### 1. Config
 
-`base64DataResources.json` entries gain optional fields (existing entries are unchanged):
+`Composition.section` is the only field this design offloads, so the config entry carries no extra
+options. It is the same `{ dataPath, blobMetaPath }` shape as Binary:
 
 ```json
 {
   "Binary": [{ "dataPath": "/data", "blobMetaPath": "/_blobMeta" }],
-  "Composition": [{
-    "dataPath": "/section",
-    "blobMetaPath": "/_sectionBlobMeta",
-    "encoding": "json",
-    "thresholdSetting": "resourceOffloadThresholdBytes",
-    "sticky": true
-  }]
+  "Composition": [{ "dataPath": "/section", "blobMetaPath": "/_sectionBlobMeta" }]
 }
 ```
 
-| Field | Default | Meaning |
-|---|---|---|
-| `encoding` | `base64` | `base64`: the leaf is a string (today). `json`: the leaf is any JSON value, stored as canonical UTF-8 JSON. |
-| `thresholdSetting` | `base64FieldDataThresholdKb` | Name of the `configManager` setting holding the leaf-size threshold. Default is today's 64 KB setting; Composition points at the 15 MiB one. The leaf is offloaded when its serialized size reaches it. |
-| `sticky` | `false` | Once externalized, always externalized (decision 3). |
+`Base64DataManager` picks the behavior from the type of the leaf instead of from config:
+
+- **String leaf (`Binary.data`):** unchanged. Base64 string, `BASE64_FIELD_DATA_THRESHOLD_KB` (64 KB),
+  inlined again below the threshold.
+- **Non-string leaf (`Composition.section`, an array):** stored as canonical JSON, offloaded when its
+  serialized size reaches `RESOURCE_OFFLOAD_THRESHOLD_BYTES`, and sticky (decision 3).
 
 New env vars (read in `configManager.js`, wired like the existing base64 settings):
 
@@ -111,10 +107,9 @@ future Binary-style field. The sidecar is `{ hash, rawSize, lastUpdated }` as to
 
 ### 2. Size gate on `section`
 
-Same shape as Binary: compare the size of the leaf against the entry's threshold. For `json` encoding
-the size is the byte length of the canonical JSON that is serialized anyway for hashing and upload, so
-there is no extra measurement pass and no BSON calculation. Types without a configured entry are never
-touched.
+Same shape as Binary: compare the size of the leaf against the threshold. The size is the byte length of
+the canonical JSON that is serialized anyway for hashing and upload, so there is no extra measurement
+pass and no BSON calculation. Types without a configured entry are never touched.
 
 Residual risk: the gate does not see the rest of the document. A Composition whose non-`section` fields
 exceed about 1 MiB (16 MiB minus the 15 MiB default) can still fail the Mongo write while `section` is
@@ -125,12 +120,12 @@ A write over an existing `_sectionBlobMeta` skips the size check entirely (stick
 
 ### 3. Write path
 
-Inside `_processEntry` for an entry with `encoding: json`:
+Inside `_processEntry` for a non-string leaf (`section`):
 
 1. Value absent → unchanged behavior (explicit removal clears the sidecar and sweeps the live
    object; omission under `smartMerge` keeps it, via `reconcileLeavesAsync`).
-2. Decide whether to externalize: `sticky && priorBlobMeta` → yes; else serialized `section` size
-   `≥` the entry's threshold (`RESOURCE_OFFLOAD_THRESHOLD_BYTES` for Composition).
+2. Decide whether to externalize: `priorBlobMeta` present (sticky) → yes; else serialized `section`
+   size `≥ RESOURCE_OFFLOAD_THRESHOLD_BYTES`.
 3. Serialize with a canonical, key-sorted `JSON.stringify` so the same content always hashes the same,
    regardless of key order in the request versus Mongo. `computeContentHashAsync(bytes)`.
 4. If `!alwaysCreateNew` (`$merge`) and the hash equals `priorBlobMeta.hash` and the live object still
@@ -141,13 +136,13 @@ Inside `_processEntry` for an entry with `encoding: json`:
    `deleteOwnUploadedLiveObjectsAsync` removes what this request uploaded; on success
    `cleanupPreviousLiveObjectAsync` sweeps superseded keys.
 
-The only code that changes in the generic flow: value typing (`string` → bytes of the codec), the
-`sticky` branch before the "below threshold, clear sidecar" return, and the size gate. Stash,
+The only code that changes in the existing flow: value typing (`string` → bytes of the codec), the
+sticky branch before the "below threshold, clear sidecar" return, and the size gate. Stash,
 rollback, key claim, version-conflict reconcile and sweep are reused unchanged.
 
 ### 4. Read path
 
-`_processRetrieveEntry` for a `json` entry downloads the live object by key derived from
+`_processRetrieveEntry` for a non-string leaf downloads the live object by key derived from
 `_sectionBlobMeta.lastUpdated`, parses it, and sets `section`. The S3 object wins over any inline value
 (decision 4). A missing object degrades as `Binary.data` does: the field is omitted and a metric and
 error log fire; it is never an error response that hides the rest of the resource.
