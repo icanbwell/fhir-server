@@ -105,5 +105,6 @@ function getRequestDecompressor (contentEncodingHeader, operationName = 'request
 
 module.exports = {
     getRequestDecompressor,
+    resolveMaxBytes,
     DecompressedSizeLimitTransform
 };

@@ -51,11 +51,38 @@ describe('NdjsonParser line length limit', () => {
     test.each([
         ['a single chunk without a newline', ['{"a":"1234567890"']],
         ['chunks without a newline that add up', ['{"a":"12', '3456', '7890"}']],
-        ['an unterminated tail after a complete line', ['{"a":1}\n{"a":"1234567890"']]
+        ['an unterminated tail after a complete line', ['{"a":1}\n{"a":"1234567890"']],
+        ['a line completed by the chunk that carries its newline', ['{"a":"123', '4567890"}\n']]
     ])('rejects a line over the limit: %s', async (_name, chunks) => {
         const error = await writeChunksAsync(chunks);
         expect(error).toBeInstanceOf(Error);
         expect(error.statusCode).toBe(413);
+    });
+
+    test('accepts a multi-byte character split across chunks within the limit', async () => {
+        const bytes = Buffer.from('{"a":"é"}\n');
+        const split = bytes.indexOf(0xc3) + 1; // between the two bytes of 'é'
+        const parser = new NdjsonParser({
+            configManager: createMockConfigManager({ payloadLimit: '20b' })
+        });
+        const out = [];
+        parser.on('data', (d) => out.push(d));
+        const done = new Promise((resolve, reject) => {
+            parser.once('end', resolve);
+            parser.once('error', reject);
+        });
+        parser.write(bytes.subarray(0, split));
+        parser.write(bytes.subarray(split));
+        parser.end();
+        await done;
+        expect(out).toEqual([{ a: 'é' }]);
+    });
+
+    test('falls back to the default limit when the payload limit is unparseable', () => {
+        const parser = new NdjsonParser({
+            configManager: createMockConfigManager({ payloadLimit: 'not-a-size' })
+        });
+        expect(parser.maxLineLength).toBe(50 * 1024 * 1024);
     });
 
     test('accepts lines within the limit', async () => {
