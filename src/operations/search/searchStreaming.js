@@ -390,7 +390,8 @@ class SearchStreamingOperation {
                         enrichmentContext: {
                             userType: requestInfo.userType,
                             actor: requestInfo.actor,
-                            viewControlExcludeMap: parsedArgs.viewControlExcludeMap
+                            viewControlExcludeMap: parsedArgs.viewControlExcludeMap,
+                            requestInfo
                         }
                     });
 

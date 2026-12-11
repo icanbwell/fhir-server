@@ -8,14 +8,10 @@ const personResource2 = require('./fixtures/Person/person2.json')
 
 const observationResource1 = require('./fixtures/Observation/observation1.json')
 
-const expectedGroup1ResourceUsingClientPerson = require('./expected/expected_group1_using_client_person.json')
-const expectedGroup1ResourceUsingClientPatient = require('./expected/expected_group1_using_client_patient.json')
-
 const expectedObservation1ResourceUsingClientPatient = require('./expected/expected_observation1_using_client_patient.json')
 const expectedObservation1ResourceUsingClientPerson = require('./expected/expected_observation1_using_client_person.json'
 )
 const expectedForbiddenObservationResponse = require('./expected/expected_forbidden_observation_response.json')
-const expectedForbiddenGroupResponse = require('./expected/expected_forbidden_group_response.json')
 
 const {
     commonBeforeEach,
@@ -250,27 +246,29 @@ describe('Merge with Proxy Patient (Fast Merge Serializer)', () => {
     });
 
     describe('Test for resource Group', () => {
-
-        test('Read/Write Group using Client person as proxy patient', async () => {
+        // Group is read-only for a patient scope, whichever proxy reference its member uses
+        test.each([
+            ['Client person', ({ person2 }) => `Patient/person.${person2.body.uuid}`],
+            ['Bwell person', ({ person1 }) => `Patient/person.${person1.body.uuid}`],
+            ['Bwell patient', ({ patient1 }) => `Patient/${patient1.body.uuid}`],
+            ['Client patient', ({ patient2 }) => `Patient/${patient2.body.uuid}`]
+        ])('Write Group using %s as proxy patient is refused', async (_label, memberReferenceOf) => {
             const request = await createTestRequest();
+            const mergeAsAdmin = async (resource) => {
+                const resp = await request
+                    .post(`/4_0_0/${resource.resourceType}/$merge`)
+                    .set(getHeaders())
+                    .send(resource)
+                    .expect(200);
+                expect(resp).toHaveMergeResponse({ created: true });
+                return resp;
+            };
+            const person1 = await mergeAsAdmin(personResource1);
+            const person2 = await mergeAsAdmin(personResource2);
+            const patient1 = await mergeAsAdmin(patientResource1);
+            const patient2 = await mergeAsAdmin(patientResource2);
 
-            const person1 = await request
-                .post('/4_0_0/Group/$merge')
-                .set(getHeaders())
-                .send(personResource1)
-                .expect(200);
-
-            expect(person1).toHaveMergeResponse({ created: true });
-
-            const person2 = await request
-                .post('/4_0_0/Person/$merge')
-                .set(getHeaders())
-                .send(personResource2)
-                .expect(200);
-
-            expect(person2).toHaveMergeResponse({ created: true });
-
-            const person_payload = {
+            const headers1 = getHeadersWithCustomPayload({
                 scope: 'patient/*.* user/*.* access/*.*',
                 username: 'patient-123@example.com',
                 clientFhirPersonId: person2.body.uuid,
@@ -278,182 +276,28 @@ describe('Merge with Proxy Patient (Fast Merge Serializer)', () => {
                 bwellFhirPersonId: person1.body.uuid,
                 bwellFhirPatientId: 'bwellFhirPatient',
                 token_use: 'access'
+            });
+            const group = {
+                ...groupResource1,
+                member: [{ entity: { reference: memberReferenceOf({ person1, person2, patient1, patient2 }) } }]
             };
 
-            const headers1 = getHeadersWithCustomPayload(person_payload);
-
-            groupResource1.member[0].entity.reference = `Patient/person.${person2.body.uuid}`;
-
-            const group1 = await request
+            const resp = await request
                 .post('/4_0_0/Group/$merge')
                 .set(headers1)
-                .send(groupResource1)
+                .send(group)
                 .expect(200);
 
-            expect(group1).toHaveMergeResponse({ created: true });
-
-            const groupResource = await request
-                .get(`/4_0_0/Group?patient=person.${person2.body.uuid}`)
-                .set(headers1)
-                .expect(200)
-
-            expect(groupResource).toHaveResponse(expectedGroup1ResourceUsingClientPerson);
-        });
-
-        test('Read/Write Group using BWell person as proxy patient', async () => {
-            const request = await createTestRequest();
-
-            const person1 = await request
-                .post('/4_0_0/Person/$merge')
-                .set(getHeaders())
-                .send(personResource1)
-                .expect(200);
-
-            expect(person1).toHaveMergeResponse({ created: true });
-
-            const person2 = await request
-                .post('/4_0_0/Person/$merge')
-                .set(getHeaders())
-                .send(personResource2)
-                .expect(200);
-
-            expect(person2).toHaveMergeResponse({ created: true });
-
-            const person_payload = {
-                scope: 'patient/*.* user/*.* access/*.*',
-                username: 'patient-123@example.com',
-                clientFhirPersonId: person2.body.uuid,
-                clientFhirPatientId: 'clientFhirPatient',
-                bwellFhirPersonId: person1.body.uuid,
-                bwellFhirPatientId: 'bwellFhirPatient',
-                token_use: 'access'
-            };
-
-            const headers1 = getHeadersWithCustomPayload(person_payload);
-
-            groupResource1.member[0].entity.reference = `Patient/person.${person1.body.uuid}`;
-
-            const group1 = await request
-                .post('/4_0_0/Group/$merge')
-                .set(headers1)
-                .send(groupResource1)
-                .expect(200);
-
-            expectedForbiddenGroupResponse.id = group1.body.id
-            expectedForbiddenGroupResponse.uuid = group1.body.uuid
-
-            expect(group1).toHaveResponse(expectedForbiddenGroupResponse);
-        });
-
-        test('Read/Write Group using Bwell patient as proxy patient', async () => {
-            const request = await createTestRequest();
-
-            const person1 = await request
-                .post('/4_0_0/Person/$merge')
-                .set(getHeaders())
-                .send(personResource1)
-                .expect(200);
-
-            expect(person1).toHaveMergeResponse({ created: true });
-
-            const person2 = await request
-                .post('/4_0_0/Person/$merge')
-                .set(getHeaders())
-                .send(personResource2)
-                .expect(200);
-
-            expect(person2).toHaveMergeResponse({ created: true });
-
-            const patient1 = await request
-                .post('/4_0_0/Patient/$merge')
-                .set(getHeaders())
-                .send(patientResource1)
-                .expect(200);
-
-            expect(patient1).toHaveMergeResponse({ created: true });
-
-            const person_payload = {
-                scope: 'patient/*.* user/*.* access/*.*',
-                username: 'patient-123@example.com',
-                clientFhirPersonId: person2.body.uuid,
-                clientFhirPatientId: 'clientFhirPatient',
-                bwellFhirPersonId: person1.body.uuid,
-                bwellFhirPatientId: 'bwellFhirPatient',
-                token_use: 'access'
-            };
-
-            const headers1 = getHeadersWithCustomPayload(person_payload);
-
-            groupResource1.member[0].entity.reference = `Patient/${patient1.body.uuid}`;
-
-            const group1 = await request
-                .post('/4_0_0/Group/$merge')
-                .set(headers1)
-                .send(groupResource1)
-                .expect(200);
-
-            expectedForbiddenGroupResponse.id = group1.body.id
-            expectedForbiddenGroupResponse.uuid = group1.body.uuid
-
-            expect(group1).toHaveMergeResponse(expectedForbiddenGroupResponse);
-
-        });
-
-        test('Read/Write Group using Client patient as proxy patient', async () => {
-            const request = await createTestRequest();
-
-            const person1 = await request
-                .post('/4_0_0/Person/$merge')
-                .set(getHeaders())
-                .send(personResource1)
-                .expect(200);
-
-            expect(person1).toHaveMergeResponse({ created: true });
-
-            const person2 = await request
-                .post('/4_0_0/Person/$merge')
-                .set(getHeaders())
-                .send(personResource2)
-                .expect(200);
-
-            expect(person2).toHaveMergeResponse({ created: true });
-
-            const patient2 = await request
-                .post('/4_0_0/Patient/$merge')
-                .set(getHeaders())
-                .send(patientResource2)
-                .expect(200);
-
-            expect(patient2).toHaveMergeResponse({ created: true });
-
-            const person_payload = {
-                scope: 'patient/*.* user/*.* access/*.*',
-                username: 'patient-123@example.com',
-                clientFhirPersonId: person2.body.uuid,
-                clientFhirPatientId: 'clientFhirPatient',
-                bwellFhirPersonId: person1.body.uuid,
-                bwellFhirPatientId: 'bwellFhirPatient',
-                token_use: 'access'
-            };
-
-            const headers1 = getHeadersWithCustomPayload(person_payload);
-
-            groupResource1.member[0].entity.reference = `Patient/${patient2.body.uuid}`;
-
-            const group1 = await request
-                .post('/4_0_0/Group/$merge')
-                .set(headers1)
-                .send(groupResource1)
-                .expect(200);
-
-            expect(group1).toHaveMergeResponse({ created: true });
-
-            const groupResponse = await request
-                .get(`/4_0_0/Group?patient=${patient2.body.uuid}`)
-                .set(headers1)
-                .expect(200)
-
-            expect(groupResponse).toHaveResponse(expectedGroup1ResourceUsingClientPatient);
+            expect(resp).toHaveMergeResponse({
+                created: false,
+                updated: false,
+                issue: expect.objectContaining({
+                    code: 'forbidden',
+                    diagnostics: expect.stringContaining('Write not allowed for Group using patient scope')
+                })
+            });
+            const stored = await request.get(`/4_0_0/Group/${groupResource1.id}`).set(getHeaders());
+            expect(stored).toHaveStatusCode(404);
         });
     });
 });
