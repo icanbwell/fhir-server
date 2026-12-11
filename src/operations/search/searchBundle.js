@@ -323,7 +323,6 @@ class SearchBundleOperation {
                             userType,
                             actor: requestInfo.actor,
                             viewControlExcludeMap: parsedArgs.viewControlExcludeMap,
-                            base_version,
                             requestInfo
                         }
                     }

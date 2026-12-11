@@ -37,7 +37,6 @@ const { Base64DataManager } = require('../../../../dataLayer/base64DataManager')
 const { PostRequestProcessor } = require('../../../../utils/postRequestProcessor');
 const { ParsedArgs } = require('../../../../operations/query/parsedArgs');
 const { MongoGroupMemberRepository } = require('../../../../dataLayer/repositories/mongoGroupMemberRepository');
-const { PatientScopeManager } = require('../../../../operations/security/patientScopeManager');
 const { MONGO_GROUP_EXTENDED_FIELD } = require('../../../../utils/mongoGroupExtendedTag');
 
 function createMockInstance(ClassType) {
@@ -62,8 +61,7 @@ describe('SearchByIdOperation', () => {
             databaseAttachmentManager: createMockInstance(DatabaseAttachmentManager),
             base64DataManager: createMockInstance(Base64DataManager),
             postRequestProcessor: createMockInstance(PostRequestProcessor),
-            mongoGroupMemberRepository: createMockInstance(MongoGroupMemberRepository),
-            patientScopeManager: createMockInstance(PatientScopeManager)
+            mongoGroupMemberRepository: createMockInstance(MongoGroupMemberRepository)
         };
 
         // Setup default mocks
@@ -84,7 +82,6 @@ describe('SearchByIdOperation', () => {
         mocks.auditLogger.logAuditEntryAsync = jest.fn().mockResolvedValue(undefined);
         mocks.mongoGroupMemberRepository.getMemberCursorAsync = jest.fn();
         mocks.searchManager.streamGroupMemberArrayAsync = jest.fn().mockResolvedValue(undefined);
-        mocks.patientScopeManager.getPatientScopeIdsForRequestAsync = jest.fn().mockResolvedValue(undefined);
 
         Object.defineProperty(mocks.configManager, 'useAccessIndex', { get: () => false, configurable: true });
 
@@ -366,46 +363,40 @@ describe('SearchByIdOperation', () => {
                 }
             });
 
-            test.each([
-                ['a token without patient scope streams every row', undefined, undefined],
-                ['a patient-scoped token streams only its own rows', ['own-uuid', 'person.p1'], ['Patient/own-uuid', 'Patient/person.p1']]
-            ])('%s of an extended Group', async (_label, patientScopeIds, expectedMemberUuids) => {
+            test('returns the Group without reading the roster when the token has a patient scope', async () => {
                 const foundResource = {
-                    id: 'group-1',
-                    _uuid: 'uuid-group-1',
+                    id: 'group-5',
+                    _uuid: 'uuid-group-5',
                     resourceType: 'Group',
                     meta: { versionId: '1', security: [] },
                     [MONGO_GROUP_EXTENDED_FIELD]: true
                 };
+
                 mocks.databaseQueryFactory.createQuery.mockReturnValue({
                     findAsync: jest.fn().mockResolvedValue({
                         toArrayAsync: jest.fn().mockResolvedValue([foundResource])
                     })
                 });
-                mocks.mongoGroupMemberRepository.getMemberCursorAsync = jest.fn().mockResolvedValue({ toArrayAsync: jest.fn() });
-                mocks.patientScopeManager.getPatientScopeIdsForRequestAsync = jest.fn().mockResolvedValue(patientScopeIds);
-
-                const requestInfo = makeRequestInfo();
+                const requestInfo = { ...makeRequestInfo(), scope: 'patient/*.read', isUser: true };
 
                 const savedEnableExtendedGroup = process.env.ENABLE_EXTENDED_GROUP;
                 process.env.ENABLE_EXTENDED_GROUP = '1';
                 try {
-                    await searchByIdOp.searchByIdAsync({
+                    const result = await searchByIdOp.searchByIdAsync({
                         requestInfo,
                         parsedArgs: mockParsedArgs,
                         resourceType: 'Group',
                         res: { on: jest.fn() }
                     });
 
-                    const [[cursorArgs]] = mocks.mongoGroupMemberRepository.getMemberCursorAsync.mock.calls;
-                    expect(cursorArgs.memberUuids).toEqual(expectedMemberUuids);
-                    expect(mocks.patientScopeManager.getPatientScopeIdsForRequestAsync).toHaveBeenCalledWith({
-                        base_version: '4_0_0',
-                        requestInfo
-                    });
-                    expect(mocks.enrichmentManager.enrichAsync).toHaveBeenCalledWith(expect.objectContaining({
-                        enrichmentContext: expect.objectContaining({ base_version: '4_0_0', requestInfo })
-                    }));
+                    expect(result).toEqual(expect.objectContaining({ id: 'group-5' }));
+                    expect(mocks.mongoGroupMemberRepository.getMemberCursorAsync).not.toHaveBeenCalled();
+                    expect(mocks.searchManager.streamGroupMemberArrayAsync).not.toHaveBeenCalled();
+                    expect(mocks.enrichmentManager.enrichAsync).toHaveBeenCalledWith(
+                        expect.objectContaining({
+                            enrichmentContext: expect.objectContaining({ requestInfo })
+                        })
+                    );
                 } finally {
                     process.env.ENABLE_EXTENDED_GROUP = savedEnableExtendedGroup;
                 }
@@ -434,7 +425,6 @@ describe('SearchByIdOperation', () => {
 
                 expect(result).toBeDefined();
                 expect(result.id).toBe('group-2');
-                expect(mocks.patientScopeManager.getPatientScopeIdsForRequestAsync).not.toHaveBeenCalled();
                 expect(mocks.mongoGroupMemberRepository.getMemberCursorAsync).not.toHaveBeenCalled();
                 expect(mocks.searchManager.streamGroupMemberArrayAsync).not.toHaveBeenCalled();
             });

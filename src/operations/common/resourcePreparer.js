@@ -157,7 +157,7 @@ class ResourcePreparer {
             [element] = await this.compositionSectionFilterEnrichmentProvider.enrichAsync({
                 resources: [element], parsedArgs, enrichmentContext
             });
-            // Security: a patient-scoped caller sees only its own Group members, even with _elements
+            // Security: a patient-scoped caller gets no Group members, even with _elements
             [element] = await this.groupMemberPatientScopeFilterEnrichmentProvider.enrichAsync({
                 resources: [element], parsedArgs, enrichmentContext
             });

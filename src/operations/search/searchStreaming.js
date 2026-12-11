@@ -391,7 +391,6 @@ class SearchStreamingOperation {
                             userType: requestInfo.userType,
                             actor: requestInfo.actor,
                             viewControlExcludeMap: parsedArgs.viewControlExcludeMap,
-                            base_version,
                             requestInfo
                         }
                     });

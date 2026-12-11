@@ -1819,7 +1819,6 @@ class GraphHelper {
                             userType: requestInfo.userType,
                             actor: requestInfo.actor,
                             viewControlExcludeMap,
-                            base_version,
                             requestInfo
                         }
                     }

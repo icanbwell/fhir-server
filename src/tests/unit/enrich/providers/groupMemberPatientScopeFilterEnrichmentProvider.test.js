@@ -1,113 +1,94 @@
-const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
+const { describe, test, expect, beforeEach } = require('@jest/globals');
 const { GroupMemberPatientScopeFilterEnrichmentProvider } = require('../../../../enrich/providers/groupMemberPatientScopeFilterEnrichmentProvider');
-const { PatientScopeManager } = require('../../../../operations/security/patientScopeManager');
 
 const OWN_UUID = '0d1f6a52-8c1e-4b4e-9d61-2f8a7c3e5b10';
 const OTHER_UUID = '7c2e4b91-3a5d-4f8e-8b17-6e9d0c4a2f33';
 
-const ownMember = () => ({ entity: { reference: `Patient/${OWN_UUID}` } });
-const otherMember = () => ({ entity: { reference: `Patient/${OTHER_UUID}` } });
-const group = () => ({ resourceType: 'Group', id: 'g1', quantity: 2, member: [ownMember(), otherMember()] });
-const refsOf = (resource) => resource.member.map((m) => m.entity.reference);
+const group = () => ({
+    resourceType: 'Group',
+    id: 'g1',
+    name: 'g1 name',
+    quantity: 2,
+    member: [
+        { entity: { reference: `Patient/${OWN_UUID}` } },
+        { entity: { reference: `Patient/${OTHER_UUID}` } }
+    ]
+});
 
-const requestInfo = { isUser: true, personIdFromJwtToken: 'person-1', user: 'u', scope: 'patient/*.read' };
-const enrichmentContext = { base_version: '4_0_0', requestInfo };
+const patientContext = { requestInfo: { isUser: true } };
 
 describe('GroupMemberPatientScopeFilterEnrichmentProvider', () => {
-    let patientScopeManager;
     let provider;
 
     beforeEach(() => {
-        patientScopeManager = Object.create(PatientScopeManager.prototype);
-        patientScopeManager.getPatientScopeIdsForRequestAsync = jest.fn().mockResolvedValue([OWN_UUID]);
-        provider = new GroupMemberPatientScopeFilterEnrichmentProvider({ patientScopeManager });
+        provider = new GroupMemberPatientScopeFilterEnrichmentProvider();
     });
 
     describe('enrichAsync', () => {
-        test('keeps only the caller\'s member entries and the matching quantity', async () => {
-            const [result] = await provider.enrichAsync({ resources: [group()], parsedArgs: {}, enrichmentContext });
-
-            expect(refsOf(result)).toEqual([`Patient/${OWN_UUID}`]);
-            expect(result.quantity).toBe(1);
-            expect(patientScopeManager.getPatientScopeIdsForRequestAsync).toHaveBeenCalledWith({
-                base_version: '4_0_0',
-                requestInfo
+        test('removes member and quantity and keeps the rest of the Group', async () => {
+            const [result] = await provider.enrichAsync({
+                resources: [group()], parsedArgs: {}, enrichmentContext: patientContext
             });
+
+            expect(result).toEqual({ resourceType: 'Group', id: 'g1', name: 'g1 name' });
         });
 
-        test('looks the ids up once for several Groups', async () => {
-            const results = await provider.enrichAsync({ resources: [group(), group()], parsedArgs: {}, enrichmentContext });
-
-            expect(results.map(refsOf)).toEqual([[`Patient/${OWN_UUID}`], [`Patient/${OWN_UUID}`]]);
-            expect(patientScopeManager.getPatientScopeIdsForRequestAsync).toHaveBeenCalledTimes(1);
-        });
-
-        test('filters a Group inside contained of another resource', async () => {
+        test('removes member and quantity from a Group inside contained of another resource', async () => {
             const list = { resourceType: 'List', id: 'l1', contained: [group()] };
 
-            const [result] = await provider.enrichAsync({ resources: [list], parsedArgs: {}, enrichmentContext });
+            const [result] = await provider.enrichAsync({
+                resources: [list], parsedArgs: {}, enrichmentContext: patientContext
+            });
 
-            expect(refsOf(result.contained[0])).toEqual([`Patient/${OWN_UUID}`]);
-            expect(result.contained[0].quantity).toBe(1);
+            expect(result.contained[0].member).toBeUndefined();
+            expect(result.contained[0].quantity).toBeUndefined();
+            expect(result.contained[0].name).toBe('g1 name');
         });
 
-        test('does not look up the caller\'s patients when no Group is present', async () => {
-            const patient = { resourceType: 'Patient', id: OTHER_UUID, contained: [{ resourceType: 'Practitioner', id: 'c1' }] };
+        test('leaves a non-Group resource unchanged', async () => {
+            const observation = { resourceType: 'Observation', id: 'o1', valueQuantity: { value: 2 } };
 
-            const [result] = await provider.enrichAsync({ resources: [patient], parsedArgs: {}, enrichmentContext });
+            const [result] = await provider.enrichAsync({
+                resources: [observation], parsedArgs: {}, enrichmentContext: patientContext
+            });
 
-            expect(result).toEqual({ resourceType: 'Patient', id: OTHER_UUID, contained: [{ resourceType: 'Practitioner', id: 'c1' }] });
-            expect(patientScopeManager.getPatientScopeIdsForRequestAsync).not.toHaveBeenCalled();
-        });
-
-        test('returns the full roster for a token without patient scope', async () => {
-            patientScopeManager.getPatientScopeIdsForRequestAsync.mockResolvedValue(undefined);
-
-            const [result] = await provider.enrichAsync({ resources: [group()], parsedArgs: {}, enrichmentContext });
-
-            expect(refsOf(result)).toEqual([`Patient/${OWN_UUID}`, `Patient/${OTHER_UUID}`]);
-            expect(result.quantity).toBe(2);
+            expect(result).toEqual({ resourceType: 'Observation', id: 'o1', valueQuantity: { value: 2 } });
         });
 
         test.each([
             ['no enrichmentContext', undefined],
-            ['no requestInfo', { base_version: '4_0_0' }],
-            ['no base_version', { requestInfo }]
-        ])('returns the full roster without a lookup when there is %s', async (_label, context) => {
-            const [result] = await provider.enrichAsync({ resources: [group()], parsedArgs: {}, enrichmentContext: context });
+            ['no requestInfo', { userType: 'user' }],
+            ['a token without patient scope', { requestInfo: { isUser: false } }]
+        ])('returns the full Group when there is %s', async (_label, enrichmentContext) => {
+            const [result] = await provider.enrichAsync({ resources: [group()], parsedArgs: {}, enrichmentContext });
 
-            expect(refsOf(result)).toEqual([`Patient/${OWN_UUID}`, `Patient/${OTHER_UUID}`]);
+            expect(result.member).toHaveLength(2);
             expect(result.quantity).toBe(2);
-            expect(patientScopeManager.getPatientScopeIdsForRequestAsync).not.toHaveBeenCalled();
         });
     });
 
     describe('enrichBundleEntriesAsync', () => {
-        test('filters Group entries and leaves entries without a resource alone', async () => {
+        test('removes member and quantity from Group entries and leaves entries without a resource alone', async () => {
             const entries = [{ resource: group() }, { fullUrl: 'urn:no-resource' }];
 
-            const result = await provider.enrichBundleEntriesAsync({ entries, parsedArgs: {}, enrichmentContext });
+            const result = await provider.enrichBundleEntriesAsync({
+                entries, parsedArgs: {}, enrichmentContext: patientContext
+            });
 
-            expect(refsOf(result[0].resource)).toEqual([`Patient/${OWN_UUID}`]);
-            expect(result[0].resource.quantity).toBe(1);
+            expect(result[0].resource.member).toBeUndefined();
+            expect(result[0].resource.quantity).toBeUndefined();
             expect(result[1]).toEqual({ fullUrl: 'urn:no-resource' });
         });
 
-        test('does not look up the caller\'s patients when no entry holds a Group', async () => {
-            const entries = [{ resource: { resourceType: 'Practitioner', id: 'c1' } }, { fullUrl: 'urn:no-resource' }];
-
-            await provider.enrichBundleEntriesAsync({ entries, parsedArgs: {}, enrichmentContext });
-
-            expect(patientScopeManager.getPatientScopeIdsForRequestAsync).not.toHaveBeenCalled();
-        });
-
         test('returns the entries untouched for a token without patient scope', async () => {
-            patientScopeManager.getPatientScopeIdsForRequestAsync.mockResolvedValue(undefined);
             const entries = [{ resource: group() }];
 
-            const result = await provider.enrichBundleEntriesAsync({ entries, parsedArgs: {}, enrichmentContext });
+            const result = await provider.enrichBundleEntriesAsync({
+                entries, parsedArgs: {}, enrichmentContext: { requestInfo: { isUser: false } }
+            });
 
-            expect(refsOf(result[0].resource)).toHaveLength(2);
+            expect(result[0].resource.member).toHaveLength(2);
+            expect(result[0].resource.quantity).toBe(2);
         });
     });
 });

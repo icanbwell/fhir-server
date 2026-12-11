@@ -4,10 +4,9 @@
  * @property {import('../../utils/fhirRequestInfo').JwtActor|undefined|null} actor
  * @property {Readonly<{[resourceType: string]: ReadonlyArray<string>}>|undefined} [viewControlExcludeMap]
  *  ids the dataConnectionViewControl Consent hides, by resourceType; set only where view control applies
- * @property {string|undefined} [base_version]
  * @property {import('../../utils/fhirRequestInfo').FhirRequestInfo|undefined} [requestInfo]
- *  the request, for a provider that looks up request data only when it needs it (e.g. the caller's
- *  patient ids, when a Group is present)
+ *  the request, for a provider whose output depends on the caller (e.g. whether the token has a
+ *  patient/ scope)
  */
 
 /**

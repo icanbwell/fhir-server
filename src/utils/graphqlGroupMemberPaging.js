@@ -2,7 +2,6 @@ const { MONGO_GROUP_EXTENDED_FIELD } = require('./mongoGroupExtendedTag');
 const { mongoQueryAndOptionsStringify } = require('./mongoQueryStringify');
 const { createTooCostlyError } = require('./fhirErrorFactory');
 const { BadRequestError } = require('./httpErrors');
-const { getPatientMemberUuids } = require('./groupMemberPatientScopeFilter');
 
 /**
  * GraphQL context property set once a request has read an extended Group roster page. The context
@@ -83,13 +82,16 @@ function claimExtendedMemberRead(context) {
  * - Extended Group: one page of GroupMember_4_0_0 (never the full roster), at most
  *   configManager.graphqlGroupMemberMaxCount rows and configManager.mongoTimeout, and only one such
  *   page per request (claimExtendedMemberRead). An empty page (_count <= 0) returns [] without a read.
- *   A patient-scoped caller reads only the rows of its own patients.
+ * - A caller whose token has a patient/ scope gets no members for either kind, and no roster is read.
  * @param {Object} parent - the Group
  * @param {{_offset: (number|null|undefined), _count: (number|null|undefined)}} args
  * @param {Object} context - GraphQL context ({container, dataApi, fhirRequestInfo})
  * @returns {Promise<Object[]|undefined>}
  */
 async function resolveGroupMemberAsync(parent, args, context) {
+    if (context.fhirRequestInfo?.isUser === true) {
+        return undefined;
+    }
     const { configManager } = context.container;
     const isExtended = parent && parent[MONGO_GROUP_EXTENDED_FIELD] === true &&
         configManager.enableExtendedGroup;
@@ -102,17 +104,12 @@ async function resolveGroupMemberAsync(parent, args, context) {
         return [];
     }
     claimExtendedMemberRead(context);
-    const patientScopeIds = await context.container.patientScopeManager.getPatientScopeIdsForRequestAsync({
-        base_version: '4_0_0',
-        requestInfo: context.fhirRequestInfo
-    });
     const page = await context.container.mongoGroupMemberRepository.getMemberPageAsync({
         base_version: '4_0_0',
         groupUuid: parent._uuid,
         offset,
         count,
-        maxTimeMS: configManager.mongoTimeout,
-        memberUuids: getPatientMemberUuids(patientScopeIds)
+        maxTimeMS: configManager.mongoTimeout
     });
     // same rule searchBundle applies to the bundle's own debug tags: only admin-scoped callers
     // see query internals

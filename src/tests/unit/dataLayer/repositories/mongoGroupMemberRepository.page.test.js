@@ -52,21 +52,4 @@ describe('MongoGroupMemberRepository.getMemberPageAsync', () => {
         await repository.getMemberPageAsync(params);
         expect(cursor.maxTimeMS).not.toHaveBeenCalled();
     });
-
-    test.each([
-        ['not limited without memberUuids', undefined, { groupUuid: 'g-uuid' }],
-        ['limited to the given memberUuids', ['Patient/own'], { groupUuid: 'g-uuid', 'member.entity._uuid': { $in: ['Patient/own'] } }],
-        ['empty memberUuids match no rows', [], { groupUuid: 'g-uuid', 'member.entity._uuid': { $in: [] } }]
-    ])('the page query is %s', async (_label, memberUuids, expectedQuery) => {
-        const findAsync = jest.fn().mockResolvedValue({ toArrayAsync: async () => [] });
-        const repository = Object.create(MongoGroupMemberRepository.prototype);
-        repository.databaseQueryFactory = { createQuery: jest.fn().mockReturnValue({ findAsync }) };
-
-        const page = await repository.getMemberPageAsync({
-            base_version: '4_0_0', groupUuid: 'g-uuid', offset: 0, count: 10, memberUuids
-        });
-
-        expect(findAsync.mock.calls[0][0].query).toEqual(expectedQuery);
-        expect(page.queryItem.query).toEqual(expectedQuery);
-    });
 });

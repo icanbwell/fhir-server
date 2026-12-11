@@ -688,7 +688,6 @@ class EverythingHelper {
                             userType: requestInfo.userType,
                             actor: requestInfo.actor,
                             viewControlExcludeMap,
-                            base_version,
                             requestInfo
                         }
                     });
@@ -1345,7 +1344,6 @@ class EverythingHelper {
                         userType: requestInfo.userType,
                         actor: requestInfo.actor,
                         viewControlExcludeMap: resourceToExcludeIdsMap,
-                        base_version,
                         requestInfo
                     }
                 });
@@ -2251,7 +2249,6 @@ class EverythingHelper {
                                         userType: requestInfo.userType,
                                         actor: requestInfo.actor,
                                         viewControlExcludeMap,
-                                        base_version: parentParsedArgs.base_version,
                                         requestInfo
                                     }
                                 });

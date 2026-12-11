@@ -5,7 +5,7 @@
  * member matches the same Groups `GET /Group?member=X` returns, extended ones included. Each matched
  * Group then goes through RemoveOperation unchanged: the per-Group write check, the
  * member cascade for a single extended Group, and the rejection of a delete that matches more than
- * one extended Group (400 too-costly, nothing deleted).
+ * one extended Group (400 too-costly, nothing deleted). A patient-scoped token cannot delete a Group.
  *
  * ENABLE_EXTENDED_GROUP is off by default in jest; it is turned on for each test here.
  */
@@ -316,7 +316,7 @@ describe('Group conditional delete by member (extended storage)', () => {
         expect(await liveMemberCount(readOnlyUuid)).toBe(1);
     });
 
-    test('patient-scoped token: extended Groups containing the caller\'s patient are not deleted and do not trigger too-costly', async () => {
+    test('patient-scoped token: the delete is refused and no Group containing the caller\'s patient is deleted', async () => {
         const meta = { source: 'http://test-system.com/Patient', security: defaultMeta().security };
         const patientResp = await request.put('/4_0_0/Patient/del-scope-patient')
             .send({ resourceType: 'Patient', id: 'del-scope-patient', meta })
@@ -353,12 +353,10 @@ describe('Group conditional delete by member (extended storage)', () => {
             token_use: 'access'
         }));
 
-        // The patient may delete the embedded Group; both extended Groups match the widened patient
-        // filter but fail canWriteResourceAsync (no inline member[]), so they are skipped before the
-        // more-than-one-extended check.
-        expect(response.status).toBe(200);
-        expect(response.body.deleted).toBe(1);
-        expect(await groupExists(embedded.id)).toBe(false);
+        // Group is read-only for a patient scope, so the scope check refuses the delete before any
+        // Group is matched
+        expect(response.status).toBe(403);
+        expect(await groupExists(embedded.id)).toBe(true);
         expect(await groupExists(firstExtended.id)).toBe(true);
         expect(await groupExists(secondExtended.id)).toBe(true);
         expect(await liveMemberCount(firstUuid)).toBe(1);

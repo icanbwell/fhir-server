@@ -323,7 +323,7 @@ const createContainer = function () {
                 configManager: c.configManager
             }),
             c.groupExtendedTagEnrichmentProvider,
-            // last, so the quantity rule sees the count GroupMemberEnrichmentProvider set
+            // last, so it also removes the count GroupMemberEnrichmentProvider sets
             c.groupMemberPatientScopeFilterEnrichmentProvider
         ]
     }));
@@ -331,9 +331,7 @@ const createContainer = function () {
         fhirTypesManager: c.fhirTypesManager
     }));
     container.register('groupExtendedTagEnrichmentProvider', () => new GroupExtendedTagEnrichmentProvider());
-    container.register('groupMemberPatientScopeFilterEnrichmentProvider', (c) => new GroupMemberPatientScopeFilterEnrichmentProvider({
-        patientScopeManager: c.patientScopeManager
-    }));
+    container.register('groupMemberPatientScopeFilterEnrichmentProvider', () => new GroupMemberPatientScopeFilterEnrichmentProvider());
     container.register('compositionSectionFilterEnrichmentProvider', (c) => new CompositionSectionFilterEnrichmentProvider({
         configManager: c.configManager
     }));
@@ -1224,8 +1222,7 @@ const createContainer = function () {
             databaseAttachmentManager: c.databaseAttachmentManager,
             base64DataManager: c.base64DataManager,
             postRequestProcessor: c.postRequestProcessor,
-            mongoGroupMemberRepository: c.mongoGroupMemberRepository,
-            patientScopeManager: c.patientScopeManager
+            mongoGroupMemberRepository: c.mongoGroupMemberRepository
         }
     ));
     container.register('createOperation', (c) => new CreateOperation(

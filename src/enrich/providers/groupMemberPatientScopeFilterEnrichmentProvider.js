@@ -1,28 +1,12 @@
 const { EnrichmentProvider } = require('./enrichmentProvider');
-const { PatientScopeManager } = require('../../operations/security/patientScopeManager');
-const { assertTypeEquals } = require('../../utils/assertType');
-const { filterGroupMembersForPatientIds } = require('../../utils/groupMemberPatientScopeFilter');
 
 /**
- * Narrows Group.member (and Group.quantity) to the caller's own patients when the request's token
- * has a patient/ scope. Groups inside `contained` are narrowed too. The caller's patient ids are
- * looked up only when a Group is present, from EnrichmentContext.base_version and requestInfo;
- * without them, or for a token without a patient/ scope, the resources are returned untouched.
+ * Removes Group.member and Group.quantity when the request's token has a patient/ scope
+ * (EnrichmentContext.requestInfo.isUser), so a patient-scoped caller does not see who else is in a
+ * Group or how many members it has. Groups inside `contained` are handled too. For any other token
+ * the resources are returned untouched.
  */
 class GroupMemberPatientScopeFilterEnrichmentProvider extends EnrichmentProvider {
-    /**
-     * @param {Object} params
-     * @param {PatientScopeManager} params.patientScopeManager
-     */
-    constructor ({ patientScopeManager }) {
-        super();
-        /**
-         * @type {PatientScopeManager}
-         */
-        this.patientScopeManager = patientScopeManager;
-        assertTypeEquals(patientScopeManager, PatientScopeManager);
-    }
-
     /**
      * @param {Object} params
      * @param {Resource[]} params.resources
@@ -31,15 +15,11 @@ class GroupMemberPatientScopeFilterEnrichmentProvider extends EnrichmentProvider
      * @returns {Promise<Resource[]>}
      */
     async enrichAsync ({ resources, parsedArgs, enrichmentContext }) {
-        if (!resources.some((resource) => this.hasGroup(resource))) {
-            return resources;
-        }
-        const patientIds = await this.getPatientIdSetAsync(enrichmentContext);
-        if (!patientIds) {
+        if (!this.isPatientScoped(enrichmentContext)) {
             return resources;
         }
         for (const resource of resources) {
-            this.filterResource({ resource, patientIds });
+            this.removeMembers(resource);
         }
         return resources;
     }
@@ -52,62 +32,38 @@ class GroupMemberPatientScopeFilterEnrichmentProvider extends EnrichmentProvider
      * @returns {Promise<BundleEntry[]>}
      */
     async enrichBundleEntriesAsync ({ entries, parsedArgs, enrichmentContext }) {
-        if (!entries.some((entry) => this.hasGroup(entry?.resource))) {
-            return entries;
-        }
-        const patientIds = await this.getPatientIdSetAsync(enrichmentContext);
-        if (!patientIds) {
+        if (!this.isPatientScoped(enrichmentContext)) {
             return entries;
         }
         for (const entry of entries) {
-            if (entry?.resource) {
-                this.filterResource({ resource: entry.resource, patientIds });
-            }
+            this.removeMembers(entry?.resource);
         }
         return entries;
     }
 
     /**
-     * @param {Resource|undefined} resource
-     * @returns {boolean} whether the resource is a Group or contains one
-     */
-    hasGroup (resource) {
-        if (!resource) {
-            return false;
-        }
-        return resource.resourceType === 'Group' ||
-            (Array.isArray(resource.contained) && resource.contained.some((contained) => this.hasGroup(contained)));
-    }
-
-    /**
      * @param {EnrichmentContext|undefined} enrichmentContext
-     * @returns {Promise<Set<string>|null>} null when the request is not patient-scoped
+     * @returns {boolean}
      */
-    async getPatientIdSetAsync (enrichmentContext) {
-        const { base_version, requestInfo } = enrichmentContext || {};
-        if (!base_version || !requestInfo) {
-            return null;
-        }
-        const patientScopeIds = await this.patientScopeManager.getPatientScopeIdsForRequestAsync({
-            base_version,
-            requestInfo
-        });
-        return Array.isArray(patientScopeIds) ? new Set(patientScopeIds) : null;
+    isPatientScoped (enrichmentContext) {
+        return enrichmentContext?.requestInfo?.isUser === true;
     }
 
     /**
-     * @param {Object} params
-     * @param {Resource} params.resource
-     * @param {ReadonlySet<string>} params.patientIds
+     * Removes member and quantity from a Group, and from every Group in its contained, in place.
+     * @param {Resource|undefined} resource
      */
-    filterResource ({ resource, patientIds }) {
+    removeMembers (resource) {
         if (!resource) {
             return;
         }
-        filterGroupMembersForPatientIds({ group: resource, patientIds });
+        if (resource.resourceType === 'Group') {
+            delete resource.member;
+            delete resource.quantity;
+        }
         if (Array.isArray(resource.contained)) {
             for (const containedResource of resource.contained) {
-                this.filterResource({ resource: containedResource, patientIds });
+                this.removeMembers(containedResource);
             }
         }
     }

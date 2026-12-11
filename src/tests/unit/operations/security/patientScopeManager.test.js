@@ -231,46 +231,6 @@ describe('PatientScopeManager', () => {
         });
     });
 
-    describe('getPatientScopeIdsForRequestAsync', () => {
-        test.each([
-            ['isUser false', { isUser: false, personIdFromJwtToken: 'person-1', user: 'u', scope: 'user/*.read' }],
-            ['isUser missing', { personIdFromJwtToken: 'person-1' }],
-            ['no requestInfo', undefined]
-        ])('resolves undefined when %s', async (_label, requestInfo) => {
-            const result = await patientScopeManager.getPatientScopeIdsForRequestAsync({
-                base_version: '4_0_0',
-                requestInfo
-            });
-
-            expect(result).toBeUndefined();
-            expect(mockPersonToPatientIdsExpander.getPatientIdsFromPersonAsync).not.toHaveBeenCalled();
-        });
-
-        test('resolves the proxy patient plus linked patients for a patient-scoped request', async () => {
-            const result = await patientScopeManager.getPatientScopeIdsForRequestAsync({
-                base_version: '4_0_0',
-                requestInfo: {
-                    isUser: true,
-                    personIdFromJwtToken: 'person-1',
-                    user: 'u',
-                    scope: 'patient/*.read'
-                }
-            });
-
-            expect(result).toEqual([`${PERSON_PROXY_PREFIX}person-1`, 'patient-1', 'patient-2']);
-            expect(mockPersonToPatientIdsExpander.getPatientIdsFromPersonAsync).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    personIds: ['person-1'],
-                    requestInfo: expect.objectContaining({
-                        user: 'u',
-                        scope: 'patient/*.read',
-                        personIdFromJwtToken: 'person-1'
-                    })
-                })
-            );
-        });
-    });
-
     // ========== getValueOfPropertyFromResource ==========
     describe('getValueOfPropertyFromResource', () => {
         test('returns undefined when property is null', () => {
@@ -360,6 +320,31 @@ describe('PatientScopeManager', () => {
                 scope: 'user/*.write'
             });
             expect(result).toBe(true);
+        });
+
+        test('returns false for a Group under a patient scope, whatever it references', async () => {
+            const manager = new PatientScopeManager({
+                databaseQueryFactory: mockDatabaseQueryFactory,
+                personToPatientIdsExpander: mockPersonToPatientIdsExpander,
+                scopesManager: mockScopesManager,
+                patientFilterManager: new PatientFilterManager()
+            });
+            mockScopesManager.hasPatientScope = jest.fn().mockReturnValue(true);
+            const resource = {
+                _uuid: 'uuid-group-1',
+                resourceType: 'Group',
+                member: [{ entity: { reference: 'Patient/patient-1' } }]
+            };
+
+            const result = await manager.canWriteResourceAsync({
+                base_version: '4_0_0',
+                isUser: true,
+                personIdFromJwtToken: 'person-1',
+                resource,
+                scope: 'patient/*.* user/*.*'
+            });
+
+            expect(result).toBe(false);
         });
     });
 });

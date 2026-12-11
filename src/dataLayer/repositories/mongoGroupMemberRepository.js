@@ -33,18 +33,6 @@ const CASCADE_NO_PROGRESS_BACKOFF_MAX_MS = 2000;
 const CASCADE_MAX_NO_PROGRESS_PASSES = 10;
 
 /**
- * Mongo query for a Group's roster rows, limited to memberUuids when given. A limited query
- * matches few rows, so the member_entity_uuid_1 index serves it however large the roster is.
- * @param {{groupUuid: string, memberUuids?: string[]}} params
- * @returns {Object}
- */
-function buildMemberRowQuery ({ groupUuid, memberUuids }) {
-    return memberUuids === undefined
-        ? { groupUuid }
-        : { groupUuid, 'member.entity._uuid': { $in: memberUuids } };
-}
-
-/**
  * Repository for the MongoDB-native, large-Group ("extended") member storage, written from
  * GroupMemberPatchStrategy's Mongo-native branch when a PATCH targets an extended Group's
  * /member. This is a plain resource write, not an event log: each requested write resolves to
@@ -472,22 +460,13 @@ class MongoGroupMemberRepository {
         }
     }
 
-    /**
-     * Cursor over a Group's roster rows.
-     * @param {Object} params
-     * @param {string} params.base_version
-     * @param {string} params.groupUuid
-     * @param {string[]} [params.memberUuids] - when given, only rows whose member.entity._uuid is one
-     *   of these (e.g. `Patient/<uuid>`); an empty list matches no rows
-     * @returns {Promise<import('../databaseCursor').DatabaseCursor>}
-     */
-    async getMemberCursorAsync({ base_version, groupUuid, memberUuids }) {
+    async getMemberCursorAsync({ base_version, groupUuid }) {
         const databaseQueryManager = this.databaseQueryFactory.createQuery({
             resourceType: GROUP_MEMBER_RESOURCE_TYPE,
             base_version
         });
         return await databaseQueryManager.findAsync({
-            query: buildMemberRowQuery({ groupUuid, memberUuids })
+            query: { groupUuid }
         });
     }
 
@@ -503,18 +482,16 @@ class MongoGroupMemberRepository {
      * @param {number} params.count - rows to return
      * @param {number} [params.maxTimeMS] server-side time limit for the read (bounds a deep skip),
      *   omitted when not set
-     * @param {string[]} [params.memberUuids] - when given, only rows whose member.entity._uuid is one
-     *   of these (e.g. `Patient/<uuid>`); an empty list matches no rows
      * @returns {Promise<{members: Object[], queryItem: {query: Object, collectionName: string}, options: Object}>}
      * members are the Group.member objects of the rows; queryItem/options describe the Mongo query
      * that ran, for _debug output
      */
-    async getMemberPageAsync({ base_version, groupUuid, offset, count, maxTimeMS, memberUuids }) {
+    async getMemberPageAsync({ base_version, groupUuid, offset, count, maxTimeMS }) {
         const databaseQueryManager = this.databaseQueryFactory.createQuery({
             resourceType: GROUP_MEMBER_RESOURCE_TYPE,
             base_version
         });
-        const query = buildMemberRowQuery({ groupUuid, memberUuids });
+        const query = { groupUuid };
         const options = {
             projection: { member: 1, _uuid: 1, _id: 0 },
             sort: { _uuid: 1 },

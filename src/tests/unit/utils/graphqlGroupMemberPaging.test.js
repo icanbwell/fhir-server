@@ -86,27 +86,22 @@ describe('graphqlGroupMemberPaging', () => {
     });
 
     describe('resolveGroupMemberAsync', () => {
-        function buildContext({ enableExtendedGroup = true, debugMode = false, isAdmin = true, patientScopeIds } = {}) {
+        function buildContext({ enableExtendedGroup = true, debugMode = false, isAdmin = true } = {}) {
             const getMemberPageAsync = jest.fn().mockResolvedValue({
                 members: [{ entity: { reference: 'Patient/1' } }],
                 queryItem: { query: { groupUuid: 'g-uuid' }, collectionName: 'GroupMember_4_0_0' },
                 options: { sort: { _uuid: 1 }, skip: 0, limit: 100 }
             });
             const getMemberCursorAsync = jest.fn();
-            // the request-scoped patient lookup reads Person links from Mongo; its own rules are
-            // covered by the PatientScopeManager tests
-            const getPatientScopeIdsForRequestAsync = jest.fn().mockResolvedValue(patientScopeIds);
             return {
                 getMemberPageAsync,
                 getMemberCursorAsync,
-                getPatientScopeIdsForRequestAsync,
                 context: {
                     fhirRequestInfo: { scope: isAdmin ? 'user/*.read admin/*.*' : 'user/*.read' },
                     container: {
                         configManager: { enableExtendedGroup, graphqlGroupMemberMaxCount: MAX, mongoTimeout: MONGO_TIMEOUT },
                         mongoGroupMemberRepository: { getMemberPageAsync, getMemberCursorAsync },
-                        scopesValidator: { isAdminScope: () => isAdmin },
-                        patientScopeManager: { getPatientScopeIdsForRequestAsync }
+                        scopesValidator: { isAdminScope: () => isAdmin }
                     },
                     dataApi: { debugMode, metaList: [] }
                 }
@@ -143,27 +138,17 @@ describe('graphqlGroupMemberPaging', () => {
         });
 
         test.each([
-            ['a token without patient scope reads every row', undefined, undefined],
-            ['a patient-scoped token reads only its own rows', ['own-uuid', 'person.p1'], ['Patient/own-uuid', 'Patient/person.p1']]
-        ])('%s of an extended Group', async (_label, patientScopeIds, expectedMemberUuids) => {
-            const { context, getMemberPageAsync, getPatientScopeIdsForRequestAsync } = buildContext({ patientScopeIds });
+            ['embedded', { _uuid: 'g-uuid', member: [{ entity: { reference: 'Patient/1' } }] }],
+            ['extended', extendedGroup()]
+        ])('a patient-scoped caller gets no members for an %s Group and no roster is read', async (_kind, parent) => {
+            const { context, getMemberPageAsync, getMemberCursorAsync } = buildContext({ isAdmin: false });
+            context.fhirRequestInfo = { scope: 'patient/*.read user/*.read', isUser: true };
 
-            await resolveGroupMemberAsync(extendedGroup(), { _count: 10 }, context);
+            const result = await resolveGroupMemberAsync(parent, {}, context);
 
-            expect(getPatientScopeIdsForRequestAsync).toHaveBeenCalledWith({
-                base_version: '4_0_0',
-                requestInfo: context.fhirRequestInfo
-            });
-            expect(getMemberPageAsync.mock.calls[0][0].memberUuids).toEqual(expectedMemberUuids);
-        });
-
-        test('an empty page does not look up the caller\'s patients', async () => {
-            const { context, getPatientScopeIdsForRequestAsync } = buildContext({ patientScopeIds: ['own-uuid'] });
-
-            const result = await resolveGroupMemberAsync(extendedGroup(), { _count: 0 }, context);
-
-            expect(result).toEqual([]);
-            expect(getPatientScopeIdsForRequestAsync).not.toHaveBeenCalled();
+            expect(result).toBeUndefined();
+            expect(getMemberPageAsync).not.toHaveBeenCalled();
+            expect(getMemberCursorAsync).not.toHaveBeenCalled();
         });
 
         test('extended Group with no paging args reads the maximum page size', async () => {

@@ -186,27 +186,6 @@ class PatientScopeManager {
     }
 
     /**
-     * The caller's patient ids for a request whose token has a patient/ scope, or undefined for any
-     * other token. It is the set the patient filter used for this request: the linked-patient walk is
-     * cached per request, and requestInfo carries the user and scope its access-tag check needs.
-     * @param {Object} params
-     * @param {string} params.base_version
-     * @param {import('../../utils/fhirRequestInfo').FhirRequestInfo} params.requestInfo
-     * @returns {Promise<string[]|undefined>}
-     */
-    async getPatientScopeIdsForRequestAsync ({ base_version, requestInfo }) {
-        if (requestInfo?.isUser !== true) {
-            return undefined;
-        }
-        return await this.getPatientIdsFromScopeAsync({
-            base_version,
-            isUser: true,
-            personIdFromJwtToken: requestInfo.personIdFromJwtToken,
-            requestInfo
-        });
-    }
-
-    /**
      * Gets value of patient property from resource
      * @param {Resource} resource
      * @param {string|null} property
@@ -345,6 +324,12 @@ class PatientScopeManager {
             // patient-filterable. A patient scope must never authorize writes to
             // shared/administrative resource types, regardless of any other scope also
             // present on the token.
+            return false;
+        }
+
+        if (!this.patientFilterManager.canWriteResourceWithPatientScope({ resourceType: resource.resourceType })) {
+            // patient-filterable, but read-only for patient scopes (e.g. Group, whose roster
+            // names other patients)
             return false;
         }
 

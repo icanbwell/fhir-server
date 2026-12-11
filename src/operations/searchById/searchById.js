@@ -20,8 +20,6 @@ const { GRIDFS: { RETRIEVE }, OPERATIONS: { READ }, BLOB_OP } = require('../../c
 const { FhirResourceSerializer } = require('../../fhir/fhirResourceSerializer');
 const { isExtendedGroup } = require('../../utils/mongoGroupExtendedTag');
 const { MongoGroupMemberRepository } = require('../../dataLayer/repositories/mongoGroupMemberRepository');
-const { PatientScopeManager } = require('../security/patientScopeManager');
-const { getPatientMemberUuids } = require('../../utils/groupMemberPatientScopeFilter');
 
 class SearchByIdOperation {
     /**
@@ -37,8 +35,6 @@ class SearchByIdOperation {
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
      * @param {PostRequestProcessor} postRequestProcessor
-     * @param {MongoGroupMemberRepository} mongoGroupMemberRepository
-     * @param {PatientScopeManager} patientScopeManager
      */
     constructor (
         {
@@ -53,8 +49,7 @@ class SearchByIdOperation {
             databaseAttachmentManager,
             base64DataManager,
             postRequestProcessor,
-            mongoGroupMemberRepository,
-            patientScopeManager
+            mongoGroupMemberRepository
         }
     ) {
         /**
@@ -120,12 +115,6 @@ class SearchByIdOperation {
 
         this.mongoGroupMemberRepository = mongoGroupMemberRepository;
         assertTypeEquals(mongoGroupMemberRepository, MongoGroupMemberRepository);
-
-        /**
-         * @type {PatientScopeManager}
-         */
-        this.patientScopeManager = patientScopeManager;
-        assertTypeEquals(patientScopeManager, PatientScopeManager);
     }
 
     /**
@@ -270,11 +259,7 @@ class SearchByIdOperation {
                             resources: [resource],
                             parsedArgs,
                             enrichmentContext: {
-                                userType,
-                                actor,
-                                viewControlExcludeMap: parsedArgs.viewControlExcludeMap,
-                                base_version,
-                                requestInfo
+                                userType, actor, viewControlExcludeMap: parsedArgs.viewControlExcludeMap, requestInfo
                             }
                         }
                     )
@@ -312,15 +297,11 @@ class SearchByIdOperation {
                 resource = await this.base64DataManager.transformAsync(resource, BLOB_OP.RETRIEVE);
                 FhirResourceSerializer.serializeByResourceType(resource, resourceType);
 
-                if (isExtendedGroupRead && res) {
-                    // a patient-scoped caller gets only its own roster rows
-                    const patientScopeIds = await this.patientScopeManager.getPatientScopeIdsForRequestAsync({
-                        base_version, requestInfo
-                    });
+                // a patient-scoped caller gets no roster (the enrichment chain removed member)
+                if (isExtendedGroupRead && res && requestInfo.isUser !== true) {
                     const memberCursor = await this.mongoGroupMemberRepository.getMemberCursorAsync({
                         base_version,
-                        groupUuid: resourceUuid,
-                        memberUuids: getPatientMemberUuids(patientScopeIds)
+                        groupUuid: resourceUuid
                     });
                     await this.searchManager.streamGroupMemberArrayAsync({
                         requestId,

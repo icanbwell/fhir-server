@@ -1,63 +1,65 @@
-# Filter Group.member for Patient-Scoped Tokens
+# Hide Group.member From, and Refuse Group Writes By, Patient-Scoped Tokens
 
 ## Status
 
 Accepted
 
 **Scope notes:**
-- Covers what a token with a `patient/` scope receives from Group reads. Design and behavior
-  table: `docs/specs/group-member-patient-scope-filter.md`.
-- Response-only: no resource, profile, extension or stored structure changes.
-- Changes a public response for patient tokens (`member`, `quantity`). It can only remove data from
-  a response.
+- Covers what a token with a `patient/` scope receives from Group reads and which Group writes it
+  can make. Design and path table: `docs/specs/group-member-patient-scope-filter.md`.
+- Response and authorization only: no resource, profile, extension or stored structure changes.
+- Changes a public response for patient tokens (`member`, `quantity`) and refuses writes they could
+  make before.
 
 ## Context
 
 `Group` is patient-filterable on `member.entity.reference`, so a patient token finds only Groups
-that list one of its patients, but the Group comes back with its whole roster and true `quantity`.
+that list one of its patients, but the Group came back with its whole roster and true `quantity`.
 The roster has three shapes: inline `member[]`; extended Groups, whose members live in
-`GroupMember_4_0_0` and reach GraphQL through `resolveGroupMemberAsync`; and ClickHouse-tracked
-Groups, where `GroupMemberEnrichmentProvider` replaces `member` with a count. Response paths that
-return Group are read, search (with and without `_elements`), streaming search, `$everything`,
-`$graph`, and GraphQL v1/v2. vread, `_history` and bulk `$export` already refuse patient scopes.
+`GroupMember_4_0_0` and are streamed on read or paged in GraphQL; and ClickHouse-tracked Groups,
+where `GroupMemberEnrichmentProvider` replaces `member` with a count.
+
+The same token could write a Group it is a member of. The patient-scope write check passes when any
+member is the caller's patient, so the caller could add or remove other patients, create a Group
+naming other patients, or delete a shared Group.
 
 Two questions:
-1. Where the roster is narrowed.
-2. What `quantity` says to a patient token.
+1. What a patient token sees of a Group's roster.
+2. Which Group writes a patient token can make.
 
 ## Options considered
 
-1. **Where**
-   - A. An enrichment provider after fetch, plus a filter in the extended member-page query.
-   - B. A Mongo projection or aggregation `$filter` on `member`.
-   - C. The REST response writer.
-2. **`quantity`**
-   - Q1. The count of member entries returned.
-   - Q2. Always omitted for patient tokens.
-   - Q3. The stored value.
+1. **Roster**
+   - R1. Only the caller's own member entries, with `quantity` as their count.
+   - R2. No `member` and no `quantity`.
+2. **Writes**
+   - W1. Keep the member-based write check and close each gap in the membership comparison.
+   - W2. Refuse every Group write for a patient scope.
 
 ## Decision
 
-**A, Q1.**
+**R2, W2.**
 
-- **A.** The new `GroupMemberPatientScopeFilterEnrichmentProvider` is the last enrichment provider,
-  so it runs after the ClickHouse count. It is also called in `ResourcePreparer`'s `_elements`
-  branch, which skips the enrichment manager. It narrows the per-request copy. When a Group is
-  present, it looks up the caller's patient ids with
-  `PatientScopeManager.getPatientScopeIdsForRequestAsync`, using the `base_version` and
-  `requestInfo` that every response path puts on `EnrichmentContext`. This is the same
-  per-request id set the query filter uses, and responses without a Group make no lookup. Extended Groups are filtered in `MongoGroupMemberRepository.getMemberPageAsync` and
-  `getMemberCursorAsync` on `member.entity._uuid`, because their members never pass through
-  enrichment. B is rejected because
-  `$elemMatch` projection returns only the first match, and an aggregation would change the find
-  path every operation shares. C is rejected because GraphQL does not use the REST writer.
-- **Q1.** `quantity` equals the number of entries kept, and is removed when the response has no
-  `member` array. `member` and `quantity` then always agree. Q3 reveals the group size.
-- No feature flag: the change only removes data from patient-token responses.
+- **R2.** `GroupMemberPatientScopeFilterEnrichmentProvider`, last in the enrichment chain (after the
+  ClickHouse count) and also called in `ResourcePreparer`'s `_elements` branch, removes `member` and
+  `quantity` from every Group, including Groups in `contained`, when `EnrichmentContext.requestInfo`
+  is patient-scoped. Extended Groups skip the roster stream on read, and `resolveGroupMemberAsync`
+  returns nothing. No roster or patient-id lookup is made for a patient token. R1 still exposed the
+  caller's membership details and needed a patient-id lookup per Group response.
+- **W2.** `PatientFilterManager.canWriteResourceWithPatientScope` excludes `Group`.
+  `ScopesValidator.isScopesValidAsync` refuses a non-read access on an excluded type for a patient
+  scope, which every write path checks per resource type, and
+  `PatientScopeManager.canWriteResourceAsync` refuses it per resource. A patient has no use for
+  writing a shared roster, and W1 leaves every future write path to get the comparison right.
+- No feature flag: the change only removes data from, and refuses writes by, patient tokens.
 
 ## Consequences
 
-- A patient token sees its own entries only, on every path that returns a Group.
-- `quantity` for a patient token is the size of its own view, not the group size.
-- A new response path that returns Group must set `base_version` and `requestInfo` on its
-  enrichment context, or call the provider. The integration suite checks each existing path.
+- A patient token sees which Groups it is in, but not who else is in them or how many members they
+  have.
+- Group writes need a user, system or admin token.
+- A new response path that returns Group must set `requestInfo` on its enrichment context, or call
+  the provider. A new write path must run the scope check. The integration suite checks each
+  existing path.
+- A Group's `contained` resources and `text`, and resources `$graph` reaches through
+  `member.entity`, are not covered.

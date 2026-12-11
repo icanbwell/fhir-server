@@ -40,11 +40,7 @@ function createMockDeps() {
             enrichAsync: jestObj.fn(async ({ resources }) => resources)
         },
         dataViewControlCompositionEnrichmentProvider: new DataViewControlCompositionEnrichmentProvider(),
-        groupMemberPatientScopeFilterEnrichmentProvider: new GroupMemberPatientScopeFilterEnrichmentProvider({
-            patientScopeManager: {
-                getPatientScopeIdsForRequestAsync: jestObj.fn().mockResolvedValue(['own-uuid'])
-            }
-        })
+        groupMemberPatientScopeFilterEnrichmentProvider: new GroupMemberPatientScopeFilterEnrichmentProvider()
     };
 }
 
@@ -344,9 +340,9 @@ describe('ResourcePreparer', () => {
         });
 
         test.each([
-            ['member,quantity', ['member', 'quantity'], { member: ['Patient/own-uuid'], quantity: 1 }],
-            ['quantity', ['quantity'], { member: undefined, quantity: undefined }]
-        ])('narrows Group members for a patient scope when _elements is %s', async (_name, values, expected) => {
+            ['member,quantity', ['member', 'quantity']],
+            ['quantity', ['quantity']]
+        ])('removes Group member and quantity for a patient scope when _elements is %s', async (_name, values) => {
             const parsedArgs = {
                 get: jestObj.fn((key) => (
                     key === '_elements' ? { queryParameterValue: { values: [...values] } } : null
@@ -369,11 +365,11 @@ describe('ResourcePreparer', () => {
                 parsedArgs,
                 element,
                 resourceType: 'Group',
-                enrichmentContext: { base_version: '4_0_0', requestInfo: { isUser: true } }
+                enrichmentContext: { requestInfo: { isUser: true } }
             });
 
-            expect(result.member?.map((m) => m.entity.reference)).toEqual(expected.member);
-            expect(result.quantity).toEqual(expected.quantity);
+            expect(result.member).toBeUndefined();
+            expect(result.quantity).toBeUndefined();
         });
 
         test('keeps a section the caller asked for only when nothing in it is hidden', async () => {

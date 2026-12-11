@@ -183,19 +183,6 @@ describe('MongoGroupMemberRepository', () => {
             expect(queryArg.groupUuid).not.toBe('group-B');
         });
 
-        test.each([
-            ['not limited without memberUuids', undefined, { groupUuid: 'group-123' }],
-            ['limited to the given memberUuids', ['Patient/own'], { groupUuid: 'group-123', 'member.entity._uuid': { $in: ['Patient/own'] } }],
-            ['empty memberUuids match no rows', [], { groupUuid: 'group-123', 'member.entity._uuid': { $in: [] } }]
-        ])('the cursor query is %s', async (_label, memberUuids, expectedQuery) => {
-            const findAsyncMock = jest.fn().mockResolvedValue({});
-            mockDatabaseQueryFactory.createQuery = jest.fn().mockReturnValue({ findAsync: findAsyncMock });
-
-            await repository.getMemberCursorAsync({ base_version: '4_0_0', groupUuid: 'group-123', memberUuids });
-
-            expect(findAsyncMock).toHaveBeenCalledWith({ query: expectedQuery });
-        });
-
         test('propagates rejection from findAsync instead of swallowing it', async () => {
             const error = new Error('mongo exploded');
             mockDatabaseQueryFactory.createQuery = jest.fn().mockReturnValue({
