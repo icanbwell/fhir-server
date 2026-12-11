@@ -16,7 +16,6 @@ attachments.
 - Minimal diff. Binary behaviour and Binary live keys do not change.
 - `$merge` matches stored and incoming attachments by content hash; nothing is downloaded from the
   live bucket for the merge.
-- Old write path tests are separate `oldWrite<Name>.test.js` copies of the new-pipeline tests.
 - Rule for every conflict between keeping data and serving it: losing an attachment's data is
   preferred over returning another attachment's bytes.
 
@@ -119,8 +118,7 @@ datastore (the live and history buckets already serve Binary).
 9. **`_elements` projection**: `searchManager.js` no longer projects the nested `_blobMeta` next to
    its projected top-level field (MongoDB path collision).
 10. **Tests**, red first, then the fix (see Tests).
-11. **Verify**: related unit and integration suites in both write modes, lint, diff checked against
-    `review.md`.
+11. **Verify**: related unit and integration suites, lint, diff checked against `review.md`.
 
 Postponed: a log helper that masks the hash in live keys (see Decisions, Logs, and Open items).
 
@@ -136,7 +134,7 @@ Postponed: a log helper that masks the hash in live keys (see Decisions, Logs, a
 ## Tests
 
 Integration, `src/tests/integration/documentReference/blobStorage/` (shared setup
-`documentReferenceBlobStorageSetup.js`); every write-path file has an `oldWrite<Name>.test.js` copy:
+`documentReferenceBlobStorageSetup.js`):
 
 - `attachmentPaths`: the three paths below and above the threshold, PATCH adding `extension` /
   `modifierExtension`; the POST response includes `attachment.data`.
@@ -149,7 +147,7 @@ Integration, `src/tests/integration/documentReference/blobStorage/` (shared setu
   PATCH copy then a change, an unchanged resend, the second added later); DELETE after an
   attachment was removed earlier.
 - `mixedDocument`: documents mixing GridFS, cloud and inline attachments, on write.
-- `mixedDocumentReads` (no copy, read path): the same mixed documents on read by id, search,
+- `mixedDocumentReads` (read path): the same mixed documents on read by id, search,
   `_bundle`, `_history`, vread, `$graph`, `$everything`, GraphQL v1 and v2, MCP search, `$export`.
 - `historyAcrossFlag`: `_history` and vread of versions written before and after enabling.
 - `flagRollback`: flag turned off after writing with it on (no `data`, no error, pointer kept; on
@@ -159,7 +157,7 @@ Integration, `src/tests/integration/documentReference/blobStorage/` (shared setu
   without ids, an item changed by both requests, a real concurrent PATCH or PUT, a retry that fails
   on a live bucket error, a PUT retried with either flag off.
 - `clientBlobMeta`: a client-sent `_blobMeta` is never stored.
-- `elementsProjection` (no copy, read path): `_elements=content`.
+- `elementsProjection` (read path): `_elements=content`.
 
 Unit: live key builder and parser (both forms), flag combinations, `$merge` hash matching, cleanup
 never deletes a referenced key, `_elements` projection, write serializers (including
@@ -171,8 +169,7 @@ All steps done. Verified on the branch: unit `src/tests/unit/dataLayer`, `operat
 `fhir` pass; 59 related integration files, one jest process per file, 744 tests pass, 1 skipped;
 lint reports 0 errors.
 
-Extra checks run outside the test suite, both write paths, with a GridFS run of the same race as
-the baseline:
+Extra checks run outside the test suite, with a GridFS run of the same race as the baseline:
 
 - Races: a write (`$merge` / PUT, with and without ids) against a concurrent PATCH, PUT,
   `$merge -delete`, `$merge` with new data or DELETE; two conflicts in a row; a conflict with
@@ -194,9 +191,8 @@ the baseline:
   title) loses its pointer, and two attachments with identical metadata cannot be told apart; a
   `$merge` of items without ids or titles can append empty elements; a PATCH of
   `.../attachment/data` returns 400 (the read has no data).
-- PATCH (both write paths) and PUT on the old write path upload unchanged large attachments again
-  under new keys, as Binary does for PATCH. The data is right; the usual cleanup removes the older
-  objects.
+- PATCH uploads unchanged large attachments again under new keys, as Binary does for PATCH. The
+  data is right; the usual cleanup removes the older objects.
 - With the global flag on, a DocumentReference DELETE lists the live prefix once per attachment,
   also with the DocumentReference flag off (an empty prefix, nothing is deleted).
 - A race can leave live objects that no version references, for example the object of a write that
