@@ -186,6 +186,14 @@ class ClickHouseDatabaseCursor {
     }
 
     /**
+     * Whether more results exist beyond this page, as reported by the repository
+     * @return {boolean}
+     */
+    hasMore () {
+        return this._hasMore;
+    }
+
+    /**
      * Returns the original query.
      * @return {Object|null}
      */

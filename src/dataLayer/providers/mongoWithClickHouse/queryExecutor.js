@@ -59,7 +59,7 @@ class QueryExecutor {
         if (groupIds.length === limit) {
             // Got a full page, might have more results
             // The bundleManager will use the last resource's id to create the next link
-            mongoResult._hasMore = true;
+            mongoResult.setHasMore();
         }
 
         return mongoResult;
