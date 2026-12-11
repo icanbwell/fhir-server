@@ -184,6 +184,7 @@ const { DelegatedAccessCheckStep } = require('./operations/writePipeline/steps/d
 const { AccessCheckStep } = require('./operations/writePipeline/steps/accessCheckStep');
 const { IncomingAndStoredAccessChecker } = require('./operations/writePipeline/steps/access/incomingAndStoredAccessChecker');
 const { AccessTagChangeChecker } = require('./operations/writePipeline/steps/access/accessTagChangeChecker');
+const { DelegatedOwnConsentResultChecker } = require('./operations/writePipeline/steps/access/delegatedOwnConsentResultChecker');
 const { StoredAccessChecker } = require('./operations/writePipeline/steps/access/storedAccessChecker');
 const { AdminTargetsAccessChecker } = require('./operations/writePipeline/steps/access/adminTargetsAccessChecker');
 const { AdminResultAccessChecker } = require('./operations/writePipeline/steps/access/adminResultAccessChecker');
@@ -853,7 +854,10 @@ const createContainer = function () {
             configManager: c.configManager
         }),
         accessOnResultStep: new AccessCheckStep({
-            accessChecker: new AccessTagChangeChecker({ scopesValidator: c.scopesValidator })
+            accessChecker: new DelegatedOwnConsentResultChecker({
+                delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+                accessTagChangeChecker: new AccessTagChangeChecker({ scopesValidator: c.scopesValidator })
+            })
         }),
         attachmentsStep: new AttachmentsStep({
             preSaveManager: c.preSaveManager,
@@ -955,7 +959,12 @@ const createContainer = function () {
                 })
             },
             accessOnResult: {
-                admin: new AccessCheckStep({ accessChecker: c.adminResultAccessChecker })
+                admin: new AccessCheckStep({ accessChecker: c.adminResultAccessChecker }),
+                delegatedOwnConsent: new AccessCheckStep({
+                    accessChecker: new DelegatedOwnConsentResultChecker({
+                        delegatedAccessRulesManager: c.delegatedAccessRulesManager
+                    })
+                })
             },
             attachments: {
                 alwaysCreateNew: new AttachmentsStep({

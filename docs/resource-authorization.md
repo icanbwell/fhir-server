@@ -512,7 +512,9 @@ sequenceDiagram
    none denied: `unclassified` is refused (`unclassified_stored`), a denied label is refused
    (`sensitive_label_denied`), a label the Consent neither permits nor denies is refused
    (`sensitive_label_not_permitted`). A create has no stored resource and skips it, and the step
-   removes the labels the delegate sent on it. A delegate cannot choose the labels it saves: on a
+   removes the labels the delegate sent on it. A write of the data-sharing access Consent that
+   grants the delegate its permissions is refused (`own_consent_write`) whatever letters the
+   Consent grants for `Consent`. A delegate cannot choose the labels it saves: on a
    tagged type `UnclassifiedSensitivityTagHandler` saves only `unclassified`, as for every caller
    whose suppress header is not honoured; on any other type an update keeps the stored labels
    (`ResourceMerger.overWriteNonWritableFields`). The result is that a resource a delegate writes on a

@@ -95,8 +95,9 @@ without calling it.
 | 1 | Writes flag on, operation is create/update/patch/merge, method is not DELETE, actor is not an Organization | `DelegatedAccessManager.verifyAccess` | 403, before the operation runs |
 | 2 | Scope carries the operation letter for the type (v2 letters) | existing `ScopesValidator` | 403 |
 | 3 | Consent is valid, and its letters for the type include the operation letter (`c` for create, `u` for update, patch and merge) | `scopeCheck` step, through `isScopesValidAsync` and the decision function | 403 |
-| 4 | Update, patch, merge onto a stored resource the caller may access: every sensitivity label on it is permitted by the Consent and none is denied. A label neither permitted nor denied, and `unclassified`, refuse. The resource type does not matter. A create skips this | new `delegatedAccessCheck` step | 403 |
-| 5 | On the document to save: for a tagged type drop every sensitivity-category label and keep only `unclassified`; for any other type keep the stored labels on an update and save a create with none | `UnclassifiedSensitivityTagHandler` (tagged types), resource merger and `delegatedAccessCheck` step (other types) | not a refusal |
+| 4 | A create, update, patch or merge that writes a Consent of the data-sharing access category, the Consent that grants the delegate its permissions: refused whatever letters the delegate's own Consent grants for `Consent`. The incoming resource and an accessible stored resource are checked in the `delegatedAccessCheck` step. A patch body is not a resource and a smart merge combines the stored and the incoming elements, so for patch and merge the built document is checked in the `accessOnResult` step. Other Consent categories follow check 3 only | `delegatedAccessCheck` step, `DelegatedOwnConsentResultChecker` | 403 |
+| 5 | Update, patch, merge onto a stored resource the caller may access: every sensitivity label on it is permitted by the Consent and none is denied. A label neither permitted nor denied, and `unclassified`, refuse. The resource type does not matter. A create skips this | new `delegatedAccessCheck` step | 403 |
+| 6 | On the document to save: for a tagged type drop every sensitivity-category label and keep only `unclassified`; for any other type keep the stored labels on an update and save a create with none | `UnclassifiedSensitivityTagHandler` (tagged types), resource merger and `delegatedAccessCheck` step (other types) | not a refusal |
 
 The Consent decision (check 3) runs before the scope-letter evaluation (check 2) inside
 `isScopesValidAsync`, so a request that fails both is labelled with the Consent reason, not
@@ -108,7 +109,7 @@ A new step, `delegatedAccessCheck` (the pipeline now has fifteen), runs after `v
 batch. For a non-delegated request it does nothing. For a delegated one it first removes the
 sensitivity-category entries from the body of each item with no stored resource (a create), so a
 delegate cannot choose the labels of a new resource of an untagged type, then runs check 4 on each
-item that has a stored resource and fails a refused item at the `ACCESS` stage. It is its own step
+item and check 5 on each item that has a stored resource, and fails a refused item at the `ACCESS` stage. It is its own step
 so that the delegated check is in the one place where every operation runs it, in the fixed
 order, and not copied into the two access checkers (one for `$merge`, create and update, one for
 patch). No profile turns it off. It runs after `findExisting` and before the build, so a refused
@@ -223,7 +224,7 @@ three places that decide: the gate, the delegated branch of `isScopesValidAsync`
 - **Reasons:** `writes_disabled`, `operation_not_allowed`, `delete_refused`,
   `organization_actor_write`, `no_consent`, `consent_not_active` (revoked or outside its period),
   `scope_missing`, `resource_type_not_permitted`, `sensitive_label_denied`,
-  `sensitive_label_not_permitted`, `unclassified_stored`. `consent_not_active` is in the
+  `sensitive_label_not_permitted`, `unclassified_stored`, `own_consent_write`. `consent_not_active` is in the
   vocabulary but is not emitted yet: the current Consent query cannot tell an inactive or expired
   Consent from none, so every no-match is recorded as `no_consent`. An ambiguous Consent is also
   recorded as `no_consent`.
