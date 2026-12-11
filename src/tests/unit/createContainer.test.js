@@ -121,6 +121,8 @@ const { AdminTargetLoader } = require('../../operations/writePipeline/steps/load
 const { AnyTenantFinder } = require('../../operations/writePipeline/steps/load/anyTenantFinder');
 const { AdminTargetsAccessChecker } = require('../../operations/writePipeline/steps/access/adminTargetsAccessChecker');
 const { AdminResultAccessChecker } = require('../../operations/writePipeline/steps/access/adminResultAccessChecker');
+const { AccessTagChangeChecker } = require('../../operations/writePipeline/steps/access/accessTagChangeChecker');
+const { DelegatedOwnConsentResultChecker } = require('../../operations/writePipeline/steps/access/delegatedOwnConsentResultChecker');
 const { AdminBuilder } = require('../../operations/writePipeline/steps/build/adminBuilder');
 const { AdminWriteRunner } = require('../../admin/adminWriteRunner');
 const { ImportResponder } = require('../../operations/writePipeline/operations/import/responder');
@@ -368,6 +370,17 @@ describe('createContainer', () => {
 
     test('writePipeline still resolves the $merge and create profiles to their steps', () => {
         const pipeline = createContainer().writePipeline;
+        expect(MERGE_WRITE_PROFILE.variants).toStrictEqual({
+            findExisting: 'bulkViewControlMerge',
+            accessOnResult: 'delegatedOwnConsent'
+        });
+        expect(pipeline.stepVariants.accessOnResult.delegatedOwnConsent).toBeInstanceOf(AccessCheckStep);
+        expect(pipeline.stepVariants.accessOnResult.delegatedOwnConsent.accessChecker).toBeInstanceOf(
+            DelegatedOwnConsentResultChecker
+        );
+        expect(pipeline.stepVariants.accessOnResult.delegatedOwnConsent.accessChecker.accessTagChangeChecker).toBeNull();
+        expect(pipeline.accessOnResultStep.accessChecker).toBeInstanceOf(DelegatedOwnConsentResultChecker);
+        expect(pipeline.accessOnResultStep.accessChecker.accessTagChangeChecker).toBeInstanceOf(AccessTagChangeChecker);
         expect(pipeline.identifyStep.identityResolver).toBeInstanceOf(SourceIdentityResolver);
         expect(pipeline.buildDocumentStep.builder).toBeInstanceOf(SmartMergeBuilder);
         expect(pipeline.writeStep.writer).toBeInstanceOf(VersionedWriter);
