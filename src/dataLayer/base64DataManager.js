@@ -1,3 +1,5 @@
+const deepEqual = require('fast-deep-equal');
+const deepcopy = require('deepcopy');
 const { assertTypeEquals } = require('../utils/assertType');
 const { ConfigManager } = require('../utils/configManager');
 const { RequestSpecificCache } = require('../utils/requestSpecificCache');
@@ -5,7 +7,7 @@ const { PreSaveManager } = require('../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../preSaveHandlers/preSaveOptions');
 const { RethrownError } = require('../utils/rethrownError');
 const { BLOB_OP, BINARY_DATA_VALUE_PLACEHOLDER } = require('../constants');
-const { logError, logInfo } = require('../operations/common/logging');
+const { logError, logInfo, logWarn } = require('../operations/common/logging');
 const base64DataResources = require('./base64DataResources.json');
 const { CloudStorageClient } = require('../utils/cloudStorageClient');
 const { computeContentHashAsync } = require('../utils/contentHash');
@@ -25,6 +27,11 @@ const CURRENT_DATA_CACHE_NAME = 'base64DataManager.currentData';
 // from mere absence.
 const UNCHANGED_LEAF_CACHE_NAME = 'base64DataManager.unchangedLeaf';
 
+// Request-scoped record of each resource as this request first read it (its live keys and
+// `meta.lastUpdated`), so the post-commit cleanup keeps the objects a concurrent reader of that
+// version still needs.
+const FIRST_READ_CACHE_NAME = 'base64DataManager.firstRead';
+
 /**
  * @classdesc Offloads large base64 payloads (e.g. `Binary.data`) out of MongoDB into cloud storage
  *            so documents stay small. The fields to externalize are driven by
@@ -36,7 +43,8 @@ const UNCHANGED_LEAF_CACHE_NAME = 'base64DataManager.unchangedLeaf';
  *            plain object; the `BlobMeta` FHIR class only wraps it on the class write path).
  *            `lastUpdated` doubles as the live-bucket key's timestamp. Two buckets hold the bytes:
  *            - live (`base64FieldCloudStorageClient`): the current version, keyed by a per-change
- *              timestamp `{Type}_4_0_0/{uuid}/{lastUpdatedMs}` (`_buildLiveKey`). The key is claimed
+ *              timestamp `{Type}_4_0_0/{uuid}/{lastUpdatedMs}`, with the content hash before the
+ *              timestamp for a leaf inside an array (`_buildLiveKey`). The key is claimed
  *              via `If-None-Match` and never regenerated once superseded. A superseding write keeps
  *              the version that was in Mongo when the request first read it (and anything newer),
  *              so a reader holding the immediately previous `_blobMeta` still finds its object, and
@@ -79,6 +87,14 @@ class Base64DataManager {
         assertTypeEquals(preSaveManager, PreSaveManager);
         this.enableBase64FieldCloudStorage = configManager.enableBase64FieldCloudStorage;
         this.base64FieldDataThresholdKB = configManager.base64FieldDataThresholdKB;
+        this.enableForDocumentReference = configManager.enableBase64FieldCloudStorageForDocumentReference;
+        if (configManager.base64FieldCloudStorageDocumentReferenceFlag && !this.enableBase64FieldCloudStorage) {
+            logWarn(
+                'BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED is ignored because ' +
+                'BASE64_FIELD_CLOUD_STORAGE_ENABLED is off; DocumentReference attachments stay on GridFS',
+                { source: 'Base64DataManager' }
+            );
+        }
 
         if (this.enableBase64FieldCloudStorage) {
             assertTypeEquals(base64FieldCloudStorageClient, CloudStorageClient)
@@ -116,6 +132,15 @@ class Base64DataManager {
      * @returns {Promise<Object>} the same `resource`.
      */
     async transformAsync (resource, operation, requestInfo, options = {}) {
+        if (resource && !this.enableBase64FieldCloudStorage && operation === BLOB_OP.INSERT) {
+            // turned off after writing with it on: as for a type that is not enabled, only inside
+            // arrays, so a plain field (Binary `/data`) is written as before
+            for (const entry of this.resourcePaths[resource.resourceType] || []) {
+                if (this._parseJsonPointer(entry.dataPath).includes('[]')) {
+                    this._dropReplacedPointers(resource, entry);
+                }
+            }
+        }
         if (!resource || !this.enableBase64FieldCloudStorage) {
             return resource;
         }
@@ -123,7 +148,12 @@ class Base64DataManager {
         if (!entries) {
             return resource;
         }
-        if (operation === BLOB_OP.INSERT) {
+        const typeEnabled = this.isResourceTypeEnabled(resource.resourceType);
+        if (operation === BLOB_OP.INSERT && !typeEnabled) {
+            for (const entry of entries) {
+                this._dropReplacedPointers(resource, entry);
+            }
+        } else if (operation === BLOB_OP.INSERT) {
             // Keys are derived from `_uuid`; on create/update paths preSave hasn't populated it yet.
             // preSave is idempotent, so running it here (and again later) is safe.
             if (!resource._uuid && requestInfo) {
@@ -135,16 +165,52 @@ class Base64DataManager {
             for (const entry of entries) {
                 await this._processEntry(resource, entry, requestInfo, options.alwaysCreateNew);
             }
-        } else if (operation === BLOB_OP.RETRIEVE) {
+        } else if (operation === BLOB_OP.RETRIEVE && typeEnabled) {
+            if (options.historyRead !== true) {
+                this._stashFirstRead(requestInfo, resource);
+            }
             for (const entry of entries) {
                 await this._processRetrieveEntry(resource, entry, requestInfo, options.historyRead === true);
             }
         } else if (operation === BLOB_OP.DELETE) {
             for (const entry of entries) {
-                await this._processDeleteEntry(resource, entry);
+                await this._processDeleteEntry(resource, entry, typeEnabled);
             }
         }
         return resource;
+    }
+
+    /**
+     * Whether `resourceType`'s configured leaves are externalized on write and hydrated on read.
+     * DocumentReference also needs its own flag. The global flag is checked by each entry point.
+     * With the DocumentReference flag off, the methods that keep a stored `_blobMeta` pointer
+     * consistent (hash matching, reconcile, history, delete) still run, so the pointer is kept and
+     * turning the flag on again serves the same data.
+     * @param {string} resourceType
+     * @returns {boolean}
+     */
+    isResourceTypeEnabled (resourceType) {
+        return resourceType !== 'DocumentReference' || this.enableForDocumentReference;
+    }
+
+    /**
+     * Write for a resource type that is not enabled: nothing is uploaded, but a leaf that carries
+     * new content (inline `data`, or the GridFS `_file_id` written for it) drops its `_blobMeta`,
+     * so the old pointer can't shadow the new content. The old live object is left in place.
+     * @param {Object} resource - mutated in place.
+     * @param {{dataPath: string, blobMetaPath: string}} entry
+     * @returns {void}
+     * @private
+     */
+    _dropReplacedPointers (resource, entry) {
+        const dataSegments = this._parseJsonPointer(entry.dataPath);
+        const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+        const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+        this._processPathsSync(resource, dataSegments, [], ({ parent, value }) => {
+            if (parent && parent[blobMetaLeaf] && (typeof value === 'string' || parent._file_id)) {
+                this._clearField(parent, blobMetaLeaf);
+            }
+        });
     }
 
     /**
@@ -181,12 +247,39 @@ class Base64DataManager {
     }
 
     /**
+     * True if `resource` has a `_blobMeta` pointer on a configured path inside an array, whatever
+     * the flags: only then does `reconcileLeavesAsync` read the merged document instead of the
+     * incoming one, to let each pointer follow its element.
+     * @param {Object} resource
+     * @returns {boolean}
+     */
+    hasPointerInArray (resource) {
+        for (const entry of (resource && this.resourcePaths[resource.resourceType]) || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            if (!dataSegments.includes('[]')) {
+                continue;
+            }
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            let found = false;
+            this._processPathsSync(resource, dataSegments, [], ({ parent }) => {
+                found = found || Boolean(parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash);
+            });
+            if (found) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Mutates `view` — a plain-object diff snapshot (e.g. a `.toJSON()` copy), NEVER
      * `currentResource` itself — deleting each configured leaf key wherever `currentResource` has
      * it externalized (`_blobMeta` present). Lets the generic diff run without ever seeing the leaf,
      * so it needs no help understanding hash/presence semantics. No-op for a leaf that's still
      * inline (never externalized) — the generic diff already handles that correctly with real
-     * values, at zero download cost.
+     * values, at zero download cost — and for a leaf that also has `_file_id`: its data is the
+     * GridFS file's (written with the global flag off next to the old pointer).
      * @param {Object} view - mutated in place.
      * @param {Object} currentResource
      * @returns {void}
@@ -206,7 +299,7 @@ class Base64DataManager {
             const leafKey = dataSegments[dataSegments.length - 1];
             this._processPathsSync(currentResource, dataSegments, [], ({ parent, indices }) => {
                 const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
-                if (!blobMeta || !blobMeta.hash) {
+                if (!blobMeta || !blobMeta.hash || parent._file_id) {
                     return;
                 }
                 const viewParent = this._parentAt(view, dataSegments, indices);
@@ -218,32 +311,205 @@ class Base64DataManager {
     }
 
     /**
+     * Prepares `currentCopy` — a deep copy of the stored document used only as the merge base,
+     * NEVER `currentResource` itself — for the array merge: a stored leaf with `_blobMeta` whose
+     * hash equals the hash of an incoming `data` on the same configured path gets that `data`
+     * instead of its `_blobMeta`, so `mergeArrays` sees the two elements as equal and does not
+     * append the incoming one again. Nothing is downloaded. Only paths inside an array: for a
+     * plain field (Binary `/data`) deepmerge takes the incoming value anyway.
+     * @param {Object} currentCopy - mutated in place.
+     * @param {Object} resourceToMerge
+     * @returns {Promise<void>}
+     */
+    async fillDataFromIncomingByHashAsync (currentCopy, resourceToMerge) {
+        if (!currentCopy || !resourceToMerge || !this.enableBase64FieldCloudStorage) {
+            return;
+        }
+        const entries = this.resourcePaths[currentCopy.resourceType];
+        if (!entries) {
+            return;
+        }
+        for (const entry of entries) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            if (!dataSegments.includes('[]')) {
+                continue;
+            }
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const leafKey = dataSegments[dataSegments.length - 1];
+            const storedParents = [];
+            this._processPathsSync(currentCopy, dataSegments, [], ({ parent }) => {
+                if (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash) {
+                    storedParents.push(parent);
+                }
+            });
+            if (storedParents.length === 0) {
+                continue;
+            }
+            const incomingValues = [];
+            this._processPathsSync(resourceToMerge, dataSegments, [], ({ value }) => {
+                if (typeof value === 'string') {
+                    incomingValues.push(value);
+                }
+            });
+            const incomingByHash = new Map();
+            for (const value of incomingValues) {
+                incomingByHash.set(await computeContentHashAsync(value), value);
+            }
+            for (const parent of storedParents) {
+                const value = incomingByHash.get(parent[blobMetaLeaf].hash);
+                if (value !== undefined) {
+                    parent[leafKey] = value;
+                    this._clearField(parent, blobMetaLeaf);
+                }
+            }
+        }
+    }
+
+    /**
+     * For a resource type that is not enabled, or with the global flag off (turned off after writing
+     * with it on): a read returns an attachment from the live bucket with neither `data` nor
+     * `_blobMeta`, so a client that sends the document it read back through `$merge` sends elements that
+     * `mergeArrays` never finds equal to the stored ones (those keep `_blobMeta`) and appends them
+     * again, and through PUT sends elements `reconcileLeavesAsync` cannot tell apart. An incoming
+     * array element without `data` that equals a stored element apart from that element's
+     * `_blobMeta` gets the same `_blobMeta`, so the merge keeps the stored element and the pointer
+     * follows its element. Each stored element is matched once. Only paths inside an array.
+     * @param {Object} resourceToMerge - not mutated.
+     * @param {Object} currentCopy - the merge base, after `fillDataFromIncomingByHashAsync`.
+     * @returns {Object} `resourceToMerge`, or a copy of it with those pointers added.
+     */
+    addStoredPointersToResentElements (resourceToMerge, currentCopy) {
+        if (!resourceToMerge || !currentCopy ||
+            (this.enableBase64FieldCloudStorage && this.isResourceTypeEnabled(currentCopy.resourceType))) {
+            return resourceToMerge;
+        }
+        let result = resourceToMerge;
+        for (const entry of this.resourcePaths[currentCopy.resourceType] || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const lastArray = dataSegments.lastIndexOf('[]');
+            if (lastArray < 0) {
+                continue;
+            }
+            // `_parentAt` stops one segment short, so these reach the array element itself
+            const elementSegments = dataSegments.slice(0, lastArray + 2);
+            const leafInElement = dataSegments.slice(lastArray + 1);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const stored = [];
+            this._processPathsSync(currentCopy, dataSegments, [], ({ parent, indices }) => {
+                if (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash) {
+                    const element = deepcopy(this._parentAt(currentCopy, elementSegments, indices));
+                    this._clearField(this._parentAt(element, leafInElement, []), blobMetaLeaf);
+                    stored.push({ element, blobMeta: parent[blobMetaLeaf] });
+                }
+            });
+            if (stored.length === 0) {
+                continue;
+            }
+            if (result === resourceToMerge) {
+                result = deepcopy(resourceToMerge);
+            }
+            this._processPathsSync(result, dataSegments, [], ({ parent, value, indices }) => {
+                if (typeof value === 'string') {
+                    return;
+                }
+                const element = this._parentAt(result, elementSegments, indices);
+                const match = stored.findIndex((candidate) => deepEqual(candidate.element, element));
+                if (match >= 0) {
+                    parent[blobMetaLeaf] = { ...stored[match].blobMeta };
+                    stored.splice(match, 1);
+                }
+            });
+        }
+        return result;
+    }
+
+    /**
+     * For the merge of a retry after a version conflict, which compares whole array elements with their
+     * `_blobMeta`: a concurrent PATCH or PUT uploads an unchanged attachment again under a new key, so this
+     * request's element differs from the stored one only in `_blobMeta.lastUpdated` and `mergeArrays`
+     * would append it a second time. An element of `resourceToMerge` that has a pointer and no `data`, and
+     * equals a stored element apart from `_blobMeta` with the same hash, gets the stored `_blobMeta`.
+     * Each stored element is matched once. Only paths inside an array.
+     * @param {Object} resourceToMerge - not mutated.
+     * @param {Object} currentResource - the version being written over.
+     * @returns {Object} `resourceToMerge`, or a copy of it with those pointers replaced.
+     */
+    useStoredPointersForSameData (resourceToMerge, currentResource) {
+        let result = resourceToMerge;
+        for (const entry of this.resourcePaths[currentResource.resourceType] || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const lastArray = dataSegments.lastIndexOf('[]');
+            if (lastArray < 0) {
+                continue;
+            }
+            // `_parentAt` stops one segment short, so these reach the array element itself
+            const elementSegments = dataSegments.slice(0, lastArray + 2);
+            const leafInElement = dataSegments.slice(lastArray + 1);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            const withoutPointer = (resource, indices) => {
+                const element = deepcopy(this._parentAt(resource, elementSegments, indices));
+                this._clearField(this._parentAt(element, leafInElement, []), blobMetaLeaf);
+                return element;
+            };
+            const stored = [];
+            this._processPathsSync(currentResource, dataSegments, [], ({ parent, indices }) => {
+                if (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash) {
+                    stored.push({ element: withoutPointer(currentResource, indices), blobMeta: parent[blobMetaLeaf] });
+                }
+            });
+            if (stored.length === 0) {
+                continue;
+            }
+            if (result === resourceToMerge) {
+                result = deepcopy(resourceToMerge);
+            }
+            this._processPathsSync(result, dataSegments, [], ({ parent, value, indices }) => {
+                const blobMeta = parent && parent[blobMetaLeaf];
+                if (typeof value === 'string' || !blobMeta || !blobMeta.hash) {
+                    return;
+                }
+                const element = withoutPointer(result, indices);
+                const match = stored.findIndex((candidate) => candidate.blobMeta.hash === blobMeta.hash &&
+                    deepEqual(candidate.element, element));
+                if (match >= 0) {
+                    parent[blobMetaLeaf] = { ...stored[match].blobMeta };
+                    stored.splice(match, 1);
+                }
+            });
+        }
+        return result;
+    }
+
+    /**
      * Explicitly clears one configured leaf's sidecar on `finalResource` — the same stash-and-clear
      * `_processEntry`'s "below threshold, clear the stale sidecar" branch already performs, invoked
      * directly for a write that's known for certain to remove this leaf (never inferred from mere
      * absence). Stashes `previousLastUpdated` so the live object gets cleaned up post-commit, same
-     * as today.
+     * as today. Only the leaf at `indices` is cleared, never the other leaves of the same path.
      * @param {Object} finalResource - mutated in place.
      * @param {{dataPath: string, blobMetaPath: string}} entry
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {number[]} [indices] - array indices of the leaf; none for a path without an array.
      * @returns {void}
      */
-    clearExternalizedLeaf (finalResource, entry, requestInfo) {
+    clearExternalizedLeaf (finalResource, entry, requestInfo, indices = []) {
         const dataSegments = this._parseJsonPointer(entry.dataPath);
         const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
         const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
-        this._processPathsSync(finalResource, dataSegments, [], ({ parent, indices }) => {
-            const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
-            if (!blobMeta) {
-                return;
-            }
-            if (blobMeta.lastUpdated) {
-                this._stashOriginalData(requestInfo, finalResource._uuid, dataSegments, indices, {
-                    changed: false, previousLastUpdated: blobMeta.lastUpdated
-                });
-            }
-            this._clearField(parent, blobMetaLeaf);
-        });
+        const parent = this._parentAt(finalResource, dataSegments, indices);
+        const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
+        if (!blobMeta) {
+            return;
+        }
+        if (blobMeta.lastUpdated) {
+            this._stashOriginalData(requestInfo, finalResource._uuid, dataSegments, indices, {
+                changed: false, previousLastUpdated: blobMeta.lastUpdated
+            });
+        }
+        this._clearField(parent, blobMetaLeaf);
     }
 
     /**
@@ -255,32 +521,65 @@ class Base64DataManager {
      * append to its returned `patches` (history diagnostics) — empty when nothing did.
      * @param {Object} finalResource - mutated in place.
      * @param {Object} currentResource
-     * @param {Object} resourceToMerge
+     * @param {Object} mergedResource - the merged document before its internal fields are removed
+     *        (with `smartMerge: false`, the incoming one); each leaf's value is read at the stored
+     *        leaf's position. With `smartMerge`, or for a type that is not enabled (also with the
+     *        global flag off, when only the array paths are reconciled, without S3), inside an array,
+     *        at each position of `finalResource` instead: a stored element keeps its `_blobMeta`
+     *        here, so its pointer follows it when a `-delete` or a PUT shifts the array.
      * @param {boolean} smartMerge - true: deepmerge semantics (omission keeps the old value); false:
      *        literal-replace semantics (omission means removal).
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @returns {Promise<Array<{op: string, path: string, value?: *}>>}
      */
-    async reconcileLeavesAsync (finalResource, currentResource, resourceToMerge, smartMerge, requestInfo) {
-        if (!finalResource || !this.enableBase64FieldCloudStorage) {
+    async reconcileLeavesAsync (finalResource, currentResource, mergedResource, smartMerge, requestInfo) {
+        if (!finalResource) {
             return [];
         }
-        const entries = this.resourcePaths[currentResource.resourceType];
-        if (!entries) {
+        // With the global flag off nothing is uploaded, but a pointer inside an array still has to
+        // follow its element, or turning the flag on again serves another attachment's bytes.
+        const entries = (this.resourcePaths[currentResource.resourceType] || [])
+            .filter((entry) => this.enableBase64FieldCloudStorage || entry.dataPath.includes('[]'));
+        if (entries.length === 0) {
             return [];
         }
+        const typeEnabled = this.enableBase64FieldCloudStorage && this.isResourceTypeEnabled(currentResource.resourceType);
+        this._stashFirstRead(requestInfo, currentResource, true);
         const patches = [];
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
             const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
             const leafKey = dataSegments[dataSegments.length - 1];
-            await this._processPaths(currentResource, dataSegments, [], async ({ parent, indices }) => {
-                const blobMeta = parent ? parent[blobMetaLeaf] : undefined;
+            // finalResource is the stored document patched by the generic diff, which never sees
+            // `_blobMeta`: after a `-delete`, or a PUT that removes or moves elements, its array
+            // positions hold other elements than stored.
+            const followElements = dataSegments.includes('[]') && (smartMerge || !typeEnabled);
+            const storedPointers = [];
+            this._processPathsSync(currentResource, dataSegments, [], ({ parent }) => {
+                if (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash) {
+                    storedPointers.push(parent[blobMetaLeaf]);
+                }
+            });
+            if (followElements && storedPointers.length === 0) {
+                continue;
+            }
+            await this._processPaths(followElements ? finalResource : currentResource, dataSegments, [], async ({ indices }) => {
+                const storedParent = this._parentAt(currentResource, dataSegments, indices);
+                let blobMeta = storedParent ? storedParent[blobMetaLeaf] : undefined;
+                const incomingParent = this._parentAt(mergedResource, dataSegments, indices);
+                if (followElements && typeof (incomingParent && incomingParent[leafKey]) !== 'string') {
+                    blobMeta = this._putOwnPointerAt(finalResource, entry, indices, {
+                        carried: incomingParent ? incomingParent[blobMetaLeaf] : undefined,
+                        positional: blobMeta,
+                        storedPointers,
+                        patches,
+                        requestInfo
+                    });
+                }
                 if (!blobMeta || !blobMeta.hash) {
                     return; // not externalized — nothing to reconcile
                 }
-                const incomingParent = this._parentAt(resourceToMerge, dataSegments, indices);
                 const incomingValue = incomingParent ? incomingParent[leafKey] : undefined;
                 const resolvedPath = `/${this._substituteIndices(dataSegments, indices)}`;
                 if (typeof incomingValue === 'string') {
@@ -294,9 +593,10 @@ class Base64DataManager {
                     }
                     return;
                 }
-                // Omitted: no literal value anywhere to hand _processEntry.
-                if (!smartMerge) {
-                    this.clearExternalizedLeaf(finalResource, entry, requestInfo);
+                // Omitted: no literal value anywhere to hand _processEntry. For a type that is not
+                // enabled a read returns no data, so an omitted leaf is kept, not removed.
+                if (!smartMerge && typeEnabled) {
+                    this.clearExternalizedLeaf(finalResource, entry, requestInfo, indices);
                     patches.push({ op: 'remove', path: resolvedPath });
                     return;
                 }
@@ -311,6 +611,43 @@ class Base64DataManager {
             });
         }
         return patches;
+    }
+
+    /**
+     * Gives the element at `indices` of `finalResource` its own pointer, for `reconcileLeavesAsync`
+     * inside an array with `smartMerge` or for a type that is not enabled, when the element brought
+     * no `data`. Its own pointer is the `_blobMeta` it brought from the stored document
+     * (`carried`), accepted only when it is one of `storedPointers` (same hash and ms). The pointer
+     * at this position (`positional`) is replaced when it is another one, and cleared when the
+     * element brought none. Appends a patch for each change to `patches`.
+     * @param {Object} finalResource - mutated in place.
+     * @param {{dataPath: string, blobMetaPath: string}} entry
+     * @param {number[]} indices
+     * @param {Object} options
+     * @param {Object|undefined} options.carried - the `_blobMeta` of the element in the merged document.
+     * @param {Object|undefined} options.positional - the stored `_blobMeta` at this position.
+     * @param {Object[]} options.storedPointers - every `_blobMeta` of the stored document on this path.
+     * @param {Array<{op: string, path: string, value?: *}>} options.patches - appended to.
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} options.requestInfo
+     * @returns {Object|undefined} the element's own pointer; undefined when it has none.
+     * @private
+     */
+    _putOwnPointerAt (finalResource, entry, indices, { carried, positional, storedPointers, patches, requestInfo }) {
+        const dataSegments = this._parseJsonPointer(entry.dataPath);
+        const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+        const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+        const samePointer = (a, b) => a.hash === b.hash &&
+            this._toEpochMs(a.lastUpdated) === this._toEpochMs(b.lastUpdated);
+        const own = carried && storedPointers.find((stored) => samePointer(stored, carried));
+        if (own && !(positional && samePointer(own, positional))) {
+            this._parentAt(finalResource, dataSegments, indices)[blobMetaLeaf] = { ...own };
+            patches.push({ op: 'replace', path: `/${this._substituteIndices(blobMetaSegments, indices)}`, value: own });
+        } else if (!own && positional && positional.hash) {
+            // the stored pointer at this position belongs to another element
+            this.clearExternalizedLeaf(finalResource, entry, requestInfo, indices);
+            patches.push({ op: 'remove', path: `/${this._substituteIndices(dataSegments, indices)}` });
+        }
+        return own || undefined;
     }
 
     /**
@@ -368,13 +705,14 @@ class Base64DataManager {
         await this._deleteLiveKeysAsync(resourceType, uuid, (keyMs) => keyMs <= ms);
     }
 
-    async _sweepSupersededLiveObjectsAsync (resourceType, uuid, initialLastUpdated, committedLastUpdated) {
+    async _sweepSupersededLiveObjectsAsync (resourceType, uuid, initialLastUpdated, committedLastUpdated, referencedKeys = new Set()) {
         if (!this.enableBase64FieldCloudStorage || !initialLastUpdated) { return; }
         const initialMs = this._toEpochMs(initialLastUpdated);
         if (!initialMs) { return; }
         const committedMs = committedLastUpdated ? this._toEpochMs(committedLastUpdated) : null;
         await this._deleteLiveKeysAsync(
-            resourceType, uuid, (keyMs) => keyMs < initialMs && keyMs !== committedMs
+            resourceType, uuid,
+            (keyMs, key) => keyMs < initialMs && keyMs !== committedMs && !referencedKeys.has(key)
         );
     }
 
@@ -392,7 +730,7 @@ class Base64DataManager {
         }
         const keysToDelete = keys.filter((key) => {
             const keyMs = this._parseLiveKeyTimestamp(key, prefix);
-            return keyMs !== null && isDeletable(keyMs);
+            return keyMs !== null && isDeletable(keyMs, key);
         });
         if (keysToDelete.length === 0) {
             return;
@@ -467,7 +805,9 @@ class Base64DataManager {
                     // Content unchanged, but confirm the live object our sidecar references still
                     // exists — a stale read can look "unchanged" after another writer superseded it.
                     const priorMs = this._toEpochMs(priorBlobMeta.lastUpdated);
-                    const priorKey = this._buildLiveKey(resource.resourceType, resource._uuid, priorMs);
+                    const priorKey = this._buildLiveKey(
+                        resource.resourceType, resource._uuid, priorMs, this._liveKeyHash(dataSegments, hash)
+                    );
                     logInfo('S3 exists', {
                         source: 'Base64DataManager', resourceType: resource.resourceType,
                         uuid: resource._uuid, key: priorKey
@@ -493,7 +833,9 @@ class Base64DataManager {
             // alwaysCreateNew (PUT/PATCH): update.js/patch.js only call when a real change is being
             // persisted, so upload unconditionally.
 
-            const candidateMs = await this._uploadFreshLiveObjectAsync(resource, value, entry.dataPath);
+            const candidateMs = await this._uploadFreshLiveObjectAsync(
+                resource, value, entry.dataPath, this._liveKeyHash(dataSegments, hash)
+            );
             const rawSize = Math.ceil(byteLength / 1024);
 
             // Stash our key info + bytes so conflict reconciliation can reuse or re-upload without
@@ -518,13 +860,14 @@ class Base64DataManager {
      * @param {Object} resource
      * @param {string} value - the base64 payload bytes
      * @param {string} dataPath - JSON-Pointer of the leaf, for error diagnostics
+     * @param {string} [keyHash] - from `_liveKeyHash`; omitted for a path without an array.
      * @returns {Promise<number>} epoch-ms the object was stored under
      * @private
      */
-    async _uploadFreshLiveObjectAsync (resource, value, dataPath) {
+    async _uploadFreshLiveObjectAsync (resource, value, dataPath, keyHash) {
         const normalizedStamp = this._normalizeStamp(resource.meta && resource.meta.lastUpdated);
         let candidateMs = normalizedStamp ? normalizedStamp.getTime() : Date.now();
-        let liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs);
+        let liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs, keyHash);
         let uploadResponse;
         const MAX_ATTEMPTS = 5;
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -547,8 +890,12 @@ class Base64DataManager {
                 break; // created successfully — no collision.
             }
             // Collision: another writer claimed this exact millisecond for this uuid. Bump and retry.
-            candidateMs += 1;
-            liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs);
+            // For a hash key the earlier leaves of this write with the same data claimed the next
+            // ms values too, so the first retry continues after the newest one.
+            candidateMs = keyHash && attempt === 0
+                ? Math.max(candidateMs, await this._newestLiveKeyMsAsync(resource, keyHash)) + 1
+                : candidateMs + 1;
+            liveKey = this._buildLiveKey(resource.resourceType, resource._uuid, candidateMs, keyHash);
         }
         if (uploadResponse === null) {
             throw new RethrownError({
@@ -561,12 +908,42 @@ class Base64DataManager {
     }
 
     /**
+     * Newest ms among the live keys `{Type}_4_0_0/{uuid}/{keyHash}/{ms}` of `resource`. Returns
+     * -Infinity when there is none or the listing fails (the caller then just tries the next ms).
+     * @param {Object} resource
+     * @param {string} keyHash
+     * @returns {Promise<number>}
+     * @private
+     */
+    async _newestLiveKeyMsAsync (resource, keyHash) {
+        const prefix = `${this._buildLiveFolderKey(resource.resourceType, resource._uuid)}${keyHash}/`;
+        logInfo('S3 listObjects', { source: 'Base64DataManager', resourceType: resource.resourceType, uuid: resource._uuid });
+        let keys;
+        try {
+            keys = await this.base64FieldCloudStorageClient.listObjectsAsync({ prefix });
+        } catch (err) {
+            logError(`Failed to list base64 live objects for ${resource.resourceType}/${resource._uuid}`, {
+                err, source: 'Base64DataManager'
+            });
+            return -Infinity;
+        }
+        return keys.reduce((newest, key) => {
+            const ms = this._parseLiveKeyTimestamp(key, prefix);
+            return ms === null ? newest : Math.max(newest, ms);
+        }, -Infinity);
+    }
+
+    /**
      * Sweep the live objects this write superseded: reads the `previousLastUpdated` stashed per leaf
      * (the `_blobMeta.lastUpdated` the resource had at this request's first read) and, if it differs
      * from the resource's post-write `_blobMeta`, deletes only keys strictly older than it — the
      * previous version and the new one are retained. Applies to any data change on an
      * already-externalized payload, including removal and the below-threshold transition. No-op when
      * nothing was stashed (unchanged data or a fresh create).
+     * A key that the resulting document or the document as this request first read it references
+     * is never deleted, so several attachments of one resource keep each other's objects. For a
+     * path inside an array the boundary is that first read's `meta.lastUpdated`: a removed
+     * attachment leaves no leaf to stash its own timestamp.
      * @param {Object} resource - the just-written
      *        doc, carrying this request's new `_blobMeta`.
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo - keys the stash.
@@ -580,6 +957,9 @@ class Base64DataManager {
         if (!entries) {
             return;
         }
+        const firstRead = this._readFirstRead(requestInfo, resource._uuid);
+        const referencedKeys = new Set([...this._referencedLiveKeys(resource), ...(firstRead ? firstRead.keys : [])]);
+        const sweptBoundaries = new Set();
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
@@ -593,16 +973,67 @@ class Base64DataManager {
                 const previousMs = this._toEpochMs(stashed.previousLastUpdated);
                 const currentMs = currentBlobMeta ? this._toEpochMs(currentBlobMeta.lastUpdated) : null;
                 if (previousMs !== currentMs) {
+                    const initialLastUpdated = dataSegments.includes('[]') && firstRead && firstRead.lastUpdated
+                        ? firstRead.lastUpdated
+                        : stashed.previousLastUpdated;
+                    const initialMs = this._toEpochMs(initialLastUpdated);
+                    if (sweptBoundaries.has(initialMs)) {
+                        return;
+                    }
+                    sweptBoundaries.add(initialMs);
                     await this._sweepSupersededLiveObjectsAsync(
-                        resource.resourceType, resource._uuid, stashed.previousLastUpdated,
-                        currentBlobMeta ? currentBlobMeta.lastUpdated : undefined
+                        resource.resourceType, resource._uuid, initialLastUpdated,
+                        currentBlobMeta ? currentBlobMeta.lastUpdated : undefined, referencedKeys
                     );
                 }
             });
         }
     }
 
-    getLiveObjectRefsOrResourceLastUpdated (resource) {
+    /**
+     * Live keys that `resource`'s configured leaves reference through `_blobMeta`.
+     * @param {Object} resource
+     * @returns {Set<string>}
+     * @private
+     */
+    _referencedLiveKeys (resource) {
+        const keys = new Set();
+        for (const entry of this.resourcePaths[resource.resourceType] || []) {
+            const dataSegments = this._parseJsonPointer(entry.dataPath);
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+            this._processPathsSync(resource, dataSegments, [], ({ parent }) => {
+                const blobMeta = parent[blobMetaLeaf];
+                if (blobMeta && blobMeta.lastUpdated) {
+                    keys.add(this._buildLiveKey(
+                        resource.resourceType, resource._uuid, this._toEpochMs(blobMeta.lastUpdated),
+                        this._liveKeyHash(dataSegments, blobMeta.hash)
+                    ));
+                }
+            });
+        }
+        return keys;
+    }
+
+    /**
+     * The GridFS file ids (`_file_id`) `resource` holds at its configured paths.
+     * @param {Object} resource
+     * @returns {Set<string>}
+     * @private
+     */
+    _referencedFileIds (resource) {
+        const fileIds = new Set();
+        for (const entry of this.resourcePaths[resource.resourceType] || []) {
+            this._processPathsSync(resource, this._parseJsonPointer(entry.dataPath), [], ({ parent }) => {
+                if (parent && parent._file_id) {
+                    fileIds.add(parent._file_id);
+                }
+            });
+        }
+        return fileIds;
+    }
+
+    getLiveObjectRefsOrResourceLastUpdated (resource, storedLastUpdated) {
         const refs = new Map();
         if (!resource || !this.enableBase64FieldCloudStorage) {
             return refs;
@@ -612,13 +1043,21 @@ class Base64DataManager {
             return refs;
         }
         const fallback = this._normalizeStamp(resource.meta && resource.meta.lastUpdated);
+        // the deleted version's time, not the DELETE's: a later object belongs to a write racing the DELETE
+        const arrayBound = storedLastUpdated ? this._normalizeStamp(storedLastUpdated) : fallback;
         for (const entry of entries) {
             const dataSegments = this._parseJsonPointer(entry.dataPath);
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
             const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
             this._processPathsSync(resource, dataSegments, [], ({ parent, indices }) => {
                 const blobMeta = parent[blobMetaLeaf];
-                const lastUpdated = (blobMeta && blobMeta.lastUpdated) || fallback;
+                const inArray = dataSegments.includes('[]');
+                let lastUpdated = (blobMeta && blobMeta.lastUpdated) || (inArray ? arrayBound : fallback);
+                // A write that only removes an array element starts no cleanup, so the removed
+                // attachment's object can be newer than every pointer left: take the later bound.
+                if (inArray && this._toEpochMs(arrayBound) > this._toEpochMs(lastUpdated)) {
+                    lastUpdated = arrayBound;
+                }
                 if (lastUpdated) {
                     refs.set(this._substituteIndices(dataSegments, indices), lastUpdated);
                 }
@@ -630,12 +1069,18 @@ class Base64DataManager {
     /**
      * Delete only the live objects THIS request uploaded for `resource` (per-leaf stash
      * `changed: true`), path-aware. Used on write failure to reclaim just-created orphans without
-     * touching a leaf whose unchanged sidecar still points at a committed prior version. Never throws.
+     * touching a leaf whose unchanged sidecar still points at a committed prior version. The key is
+     * built from the stash, not from the pointer at that position: on a retry the stash follows the
+     * elements of the merge result, so `resource` may hold another attachment there, or none. With
+     * `currentResource` every stash entry of the uuid is read, except a key `currentResource` points
+     * at: that one is committed (an earlier write of the same resource in this request, whose stash
+     * entry stays). Never throws.
      * @param {Object} resource
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {Object|null} [currentResource] - the version last read for this write.
      * @returns {Promise<void>}
      */
-    async deleteOwnUploadedLiveObjectsAsync (resource, requestInfo) {
+    async deleteOwnUploadedLiveObjectsAsync (resource, requestInfo, currentResource) {
         if (!resource || !this.enableBase64FieldCloudStorage) {
             return;
         }
@@ -643,17 +1088,47 @@ class Base64DataManager {
         if (!entries) {
             return;
         }
+        const held = new Set();
         for (const entry of entries) {
-            const dataSegments = this._parseJsonPointer(entry.dataPath);
-            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
-            const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
-            await this._processPaths(resource, dataSegments, [], async ({ parent, indices }) => {
-                const stashed = this._readStashedOriginalData(requestInfo, resource._uuid, dataSegments, indices);
-                const blobMeta = parent[blobMetaLeaf];
-                if (stashed && stashed.changed && blobMeta && blobMeta.lastUpdated) {
-                    await this._deleteExactLiveObjectAsync(resource.resourceType, resource._uuid, blobMeta.lastUpdated);
+            this._processPathsSync(currentResource, this._parseJsonPointer(entry.blobMetaPath), [], ({ value }) => {
+                if (value && value.hash) {
+                    held.add(`${value.hash}|${this._toEpochMs(value.lastUpdated)}`);
                 }
             });
+        }
+        const deleteIfOwn = async (dataSegments, stashed) => {
+            if (stashed && stashed.changed && stashed.lastUpdated &&
+                !held.has(`${stashed.hash}|${this._toEpochMs(stashed.lastUpdated)}`)) {
+                await this._deleteExactLiveObjectAsync(
+                    resource.resourceType, resource._uuid, stashed.lastUpdated,
+                    this._liveKeyHash(dataSegments, stashed.hash)
+                );
+            }
+        };
+        const segmentsList = entries.map((entry) => this._parseJsonPointer(entry.dataPath));
+        if (!currentResource || !requestInfo || !requestInfo.requestId) {
+            for (const dataSegments of segmentsList) {
+                await this._processPaths(resource, dataSegments, [], async ({ indices }) => {
+                    await deleteIfOwn(dataSegments, this._readStashedOriginalData(requestInfo, resource._uuid, dataSegments, indices));
+                });
+            }
+            return;
+        }
+        const prefix = `${resource._uuid}|`;
+        const map = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: ORIGINAL_DATA_CACHE_NAME
+        });
+        for (const [key, stashed] of [...map]) {
+            if (!key.startsWith(prefix)) {
+                continue;
+            }
+            const path = key.slice(prefix.length).split('/');
+            const dataSegments = segmentsList.find((segments) => segments.length === path.length &&
+                segments.every((segment, i) => (segment === '[]' ? /^\d+$/.test(path[i]) : segment === path[i])));
+            if (dataSegments) {
+                await deleteIfOwn(dataSegments, stashed);
+            }
         }
     }
 
@@ -666,14 +1141,15 @@ class Base64DataManager {
      * @param {string} resourceType
      * @param {string} uuid
      * @param {Date|string|number|null|undefined} lastUpdated
+     * @param {string} [keyHash] - from `_liveKeyHash`; omitted for a path without an array.
      * @returns {Promise<void>}
      * @private
      */
-    async _deleteExactLiveObjectAsync (resourceType, uuid, lastUpdated) {
+    async _deleteExactLiveObjectAsync (resourceType, uuid, lastUpdated, keyHash) {
         if (!this.enableBase64FieldCloudStorage || !lastUpdated) { return; }
         const ms = this._toEpochMs(lastUpdated);
         if (!ms) { return; }
-        const key = this._buildLiveKey(resourceType, uuid, ms);
+        const key = this._buildLiveKey(resourceType, uuid, ms, keyHash);
         logInfo('S3 delete', { source: 'Base64DataManager', resourceType, uuid, key });
         try {
             await this.base64FieldCloudStorageClient.deleteAsync(key);
@@ -712,30 +1188,112 @@ class Base64DataManager {
      * @param {(currentResource: any) => any} forceWriteFactory - builds a version-bumped copy of
      *        `currentResource` for the null-diff case. Injected because the meta bump differs per
      *        manager (updateMeta vs fastUpdateMeta), keeping this class merger-agnostic.
+     * @param {Object} [ownResource] - the document this request wrote, whose array positions key
+     *        the stash. With it, a path inside an array follows its elements (`_followOwnElements`).
+     * @param {Object} [mergedObject] - with `ownResource`: the merge of `ownResource` into `currentResource`
+     *        before the internal fields are removed, so each element still has its own `_blobMeta`.
+     * @param {boolean} [smartMerge] - the merge mode; false: `ownResource` replaced every element.
      * @returns {Promise<Object|null>} the resource
      *        to persist, or null.
      */
-    async resolveWriteForExternalizedDataChange (mergeResult, currentResource, requestInfo, forceWriteFactory) {
-        if (!this.enableBase64FieldCloudStorage) {
+    async resolveWriteForExternalizedDataChange (mergeResult, currentResource, requestInfo, forceWriteFactory, ownResource, mergedObject, smartMerge) {
+        // With the global flag off nothing is uploaded, but a pointer inside an array still has to
+        // follow its element, as in reconcileLeavesAsync.
+        if (!this.enableBase64FieldCloudStorage && !ownResource) {
             return mergeResult;
         }
         const entries = this.resourcePaths[currentResource.resourceType];
         if (!entries) {
             return mergeResult;
         }
+        const inArray = (entry) => !!ownResource && this._parseJsonPointer(entry.dataPath).includes('[]');
         // Leaves where this request's data diverges (by hash) from the current version must win.
-        const diverged = this._collectDivergedLeaves(entries, currentResource, requestInfo);
+        // With the global flag off pointers only follow their elements: no S3 call, no re-upload.
+        const diverged = this.enableBase64FieldCloudStorage
+            ? this._collectDivergedLeaves(entries.filter((entry) => !inArray(entry)), currentResource, requestInfo)
+            : [];
+        const followed = entries.filter(inArray);
+        const result = mergeResult || (followed.length > 0 ? forceWriteFactory(currentResource) : null);
+        let moved = false;
+        for (const entry of followed) {
+            const own = this._followOwnElements(result, mergedObject, ownResource, currentResource, entry, requestInfo, smartMerge);
+            moved = moved || own.moved;
+            if (this.enableBase64FieldCloudStorage) {
+                diverged.push(...own.diverged);
+            }
+        }
 
         if (!mergeResult) {
-            if (diverged.length === 0) {
+            if (diverged.length === 0 && !moved) {
                 return null; // no field diff and data matches the current version → true no-op
             }
-            mergeResult = forceWriteFactory(currentResource); // force this request's write through
+            mergeResult = result || forceWriteFactory(currentResource); // force this request's write through
         }
         for (const leaf of diverged) {
             await this._reconcileDivergedLeafAsync(mergeResult, leaf, requestInfo);
         }
         return mergeResult;
+    }
+
+    /**
+     * A copy of the document this request wrote, for `resolveWriteForExternalizedDataChange` on a
+     * retry: the merge appends elements of `resourceToMerge` as they are and then removes their
+     * `_blobMeta`. Null when no configured path of the type is inside an array, or when neither
+     * document has a pointer inside an array and neither has inline data inside an array while the
+     * other has a GridFS file there (such a write retries as before). Also with the global flag
+     * off: the pointers inside an array still follow their elements.
+     * @param {Object} resource
+     * @param {Object} [currentResource] - the version being written over.
+     * @returns {Object|null}
+     */
+    snapshotOwnDocument (resource, currentResource) {
+        if (!resource) {
+            return null;
+        }
+        const entries = this.resourcePaths[resource.resourceType] || [];
+        if (!entries.some((entry) => this._parseJsonPointer(entry.dataPath).includes('[]'))) {
+            return null;
+        }
+        if (!this.hasPointerInArray(resource) && !(currentResource && this.hasPointerInArray(currentResource)) &&
+            !this._mixesInlineDataAndFile(resource, currentResource)) {
+            return null;
+        }
+        return deepcopy(resource);
+    }
+
+    /**
+     * Whether this request's inline data meets a stored GridFS file inside an array, or this
+     * request's GridFS upload meets stored inline data: merged as before, the element would hold
+     * both, and reads serve them concatenated.
+     * @param {Object} resource
+     * @param {Object} [currentResource]
+     * @returns {boolean}
+     */
+    _mixesInlineDataAndFile (resource, currentResource) {
+        if (!currentResource) {
+            return false;
+        }
+        const storageOf = (doc) => {
+            const storage = { data: false, fileIds: new Set() };
+            for (const entry of this.resourcePaths[doc.resourceType] || []) {
+                const dataSegments = this._parseJsonPointer(entry.dataPath);
+                if (!dataSegments.includes('[]')) {
+                    continue;
+                }
+                const leafKey = dataSegments[dataSegments.length - 1];
+                this._processPathsSync(doc, dataSegments, [], ({ parent }) => {
+                    storage.data = storage.data || (!!parent && parent[leafKey] !== undefined);
+                    if (parent && parent._file_id) {
+                        storage.fileIds.add(parent._file_id);
+                    }
+                });
+            }
+            return storage;
+        };
+        const own = storageOf(resource);
+        const stored = storageOf(currentResource);
+        return (own.data && stored.fileIds.size > 0) ||
+            (stored.data && [...own.fileIds].some((fileId) => !stored.fileIds.has(fileId)));
     }
 
     /**
@@ -775,6 +1333,163 @@ class Base64DataManager {
     }
 
     /**
+     * For `resolveWriteForExternalizedDataChange` inside an array: the merge diff never sees
+     * `_blobMeta`, so each position of `result` keeps the pointer the re-read version has at that
+     * position, and the stash is keyed by the positions of `ownResource`. Each position of `result`
+     * gets the pointer of the same position of `mergedObject`, which the merge carried with its
+     * element; the element of `ownResource` with that pointer gives its stash. An element merged
+     * by `id` from both sides can hold `data` from one side and `_blobMeta` from the other: the
+     * side of `ownResource` wins, and when that cannot be told the element gets no pointer.
+     * @param {Object} result - mutated in place.
+     * @param {Object} mergedObject - the merge before the internal fields are removed, same positions as `result`.
+     * @param {Object} ownResource - the document this request wrote.
+     * @param {Object} currentResource - the version being written over.
+     * @param {{dataPath: string, blobMetaPath: string}} entry
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {boolean} [smartMerge] - the merge mode; false: `ownResource` replaced every element.
+     * @returns {{moved: boolean, diverged: Object[]}} `moved`: a pointer of `result` changed;
+     *        `diverged`: leaves whose pointer `currentResource` does not hold, as `_collectDivergedLeaves` returns them.
+     * @private
+     */
+    _followOwnElements (result, mergedObject, ownResource, currentResource, entry, requestInfo, smartMerge) {
+        const dataSegments = this._parseJsonPointer(entry.dataPath);
+        const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+        const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+        const leafKey = dataSegments[dataSegments.length - 1];
+        const lastArray = dataSegments.lastIndexOf('[]');
+        // `_parentAt` stops one segment short, so these reach the array element itself
+        const elementSegments = dataSegments.slice(0, lastArray + 2);
+        const uuid = ownResource._uuid;
+        const samePointer = (a, b) => (!a && !b) || (!!a && !!b && a.hash === b.hash &&
+            this._toEpochMs(a.lastUpdated) === this._toEpochMs(b.lastUpdated));
+        const pointerOf = (parent) => (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash ? parent[blobMetaLeaf] : undefined);
+        const own = [];
+        this._processPathsSync(ownResource, dataSegments, [], ({ parent, indices }) => {
+            own.push({
+                indices,
+                blobMeta: pointerOf(parent),
+                hasData: !!parent && parent[leafKey] !== undefined,
+                id: (this._parentAt(ownResource, elementSegments, indices) || {}).id,
+                originalData: this._readStashedOriginalData(requestInfo, uuid, dataSegments, indices),
+                currentData: this._readCurrentData(requestInfo, uuid, dataSegments, indices)
+            });
+        });
+        for (const { indices } of own) {
+            this._stashOriginalData(requestInfo, uuid, dataSegments, indices, undefined);
+            this._stashCurrentData(requestInfo, uuid, dataSegments, indices, undefined);
+        }
+        const storedPointers = [];
+        const storedFileIds = new Set();
+        const storedFileIdById = new Map();
+        const storedIds = new Set();
+        const storedPairs = new Set();
+        const pairOf = (fileId, pointer) => `${fileId}|${pointer.hash}|${this._toEpochMs(pointer.lastUpdated)}`;
+        this._processPathsSync(currentResource, dataSegments, [], ({ parent, indices }) => {
+            const pointer = pointerOf(parent);
+            if (pointer) {
+                storedPointers.push(pointer);
+            }
+            const fileId = parent && parent._file_id;
+            const id = (this._parentAt(currentResource, elementSegments, indices) || {}).id;
+            if (id !== undefined) {
+                storedIds.add(id);
+            }
+            if (fileId) {
+                storedFileIds.add(fileId);
+                if (pointer) {
+                    storedPairs.add(pairOf(fileId, pointer));
+                }
+                if (id !== undefined) {
+                    storedFileIdById.set(id, fileId);
+                }
+            }
+        });
+        // The diff skips `_file_id` too, so it follows its element here: a file the current version
+        // holds, or one the version this request first read did not hold (this request's own
+        // upload); else, a file this request read, the current file of the element with the same id
+        // (a concurrent change wins, also when it has none), and without an id the file read when
+        // this request replaced every element (it sent that element again), else none. None when the
+        // merged element has none. Next to a pointer only a file the current version holds next to
+        // the same pointer, and none next to this request's own inline data: any other would shadow
+        // them on read.
+        const readFileIds = (this._readFirstRead(requestInfo, uuid) || {}).fileIds;
+        if (readFileIds) {
+            // the next retry must not take a file of this version for this request's own upload
+            storedFileIds.forEach((fileId) => readFileIds.add(fileId));
+        }
+        const isOwnUpload = (fileId) => !!fileId && !storedFileIds.has(fileId) && !!readFileIds && !readFileIds.has(fileId);
+        const fileIdOf = (mergedParent, element) => {
+            const fileId = mergedParent ? mergedParent._file_id : undefined;
+            if (!fileId || storedFileIds.has(fileId) || isOwnUpload(fileId)) {
+                return fileId;
+            }
+            // without an id nothing tells which element now holds it: a full replace keeps the bytes
+            // it sent, a merge gets no file rather than old bytes
+            if (element.id === undefined) {
+                return smartMerge === false ? fileId : undefined;
+            }
+            return storedIds.has(element.id) ? storedFileIdById.get(element.id) : fileId;
+        };
+        let moved = false;
+        const diverged = [];
+        this._processPathsSync(result, dataSegments, [], ({ parent, indices }) => {
+            const mergedParent = mergedObject ? this._parentAt(mergedObject, dataSegments, indices) : undefined;
+            let blobMeta = pointerOf(mergedParent);
+            if (blobMeta && (mergedParent[leafKey] !== undefined || isOwnUpload(mergedParent._file_id))) {
+                const element = this._parentAt(mergedObject, elementSegments, indices) || {};
+                const sameId = element.id !== undefined ? own.find((candidate) => candidate.id === element.id) : undefined;
+                if (!sameId || !samePointer(sameId.blobMeta, blobMeta)) {
+                    blobMeta = undefined; // this request's inline data or GridFS upload, or a side that cannot be told
+                }
+            }
+            moved = moved || !samePointer(blobMeta, pointerOf(parent));
+            const mergedElement = this._parentAt(mergedObject, elementSegments, indices) || {};
+            const mergedFileId = fileIdOf(mergedParent, mergedElement);
+            const ownData = !blobMeta && mergedElement.id !== undefined &&
+                own.some((candidate) => candidate.id === mergedElement.id && candidate.hasData);
+            const fileId = (blobMeta ? !storedPairs.has(pairOf(mergedFileId, blobMeta)) : ownData) ? undefined : mergedFileId;
+            if (parent && parent._file_id !== fileId) {
+                if (fileId) {
+                    parent._file_id = fileId;
+                } else {
+                    this._clearField(parent, '_file_id');
+                }
+                moved = true;
+            }
+            if (!blobMeta && parent && isOwnUpload(fileId) && parent[leafKey] !== undefined) {
+                this._clearField(parent, leafKey); // stored inline data that this request's upload replaced
+                moved = true;
+            }
+            if (!blobMeta) {
+                this._clearField(parent, blobMetaLeaf);
+                return;
+            }
+            parent[blobMetaLeaf] = { ...blobMeta };
+            moved = moved || parent[leafKey] !== undefined;
+            this._clearField(parent, leafKey);
+            const mine = own.find((candidate) => samePointer(candidate.blobMeta, blobMeta));
+            if (!mine) {
+                return;
+            }
+            const stashed = mine.originalData;
+            this._stashOriginalData(requestInfo, uuid, dataSegments, indices, stashed || undefined);
+            this._stashCurrentData(requestInfo, uuid, dataSegments, indices, mine.currentData || undefined);
+            if (stashed && stashed.hash && !storedPointers.some((pointer) => samePointer(pointer, blobMeta))) {
+                const ownPointer = blobMeta.hash === stashed.hash ? blobMeta : {};
+                diverged.push({
+                    dataSegments, blobMetaLeaf, indices,
+                    incomingHash: stashed.hash,
+                    incomingLastUpdated: stashed.lastUpdated || ownPointer.lastUpdated,
+                    incomingRawSize: stashed.rawSize || ownPointer.rawSize,
+                    previousBlobMeta: undefined,
+                    initialLastUpdated: stashed.previousLastUpdated || (stashed.changed ? undefined : stashed.lastUpdated)
+                });
+            }
+        });
+        return { moved, diverged };
+    }
+
+    /**
      * Point one diverged leaf at a live object holding THIS request's bytes: reuse its own live
      * object if it still exists, else re-upload the bytes from the stash. Sets the sidecar, strips
      * inline `data`, and re-stashes {bytes, key, superseded key} for the history write and cleanup.
@@ -790,21 +1505,15 @@ class Base64DataManager {
         // Bytes (for the re-upload and the history write) come from the stash — originalData for a
         // changed leaf, else the currentData captured at RETRIEVE.
         const bytes = this._readRequestContent(requestInfo, docToWrite._uuid, dataSegments, indices);
-        if (!bytes) {
-            throw new RethrownError({
-                message: `Cannot reconcile externalized data for ${docToWrite.resourceType}/${docToWrite.id}: bytes unavailable to re-upload`,
-                error: new Error('MissingBase64Bytes'), source: 'Base64DataManager',
-                args: { resourceType: docToWrite.resourceType, resourceId: docToWrite.id }
-            });
-        }
 
         // Reuse this request's own live object if it still exists; a hash-skip reused a prior
         // version's key that a concurrent supersede may have deleted.
         let lastUpdatedMs;
         let rawSize = incomingRawSize;
+        const keyHash = this._liveKeyHash(dataSegments, incomingHash);
         if (incomingLastUpdated) {
             const incomingMs = this._toEpochMs(incomingLastUpdated);
-            const incomingKey = this._buildLiveKey(docToWrite.resourceType, docToWrite._uuid, incomingMs);
+            const incomingKey = this._buildLiveKey(docToWrite.resourceType, docToWrite._uuid, incomingMs, keyHash);
             logInfo('S3 exists', {
                 source: 'Base64DataManager', resourceType: docToWrite.resourceType,
                 uuid: docToWrite._uuid, key: incomingKey
@@ -814,7 +1523,16 @@ class Base64DataManager {
             }
         }
         if (lastUpdatedMs === undefined) {
-            lastUpdatedMs = await this._uploadFreshLiveObjectAsync(docToWrite, bytes, this._substituteIndices(dataSegments, indices));
+            if (!bytes) {
+                throw new RethrownError({
+                    message: `Cannot reconcile externalized data for ${docToWrite.resourceType}/${docToWrite.id}: bytes unavailable to re-upload`,
+                    error: new Error('MissingBase64Bytes'), source: 'Base64DataManager',
+                    args: { resourceType: docToWrite.resourceType, resourceId: docToWrite.id }
+                });
+            }
+            lastUpdatedMs = await this._uploadFreshLiveObjectAsync(
+                docToWrite, bytes, this._substituteIndices(dataSegments, indices), keyHash
+            );
             rawSize = Math.ceil(Buffer.byteLength(bytes, 'utf8') / 1024);
         }
 
@@ -822,8 +1540,9 @@ class Base64DataManager {
         targetParent[blobMetaLeaf] = { hash: incomingHash, rawSize, lastUpdated: new Date(lastUpdatedMs) };
         this._clearField(targetParent, dataSegments[dataSegments.length - 1]);
         // Re-stash: bytes for the history write, the new key, and the superseded key for cleanup.
+        // Without bytes the reused object is this request's unchanged one: the history copy is refreshed.
         this._stashOriginalData(requestInfo, docToWrite._uuid, dataSegments, indices, {
-            hash: incomingHash, content: bytes, changed: true,
+            hash: incomingHash, content: bytes || undefined, changed: !!bytes,
             lastUpdated: new Date(lastUpdatedMs), rawSize, previousLastUpdated
         });
     }
@@ -891,7 +1610,10 @@ class Base64DataManager {
                     // history bucket at the content-hash key `transformHistoryAsync` wrote.
                     const s3Key = historyRead
                         ? this._buildHistoryKey(resource.resourceType, resource._uuid, blobMeta.hash)
-                        : this._buildLiveKey(resource.resourceType, resource._uuid, this._toEpochMs(blobMeta.lastUpdated));
+                        : this._buildLiveKey(
+                            resource.resourceType, resource._uuid, this._toEpochMs(blobMeta.lastUpdated),
+                            this._liveKeyHash(dataSegments, blobMeta.hash)
+                        );
                     const client = historyRead
                         ? this.historyResourceCloudStorageClient
                         : this.base64FieldCloudStorageClient;
@@ -962,10 +1684,12 @@ class Base64DataManager {
      * leaf that was never externalized and stays under the live-write threshold is left untouched.
      * @param {Object} resource - mutated in place.
      * @param {{dataPath: string, blobMetaPath: string}} entry - JSON-Pointers to the base64 field and its sidecar.
+     * @param {boolean} [externalizeInline] - false when the resource type is not enabled: a leaf
+     *        that was never externalized stays inline, whatever its size.
      * @returns {Promise<void>}
      * @private
      */
-    async _processDeleteEntry (resource, entry) {
+    async _processDeleteEntry (resource, entry, externalizeInline = true) {
         const dataSegments = this._parseJsonPointer(entry.dataPath);
         const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
         const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
@@ -981,7 +1705,8 @@ class Base64DataManager {
                         return value;
                     }
                     const liveKey = this._buildLiveKey(
-                        resource.resourceType, resource._uuid, this._toEpochMs(blobMeta.lastUpdated)
+                        resource.resourceType, resource._uuid, this._toEpochMs(blobMeta.lastUpdated),
+                        this._liveKeyHash(dataSegments, blobMeta.hash)
                     );
                     logInfo('S3 download', {
                         source: 'Base64DataManager', resourceType: resource.resourceType,
@@ -995,6 +1720,9 @@ class Base64DataManager {
             }
             // Never externalized: only act if this content is over the live-write threshold — e.g.
             // the feature was disabled when this version was written.
+            if (!externalizeInline) {
+                return;
+            }
             const byteLength = typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0;
             if (byteLength <= thresholdBytes) {
                 return; // stays inline — unchanged from today's behavior
@@ -1137,14 +1865,32 @@ class Base64DataManager {
 
     /**
      * Live-bucket key: a per-content-change timestamp, never regenerated once superseded.
+     * `{Type}_4_0_0/{uuid}/{ms}`, or `{Type}_4_0_0/{uuid}/{hash}/{ms}` for a leaf inside an array
+     * (see `_liveKeyHash`).
      * @param {string} resourceType - e.g. "Binary".
      * @param {string} uuid - the resource `_uuid`.
      * @param {number} lastUpdatedMs - the content stamp (ms-since-epoch) this object was created under.
+     * @param {string} [keyHash] - from `_liveKeyHash`; omitted for a path without an array.
      * @returns {string} the live-bucket object key.
      * @private
      */
-    _buildLiveKey (resourceType, uuid, lastUpdatedMs) {
-        return `${resourceType}_4_0_0/${uuid}/${lastUpdatedMs}`;
+    _buildLiveKey (resourceType, uuid, lastUpdatedMs, keyHash) {
+        return keyHash
+            ? `${resourceType}_4_0_0/${uuid}/${keyHash}/${lastUpdatedMs}`
+            : `${resourceType}_4_0_0/${uuid}/${lastUpdatedMs}`;
+    }
+
+    /**
+     * The hash segment of a leaf's live key: the content hash for a configured path inside an
+     * array (several attachments of one resource never share a key prefix, whatever their array
+     * index), none for a path without one (Binary keeps `{uuid}/{ms}`).
+     * @param {string[]} dataSegments - the configured path pattern, with "[]" (not a resolved path).
+     * @param {string|undefined} hash - the leaf's content hash.
+     * @returns {string|undefined}
+     * @private
+     */
+    _liveKeyHash (dataSegments, hash) {
+        return dataSegments.includes('[]') ? hash : undefined;
     }
 
     /**
@@ -1161,9 +1907,10 @@ class Base64DataManager {
     }
 
     /**
-     * Parse the trailing timestamp segment off a live-bucket key listed under a folder prefix.
-     * Returns null for anything that isn't a pure non-negative integer after the prefix — defends
-     * against a foreign key ever landing under the same prefix; such a key is never deleted.
+     * Parse the trailing timestamp segment off a live-bucket key listed under a folder prefix:
+     * `{ms}`, or `{hash}/{ms}` with a base64url content hash (see `_buildLiveKey`).
+     * Returns null for anything else after the prefix — defends against a foreign key ever
+     * landing under the same prefix; such a key is never deleted.
      * @param {string} key - a full object key returned by `listObjectsAsync`.
      * @param {string} prefix - the folder prefix (from `_buildLiveFolderKey`) this key was listed under.
      * @returns {number|null}
@@ -1173,11 +1920,11 @@ class Base64DataManager {
         if (!key.startsWith(prefix)) {
             return null;
         }
-        const remainder = key.slice(prefix.length);
-        if (!/^\d+$/.test(remainder)) {
+        const match = /^(?:[A-Za-z0-9_-]+\/)?(\d+)$/.exec(key.slice(prefix.length));
+        if (!match) {
             return null;
         }
-        const ms = parseInt(remainder, 10);
+        const ms = parseInt(match[1], 10);
         return Number.isSafeInteger(ms) ? ms : null;
     }
 
@@ -1485,6 +2232,58 @@ class Base64DataManager {
             name: ORIGINAL_DATA_CACHE_NAME
         });
         return map.get(this._stashKey(uuid, dataSegments, indices)) || null;
+    }
+
+    /**
+     * Record `resource` (the stored document a write reads) the first time this request reads it:
+     * its live keys and `meta.lastUpdated`. Later reads of the same resource in this request (a
+     * retry re-reading a newer version, the response) keep the first record; only the GridFS file
+     * ids of every merge add up. No-op without a requestId.
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {Object} resource
+     * @param {boolean} [withFileIds] - also add its GridFS file ids, on every merge: each stored
+     *        document a merge reads still holds them (a read replaces them with the data).
+     * @returns {void}
+     * @private
+     */
+    _stashFirstRead (requestInfo, resource, withFileIds = false) {
+        if (!requestInfo || !requestInfo.requestId || !resource._uuid) {
+            return;
+        }
+        const map = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: FIRST_READ_CACHE_NAME
+        });
+        if (!map.has(resource._uuid)) {
+            map.set(resource._uuid, {
+                lastUpdated: resource.meta && resource.meta.lastUpdated,
+                keys: this._referencedLiveKeys(resource)
+            });
+        }
+        const record = map.get(resource._uuid);
+        if (withFileIds) {
+            // a file an earlier write of this request committed is never taken for its own upload
+            record.fileIds = record.fileIds || new Set();
+            this._referencedFileIds(resource).forEach((fileId) => record.fileIds.add(fileId));
+        }
+    }
+
+    /**
+     * Read the first-read record of a resource. Null on miss or without a requestId.
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {string} uuid
+     * @returns {{lastUpdated: Date|string|undefined, keys: Set<string>, fileIds?: Set<string>}|null}
+     * @private
+     */
+    _readFirstRead (requestInfo, uuid) {
+        if (!requestInfo || !requestInfo.requestId) {
+            return null;
+        }
+        const map = this.requestSpecificCache.getMap({
+            requestId: requestInfo.requestId,
+            name: FIRST_READ_CACHE_NAME
+        });
+        return map.get(uuid) || null;
     }
 
     /**

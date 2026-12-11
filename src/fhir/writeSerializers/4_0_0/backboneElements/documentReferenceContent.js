@@ -7,6 +7,8 @@ let ExtensionSerializer;
 let AttachmentSerializer;
 /** @type {import('../complexTypes/coding.js')} */
 let CodingSerializer;
+/** @type {import('../customSerializers/documentReferenceAttachment.js')} */
+let DocumentReferenceAttachmentSerializer;
 
 class DocumentReferenceContentSerializer extends BaseSerializer {
     // Private cache for lazy-loaded property configs
@@ -40,12 +42,12 @@ class DocumentReferenceContentSerializer extends BaseSerializer {
         },
         attachment: () => {
             if (!this.#configCache['attachment']) {
-                if (!AttachmentSerializer) {
-                    AttachmentSerializer = require('../complexTypes/attachment.js');
+                if (!DocumentReferenceAttachmentSerializer) {
+                    DocumentReferenceAttachmentSerializer = require('../customSerializers/documentReferenceAttachment.js');
                 }
                 this.#configCache['attachment'] = {
                     serializeFunction: 'serialize',
-                    serializerClass: AttachmentSerializer
+                    serializerClass: DocumentReferenceAttachmentSerializer
                 };
             }
             return this.#configCache['attachment'];
@@ -64,7 +66,57 @@ class DocumentReferenceContentSerializer extends BaseSerializer {
         }
     };
 
-    allPropertyToSerializerMap = this.fhirPropertyToSerializerMap;
+    allPropertyToSerializerMap = {
+        id: null,
+        extension: () => {
+            if (!this.#configCache['extension']) {
+                if (!ExtensionSerializer) {
+                    ExtensionSerializer = require('../complexTypes/extension.js');
+                }
+                this.#configCache['extension'] = {
+                    serializeFunction: 'serializeArray',
+                    serializerClass: ExtensionSerializer
+                };
+            }
+            return this.#configCache['extension'];
+        },
+        modifierExtension: () => {
+            if (!this.#configCache['modifierExtension']) {
+                if (!ExtensionSerializer) {
+                    ExtensionSerializer = require('../complexTypes/extension.js');
+                }
+                this.#configCache['modifierExtension'] = {
+                    serializeFunction: 'serializeArray',
+                    serializerClass: ExtensionSerializer
+                };
+            }
+            return this.#configCache['modifierExtension'];
+        },
+        attachment: () => {
+            if (!this.#configCache['attachment']) {
+                if (!DocumentReferenceAttachmentSerializer) {
+                    DocumentReferenceAttachmentSerializer = require('../customSerializers/documentReferenceAttachment.js');
+                }
+                this.#configCache['attachment'] = {
+                    serializeFunction: 'serialize',
+                    serializerClass: DocumentReferenceAttachmentSerializer
+                };
+            }
+            return this.#configCache['attachment'];
+        },
+        format: () => {
+            if (!this.#configCache['format']) {
+                if (!CodingSerializer) {
+                    CodingSerializer = require('../complexTypes/coding.js');
+                }
+                this.#configCache['format'] = {
+                    serializeFunction: 'serialize',
+                    serializerClass: CodingSerializer
+                };
+            }
+            return this.#configCache['format'];
+        }
+    };
 }
 
 module.exports = new DocumentReferenceContentSerializer();

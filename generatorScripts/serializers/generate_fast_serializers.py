@@ -21,7 +21,11 @@ from generatorScripts.fhir_xml_schema_parser import FhirEntity, FhirXmlSchemaPar
 # Each custom template should contain all custom imports and methods
 # For making custom serializer, copy the main jinja file and modify as needed,
 # then add an entry here with the entity name and template path
-CUSTOM_SERIALIZERS_CONFIG = {"Coding": "custom_serializers/coding.jinja2"}
+CUSTOM_SERIALIZERS_CONFIG = {
+    "Coding": "custom_serializers/coding.jinja2",
+    "DocumentReference": "custom_serializers/document_reference.jinja2",
+    "DocumentReferenceContent": "custom_serializers/document_reference_content.jinja2",
+}
 
 CUSTOM_SERIALIZER_PROPERTIES_CONFIG = {
     "Resource": [
@@ -54,12 +58,23 @@ _BLOB_META_EXTRA_PROPERTY: Dict[str, Any] = {
     "import_path": "../customSerializers/blobMeta.js",
 }
 
+# Nested `_blobMeta` paths are kept by hand-written serializers in customSerializers/, wired through
+# the CUSTOM_SERIALIZERS_CONFIG templates, so a shared complex type such as Attachment (used by
+# many resources) never gets `_blobMeta`.
+_NESTED_BLOB_META_PATHS_WITH_CUSTOM_SERIALIZER: Dict[str, List[str]] = {
+    "DocumentReference": [
+        "/extension/[]/valueAttachment/_blobMeta",
+        "/modifierExtension/[]/valueAttachment/_blobMeta",
+        "/content/[]/attachment/_blobMeta",
+    ],
+}
+
 
 def _load_blob_meta_targets() -> Dict[str, List[Dict[str, Any]]]:
     """
-    Read src/dataLayer/base64DataResources.json and derive, for each entry, which
-    FHIR class's serializer should include `_blobMeta` in its allPropertyToSerializerMap.
-    Mirrors the resolution logic in generatorScripts/classes/generate_classes.py.
+    Read src/dataLayer/base64DataResources.json and derive which resource serializers should
+    include a root `_blobMeta` in their allPropertyToSerializerMap. A nested path must be listed
+    in _NESTED_BLOB_META_PATHS_WITH_CUSTOM_SERIALIZER, otherwise the write would drop the pointer.
     """
     config_path = Path("src/dataLayer/base64DataResources.json")
     if not config_path.exists():
@@ -72,15 +87,19 @@ def _load_blob_meta_targets() -> Dict[str, List[Dict[str, Any]]]:
         for entry in entries:
             blob_meta_path: str = entry["blobMetaPath"]
             segments = [s for s in blob_meta_path.split("/") if s and s != "[]"]
-            if segments == ["_blobMeta"]:
-                target_entity = resource_type
-            elif segments[-2:] == ["attachment", "_blobMeta"]:
-                target_entity = "Attachment"
-            else:
-                target_entity = resource_type
-            targets.setdefault(target_entity, [])
-            if _BLOB_META_EXTRA_PROPERTY not in targets[target_entity]:
-                targets[target_entity].append(_BLOB_META_EXTRA_PROPERTY)
+            if segments != ["_blobMeta"]:
+                if blob_meta_path not in _NESTED_BLOB_META_PATHS_WITH_CUSTOM_SERIALIZER.get(
+                    resource_type, []
+                ):
+                    raise ValueError(
+                        f"{resource_type} {blob_meta_path}: nested _blobMeta path has no custom "
+                        "write serializer; add one in customSerializers/ and list the path in "
+                        "_NESTED_BLOB_META_PATHS_WITH_CUSTOM_SERIALIZER"
+                    )
+                continue
+            targets.setdefault(resource_type, [])
+            if _BLOB_META_EXTRA_PROPERTY not in targets[resource_type]:
+                targets[resource_type].append(_BLOB_META_EXTRA_PROPERTY)
     return targets
 
 

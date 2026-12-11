@@ -41,10 +41,14 @@ function createMockMongoDatabaseManager() {
 /**
  * Helper: create a mock ConfigManager instance that passes assertTypeEquals.
  */
-function createMockConfigManager({ enabledGridFsResources = [] } = {}) {
+function createMockConfigManager({ enabledGridFsResources = [], cloudStorageForDocumentReference = false } = {}) {
     const cfg = Object.create(ConfigManager.prototype);
     Object.defineProperty(cfg, 'enabledGridFsResources', {
         get: () => enabledGridFsResources,
+        configurable: true
+    });
+    Object.defineProperty(cfg, 'enableBase64FieldCloudStorageForDocumentReference', {
+        get: () => cloudStorageForDocumentReference,
         configurable: true
     });
     return cfg;
@@ -378,6 +382,58 @@ describe('DatabaseAttachmentManager', () => {
             // On the 3rd attempt (retryCount=2), a new GridFSBucket is also constructed from getClientDbAsync
             expect(mockMongoDatabaseManager.getGridFsBucket).toHaveBeenCalledTimes(3);
             expect(mockMongoDatabaseManager.getClientDbAsync).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('DocumentReference with cloud storage for its attachments', () => {
+        function createManager(cloudStorageForDocumentReference) {
+            const m = new DatabaseAttachmentManager({
+                mongoDatabaseManager: mockMongoDatabaseManager,
+                configManager: createMockConfigManager({
+                    enabledGridFsResources: ['DocumentReference'],
+                    cloudStorageForDocumentReference
+                })
+            });
+            m.convertDataToFileId = jest.fn().mockImplementation(async (r) => r);
+            m.convertFileIdToData = jest.fn().mockImplementation(async (r) => r);
+            return m;
+        }
+
+        function documentReference() {
+            return {
+                resourceType: 'DocumentReference',
+                id: 'doc-1',
+                content: [
+                    { attachment: { contentType: 'text/plain', data: 'bmV3' } },
+                    { attachment: { contentType: 'text/plain', _file_id: '65a000000000000000000001' } }
+                ]
+            };
+        }
+
+        test('INSERT with the flag on leaves data in place and keeps stored _file_id', async () => {
+            const m = createManager(true);
+
+            const result = await m.transformAttachments(documentReference());
+
+            expect(m.convertDataToFileId).not.toHaveBeenCalled();
+            expect(result.content[0].attachment.data).toBe('bmV3');
+            expect(result.content[1].attachment._file_id).toBe('65a000000000000000000001');
+        });
+
+        test('INSERT with the flag off still writes data to GridFS', async () => {
+            const m = createManager(false);
+
+            await m.transformAttachments(documentReference());
+
+            expect(m.convertDataToFileId).toHaveBeenCalledTimes(2);
+        });
+
+        test('RETRIEVE with the flag on still reads stored _file_id from GridFS', async () => {
+            const m = createManager(true);
+
+            await m.transformAttachments(documentReference(), 'RETRIEVE');
+
+            expect(m.convertFileIdToData).toHaveBeenCalledTimes(2);
         });
     });
 });

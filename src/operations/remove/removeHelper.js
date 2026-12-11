@@ -115,6 +115,7 @@ class RemoveHelper {
                 uuidList.push(resourceUuid);
 
                 await this.databaseAttachmentManager.transformAttachments(resource, DELETE);
+                const storedLastUpdated = resource.meta.lastUpdated;
                 if (!preserveLastUpdated) {
                     resource.meta.lastUpdated = new Date(
                         moment.utc().format('YYYY-MM-DDTHH:mm:ss.SSSZ')
@@ -127,9 +128,10 @@ class RemoveHelper {
                 // time (never externalized, over threshold) gets a brand-new `_blobMeta` with no
                 // corresponding live object, so capturing first correctly excludes it here. A leaf
                 // with no `_blobMeta` at all still gets a boundary (`resource.meta.lastUpdated`, set
-                // above) so a stray object from an earlier externalized version whose own supersede
-                // cleanup never ran still gets swept.
-                const liveRefs = this.base64DataManager.getLiveObjectRefsOrResourceLastUpdated(resource);
+                // above; inside an array the deleted version's, so a write racing this DELETE keeps
+                // its objects) so a stray object from an earlier externalized version whose own
+                // supersede cleanup never ran still gets swept.
+                const liveRefs = this.base64DataManager.getLiveObjectRefsOrResourceLastUpdated(resource, storedLastUpdated);
                 // Ensure this version's base64 data (if any) is durably in the history bucket, and
                 // strip it from `resource` to `_blobMeta`-only, BEFORE it's snapshotted into history
                 // below — a no-op for a resource type with no configured base64 paths.

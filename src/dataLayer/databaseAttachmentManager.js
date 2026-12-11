@@ -171,6 +171,14 @@ class DatabaseAttachmentManager {
             if (!patchContent || this.isUpdated(`${path}/data`, patchContent)) {
                 switch (operation) {
                     case INSERT:
+                        // Base64DataManager stores the new data instead; stored _file_id values
+                        // stay as they are and are still read and soft-deleted here.
+                        if (
+                            resourceType === 'DocumentReference' &&
+                            this.configManager.enableBase64FieldCloudStorageForDocumentReference
+                        ) {
+                            return resource;
+                        }
                         return await this.convertDataToFileId(
                             resource, `${resourceId}_${index}`, gridFSBucket, metadata
                         );

@@ -21,6 +21,8 @@ let DocumentReferenceRelatesToSerializer;
 let DocumentReferenceContentSerializer;
 /** @type {import('../backboneElements/documentReferenceContext.js')} */
 let DocumentReferenceContextSerializer;
+/** @type {import('../customSerializers/documentReferenceExtension.js')} */
+let DocumentReferenceExtensionSerializer;
 
 class DocumentReferenceSerializer extends BaseSerializer {
     // Private cache for lazy-loaded property configs
@@ -67,24 +69,24 @@ class DocumentReferenceSerializer extends BaseSerializer {
         },
         extension: () => {
             if (!this.#configCache['extension']) {
-                if (!ExtensionSerializer) {
-                    ExtensionSerializer = require('../complexTypes/extension.js');
+                if (!DocumentReferenceExtensionSerializer) {
+                    DocumentReferenceExtensionSerializer = require('../customSerializers/documentReferenceExtension.js');
                 }
                 this.#configCache['extension'] = {
                     serializeFunction: 'serializeArray',
-                    serializerClass: ExtensionSerializer
+                    serializerClass: DocumentReferenceExtensionSerializer
                 };
             }
             return this.#configCache['extension'];
         },
         modifierExtension: () => {
             if (!this.#configCache['modifierExtension']) {
-                if (!ExtensionSerializer) {
-                    ExtensionSerializer = require('../complexTypes/extension.js');
+                if (!DocumentReferenceExtensionSerializer) {
+                    DocumentReferenceExtensionSerializer = require('../customSerializers/documentReferenceExtension.js');
                 }
                 this.#configCache['modifierExtension'] = {
                     serializeFunction: 'serializeArray',
-                    serializerClass: ExtensionSerializer
+                    serializerClass: DocumentReferenceExtensionSerializer
                 };
             }
             return this.#configCache['modifierExtension'];
@@ -281,24 +283,24 @@ class DocumentReferenceSerializer extends BaseSerializer {
         },
         extension: () => {
             if (!this.#configCache['extension']) {
-                if (!ExtensionSerializer) {
-                    ExtensionSerializer = require('../complexTypes/extension.js');
+                if (!DocumentReferenceExtensionSerializer) {
+                    DocumentReferenceExtensionSerializer = require('../customSerializers/documentReferenceExtension.js');
                 }
                 this.#configCache['extension'] = {
                     serializeFunction: 'serializeArray',
-                    serializerClass: ExtensionSerializer
+                    serializerClass: DocumentReferenceExtensionSerializer
                 };
             }
             return this.#configCache['extension'];
         },
         modifierExtension: () => {
             if (!this.#configCache['modifierExtension']) {
-                if (!ExtensionSerializer) {
-                    ExtensionSerializer = require('../complexTypes/extension.js');
+                if (!DocumentReferenceExtensionSerializer) {
+                    DocumentReferenceExtensionSerializer = require('../customSerializers/documentReferenceExtension.js');
                 }
                 this.#configCache['modifierExtension'] = {
                     serializeFunction: 'serializeArray',
-                    serializerClass: ExtensionSerializer
+                    serializerClass: DocumentReferenceExtensionSerializer
                 };
             }
             return this.#configCache['modifierExtension'];

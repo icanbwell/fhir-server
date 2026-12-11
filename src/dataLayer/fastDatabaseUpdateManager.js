@@ -154,6 +154,10 @@ class FastDatabaseUpdateManager {
          * @type {import('mongodb').FindOptions}
          */
         const findQueryOptions = { readPreference: ReadPreference.PRIMARY };
+        /**
+         * @type {Object|null}
+         */
+        let resourceInDatabase = null;
 
         try {
             /**
@@ -180,10 +184,7 @@ class FastDatabaseUpdateManager {
                     throw new PreconditionFailedError(`Version conflict: If-Match does not match current resource version. Older version: ${currentVersionId}, If-Match: ${ifMatchVersionIds.join(', ')}`);
                 }
             };
-            /**
-             * @type {Object|null}
-             */
-            let resourceInDatabase = await databaseQueryManager.fastFindOneAsync({
+            resourceInDatabase = await databaseQueryManager.fastFindOneAsync({
                 query: { _uuid: doc._uuid },
                 options: findQueryOptions
             });
@@ -205,17 +206,19 @@ class FastDatabaseUpdateManager {
                 return { savedResource: await this.insertOneAsync({ doc, requestInfo }) };
             }
             assertIfMatchSatisfied(resourceInDatabase);
+            let ownResource = this.base64DataManager.snapshotOwnDocument(doc, resourceInDatabase);
             /**
              * @type {Object|null}
              */
-            let { updatedResource } = await this.resourceMerger.fastMergeResourceAsync({
+            let { updatedResource, mergedObject } = await this.resourceMerger.fastMergeResourceAsync({
                 requestInfo,
                 currentResource: resourceInDatabase,
-                resourceToMerge: doc,
-                smartMerge
+                resourceToMerge: ownResource ? this.base64DataManager.useStoredPointersForSameData(doc, resourceInDatabase) : doc,
+                smartMerge,
+                keepMergedObject: !!ownResource
             });
             updatedResource = await this.base64DataManager.resolveWriteForExternalizedDataChange(
-                updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write
+                updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource, mergedObject, smartMerge
             );
             if (!updatedResource) {
                 return { savedResource: null };
@@ -272,15 +275,17 @@ class FastDatabaseUpdateManager {
                         throw new Error(`Unable to read resource ${doc.resourceType}/${doc._uuid} from database`);
                     } else {
                         assertIfMatchSatisfied(resourceInDatabase);
+                        ownResource = this.base64DataManager.snapshotOwnDocument(doc, resourceInDatabase);
                         // merge with our resource
-                        ({ updatedResource } = await this.resourceMerger.fastMergeResourceAsync({
+                        ({ updatedResource, mergedObject } = await this.resourceMerger.fastMergeResourceAsync({
                             requestInfo,
                             currentResource: resourceInDatabase,
-                            resourceToMerge: doc,
-                            smartMerge
+                            resourceToMerge: ownResource ? this.base64DataManager.useStoredPointersForSameData(doc, resourceInDatabase) : doc,
+                            smartMerge,
+                            keepMergedObject: !!ownResource
                         }));
                         updatedResource = await this.base64DataManager.resolveWriteForExternalizedDataChange(
-                            updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write
+                            updatedResource, resourceInDatabase, requestInfo, this._forceBase64Write, ownResource, mergedObject, smartMerge
                         );
                         if (updatedResource) {
                             doc = updatedResource;
@@ -322,7 +327,7 @@ class FastDatabaseUpdateManager {
             // Write failed after we may have uploaded fresh live keys. Delete only the keys THIS
             // request created — never committed, so nothing references them; unchanged leaves still
             // point at a committed prior version and must be left alone.
-            await this.base64DataManager.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo);
+            await this.base64DataManager.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo, resourceInDatabase);
             throw new RethrownError({
                 error: e
             });
