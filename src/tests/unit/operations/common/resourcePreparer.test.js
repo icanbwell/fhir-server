@@ -12,6 +12,9 @@ const { ResourcePreparer } = require('../../../../operations/common/resourcePrep
 const {
     DataViewControlCompositionEnrichmentProvider
 } = require('../../../../enrich/providers/dataViewControlCompositionEnrichmentProvider');
+const {
+    GroupMemberPatientScopeFilterEnrichmentProvider
+} = require('../../../../enrich/providers/groupMemberPatientScopeFilterEnrichmentProvider');
 
 function createMockDeps() {
     return {
@@ -36,7 +39,8 @@ function createMockDeps() {
         groupExtendedTagEnrichmentProvider: {
             enrichAsync: jestObj.fn(async ({ resources }) => resources)
         },
-        dataViewControlCompositionEnrichmentProvider: new DataViewControlCompositionEnrichmentProvider()
+        dataViewControlCompositionEnrichmentProvider: new DataViewControlCompositionEnrichmentProvider(),
+        groupMemberPatientScopeFilterEnrichmentProvider: new GroupMemberPatientScopeFilterEnrichmentProvider()
     };
 }
 
@@ -333,6 +337,39 @@ describe('ResourcePreparer', () => {
 
             expect(result.text).toBeUndefined();
             expect(result.section).toBeUndefined();
+        });
+
+        test.each([
+            ['member,quantity', ['member', 'quantity']],
+            ['quantity', ['quantity']]
+        ])('removes Group member and quantity for a patient scope when _elements is %s', async (_name, values) => {
+            const parsedArgs = {
+                get: jestObj.fn((key) => (
+                    key === '_elements' ? { queryParameterValue: { values: [...values] } } : null
+                ))
+            };
+            mockDeps.compositionSectionFilterEnrichmentProvider.enrichAsync.mockImplementation(
+                async ({ resources }) => resources
+            );
+            const element = {
+                resourceType: 'Group',
+                id: 'group-1',
+                quantity: 2,
+                member: [
+                    { entity: { reference: 'Patient/own-uuid' } },
+                    { entity: { reference: 'Patient/other-uuid' } }
+                ]
+            };
+
+            const [result] = await resourcePreparer.prepareResourceAsync({
+                parsedArgs,
+                element,
+                resourceType: 'Group',
+                enrichmentContext: { requestInfo: { isUser: true } }
+            });
+
+            expect(result.member).toBeUndefined();
+            expect(result.quantity).toBeUndefined();
         });
 
         test('keeps a section the caller asked for only when nothing in it is hidden', async () => {

@@ -2,7 +2,8 @@
  * A user token's PATCH on a resource the user's `dataConnectionViewControl` Consent hides is a 404 identical to
  * a missing resource, and writes nothing. A PUT or `$merge` of it is a 403 (for `$merge`, a forbidden entry in
  * its result), because a missing id is created and a 404 would read as "nothing is stored here". A visible
- * resource is written as before.
+ * resource is written as before. Group is read-only for a patient-scoped token, so a PATCH of a Group is a 403
+ * whether it is hidden or visible, refused before the Group is looked up.
  * Service and admin tokens, and users of clients that are not enrolled, are unchanged. A failed
  * Consent lookup fails the request. All data is synthetic.
  */
@@ -47,6 +48,8 @@ const SECURITY = [
 const HIDDEN_GROUP = 'vc-group-hidden';
 const VISIBLE_GROUP = 'vc-group-visible';
 const HIDDEN_GROUP_UUID = generateUUIDv5(`${HIDDEN_GROUP}|${OWNER}`);
+const VISIBLE_GROUP_UUID = generateUUIDv5(`${VISIBLE_GROUP}|${OWNER}`);
+const GROUP_WRITE_REFUSED = 'Write not allowed for Group using patient scope';
 const group = (id) => ({
     resourceType: 'Group',
     id,
@@ -213,26 +216,30 @@ describe('dataConnectionViewControl Consent on user PATCH and PUT', () => {
         test.each([
             ['by source id', HIDDEN_GROUP],
             ['by uuid', HIDDEN_GROUP_UUID]
-        ])('PATCH with member operations on the hidden Group %s is a 404 and changes no member', async (_name, id) => {
+        ])('PATCH with member operations on the hidden Group %s is a 403 and changes no member', async (_name, id) => {
             const resp = await request
                 .patch(`/4_0_0/Group/${id}`)
                 .send(ADD_MEMBER)
                 .set({ ...userHeaders(), 'Content-Type': JSON_PATCH });
 
-            expect(resp.status).toBe(404);
+            expect(resp.status).toBe(403);
+            expect(resp.body.issue[0].diagnostics).toContain(GROUP_WRITE_REFUSED);
             const stored = await request.get(`/4_0_0/Group/${HIDDEN_GROUP_UUID}`).set(getHeaders());
             expect(stored.body.member).toHaveLength(1);
             expect(stored.body.meta.versionId).toBe('1');
         });
 
-        test('PATCH with member operations on a visible Group is written as before', async () => {
+        test('PATCH with member operations on a visible Group is a 403 and changes no member', async () => {
             const resp = await request
                 .patch(`/4_0_0/Group/${VISIBLE_GROUP}`)
                 .send(ADD_MEMBER)
                 .set({ ...userHeaders(), 'Content-Type': JSON_PATCH });
 
-            expect(resp.status).toBe(200);
-            expect(resp.body.member).toHaveLength(2);
+            expect(resp.status).toBe(403);
+            expect(resp.body.issue[0].diagnostics).toContain(GROUP_WRITE_REFUSED);
+            const stored = await request.get(`/4_0_0/Group/${VISIBLE_GROUP_UUID}`).set(getHeaders());
+            expect(stored.body.member).toHaveLength(1);
+            expect(stored.body.meta.versionId).toBe('1');
         });
 
         const sectionIds = (body) => (body.section || []).map((x) => x.id);

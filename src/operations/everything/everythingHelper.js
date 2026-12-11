@@ -687,7 +687,8 @@ class EverythingHelper {
                         enrichmentContext: {
                             userType: requestInfo.userType,
                             actor: requestInfo.actor,
-                            viewControlExcludeMap
+                            viewControlExcludeMap,
+                            requestInfo
                         }
                     });
                 } catch (err) {
@@ -1342,7 +1343,8 @@ class EverythingHelper {
                     enrichmentContext: {
                         userType: requestInfo.userType,
                         actor: requestInfo.actor,
-                        viewControlExcludeMap: resourceToExcludeIdsMap
+                        viewControlExcludeMap: resourceToExcludeIdsMap,
+                        requestInfo
                     }
                 });
             }
@@ -2246,7 +2248,8 @@ class EverythingHelper {
                                     enrichmentContext: {
                                         userType: requestInfo.userType,
                                         actor: requestInfo.actor,
-                                        viewControlExcludeMap
+                                        viewControlExcludeMap,
+                                        requestInfo
                                     }
                                 });
 

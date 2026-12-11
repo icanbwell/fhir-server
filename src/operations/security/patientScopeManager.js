@@ -327,6 +327,12 @@ class PatientScopeManager {
             return false;
         }
 
+        if (!this.patientFilterManager.canWriteResourceWithPatientScope({ resourceType: resource.resourceType })) {
+            // patient-filterable, but read-only for patient scopes (e.g. Group, whose roster
+            // names other patients)
+            return false;
+        }
+
         let personProperty = this.patientFilterManager.getPersonPropertyForResource({resourceType: resource.resourceType});
         // if access to resource is via person
         if (personProperty){
