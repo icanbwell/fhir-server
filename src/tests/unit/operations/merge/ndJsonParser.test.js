@@ -9,7 +9,12 @@ jest.mock('express-http-context', () => ({
 const httpContext = require('express-http-context');
 const { NdjsonParser } = require('../../../../operations/merge/ndJsonParser');
 const { ConfigManager } = require('../../../../utils/configManager');
-const { ACCESS_LOGS_ENTRY_DATA, STREAM_ACCESS_LOG_BODY_LIMIT } = require('../../../../constants');
+const bytesParse = require('bytes');
+const {
+    ACCESS_LOGS_ENTRY_DATA,
+    STREAM_ACCESS_LOG_BODY_LIMIT,
+    DEFAULT_PAYLOAD_LIMIT
+} = require('../../../../constants');
 
 /**
  * Creates a ConfigManager mock that passes assertTypeEquals
@@ -82,7 +87,24 @@ describe('NdjsonParser line length limit', () => {
         const parser = new NdjsonParser({
             configManager: createMockConfigManager({ payloadLimit: 'not-a-size' })
         });
-        expect(parser.maxLineLength).toBe(50 * 1024 * 1024);
+        expect(parser.maxLineChars).toBe(bytesParse(DEFAULT_PAYLOAD_LIMIT));
+    });
+
+    // limit is 10 characters: '{"a":"123"}' is 11, '{"a":"12"}' is 10
+    test.each([
+        ['a complete line of exactly the limit', ['{"a":"12"}\n{"a":1}\n'], false],
+        ['a complete line one over the limit', ['{"a":"123"}\n{"a":1}\n'], true],
+        ['an unterminated tail of exactly the limit', ['{"a":1}\n{"a":"12"}'], false],
+        ['an unterminated tail one over the limit', ['{"a":1}\n{"a":"123"}'], true],
+        ['no-newline chunks adding up to exactly the limit', ['{"a":', '"12"}'], false],
+        ['no-newline chunks adding up to one over the limit', ['{"a":', '"123"}'], true]
+    ])('line limit boundary: %s', async (_name, chunks, shouldReject) => {
+        const error = await writeChunksAsync(chunks);
+        if (shouldReject) {
+            expect(error.statusCode).toBe(413);
+        } else {
+            expect(error).toBeNull();
+        }
     });
 
     test('accepts lines within the limit', async () => {

@@ -29,7 +29,7 @@ class NdjsonParser extends Transform {
          * body, so it follows the payload limit
          * @type {number}
          */
-        this.maxLineLength = resolveMaxBytes(configManager.payloadLimit);
+        this.maxLineChars = resolveMaxBytes(configManager.payloadLimit);
     }
 
     /**
@@ -37,7 +37,7 @@ class NdjsonParser extends Transform {
      */
     _lineTooLongError() {
         return new PayloadTooLargeError(
-            new Error(`Invalid NDJSON: line exceeds maximum length of ${this.maxLineLength}`)
+            new Error(`Invalid NDJSON: line exceeds maximum length of ${this.maxLineChars} characters`)
         );
     }
 
@@ -45,7 +45,7 @@ class NdjsonParser extends Transform {
         const text = this._decoder.write(chunk);
         if (text.indexOf('\n') === -1) {
             // no complete line yet; avoid re-splitting the whole buffer
-            if (this._buffer.length + text.length > this.maxLineLength) {
+            if (this._buffer.length + text.length > this.maxLineChars) {
                 return callback(this._lineTooLongError());
             }
             this._buffer += text;
@@ -55,12 +55,12 @@ class NdjsonParser extends Transform {
 
         let lines = this._buffer.split('\n');
         this._buffer = lines.pop(); // leave incomplete line in buffer
-        if (this._buffer.length > this.maxLineLength) {
+        if (this._buffer.length > this.maxLineChars) {
             return callback(this._lineTooLongError());
         }
 
         for (const line of lines) {
-            if (line.length > this.maxLineLength) {
+            if (line.length > this.maxLineChars) {
                 return callback(this._lineTooLongError());
             }
             if (line.trim()) {
