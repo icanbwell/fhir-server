@@ -3,6 +3,7 @@ const { IdentifierEnrichmentProvider } = require('../../enrich/providers/identif
 const { CompositionSectionFilterEnrichmentProvider } = require('../../enrich/providers/compositionSectionFilterEnrichmentProvider');
 const { GroupExtendedTagEnrichmentProvider } = require('../../enrich/providers/groupExtendedTagEnrichmentProvider');
 const { DataViewControlCompositionEnrichmentProvider } = require('../../enrich/providers/dataViewControlCompositionEnrichmentProvider');
+const { GroupMemberPatientScopeFilterEnrichmentProvider } = require('../../enrich/providers/groupMemberPatientScopeFilterEnrichmentProvider');
 const { assertTypeEquals } = require('../../utils/assertType');
 const { ScopesManager } = require('../security/scopesManager');
 const { AccessIndexManager } = require('./accessIndexManager');
@@ -19,6 +20,7 @@ class ResourcePreparer {
      * @param {CompositionSectionFilterEnrichmentProvider} compositionSectionFilterEnrichmentProvider
      * @param {GroupExtendedTagEnrichmentProvider} groupExtendedTagEnrichmentProvider
      * @param {DataViewControlCompositionEnrichmentProvider} dataViewControlCompositionEnrichmentProvider
+     * @param {GroupMemberPatientScopeFilterEnrichmentProvider} groupMemberPatientScopeFilterEnrichmentProvider
      */
     constructor({
         scopesManager,
@@ -28,7 +30,8 @@ class ResourcePreparer {
         identifierEnrichmentProvider,
         compositionSectionFilterEnrichmentProvider,
         groupExtendedTagEnrichmentProvider,
-        dataViewControlCompositionEnrichmentProvider
+        dataViewControlCompositionEnrichmentProvider,
+        groupMemberPatientScopeFilterEnrichmentProvider
     }) {
         /**
          * @type {ScopesManager}
@@ -77,6 +80,12 @@ class ResourcePreparer {
          */
         this.dataViewControlCompositionEnrichmentProvider = dataViewControlCompositionEnrichmentProvider;
         assertTypeEquals(dataViewControlCompositionEnrichmentProvider, DataViewControlCompositionEnrichmentProvider);
+
+        /**
+         * @type {GroupMemberPatientScopeFilterEnrichmentProvider}
+         */
+        this.groupMemberPatientScopeFilterEnrichmentProvider = groupMemberPatientScopeFilterEnrichmentProvider;
+        assertTypeEquals(groupMemberPatientScopeFilterEnrichmentProvider, GroupMemberPatientScopeFilterEnrichmentProvider);
     }
 
     /**
@@ -146,6 +155,10 @@ class ResourcePreparer {
             });
             // Security: filter sensitive sections even with _elements
             [element] = await this.compositionSectionFilterEnrichmentProvider.enrichAsync({
+                resources: [element], parsedArgs, enrichmentContext
+            });
+            // Security: a patient-scoped caller gets no Group members, even with _elements
+            [element] = await this.groupMemberPatientScopeFilterEnrichmentProvider.enrichAsync({
                 resources: [element], parsedArgs, enrichmentContext
             });
         }

@@ -263,6 +263,15 @@ callers read this way.
   neither is refused, not widened), and the `Binary` is returned only if its `securityContext` is
   absent or exactly the parent CodeSystem (`isBinaryReadableViaCodeSystem`). GraphQL v2 has no such
   lookup.
+- **`Group` is read-only for patient-scoped tokens, and its roster is hidden.** A patient-scoped
+  caller finds the Groups that list one of its patients (`member.entity.reference`), but each Group
+  comes back without `member` and `quantity` (`GroupMemberPatientScopeFilterEnrichmentProvider`,
+  also applied to Groups in `contained`; an extended Group's roster is not streamed and GraphQL
+  `member` returns nothing). Every Group write is refused with 403: `PatientFilterManager.canWriteResourceWithPatientScope`
+  excludes `Group`, so `ScopesValidator.isScopesValidAsync` rejects the write for the resource type
+  and `PatientScopeManager.canWriteResourceAsync` rejects it per resource. This holds for mixed
+  tokens such as `patient/*.* user/*.* access/*.*` too. See
+  `docs/adr/0008-filter-group-member-for-patient-scoped-tokens.md`.
 - **Person `$everything`** narrows the *result set* (not the underlying access check) to only the
   explicitly-requested Person id(s) — a sibling Person sharing the same underlying Patient is
   resolved internally but excluded from the response. See `readme/personEverything.md`.
