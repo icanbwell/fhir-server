@@ -1,6 +1,8 @@
 const { VERSIONS } = require('../middleware/fhir/utils/constants');
 const { RethrownError } = require('../utils/rethrownError');
 const { BadRequestError } = require('../utils/httpErrors');
+const { assertIsValid } = require('../utils/assertType');
+const { WRITE_ENRICHMENT, isWriteEnrichmentOn } = require('./writeEnrichments');
 
 // Lazy-load serializers to avoid circular dependency
 let serializerR4B;
@@ -29,6 +31,28 @@ const getSerializer = (version = '4_0_0', schema = '') => {
 };
 
 /**
+ * When the caller asked for references to be populated (`context.enrich` lists them), returns the
+ * context with the resource's `_sourceAssigningAuthority` added as `sourceAssigningAuthority`, which the Reference serializer
+ * uses for every reference below the resource. A context that already has one (a resource nested
+ * in the one being serialized) is returned as it is. Throws when the resource has no source
+ * assigning authority.
+ * @param {Object} obj the resource being serialized
+ * @param {string} resourceType
+ * @param {Object} context
+ * @returns {Object}
+ */
+function withSourceAssigningAuthority({ obj, resourceType, context }) {
+    if (!isWriteEnrichmentOn(context, WRITE_ENRICHMENT.REFERENCES) || context.sourceAssigningAuthority || !resourceType) {
+        return context;
+    }
+    assertIsValid(
+        obj._sourceAssigningAuthority,
+        `sourceAssigningAuthority is null for ${resourceType}/${obj.id}`
+    );
+    return { ...context, sourceAssigningAuthority: obj._sourceAssigningAuthority };
+}
+
+/**
  * Base class for FHIR resource serializers
  * This abstract class provides common serialization logic that is shared across
  * Write, Read, and Normalize serializers
@@ -48,6 +72,9 @@ class BaseFhirResourceSerializer {
      */
     static serialize({ obj, SerializerClass, context = {} }) {
         if (!obj) return obj;
+        if (!SerializerClass) {
+            context = withSourceAssigningAuthority({ obj, resourceType: obj.resourceType, context });
+        }
 
         try {
             if (SerializerClass) {
@@ -94,6 +121,7 @@ class BaseFhirResourceSerializer {
      */
     static serializeByResourceType({ obj, resourceType, context = {} }) {
         if (!obj) return obj;
+        context = withSourceAssigningAuthority({ obj, resourceType, context });
         try {
             const serializer = getSerializer(VERSIONS['4_0_0'], resourceType);
             // Add resourceType to context

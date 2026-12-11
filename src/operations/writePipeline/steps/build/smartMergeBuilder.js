@@ -3,6 +3,8 @@ const { assertTypeEquals } = require('../../../../utils/assertType');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../../../../preSaveHandlers/preSaveOptions');
+const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { WRITE_ENRICHMENT } = require('../../../../fhir/writeEnrichments');
 const { ResourceMerger } = require('../../../common/resourceMerger');
 const { GroupMemberMerger } = require('../../../common/groupMemberMerger');
 const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAttachmentManager');
@@ -103,7 +105,9 @@ class SmartMergeBuilder {
     }
 
     /**
-     * Runs preSave on the stored document, merges the entries of a member the stored Group lists
+     * Runs preSave on the stored document and gives its references their `_uuid`, `_sourceId` and
+     * `_sourceAssigningAuthority` (dropping the extensions that carried them), so a stored reference
+     * equals the same reference in the body, merges the entries of a member the stored Group lists
      * more than once (every stored entry is an older entry, so none counts toward the per-member
      * entry limit), then merges the body into it with `ResourceMerger.fastMergeResourceAsync`.
      * Merging the stored entries first keeps a body that changes nothing else equal to the stored
@@ -119,6 +123,10 @@ class SmartMergeBuilder {
         const incoming = item.incoming;
         item.stored = await this.preSaveManager.preSaveAsync({
             resource: item.stored, options: PreSaveOptions.forStoredCopy(requestInfo)
+        });
+        item.stored = FhirResourceWriteSerializer.serialize({
+            obj: item.stored,
+            context: { enrich: [WRITE_ENRICHMENT.REFERENCES] }
         });
         item.stored = this.groupMemberMerger.mergeMembers({
             resource: item.stored,

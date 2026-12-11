@@ -1,17 +1,20 @@
 const { assertIsValid, assertTypeEquals } = require('../../../utils/assertType');
-const { ConfigManager } = require('../../../utils/configManager');
 const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../fhir/writeEnrichments');
+const { ConfigManager } = require('../../../utils/configManager');
 const { runInChunks } = require('../runInChunks');
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../writeFailure');
 const { WriteItem } = require('../writeItem');
 const { WriteContext } = require('../writeContext');
 
 /**
- * The `buildDocument` step, per item: write-serializes each body, then has the builder build each
- * item's new document, in parallel chunks of `mergeParallelChunkSize`. A failure the builder
- * returns fails only that item, and an error it throws fails only that item at the `BUILD` stage.
- * When the profile sets `itemErrorsFailItem`, an error the write serialization throws also fails
- * only that item at the `BUILD` stage; otherwise it rejects before any item is built.
+ * The `buildDocument` step, per item: has the builder build each item's new document from its
+ * body, in parallel chunks of `mergeParallelChunkSize`. The body is already write-serialized by
+ * the `serialize` step. The candidate of an update is write-serialized again once it is built,
+ * with its references enriched, because the merge or the patch applies only the FHIR fields of the
+ * body to the stored document, so a reference it adds has no `_uuid` yet and one it changes keeps
+ * the old one. A failure the builder returns fails only that item, and an error it throws, or that
+ * the serialization throws, fails only that item at the `BUILD` stage.
  */
 class BuildDocumentStep {
     /**
@@ -32,43 +35,36 @@ class BuildDocumentStep {
     }
 
     /**
-     * Replaces each item's body with its write-serialized form, then builds the items in chunks.
-     * When the profile sets `itemErrorsFailItem`, each item is serialized as it is built instead.
+     * Builds the items in chunks.
      * @param {WriteItem[]} items
      * @param {WriteContext} context
-     * @param {{itemErrorsFailItem?: boolean}} profile
      * @returns {Promise<void>}
      */
-    async runAsync ({ items, context, profile }) {
-        const serializesEachItem = profile?.itemErrorsFailItem === true;
-        if (!serializesEachItem) {
-            for (const item of items) {
-                item.incoming = FhirResourceWriteSerializer.serialize({ obj: item.incoming });
-            }
-        }
+    async runAsync ({ items, context }) {
         await runInChunks({
             items,
             chunkSize: this.configManager.mergeParallelChunkSize,
-            func: async (item) => await this.buildOneAsync({ item, context, serializesEachItem })
+            func: async (item) => await this.buildOneAsync({ item, context })
         });
     }
 
     /**
-     * Builds one item, write-serializing its body first when `serializesEachItem` is set, and
-     * fails it with the builder's failure, or at `BUILD` if the serialization or the builder
-     * throws.
+     * Builds one item, write-serializes the candidate of an update, and fails it with the
+     * builder's failure, or at `BUILD` if the builder or the serialization throws.
      * @param {WriteItem} item
      * @param {WriteContext} context
-     * @param {boolean} serializesEachItem
      * @returns {Promise<void>}
      */
-    async buildOneAsync ({ item, context, serializesEachItem }) {
+    async buildOneAsync ({ item, context }) {
         let failure;
         try {
-            if (serializesEachItem) {
-                item.incoming = FhirResourceWriteSerializer.serialize({ obj: item.incoming });
-            }
             failure = await this.builder.buildAsync({ item, context });
+            if (!failure && item.candidate && item.writeMode === 'update') {
+                item.candidate = FhirResourceWriteSerializer.serialize({
+                    obj: item.candidate,
+                    context: { enrich: ALL_WRITE_ENRICHMENTS }
+                });
+            }
         } catch (error) {
             failure = new WriteFailure({
                 stage: WRITE_FAILURE_STAGE.BUILD,

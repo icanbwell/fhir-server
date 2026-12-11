@@ -185,7 +185,7 @@ describe('Group member reference search via ClickHouse', () => {
         // entity_reference: raw reference from member.entity.reference
         expect(event.entity_reference).toContain('Patient/');
 
-        // entity_reference_uuid: from member.entity._uuid (set by referenceGlobalIdHandler)
+        // entity_reference_uuid: from member.entity._uuid (set by the write serializer's reference enrichment)
         expect(event.entity_reference_uuid).toMatch(/^Patient\//);
         const expectedUuid = generateUUIDv5('col-test-1|test-owner');
         expect(event.entity_reference_uuid).toBe(`Patient/${expectedUuid}`);

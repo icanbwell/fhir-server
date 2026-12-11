@@ -20,6 +20,7 @@ const { ConfigManager } = require('../../../utils/configManager');
 const { Base64DataManager } = require('../../../dataLayer/base64DataManager');
 const { FhirRequestInfo } = require('../../../utils/fhirRequestInfo');
 const { RethrownError } = require('../../../utils/rethrownError');
+const { generateUUIDv5 } = require('../../../utils/uid.util');
 
 function createPrototypedMock(RealClass) {
     return Object.create(RealClass.prototype);
@@ -298,6 +299,47 @@ describe('FastDatabaseUpdateManager', () => {
 
             expect(result.savedResource).toBeTruthy();
             expect(mocks.collection.replaceOne).toHaveBeenCalledTimes(1);
+        });
+
+        describe('references of the resource it writes', () => {
+            const withBareReference = (doc) => ({
+                ...doc,
+                managingOrganization: { reference: 'Organization/org-1' }
+            });
+
+            const expectStamped = (resource) => {
+                expect(resource.managingOrganization._sourceId).toBe('Organization/org-1');
+                expect(resource.managingOrganization._uuid).toBe(`Organization/${generateUUIDv5('org-1|auth1')}`);
+                expect(resource.managingOrganization._sourceAssigningAuthority).toBe('auth1');
+            };
+
+            test.each([
+                { name: 'the first merge', concurrentUpdate: false },
+                { name: 'the merge after a concurrent update', concurrentUpdate: true }
+            ])('stamps a reference that $name adds to the resource it writes', async ({ concurrentUpdate }) => {
+                mocks.databaseQueryManager.fastFindOneAsync.mockResolvedValue(
+                    createMockDoc({ _uuid: 'u1', versionId: '1' })
+                );
+                const merged = withBareReference(createMockDoc({ _uuid: 'u1', versionId: '2' }));
+                if (concurrentUpdate) {
+                    mocks.resourceMerger.fastMergeResourceAsync
+                        .mockResolvedValueOnce({ updatedResource: createMockDoc({ _uuid: 'u1', versionId: '2' }) })
+                        .mockResolvedValueOnce({ updatedResource: merged });
+                    mocks.collection.replaceOne
+                        .mockResolvedValueOnce({ matchedCount: 0 })
+                        .mockResolvedValueOnce({ matchedCount: 1 });
+                } else {
+                    mocks.resourceMerger.fastMergeResourceAsync.mockResolvedValue({ updatedResource: merged });
+                    mocks.collection.replaceOne.mockResolvedValue({ matchedCount: 1 });
+                }
+
+                await manager.replaceOneAsync({
+                    requestInfo: createMockFhirRequestInfo(),
+                    doc: createMockDoc({ _uuid: 'u1', versionId: '1' })
+                });
+
+                expectStamped(mocks.collection.replaceOne.mock.calls.at(-1)[1]);
+            });
         });
 
         test('uses filter with _uuid and previous versionId for replaceOne', async () => {

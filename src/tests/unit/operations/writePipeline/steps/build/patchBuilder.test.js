@@ -1,4 +1,4 @@
-const { describe, test, expect, jest } = require('@jest/globals');
+const { describe, test, expect, jest, beforeAll, afterAll } = require('@jest/globals');
 const deepcopy = require('deepcopy');
 const { ConfigManager } = require('../../../../../../utils/configManager');
 const { PreSaveManager } = require('../../../../../../preSaveHandlers/preSave');
@@ -17,6 +17,11 @@ const { WriteContext } = require('../../../../../../operations/writePipeline/wri
 const { WRITE_FAILURE_STAGE } = require('../../../../../../operations/writePipeline/writeFailure');
 const { GRIDFS: { RETRIEVE }, BLOB_OP, SENSITIVE_CATEGORY } = require('../../../../../../constants');
 const { generateUUIDv5 } = require('../../../../../../utils/uid.util');
+const { FhirResourceWriteSerializer } = require('../../../../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../../../fhir/writeEnrichments');
+const BaseSerializer = require('../../../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
+
+BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: ['Resource'] });
 
 const OWNER_SYSTEM = 'https://www.icanbwell.com/owner';
 const SAA_SYSTEM = 'https://www.icanbwell.com/sourceAssigningAuthority';
@@ -32,21 +37,42 @@ const STORED_LAST_UPDATED = '2024-01-01T00:00:00.000Z';
  * @param {Object} fields
  * @returns {Object}
  */
-const storedDoc = ({ resourceType = 'Patient', id = 'patient-1', ...fields } = {}) => ({
-    resourceType,
-    id,
-    meta: {
-        versionId: '3',
-        lastUpdated: STORED_LAST_UPDATED,
-        source: STORED_SOURCE,
-        security: [
-            { system: OWNER_SYSTEM, code: 'owner' },
-            { system: ACCESS_SYSTEM, code: 'owner' },
-            { system: SAA_SYSTEM, code: 'owner' }
-        ]
+const storedDoc = ({ resourceType = 'Patient', id = 'patient-1', ...fields } = {}) =>
+    FhirResourceWriteSerializer.serialize({
+        context: { enrich: ALL_WRITE_ENRICHMENTS },
+        obj: {
+            resourceType,
+            id,
+            meta: {
+                versionId: '3',
+                lastUpdated: STORED_LAST_UPDATED,
+                source: STORED_SOURCE,
+                security: [
+                    { system: OWNER_SYSTEM, code: 'owner' },
+                    { system: ACCESS_SYSTEM, code: 'owner' },
+                    { system: SAA_SYSTEM, code: 'owner' }
+                ]
+            },
+            _uuid: generateUUIDv5(`${id}|owner`),
+            _sourceAssigningAuthority: 'owner',
+            ...fields
+        }
+    });
+
+/**
+ * Returns a Group member entry for the Patient, with the `_uuid`, `_sourceId` and
+ * `_sourceAssigningAuthority` the pipeline stamps on the reference of a stored entry.
+ * @param {string} patientId
+ * @param {Object} fields
+ * @returns {Object}
+ */
+const memberEntry = (patientId, fields = {}) => ({
+    entity: {
+        reference: `Patient/${patientId}`,
+        _uuid: `Patient/${generateUUIDv5(`${patientId}|owner`)}`,
+        _sourceId: `Patient/${patientId}`,
+        _sourceAssigningAuthority: 'owner'
     },
-    _uuid: generateUUIDv5(`${id}|owner`),
-    _sourceAssigningAuthority: 'owner',
     ...fields
 });
 
@@ -304,6 +330,45 @@ const memberOp = (op, reference, path = '/member/-', fields = {}) => ({
 const withoutMeta = ({ meta: _meta, ...rest }) => rest;
 
 describe('PatchBuilder', () => {
+    beforeAll(() => {
+        BaseSerializer.setConfigManager(new ConfigManager());
+    });
+
+    afterAll(() => {
+        BaseSerializer.setConfigManager(null);
+    });
+
+    test('through the build step, the candidate is write-serialized, so a field the serializer does not keep is dropped', async () => {
+        const item = await runBuildStep({
+            stored: storedPatient({ _extended: true }),
+            patch: [{ op: 'replace', path: '/gender', value: 'female' }]
+        });
+
+        expect(item.failure).toBeNull();
+        expect(item.candidate.gender).toBe('female');
+        expect(Object.keys(item.candidate)).not.toContain('_extended');
+    });
+
+    test('through the build step, a reference the patch adds is enriched with the document\'s source assigning authority', async () => {
+        const stored = storedPatient();
+        const item = await runBuildStep({
+            stored,
+            patch: [
+                { op: 'add', path: '/generalPractitioner', value: [{ reference: 'Practitioner/gp1' }] }
+            ]
+        });
+
+        expect(item.failure).toBeNull();
+        expect(item.candidate.generalPractitioner).toStrictEqual([
+            {
+                reference: 'Practitioner/gp1',
+                _uuid: `Practitioner/${generateUUIDv5(`gp1|${stored._sourceAssigningAuthority}`)}`,
+                _sourceId: 'Practitioner/gp1',
+                _sourceAssigningAuthority: stored._sourceAssigningAuthority
+            }
+        ]);
+    });
+
     test('applies an add, a replace and a remove in one patch and builds an update', async () => {
         const { item, failure } = await runBuild({
             stored: storedPatient({ birthDate: '1990-01-01' }),
@@ -568,12 +633,8 @@ describe('PatchBuilder', () => {
 
         expect(item.memberWrites).toBeNull();
         expect(item.candidate.member).toEqual([
-            {
-                entity: { reference: 'Patient/member-1' },
-                inactive: false,
-                period: { start: '2024-01-01' }
-            },
-            { entity: { reference: 'Patient/member-2' } }
+            memberEntry('member-1', { inactive: false, period: { start: '2024-01-01' } }),
+            memberEntry('member-2')
         ]);
     });
 
@@ -586,9 +647,7 @@ describe('PatchBuilder', () => {
         });
 
         expect(item.memberWrites).toBeNull();
-        expect(item.candidate.member).toEqual([
-            { entity: { reference: 'Patient/member-1' }, inactive: true }
-        ]);
+        expect(item.candidate.member).toEqual([memberEntry('member-1', { inactive: true })]);
         expect(item.candidate.meta.versionId).toBe('4');
     });
 
@@ -609,7 +668,7 @@ describe('PatchBuilder', () => {
 
         expect(failure).toBeNull();
         expect(item.memberWrites).toBeNull();
-        expect(item.candidate.member).toEqual([{ entity: { reference: 'Patient/member-2' } }]);
+        expect(item.candidate.member).toEqual([memberEntry('member-2')]);
         expect(item.candidate.name).toBe('Renamed group');
         expect(item.candidate.meta.versionId).toBe('4');
     });
@@ -768,7 +827,7 @@ describe('PatchBuilder', () => {
 
         expect(item.memberWrites.type).toBe('externalStorage');
         expect(item.appliedPatch).toEqual([RENAME_GROUP]);
-        expect(item.candidate.member).toEqual([{ entity: { reference: 'Patient/member-1' } }]);
+        expect(item.candidate.member).toEqual([memberEntry('member-1')]);
     });
 
     test.each([

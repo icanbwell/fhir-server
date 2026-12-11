@@ -90,7 +90,6 @@ const {R4ArgsParser} = require('./operations/query/r4ArgsParser');
 const {McpToolHandler} = require('./mcp/mcpToolHandler');
 const {K8sClient} = require('./utils/k8sClient');
 const {GlobalIdEnrichmentProvider} = require('./enrich/providers/globalIdEnrichmentProvider');
-const {ReferenceGlobalIdHandler} = require('./preSaveHandlers/handlers/referenceGlobalIdHandler');
 const {OwnerColumnHandler} = require('./preSaveHandlers/handlers/ownerColumnHandler');
 const {HashReferencesEnrichmentProvider} = require('./enrich/providers/hashedReferencesEnrichmentProvider');
 const {FhirResourceWriterFactory} = require('./operations/streaming/resourceWriters/fhirResourceWriterFactory');
@@ -169,6 +168,7 @@ const { ScopeCheckStep } = require('./operations/writePipeline/steps/scopeCheckS
 const { IdentifyStep } = require('./operations/writePipeline/steps/identifyStep');
 const { FindExistingStep } = require('./operations/writePipeline/steps/findExistingStep');
 const { ValidateNewResourceStep } = require('./operations/writePipeline/steps/validateNewResourceStep');
+const { SerializeStep } = require('./operations/writePipeline/steps/serializeStep');
 const { SourceIdentityResolver } = require('./operations/writePipeline/steps/identify/sourceIdentityResolver');
 const { UrlIdentityResolver } = require('./operations/writePipeline/steps/identify/urlIdentityResolver');
 const { BulkPreloadLoader } = require('./operations/writePipeline/steps/load/bulkPreloadLoader');
@@ -368,9 +368,7 @@ const createContainer = function () {
             new UnclassifiedSensitivityTagHandler({ configManager: c.configManager }),
             // UuidColumnHandler MUST come after SourceAssigningAuthorityColumnHandler since
             // it uses sourceAssigningAuthority value
-            c.uuidColumnHandler,
-            // ReferenceGlobalIdHandler should come after SourceAssigningAuthorityColumnHandler and UuidColumnHandler
-            new ReferenceGlobalIdHandler()
+            c.uuidColumnHandler
         ]
     }));
     container.register('groupMemberMerger', (c) => new GroupMemberMerger({ configManager: c.configManager }));
@@ -803,7 +801,9 @@ const createContainer = function () {
         patientFilterManager: c.patientFilterManager,
         databaseAttachmentManager: c.databaseAttachmentManager,
         base64DataManager: c.base64DataManager,
-        resourceValidator: c.resourceValidator
+        resourceValidator: c.resourceValidator,
+        ownerColumnHandler: c.ownerColumnHandler,
+        sourceAssigningAuthorityColumnHandler: c.sourceAssigningAuthorityColumnHandler
     }));
 
     container.register('writePipeline', (c) => new WritePipeline({
@@ -828,6 +828,10 @@ const createContainer = function () {
         delegatedAccessCheckStep: new DelegatedAccessCheckStep({
             delegatedAccessRulesManager: c.delegatedAccessRulesManager,
             scopesValidator: c.scopesValidator
+        }),
+        serializeStep: new SerializeStep({
+            ownerColumnHandler: c.ownerColumnHandler,
+            sourceAssigningAuthorityColumnHandler: c.sourceAssigningAuthorityColumnHandler
         }),
         accessCheckStep: new AccessCheckStep({
             accessChecker: new IncomingAndStoredAccessChecker({

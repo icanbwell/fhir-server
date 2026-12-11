@@ -4,6 +4,7 @@ const { ConfigManager } = require('../../../../../../utils/configManager');
 const { PreSaveManager } = require('../../../../../../preSaveHandlers/preSave');
 const { SourceAssigningAuthorityColumnHandler } = require('../../../../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
 const { UuidColumnHandler } = require('../../../../../../preSaveHandlers/handlers/uuidColumnHandler');
+const { OwnerColumnHandler } = require('../../../../../../preSaveHandlers/handlers/ownerColumnHandler');
 const { ResourceMerger } = require('../../../../../../operations/common/resourceMerger');
 const { GroupMemberMerger } = require('../../../../../../operations/common/groupMemberMerger');
 const { DatabaseAttachmentManager } = require('../../../../../../dataLayer/databaseAttachmentManager');
@@ -187,7 +188,9 @@ const buildAdminBuilder = (patientFilterManager = new PatientFilterManager(), hy
         patientFilterManager,
         databaseAttachmentManager: hydration.databaseAttachmentManager ?? databaseAttachmentManager,
         base64DataManager: hydration.base64DataManager ?? base64DataManager,
-        resourceValidator: buildMetaValidator(configManager)
+        resourceValidator: buildMetaValidator(configManager),
+        ownerColumnHandler: new OwnerColumnHandler({ configManager }),
+        sourceAssigningAuthorityColumnHandler: new SourceAssigningAuthorityColumnHandler({ configManager })
     });
     return { adminBuilder, spies };
 };
@@ -506,7 +509,7 @@ describe('AdminBuilder', () => {
         expect(person.meta.source).toBe(SOURCE);
         expect(person.meta.security.map(({ system, code }) => ({ system, code }))).toStrictEqual(SECURITY);
         expect(person.meta.security).not.toBe(linkedPatient.meta.security);
-        expect(person.link).toStrictEqual([{ target: { reference: `Patient/${PATIENT_UUID}` } }]);
+        expect(person.link).toStrictEqual([{ target: storedPatientReference(PATIENT_UUID) }]);
     });
 
     test.each([
@@ -950,7 +953,16 @@ describe('AdminBuilder', () => {
         }));
 
         expect(result.failure).toBeNull();
-        expect(result.item.candidate.link).toStrictEqual([{ target: { reference: 'Patient/patient-1' } }]);
+        expect(result.item.candidate.link).toStrictEqual([
+            {
+                target: {
+                    reference: 'Patient/patient-1',
+                    _uuid: `Patient/${PATIENT_UUID}`,
+                    _sourceId: 'Patient/patient-1',
+                    _sourceAssigningAuthority: 'owner'
+                }
+            }
+        ]);
         expect(result.item.candidate.meta.source).toBe(SOURCE);
     });
 
@@ -999,5 +1011,61 @@ describe('AdminBuilder', () => {
 
         expect(result.failure).toBeNull();
         expect(calledBuilders(result.spies)).toStrictEqual(builders);
+    });
+});
+
+describe('AdminBuilder with a stored document that has no _sourceAssigningAuthority', () => {
+    beforeAll(() => {
+        BaseSerializer.setConfigManager(new ConfigManager());
+    });
+
+    afterAll(() => {
+        BaseSerializer.setConfigManager(null);
+    });
+
+    const withoutAuthority = (doc) => {
+        const copy = deepcopy(doc);
+        delete copy._sourceAssigningAuthority;
+        return copy;
+    };
+
+    test.each([
+        {
+            name: 'addLink to a stored Person',
+            item: () => buildItem({
+                kind: 'addLink',
+                target: PERSON,
+                linkTarget: PATIENT,
+                storedDoc: withoutAuthority(storedPerson([{ target: storedPatientReference(OTHER_PATIENT_UUID) }])),
+                linked: [{ resourceType: 'Patient', resource: linkedPatient }]
+            })
+        },
+        {
+            name: 'removeLink from a stored Person',
+            item: () => buildItem({
+                kind: 'removeLink',
+                target: PERSON,
+                linkTarget: PATIENT,
+                storedDoc: withoutAuthority(storedPerson([
+                    { target: storedPatientReference(OTHER_PATIENT_UUID) },
+                    { target: storedPatientReference(PATIENT_UUID) }
+                ]))
+            })
+        },
+        {
+            name: 'rewritePatientReference on a stored Observation',
+            item: () => buildItem({
+                kind: 'rewritePatientReference',
+                target: OBSERVATION,
+                linkTarget: PATIENT,
+                storedDoc: withoutAuthority(storedObservation(storedPatientReference(OLD_PATIENT_UUID))),
+                linked: [{ resourceType: 'Patient', resource: linkedPatient }]
+            })
+        }
+    ])('$name takes the authority from the stored tags', async ({ item }) => {
+        const result = await build(item());
+
+        expect(result.failure).toBeNull();
+        expect(result.item.incoming._sourceAssigningAuthority).toBe('owner');
     });
 });

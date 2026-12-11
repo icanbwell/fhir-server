@@ -34,8 +34,10 @@ jestGlobal.mock('../../../dataLayer/bulkWriteRequestContext', () => ({
 const { AuditLogger, sanitizeOutcomeDesc } = require('../../../utils/auditLogger');
 const { PostRequestProcessor } = require('../../../utils/postRequestProcessor');
 const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../fhir/writeEnrichments');
 const { ConfigManager } = require('../../../utils/configManager');
 const { logError } = require('../../../operations/common/logging');
+const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
 
 // Create mock instances that pass assertTypeEquals
 function createMockInstance(ClassType) {
@@ -348,6 +350,22 @@ describe('AuditLogger', () => {
     // Tests for logAuditEntryAsync
     // =====================================================
     describe('logAuditEntryAsync', () => {
+        test('serializes each entry with its references populated', async () => {
+            FhirResourceWriteSerializer.serialize.mockClear();
+            const requestInfo = { isUser: false, requestId: 'r1', actor: {} };
+
+            await auditLogger.logAuditEntryAsync({
+                requestInfo, base_version: '4_0_0', resourceType: 'Patient',
+                operation: 'read', args: {}, ids: ['1']
+            });
+
+            expect(FhirResourceWriteSerializer.serialize).toHaveBeenCalledTimes(1);
+            expect(FhirResourceWriteSerializer.serialize).toHaveBeenCalledWith({
+                obj: expect.any(Object),
+                context: { enrich: ALL_WRITE_ENRICHMENTS }
+            });
+        });
+
         test('should skip when enableAccessAuditEvent is false', async () => {
             auditLogger.enableAccessAuditEvent = false;
             await auditLogger.logAuditEntryAsync({
@@ -504,6 +522,23 @@ describe('AuditLogger', () => {
                     outcomeDesc: 'bad request'
                 })
             );
+        });
+    });
+
+    describe('logErrorAuditEntryAsync', () => {
+        test('serializes the entry with its references populated', async () => {
+            FhirResourceWriteSerializer.serialize.mockClear();
+            const requestInfo = { isUser: false, requestId: 'r1', actor: {} };
+
+            await auditLogger.logErrorAuditEntryAsync({
+                requestInfo, resourceType: 'Patient', errorCode: 500, errorMessage: 'Server error'
+            });
+
+            expect(FhirResourceWriteSerializer.serialize).toHaveBeenCalledTimes(1);
+            expect(FhirResourceWriteSerializer.serialize).toHaveBeenCalledWith({
+                obj: expect.any(Object),
+                context: { enrich: ALL_WRITE_ENRICHMENTS }
+            });
         });
     });
 

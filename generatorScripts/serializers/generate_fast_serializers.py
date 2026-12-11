@@ -21,7 +21,10 @@ from generatorScripts.fhir_xml_schema_parser import FhirEntity, FhirXmlSchemaPar
 # Each custom template should contain all custom imports and methods
 # For making custom serializer, copy the main jinja file and modify as needed,
 # then add an entry here with the entity name and template path
-CUSTOM_SERIALIZERS_CONFIG = {"Coding": "custom_serializers/coding.jinja2"}
+CUSTOM_SERIALIZERS_CONFIG = {
+    "Coding": "custom_serializers/coding.jinja2",
+    "Reference": "custom_serializers/reference.jinja2",
+}
 
 CUSTOM_SERIALIZER_PROPERTIES_CONFIG = {
     "Resource": [

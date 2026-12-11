@@ -16,6 +16,19 @@ const { createTestContainer } = require('../../../createTestContainer');
 const deepcopy = require('deepcopy');
 const { generateUUIDv5 } = require('../../../../../utils/uid.util');
 const { PatientFilterManager } = require('../../../../../fhir/patientFilterManager');
+const { FhirResourceWriteSerializer } = require('../../../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../../fhir/writeEnrichments');
+
+/**
+ * Gives every reference of the resource its `_uuid`, `_sourceId` and `_sourceAssigningAuthority`, in
+ * place, as the write serializer does when a resource is written.
+ * @param {Object} resource
+ * @returns {Object}
+ */
+const enrichReferences = (resource) => Object.assign(
+    resource,
+    FhirResourceWriteSerializer.serialize({ obj: resource, context: { enrich: ALL_WRITE_ENRICHMENTS } })
+);
 
 describe('PatientScopeManager Tests', () => {
     /**
@@ -69,6 +82,7 @@ describe('PatientScopeManager Tests', () => {
             const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
             await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
+            enrichReferences(condition);
             const patientFilterProperty = patientFilterManager.getPatientPropertyForResource({
                 resourceType: condition.resourceType
             });
@@ -183,6 +197,7 @@ describe('PatientScopeManager Tests', () => {
             const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
             await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
+            enrichReferences(condition);
             const patientReference = condition.subject.reference;
             const patientId = patientReference.split('/')[1];
             const patientUuid = generateUUIDv5(`${patientId}|${condition.meta.security[0].code}`);
@@ -206,6 +221,7 @@ describe('PatientScopeManager Tests', () => {
             const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
             await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
+            enrichReferences(condition);
             const patientReference = condition.subject.reference;
             const patientId = patientReference.split('/')[1];
             const patientUuid = generateUUIDv5(`${patientId}|${condition.meta.security[0].code}`);
@@ -229,6 +245,7 @@ describe('PatientScopeManager Tests', () => {
             const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
             await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
+            enrichReferences(condition);
             const patientUuid = generateUUIDv5(`123|${condition.meta.security[0].code}`);
             // now do the test
             /** @type {boolean} */
@@ -250,6 +267,7 @@ describe('PatientScopeManager Tests', () => {
             const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
             await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
+            enrichReferences(condition);
             const patientUuid = generateUUIDv5(`123|${patient1Resource.meta.security[0].code}`);
             const patientUuid2 = generateUUIDv5(`456|${patient1Resource.meta.security[0].code}`);
             // now do the test
@@ -292,6 +310,7 @@ describe('PatientScopeManager Tests', () => {
             const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
             await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
+            enrichReferences(condition);
             // now do the test
             /** @type {boolean} */
             const writeAllowed = await patientScopeManager.canWriteResourceAsync({
@@ -332,6 +351,7 @@ describe('PatientScopeManager Tests', () => {
             const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
             await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
+            enrichReferences(condition);
             // now do the test
             /** @type {boolean} */
             const writeAllowed = await patientScopeManager.canWriteResourceAsync({
@@ -372,6 +392,7 @@ describe('PatientScopeManager Tests', () => {
             const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
             await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
+            enrichReferences(condition);
             // now do the test
             /** @type {boolean} */
             const writeAllowed = await patientScopeManager.canWriteResourceAsync({
