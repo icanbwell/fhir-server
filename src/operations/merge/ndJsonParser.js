@@ -24,12 +24,16 @@ class NdjsonParser extends Transform {
         this.configManager = configManager;
         assertTypeEquals(configManager, ConfigManager);
         /**
-         * Maximum number of characters (UTF-16 code units, so never stricter than the byte limit)
-         * allowed in a single NDJSON line: one line can never be larger than the whole request
-         * body, so it follows the payload limit
+         * Maximum size, in UTF-8 bytes, of a single NDJSON line: one line can never be larger
+         * than the whole request body, so it follows the payload limit
          * @type {number}
          */
-        this.maxLineChars = resolveMaxBytes(configManager.payloadLimit);
+        this.maxLineBytes = resolveMaxBytes(configManager.payloadLimit);
+        /**
+         * UTF-8 size of the incomplete line currently held in the buffer
+         * @type {number}
+         */
+        this._bufferBytes = 0;
     }
 
     /**
@@ -37,7 +41,7 @@ class NdjsonParser extends Transform {
      */
     _lineTooLongError() {
         return new PayloadTooLargeError(
-            new Error(`Invalid NDJSON: line exceeds maximum length of ${this.maxLineChars} characters`)
+            new Error(`Invalid NDJSON: line exceeds maximum length of ${this.maxLineBytes} bytes`)
         );
     }
 
@@ -45,7 +49,8 @@ class NdjsonParser extends Transform {
         const text = this._decoder.write(chunk);
         if (text.indexOf('\n') === -1) {
             // no complete line yet; avoid re-splitting the whole buffer
-            if (this._buffer.length + text.length > this.maxLineChars) {
+            this._bufferBytes += Buffer.byteLength(text);
+            if (this._bufferBytes > this.maxLineBytes) {
                 return callback(this._lineTooLongError());
             }
             this._buffer += text;
@@ -55,12 +60,14 @@ class NdjsonParser extends Transform {
 
         let lines = this._buffer.split('\n');
         this._buffer = lines.pop(); // leave incomplete line in buffer
-        if (this._buffer.length > this.maxLineChars) {
+        this._bufferBytes = Buffer.byteLength(this._buffer);
+        if (this._bufferBytes > this.maxLineBytes) {
             return callback(this._lineTooLongError());
         }
 
         for (const line of lines) {
-            if (line.length > this.maxLineChars) {
+            // a UTF-16 code unit is at most 3 UTF-8 bytes, so only measure lines that might be over
+            if (line.length * 3 > this.maxLineBytes && Buffer.byteLength(line) > this.maxLineBytes) {
                 return callback(this._lineTooLongError());
             }
             if (line.trim()) {

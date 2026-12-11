@@ -87,7 +87,7 @@ describe('NdjsonParser line length limit', () => {
         const parser = new NdjsonParser({
             configManager: createMockConfigManager({ payloadLimit: 'not-a-size' })
         });
-        expect(parser.maxLineChars).toBe(bytesParse(DEFAULT_PAYLOAD_LIMIT));
+        expect(parser.maxLineBytes).toBe(bytesParse(DEFAULT_PAYLOAD_LIMIT));
     });
 
     // limit is 10 characters: '{"a":"123"}' is 11, '{"a":"12"}' is 10
@@ -97,7 +97,12 @@ describe('NdjsonParser line length limit', () => {
         ['an unterminated tail of exactly the limit', ['{"a":1}\n{"a":"12"}'], false],
         ['an unterminated tail one over the limit', ['{"a":1}\n{"a":"123"}'], true],
         ['no-newline chunks adding up to exactly the limit', ['{"a":', '"12"}'], false],
-        ['no-newline chunks adding up to one over the limit', ['{"a":', '"123"}'], true]
+        ['no-newline chunks adding up to one over the limit', ['{"a":', '"123"}'], true],
+        // 'é' is 2 bytes: '{"a":"é"}' is 9 characters / 10 bytes, '{"a":"éé"}' is 10 characters / 12 bytes
+        ['a multi-byte line of exactly the limit in bytes', ['{"a":"é"}\n'], false],
+        ['a multi-byte line over the limit in bytes though not in characters', ['{"a":"éé"}\n'], true],
+        ['a multi-byte unterminated tail over the limit in bytes', ['{"a":"éé"}'], true],
+        ['multi-byte no-newline chunks over the limit in bytes', ['{"a":"é', 'é"}'], true]
     ])('line limit boundary: %s', async (_name, chunks, shouldReject) => {
         const error = await writeChunksAsync(chunks);
         if (shouldReject) {
