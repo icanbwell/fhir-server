@@ -12,6 +12,9 @@ const { ResourcePreparer } = require('../../../../operations/common/resourcePrep
 const {
     DataViewControlCompositionEnrichmentProvider
 } = require('../../../../enrich/providers/dataViewControlCompositionEnrichmentProvider');
+const {
+    GroupMemberPatientScopeFilterEnrichmentProvider
+} = require('../../../../enrich/providers/groupMemberPatientScopeFilterEnrichmentProvider');
 
 function createMockDeps() {
     return {
@@ -30,7 +33,8 @@ function createMockDeps() {
         groupExtendedTagEnrichmentProvider: {
             enrichAsync: jestObj.fn(async ({ resources }) => resources)
         },
-        dataViewControlCompositionEnrichmentProvider: new DataViewControlCompositionEnrichmentProvider()
+        dataViewControlCompositionEnrichmentProvider: new DataViewControlCompositionEnrichmentProvider(),
+        groupMemberPatientScopeFilterEnrichmentProvider: new GroupMemberPatientScopeFilterEnrichmentProvider()
     };
 }
 

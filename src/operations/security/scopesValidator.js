@@ -178,9 +178,18 @@ class ScopesValidator {
                 let error, success;
                 if (accessViaPatientScopes) {
                     scopes = this.scopesManager.getPatientScopes({scope});
-                    ({error, success} = this.evaluateResourceTypeScopeMatch({
-                        scopes, resourceType, accessRequested
-                    }));
+                    if (
+                        isReadOnlyAccessRequested(accessRequested) ||
+                        this.scopesManager.canWriteResourceTypeWithPatientScope({resourceType})
+                    ) {
+                        ({error, success} = this.evaluateResourceTypeScopeMatch({
+                            scopes, resourceType, accessRequested
+                        }));
+                    } else {
+                        // a patient scope can read this type (e.g. Group) but never write it
+                        success = false;
+                        error = `Write not allowed for ${resourceType} using patient scope`;
+                    }
                 } else {
                     // `user/` and SMART on FHIR v2 `system/` are evaluated TOGETHER here,
                     // deliberately in the same branch rather than as a sibling
