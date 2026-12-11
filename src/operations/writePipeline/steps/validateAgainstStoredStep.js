@@ -47,7 +47,7 @@ class ValidateAgainstStoredStep {
      * validates a new document.
      * @param {WriteItem[]} items
      * @param {WriteContext} context
-     * @param {{accessRequested: string}} profile
+     * @param {{accessRequested: string, name: string}} profile
      * @returns {Promise<void>}
      */
     async runAsync ({ items, context, profile }) {
@@ -57,7 +57,8 @@ class ValidateAgainstStoredStep {
             func: async (item) => await this.validateOneAsync({
                 item,
                 context,
-                accessRequested: profile.accessRequested
+                accessRequested: profile.accessRequested,
+                operation: profile.name
             })
         });
     }
@@ -68,9 +69,10 @@ class ValidateAgainstStoredStep {
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @param {string} accessRequested
+     * @param {string} operation the write profile name, passed to the validator to label its logs
      * @returns {Promise<void>}
      */
-    async validateOneAsync ({ item, context, accessRequested }) {
+    async validateOneAsync ({ item, context, accessRequested, operation }) {
         const { requestInfo, base_version } = context;
         const incoming = item.incoming;
         let failure = null;
@@ -85,7 +87,8 @@ class ValidateAgainstStoredStep {
                 resourceToValidate,
                 path: requestInfo.path,
                 resourceObj: incoming,
-                currentResource: item.stored
+                currentResource: item.stored,
+                operation
             });
             if (operationOutcome) {
                 failure = new WriteFailure({

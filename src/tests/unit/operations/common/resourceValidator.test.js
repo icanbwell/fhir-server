@@ -11,6 +11,14 @@
 
 const { describe, beforeEach, afterEach, it, expect, jest } = require('@jest/globals');
 
+// With injectGlobals off, jest.mock is not hoisted: this mock has to run before the requires
+// below, or the modules under test keep the real logInfo.
+const mockLogInfo = jest.fn();
+jest.mock('../../../../operations/common/logging', () => ({
+    ...jest.requireActual('../../../../operations/common/logging'),
+    logInfo: (...args) => mockLogInfo(...args)
+}));
+
 const { ResourceValidator } = require('../../../../operations/common/resourceValidator');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { RemoteFhirValidator } = require('../../../../utils/remoteFhirValidator');
@@ -813,6 +821,7 @@ describe('ResourceValidator', () => {
         });
 
         beforeEach(() => {
+            mockLogInfo.mockClear();
             for (const [name, value] of Object.entries({
                 enableExtendedGroup: true,
                 groupMemberPromotionLimit: 3,
@@ -863,6 +872,39 @@ describe('ResourceValidator', () => {
 
         it('ignores callers that pass no resourceObj', async () => {
             expect(await validate({})).toBeNull();
+        });
+
+        describe('an over-limit Group with a member without entity.reference', () => {
+            const skipMessage = 'Group kept embedded past the promotion limit';
+            const buildGroupWithoutReference = () => {
+                const group = groupWithMembers(4);
+                group.member[1] = { entity: { identifier: { value: 'member-identifier' } } };
+                return group;
+            };
+            const skipLogCalls = () =>
+                mockLogInfo.mock.calls.filter(([message]) => message === skipMessage);
+
+            it('is allowed and logs the skip for a write, which passes its operation', async () => {
+                const resourceObj = buildGroupWithoutReference();
+
+                expect(await validate({ resourceObj, operation: 'create' })).toBeNull();
+
+                expect(skipLogCalls()).toEqual([[
+                    skipMessage,
+                    {
+                        groupId: 'g1',
+                        operation: 'create',
+                        memberCount: 4,
+                        membersWithoutReference: 1
+                    }
+                ]]);
+            });
+
+            it('is allowed without a log when no operation is passed ($validate)', async () => {
+                expect(await validate({ resourceObj: buildGroupWithoutReference() })).toBeNull();
+
+                expect(skipLogCalls()).toEqual([]);
+            });
         });
     });
 

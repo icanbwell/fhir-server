@@ -70,6 +70,19 @@ describe('ValidateAgainstStoredStep', () => {
         expect(validations[0].resourceToValidate).toMatchObject({ resourceType: 'Patient', id: 'patient-1' });
     });
 
+    test('passes the profile name to the validator as the operation', async () => {
+        const validations = [];
+        const step = buildStep({ validations });
+        const item = buildItem({ stored: STORED });
+
+        const profile = { accessRequested: 'u', name: 'update' };
+
+        await step.runAsync({ items: [item], context, profile });
+
+        expect(validations).toHaveLength(1);
+        expect(validations[0].operation).toBe('update');
+    });
+
     test('validates a copy of the body and leaves the incoming resource as it was', async () => {
         const validations = [];
         const step = buildStep({ validations });
