@@ -1,5 +1,5 @@
 const { removeNull } = require('../../utils/nullRemover');
-const { buildOperationOutcome } = require('../../utils/operationOutcomeBuilder');
+const { buildOperationOutcome, buildOperationOutcomeFromIssues } = require('../../utils/operationOutcomeBuilder');
 
 // Byte offset rather than a decimal line number: bulk import splits large files into
 // byte ranges processed independently, and a within-range line counter resets to 1 for
@@ -165,6 +165,27 @@ class MergeResultEntry {
             }
         );
         return mergeResultEntry;
+    }
+
+    /**
+     * Creates a MergeResultEntry from a 403 error, keeping the error's own issue (code `forbidden`)
+     * as a scope-denied entry does, so a client can tell a refusal from a server exception
+     * @param {Error & {issue: Object[]}} error
+     * @param {Resource} resource
+     * @return {MergeResultEntry}
+     */
+    static createFromForbiddenError ({ error, resource }) {
+        const operationOutcome = buildOperationOutcomeFromIssues(error.issue);
+        return new MergeResultEntry({
+            id: resource.id,
+            uuid: resource._uuid,
+            sourceAssigningAuthority: resource._sourceAssigningAuthority,
+            created: false,
+            updated: false,
+            issue: operationOutcome.issue?.[0] ?? null,
+            operationOutcome,
+            resourceType: resource.resourceType
+        });
     }
 
     /**
