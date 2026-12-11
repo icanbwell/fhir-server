@@ -970,6 +970,111 @@ describe('AdminResponder', () => {
         });
     });
 
+    describe('removeLinksToResources', () => {
+        const OPERATION = 'removeLinksToResources';
+        const FIRST_PATIENT_UUID = '00000000-0000-4000-8000-0000000000b2';
+        const BODY = Object.freeze({
+            personId: PERSON_UUID,
+            linkTargetResourceType: 'Patient',
+            linkTargetIds: [PATIENT_UUID, FIRST_PATIENT_UUID]
+        });
+
+        test('reads the Person and every id of the resource type into one stub item with one change', async () => {
+            const { context, items } = await readAsync(responder, OPERATION, BODY);
+
+            expect(items).toHaveLength(1);
+            expect(items[0].incoming).toEqual({ resourceType: 'Person', id: PERSON_UUID });
+            expect(items[0].adminChange).toEqual({
+                kind: 'removeLinks',
+                target: { resourceType: 'Person', id: PERSON_UUID },
+                linkTargets: [
+                    { resourceType: 'Patient', id: PATIENT_UUID },
+                    { resourceType: 'Patient', id: FIRST_PATIENT_UUID }
+                ],
+                linkTargetLookup: 'never',
+                createsMissingTarget: false
+            });
+            expect(context.smartMerge).toBe(false);
+        });
+
+        test('keeps each id as sent, without stripping a prefix', async () => {
+            const { items } = await readAsync(responder, OPERATION, {
+                ...BODY,
+                linkTargetIds: ['Patient/not-stripped']
+            });
+
+            expect(items[0].adminChange.linkTargets).toEqual([
+                { resourceType: 'Patient', id: 'Patient/not-stripped' }
+            ]);
+        });
+
+        test('names every parameter the body leaves out', async () => {
+            const error = await readErrorOf(responder, requestInfoFor({ operation: OPERATION, body: {} }));
+
+            expect(error.statusCode).toBe(400);
+            expect(error.message).toBe(
+                'Missing required parameter(s): personId, linkTargetResourceType, linkTargetIds'
+            );
+        });
+
+        test.each([
+            { name: 'is not a list', linkTargetIds: PATIENT_UUID, reason: 'must be a list of ids' },
+            { name: 'is an empty list', linkTargetIds: [], reason: 'must not be empty' },
+            { name: 'holds a value that is not a string', linkTargetIds: [PATIENT_UUID, 42], reason: 'must hold only ids' },
+            { name: 'holds an empty id', linkTargetIds: [''], reason: 'must hold only ids' },
+            {
+                name: 'holds an id that is too long',
+                linkTargetIds: ['x'.repeat(256)],
+                reason: 'must hold only ids of at most 255 characters'
+            }
+        ])('rejects linkTargetIds that $name with a 400 that names the parameter and not the value', async ({ linkTargetIds, reason }) => {
+            const error = await readErrorOf(
+                responder,
+                requestInfoFor({ operation: OPERATION, body: { ...BODY, linkTargetIds } })
+            );
+
+            expect(error.statusCode).toBe(400);
+            expect(error.message).toBe(`Invalid linkTargetIds: ${reason}`);
+        });
+
+        test('rejects a resource type that is not supported', async () => {
+            const error = await readErrorOf(
+                responder,
+                requestInfoFor({ operation: OPERATION, body: { ...BODY, linkTargetResourceType: 'NotAResourceType' } })
+            );
+
+            expect(error.statusCode).toBe(400);
+            expect(error.message).toBe('ResourceType NotAResourceType not supported');
+        });
+
+        test.each([
+            { outcome: 'written', message: `Removed links from Person/${PERSON_UUID}` },
+            {
+                outcome: 'noOp',
+                message: `No Link exists from Person/${PERSON_UUID} to the given resources`
+            }
+        ])('answers $outcome with its message and the Person id, and no link event', async ({ outcome, message }) => {
+            const { context, item } = await readItemOf(responder, OPERATION, BODY);
+            const stored = { resourceType: 'Person', _uuid: PERSON_UUID };
+            let results;
+            if (outcome === 'noOp') {
+                item.stored = stored;
+                item.markUnchanged();
+                results = [{ created: false, updated: false, uuid: PERSON_UUID }];
+            } else {
+                item.stored = stored;
+                item.markQueued();
+                item.writeMode = 'update';
+                item.candidate = { ...stored };
+                results = [{ created: false, updated: true, uuid: PERSON_UUID }];
+            }
+
+            const response = responder.toResponse({ context, items: [item], results });
+
+            expect(response).toEqual({ json: { message, personId: PERSON_UUID }, linkEvent: null });
+        });
+    });
+
     describe('recordMetrics', () => {
         test('records nothing', () => {
             expect(responder.recordMetrics({ results: [], requestInfo: {}, parsedArgs: {} })).toBeUndefined();

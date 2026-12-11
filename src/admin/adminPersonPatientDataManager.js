@@ -2,13 +2,12 @@ const { assertTypeEquals } = require('../utils/assertType');
 const { EverythingOperation } = require('../operations/everything/everything');
 const { FhirOperationsManager } = require('../operations/fhirOperationsManager');
 const { DatabaseQueryFactory } = require('../dataLayer/databaseQueryFactory');
-const { AdminResourceWriter } = require('./adminResourceWriter');
+const { AdminWriteRunner } = require('./adminWriteRunner');
 const { VERSIONS } = require('../middleware/fhir/utils/constants');
 const { RethrownError } = require('../utils/rethrownError');
 const { R4ArgsParser } = require('../operations/query/r4ArgsParser');
 const { FhirRequestInfo } = require('../utils/fhirRequestInfo');
 const { DatabaseQueryManager } = require('../dataLayer/databaseQueryManager');
-const { FhirResourceWriteSerializer } = require('../fhir/fhirResourceWriteSerializer');
 const { FhirResourceSerializer } = require('../fhir/fhirResourceSerializer');
 const BundleSerializer = require('../fhir/serializers/4_0_0/resources/bundle');
 const { buildBundleEntry } = require('../utils/bundleEntryBuilder');
@@ -22,14 +21,14 @@ class AdminPersonPatientDataManager {
      * @param {EverythingOperation} everythingOperation
      * @param {DatabaseQueryFactory} databaseQueryFactory
      * @param {R4ArgsParser} r4ArgsParser
-     * @param {AdminResourceWriter} adminResourceWriter
+     * @param {AdminWriteRunner} adminWriteRunner
      */
     constructor (
         {
             fhirOperationsManager,
             everythingOperation,
             databaseQueryFactory,
-            adminResourceWriter,
+            adminWriteRunner,
             r4ArgsParser
         }
     ) {
@@ -51,10 +50,10 @@ class AdminPersonPatientDataManager {
         assertTypeEquals(databaseQueryFactory, DatabaseQueryFactory);
 
         /**
-         * @type {AdminResourceWriter}
+         * @type {AdminWriteRunner}
          */
-        this.adminResourceWriter = adminResourceWriter;
-        assertTypeEquals(adminResourceWriter, AdminResourceWriter);
+        this.adminWriteRunner = adminWriteRunner;
+        assertTypeEquals(adminWriteRunner, AdminWriteRunner);
 
         /**
          * @type {R4ArgsParser}
@@ -94,6 +93,7 @@ class AdminPersonPatientDataManager {
                  */
                 const bundleEntries = await this.removeLinksFromOtherPersonsAsync({
                     base_version,
+                    req,
                     requestInfo,
                     bundle,
                     responseStreamer: null
@@ -112,12 +112,13 @@ class AdminPersonPatientDataManager {
     /**
      * @description Removes links from other Person records pointing to the resources in this bundle
      * @param {string} base_version
+     * @param {import('http').IncomingMessage} req
      * @param {FhirRequestInfo} requestInfo
      * @param {BaseResponseStreamer} responseStreamer
      * @param {Bundle} bundle
      * @return {Promise<BundleEntry[]>}
      */
-    async removeLinksFromOtherPersonsAsync ({ base_version, requestInfo, responseStreamer, bundle }) {
+    async removeLinksFromOtherPersonsAsync ({ base_version, req, requestInfo, responseStreamer, bundle }) {
         try {
             /**
              * @type {DatabaseQueryManager}
@@ -134,6 +135,7 @@ class AdminPersonPatientDataManager {
                 await this.removeLinksToResourceTypeAsync(
                     {
                         base_version,
+                        req,
                         requestInfo,
                         bundle,
                         resourceType: 'Patient',
@@ -144,6 +146,7 @@ class AdminPersonPatientDataManager {
             updatedRecords = updatedRecords.concat(
                 await this.removeLinksToResourceTypeAsync({
                     base_version,
+                    req,
                     requestInfo,
                     bundle,
                     resourceType: 'Person',
@@ -190,6 +193,7 @@ class AdminPersonPatientDataManager {
                  */
                 const bundleEntries = await this.removeLinksFromOtherPersonsAsync({
                     base_version,
+                    req,
                     requestInfo,
                     responseStreamer: null,
                     bundle
@@ -206,8 +210,11 @@ class AdminPersonPatientDataManager {
     }
 
     /**
-     * Removes link from Person to the resources in the bundle of resourceType
+     * Removes link from Person to the resources in the bundle of resourceType. Each Person that
+     * links to any of them, in any tenant, is changed once through the admin write runner's
+     * cleanup operation.
      * @param {string} base_version
+     * @param {import('http').IncomingMessage} req
      * @param {FhirRequestInfo} requestInfo
      * @param {Bundle} bundle
      * @param {string} resourceType
@@ -218,6 +225,7 @@ class AdminPersonPatientDataManager {
     async removeLinksToResourceTypeAsync (
         {
             base_version,
+            req,
             requestInfo,
             bundle,
             resourceType,
@@ -259,31 +267,25 @@ class AdminPersonPatientDataManager {
                     const /** @type {import('mongodb').DefaultSchema} */
                     personRecordWithLinkToDeletedResourceId of personRecordsWithLinkToDeletedResourceId
                 ) {
-                    /**
-                     * @type {Object}
-                     */
-                    const person = FhirResourceWriteSerializer.serializeByResourceType({
-                        obj: personRecordWithLinkToDeletedResourceId,
-                        resourceType: 'Person'
-                    });
-                    person.link = person.link.filter(l => !deletedResourceIdsWithResourceType.includes(l.target._uuid));
-                    await this.adminResourceWriter.writeAsync({
-                        requestInfo,
-                        base_version,
-                        resourceType: 'Person',
-                        resource: person,
-                        smartMerge: false
+                    await this.adminWriteRunner.runAsync({
+                        operation: 'removeLinksToResources',
+                        req,
+                        input: {
+                            personId: personRecordWithLinkToDeletedResourceId._uuid,
+                            linkTargetResourceType: resourceType,
+                            linkTargetIds: deletedResourceIds
+                        }
                     });
                     const bundleEntry = buildBundleEntry({
-                        id: person.id,
+                        id: personRecordWithLinkToDeletedResourceId.id,
                         resource: {
                             resourceType: 'Person',
-                            id: person.id
+                            id: personRecordWithLinkToDeletedResourceId.id
                         },
                         request: {
                             id: requestId,
                             method: 'PATCH',
-                            url: `/${base_version}/Person/${person.id}`
+                            url: `/${base_version}/Person/${personRecordWithLinkToDeletedResourceId.id}`
                         }
                     });
                     if (responseStreamer) {

@@ -28,7 +28,7 @@ const { AdminPersonPatientDataManager } = require('../../../admin/adminPersonPat
 const { FhirOperationsManager } = require('../../../operations/fhirOperationsManager');
 const { EverythingOperation } = require('../../../operations/everything/everything');
 const { DatabaseQueryFactory } = require('../../../dataLayer/databaseQueryFactory');
-const { AdminResourceWriter } = require('../../../admin/adminResourceWriter');
+const { AdminWriteRunner } = require('../../../admin/adminWriteRunner');
 const { R4ArgsParser } = require('../../../operations/query/r4ArgsParser');
 
 function createPrototypedMock(RealClass) {
@@ -56,8 +56,11 @@ function createManager() {
     };
     databaseQueryFactory.createQuery = jestObj.fn().mockReturnValue(mockQueryManager);
 
-    const adminResourceWriter = createPrototypedMock(AdminResourceWriter);
-    adminResourceWriter.writeAsync = jestObj.fn().mockResolvedValue(undefined);
+    const adminWriteRunner = createPrototypedMock(AdminWriteRunner);
+    adminWriteRunner.runAsync = jestObj.fn().mockResolvedValue({
+        json: { message: 'Removed links', personId: 'synthetic' },
+        linkEvent: null
+    });
 
     const r4ArgsParser = createPrototypedMock(R4ArgsParser);
     r4ArgsParser.parseArgs = jestObj.fn().mockReturnValue({ id: 'test-id' });
@@ -66,7 +69,7 @@ function createManager() {
         fhirOperationsManager,
         everythingOperation,
         databaseQueryFactory,
-        adminResourceWriter,
+        adminWriteRunner,
         r4ArgsParser
     });
 
@@ -76,12 +79,14 @@ function createManager() {
             fhirOperationsManager,
             everythingOperation,
             databaseQueryFactory,
-            adminResourceWriter,
+            adminWriteRunner,
             queryManager: mockQueryManager,
             r4ArgsParser
         }
     };
 }
+
+const REQ = Object.freeze({ synthetic: true });
 
 const buildBundle = (props) => ({ resourceType: 'Bundle', ...props });
 
@@ -221,6 +226,7 @@ describe('AdminPersonPatientDataManager', () => {
                 mocks.queryManager.findAsync.mockResolvedValue({
                     toArrayAsync: jestObj.fn().mockResolvedValue([{
                         id: 'person-1',
+                        _uuid: 'person-uuid-1',
                         resourceType: 'Person',
                         link: [{ target: { _uuid: 'Patient/uuid-p1', reference: 'Patient/p1' } }]
                     }])
@@ -349,6 +355,7 @@ describe('AdminPersonPatientDataManager', () => {
 
             await manager.removeLinksFromOtherPersonsAsync({
                 base_version: '4_0_0',
+                req: REQ,
                 requestInfo,
                 responseStreamer: null,
                 bundle
@@ -373,6 +380,7 @@ describe('AdminPersonPatientDataManager', () => {
 
             await manager.removeLinksFromOtherPersonsAsync({
                 base_version: '4_0_0',
+                req: REQ,
                 requestInfo,
                 responseStreamer: null,
                 bundle
@@ -389,6 +397,7 @@ describe('AdminPersonPatientDataManager', () => {
             // removeLinksToResourceTypeAsync checks bundle.entry and returns [] if null
             const result = await manager.removeLinksFromOtherPersonsAsync({
                 base_version: '4_0_0',
+                req: REQ,
                 requestInfo,
                 responseStreamer: null,
                 bundle
@@ -420,6 +429,7 @@ describe('AdminPersonPatientDataManager', () => {
 
             await manager.removeLinksToResourceTypeAsync({
                 base_version: '4_0_0',
+                req: REQ,
                 requestInfo,
                 bundle,
                 resourceType: 'Patient',
@@ -436,18 +446,20 @@ describe('AdminPersonPatientDataManager', () => {
             });
         });
 
-        test('writes the Person without the removed link through the admin resource writer using replace semantics', async () => {
+        test('removes the links to every deleted resource from each Person with one write, through the runner', async () => {
             const requestInfo = { requestId: 'req-1', method: 'DELETE', headers: {} };
             Object.setPrototypeOf(requestInfo, require('../../../utils/fhirRequestInfo').FhirRequestInfo.prototype);
 
             const bundle = buildBundle({
                 entry: [
-                    { resource: { resourceType: 'Patient', _uuid: 'uuid-p1', id: 'p1' } }
+                    { resource: { resourceType: 'Patient', _uuid: 'uuid-p1', id: 'p1' } },
+                    { resource: { resourceType: 'Patient', _uuid: 'uuid-p2', id: 'p2' } }
                 ]
             });
 
             const personRecord = {
                 id: 'person-1',
+                _uuid: 'person-uuid-1',
                 resourceType: 'Person',
                 link: [
                     { target: { _uuid: 'Patient/uuid-p1', reference: 'Patient/p1' } },
@@ -465,6 +477,7 @@ describe('AdminPersonPatientDataManager', () => {
 
             await manager.removeLinksToResourceTypeAsync({
                 base_version: '4_0_0',
+                req: REQ,
                 requestInfo,
                 bundle,
                 resourceType: 'Patient',
@@ -472,16 +485,16 @@ describe('AdminPersonPatientDataManager', () => {
                 responseStreamer: null
             });
 
-            expect(mocks.adminResourceWriter.writeAsync).toHaveBeenCalledTimes(1);
-            const writeArgs = mocks.adminResourceWriter.writeAsync.mock.calls[0][0];
-            expect(writeArgs).toMatchObject({
-                requestInfo,
-                base_version: '4_0_0',
-                resourceType: 'Person',
-                smartMerge: false
+            expect(mocks.adminWriteRunner.runAsync).toHaveBeenCalledTimes(1);
+            expect(mocks.adminWriteRunner.runAsync).toHaveBeenCalledWith({
+                operation: 'removeLinksToResources',
+                req: REQ,
+                input: {
+                    personId: 'person-uuid-1',
+                    linkTargetResourceType: 'Patient',
+                    linkTargetIds: ['uuid-p1', 'uuid-p2']
+                }
             });
-            expect(writeArgs.resource.id).toBe('person-1');
-            expect(writeArgs.resource.link.map(l => l.target._uuid)).toEqual(['Patient/uuid-p99']);
         });
 
         test('writes every updated Person once, in order', async () => {
@@ -496,6 +509,7 @@ describe('AdminPersonPatientDataManager', () => {
 
             const personRecords = ['person-1', 'person-2'].map(id => ({
                 id,
+                _uuid: `${id}-uuid`,
                 resourceType: 'Person',
                 link: [{ target: { _uuid: 'Patient/uuid-p1', reference: 'Patient/p1' } }]
             }));
@@ -510,6 +524,7 @@ describe('AdminPersonPatientDataManager', () => {
 
             const result = await manager.removeLinksToResourceTypeAsync({
                 base_version: '4_0_0',
+                req: REQ,
                 requestInfo,
                 bundle,
                 resourceType: 'Patient',
@@ -517,8 +532,8 @@ describe('AdminPersonPatientDataManager', () => {
                 responseStreamer: null
             });
 
-            expect(mocks.adminResourceWriter.writeAsync.mock.calls.map(call => call[0].resource.id))
-                .toEqual(['person-1', 'person-2']);
+            expect(mocks.adminWriteRunner.runAsync.mock.calls.map(call => call[0].input.personId))
+                .toEqual(['person-1-uuid', 'person-2-uuid']);
             expect(result.map(entry => entry.id)).toEqual(['person-1', 'person-2']);
         });
 
@@ -534,11 +549,12 @@ describe('AdminPersonPatientDataManager', () => {
 
             const personRecord = {
                 id: 'person-1',
+                _uuid: 'person-uuid-1',
                 resourceType: 'Person',
                 link: [{ target: { _uuid: 'Patient/uuid-p1', reference: 'Patient/p1' } }]
             };
             const responseStreamer = { writeBundleEntryAsync: jestObj.fn() };
-            mocks.adminResourceWriter.writeAsync.mockRejectedValue(new Error('write failed'));
+            mocks.adminWriteRunner.runAsync.mockRejectedValue(new Error('write failed'));
 
             const mockDatabaseQueryManagerForPerson = {
                 findAsync: jestObj.fn().mockResolvedValue({
@@ -550,6 +566,7 @@ describe('AdminPersonPatientDataManager', () => {
 
             await expect(manager.removeLinksToResourceTypeAsync({
                 base_version: '4_0_0',
+                req: REQ,
                 requestInfo,
                 bundle,
                 resourceType: 'Patient',
@@ -577,6 +594,7 @@ describe('AdminPersonPatientDataManager', () => {
 
             const result = await manager.removeLinksToResourceTypeAsync({
                 base_version: '4_0_0',
+                req: REQ,
                 requestInfo,
                 bundle,
                 resourceType: 'Patient',
@@ -618,6 +636,7 @@ describe('AdminPersonPatientDataManager', () => {
 
             const result = await manager.removeLinksToResourceTypeAsync({
                 base_version: '4_0_0',
+                req: REQ,
                 requestInfo,
                 bundle,
                 resourceType: 'Patient',
@@ -642,6 +661,7 @@ describe('AdminPersonPatientDataManager', () => {
 
             const result = await manager.removeLinksToResourceTypeAsync({
                 base_version: '4_0_0',
+                req: REQ,
                 requestInfo,
                 bundle,
                 resourceType: 'Patient',

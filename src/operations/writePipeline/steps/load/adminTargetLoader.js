@@ -1,11 +1,10 @@
-const { assertTypeEquals } = require('../../../../utils/assertType');
+const { assertTypeEquals, assertIsValid } = require('../../../../utils/assertType');
 const { R4ArgsParser } = require('../../../query/r4ArgsParser');
 const { BadRequestError, NotFoundError } = require('../../../../utils/httpErrors');
 const { isUuid, generateUUIDv5 } = require('../../../../utils/uid.util');
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../../writeFailure');
 const { WriteItem } = require('../../writeItem');
 const { WriteContext } = require('../../writeContext');
-const { AccessFilteredFinder } = require('./accessFilteredFinder');
 
 /**
  * The name the lookups of an admin write carry in the database query's extra info.
@@ -59,15 +58,16 @@ const SOURCE_ASSIGNING_AUTHORITY_SEPARATOR = '|';
  */
 class AdminTargetLoader {
     /**
-     * @param {AccessFilteredFinder} accessFilteredFinder
+     * @param {{findAsync: function(Object): Promise<Object[]>}} targetFinder finds the documents a
+     *   reference names, with the same call as `AccessFilteredFinder.findAsync`
      * @param {R4ArgsParser} r4ArgsParser
      */
-    constructor ({ accessFilteredFinder, r4ArgsParser }) {
+    constructor ({ targetFinder, r4ArgsParser }) {
         /**
-         * @type {AccessFilteredFinder}
+         * @type {{findAsync: function(Object): Promise<Object[]>}}
          */
-        this.accessFilteredFinder = accessFilteredFinder;
-        assertTypeEquals(accessFilteredFinder, AccessFilteredFinder);
+        this.targetFinder = targetFinder;
+        assertIsValid(typeof targetFinder?.findAsync === 'function', 'AdminTargetLoader needs a target finder');
         /**
          * @type {R4ArgsParser}
          */
@@ -173,7 +173,7 @@ class AdminTargetLoader {
         const { requestInfo, base_version } = context;
         const { resourceType } = reference;
         const id = this._lookupIdOf(reference);
-        return await this.accessFilteredFinder.findAsync({
+        return await this.targetFinder.findAsync({
             requestInfo,
             base_version,
             resourceType,
