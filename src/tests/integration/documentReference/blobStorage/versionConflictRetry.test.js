@@ -135,7 +135,7 @@ const SCENARIOS = [
             return { content: [{ ...v1.content[0], attachment }, v1.content[1]] };
         },
         verb: 'merge', sent: [['a', 'A']], edit: (body) => { body.content[0].attachment.title = 'a2'; },
-        expectedContent: ['a:Ax81920', 'b:Bx81920']
+        expectedContent: ['a:Ux40', 'b:Bx81920']
     }
 ];
 
@@ -231,16 +231,16 @@ describe('DocumentReference attachments when a write loses a version conflict an
         const concurrent = commitBeforeNextBulkWrite(id, {
             content: [v1.content[1]], status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
         });
-        // after Y committed, the retry checks X's own live object for a, and the live bucket fails once
+        // after Y committed, the retry uploads X's data for a again, and the live bucket fails once
         const live = getTestContainer().base64FieldCloudStorageClient;
-        const existsAsync = live.existsAsync.bind(live);
+        const uploadAsync = live.uploadAsync.bind(live);
         let failed = false;
-        const exists = jest.spyOn(live, 'existsAsync').mockImplementation(async (key) => {
+        const upload = jest.spyOn(live, 'uploadAsync').mockImplementation(async (args) => {
             if (concurrent.committed() && !failed) {
                 failed = true;
                 throw new Error('live bucket unavailable');
             }
-            return existsAsync(key);
+            return uploadAsync(args);
         });
 
         const body = { ...documentWith(id, [['a', 'D'], ['b', 'B']]), description: 'written by X' };
@@ -249,7 +249,7 @@ describe('DocumentReference attachments when a write loses a version conflict an
             response = await send(request.post('/4_0_0/DocumentReference/$merge').send(body).set(getHeaders()));
         } finally {
             concurrent.restore();
-            exists.mockRestore();
+            upload.mockRestore();
         }
 
         expect(failed).toBe(true);
@@ -273,14 +273,14 @@ describe('DocumentReference attachments when a write loses a version conflict an
             content: [...v1.content, ...added], status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
         });
         const live = getTestContainer().base64FieldCloudStorageClient;
-        const existsAsync = live.existsAsync.bind(live);
+        const uploadAsync = live.uploadAsync.bind(live);
         let failed = false;
-        const exists = jest.spyOn(live, 'existsAsync').mockImplementation(async (key) => {
+        const upload = jest.spyOn(live, 'uploadAsync').mockImplementation(async (args) => {
             if (concurrent.committed() && !failed) {
                 failed = true;
                 throw new Error('live bucket unavailable');
             }
-            return existsAsync(key);
+            return uploadAsync(args);
         });
 
         let response;
@@ -289,7 +289,7 @@ describe('DocumentReference attachments when a write loses a version conflict an
                 .send(documentWith(id, [['a', 'A'], ['b', 'B'], ['c', 'C']])).set(getHeaders()));
         } finally {
             concurrent.restore();
-            exists.mockRestore();
+            upload.mockRestore();
         }
 
         expect(failed).toBe(true);
@@ -329,13 +329,13 @@ describe('DocumentReference attachments when a write loses a version conflict an
         });
         let failed = false;
         const live = getTestContainer().base64FieldCloudStorageClient;
-        const existsAsync = live.existsAsync.bind(live);
-        const exists = jest.spyOn(live, 'existsAsync').mockImplementation(async (key) => {
+        const uploadAsync = live.uploadAsync.bind(live);
+        const upload = jest.spyOn(live, 'uploadAsync').mockImplementation(async (args) => {
             if (fails === 'live' && committed && !failed) {
                 failed = true;
                 throw new Error('live bucket unavailable');
             }
-            return existsAsync(key);
+            return uploadAsync(args);
         });
         const replaceOne = Collection.prototype.replaceOne;
         const replace = jest.spyOn(Collection.prototype, 'replaceOne').mockImplementation(async function (...args) {
@@ -358,7 +358,7 @@ describe('DocumentReference attachments when a write loses a version conflict an
                 .set({ ...getHeaders(), 'Content-Type': 'application/fhir+ndjson', Accept: 'application/fhir+ndjson' }));
         } finally {
             bulkWrite.mockRestore();
-            exists.mockRestore();
+            upload.mockRestore();
             replace.mockRestore();
         }
 
@@ -1021,5 +1021,313 @@ describe('DocumentReference attachments when a write loses a version conflict an
         const read = (await createRequestWithFlag(true, clients).get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
         expect(read.description).toBe('written by X');
         expect(contentView(read)).toEqual(['e:Dx81920', 'x:Bx81920']);
+    });
+
+    // Y is two real requests (their own request ids) that change a to B and then C before X's versioned bulk write,
+    // so Y's second cleanup deletes the objects older than Y's first version, including the one X read.
+    // lateCleanup: Y's second cleanup runs only when X's retry is about to write, after X's checks
+    const descriptionOnly = (read, id) => {
+        const { content, ...rest } = documentWith(id, []);
+        return { ...rest, description: 'written by X' };
+    };
+    test.each([
+        { name: '$merge of the description only', verb: 'merge', sent: descriptionOnly, expected: ['a:Cx81920'] },
+        { name: '$merge of the description only, Y cleans up late', verb: 'merge', sent: descriptionOnly, lateCleanup: true, expected: ['a:Cx81920'] },
+        { name: 'PUT of the read body', verb: 'put', sent: (read) => ({ ...read, description: 'written by X' }), expected: ['a:Ax81920'] },
+        { name: 'PUT of the read body, Y cleans up late', verb: 'put', sent: (read) => ({ ...read, description: 'written by X' }), lateCleanup: true, expected: ['a:Ax81920'] },
+        { name: 'PUT of new data, Y cleans up late', verb: 'put', sent: (read, id) => ({ ...documentWith(id, [['a', 'D']]), description: 'written by X' }), lateCleanup: true, expected: ['a:Dx81920'] },
+        { name: '$merge of new data, Y cleans up late', verb: 'merge', sent: (read, id) => ({ ...documentWith(id, [['a', 'D']]), description: 'written by X' }), lateCleanup: true, expected: ['a:Dx81920'] }
+    ])('real concurrent requests change the attachment twice before the retry: $name', async ({ verb, sent, lateCleanup, expected }) => {
+        const clients = createSharedMockClients();
+        const request = createRequestWithFlag(true, clients);
+        const id = `retry-${sequence}`;
+        await send(request.put(`/4_0_0/DocumentReference/${id}`).send(documentWith(id, [['a', 'A']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        const read = (await send(request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()))).body;
+        const merge = (body) => request.post('/4_0_0/DocumentReference/$merge').send(body).set(getHeaders());
+        const manager = getTestContainer().base64DataManager;
+        const statuses = [];
+        let xRequestId;
+        let yRequestId;
+        let yPending;
+        let gate;
+
+        // the held cleanup of Y's second request
+        const cleanup = manager.cleanupPreviousLiveObjectAsync.bind(manager);
+        const cleanupSpy = jest.spyOn(manager, 'cleanupPreviousLiveObjectAsync').mockImplementation(async (resource, requestInfo) => {
+            if (gate && !gate.reached.done && resource && resource._uuid === v1._uuid) {
+                gate.reached.done = true;
+                gate.reached.resolve();
+                await gate.release;
+            }
+            return cleanup(resource, requestInfo);
+        });
+        const bulkWrite = Collection.prototype.bulkWrite;
+        let yDone = false;
+        const bulkSpy = jest.spyOn(Collection.prototype, 'bulkWrite').mockImplementation(async function (...args) {
+            if (!yDone && this.collectionName === 'DocumentReference_4_0_0') {
+                yDone = true;
+                statuses.push((await send(merge(documentWith(id, [['a', 'B']])))).status);
+                if (lateCleanup) {
+                    let resolveReached;
+                    let resolveRelease;
+                    const reached = new Promise((resolve) => { resolveReached = resolve; });
+                    gate = { reached: { resolve: resolveReached }, release: new Promise((resolve) => { resolveRelease = resolve; }), resolveRelease };
+                    yRequestId = mockHttpContext({ systemGeneratedRequestId: `version-conflict-retry-y-${sequence}` });
+                    yPending = merge(documentWith(id, [['a', 'C']])).then((yResponse) => yResponse);
+                    await Promise.race([reached, yPending]);
+                } else {
+                    statuses.push((await send(merge(documentWith(id, [['a', 'C']])))).status);
+                }
+                mockHttpContext({ systemGeneratedRequestId: xRequestId });
+            }
+            return bulkWrite.apply(this, args);
+        });
+        const replaceOne = Collection.prototype.replaceOne;
+        const replaceSpy = jest.spyOn(Collection.prototype, 'replaceOne').mockImplementation(async function (...args) {
+            if (yPending && this.collectionName === 'DocumentReference_4_0_0') {
+                // Y's second request finishes under its own request id right before X's retry writes
+                mockHttpContext({ systemGeneratedRequestId: yRequestId });
+                gate.resolveRelease();
+                statuses.push((await yPending).status);
+                yPending = undefined;
+                await drainPostRequest(yRequestId);
+                mockHttpContext({ systemGeneratedRequestId: xRequestId });
+            }
+            return replaceOne.apply(this, args);
+        });
+
+        let response;
+        try {
+            const body = sent(read, id);
+            sequence += 1;
+            xRequestId = mockHttpContext({ systemGeneratedRequestId: `version-conflict-retry-${sequence}` });
+            response = verb === 'put'
+                ? await request.put(`/4_0_0/DocumentReference/${id}`).send(body).set(getHeaders())
+                : await merge(body);
+            await drainPostRequest(xRequestId);
+        } finally {
+            bulkSpy.mockRestore();
+            replaceSpy.mockRestore();
+            cleanupSpy.mockRestore();
+        }
+
+        expect(statuses).toEqual([200, 200]);
+        expect(Boolean(gate && gate.reached.done)).toBe(Boolean(lateCleanup));
+        expect(response.status).toBe(200);
+        const written = await readDocumentReferenceFromMongo(id);
+        expect(written.meta.versionId).toBe('4');
+        // no pointer to a missing object or to other bytes
+        for (const { attachment } of written.content) {
+            expect(attachment._blobMeta).toBeDefined();
+            const key = `DocumentReference_4_0_0/${v1._uuid}/${attachment._blobMeta.hash}/${new Date(attachment._blobMeta.lastUpdated).getTime()}`;
+            const bytes = clients.live.uploadedData[key];
+            expect(bytes).toBeDefined();
+            expect(await computeContentHashAsync(bytes)).toBe(attachment._blobMeta.hash);
+        }
+        const current = (await request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(current.description).toBe('written by X');
+        expect(contentView(current)).toEqual(expected);
+        for (const [versionId, content] of [['1', ['a:Ax81920']], ['2', ['a:Bx81920']], ['3', ['a:Cx81920']], ['4', expected]]) {
+            const version = (await request.get(`/4_0_0/DocumentReference/${id}/_history/${versionId}`).set(getHeaders()).expect(200)).body;
+            expect(contentView(version)).toEqual(content);
+        }
+    });
+
+    // a second conflict: Y removes a before X's bulk write, then adds it back with new data right before X's
+    // retry writes, so X retries twice; a $merge that did not change a must keep Y's new data, as for a file
+    test.each([
+        { name: '$merge of the description only', sent: (read, id) => descriptionOnly(read, id) },
+        { name: '$merge of the read body', sent: (read) => ({ ...read, description: 'written by X' }) },
+        {
+            name: '$merge changing the title of b',
+            sent: (read) => ({
+                ...read, description: 'written by X',
+                content: read.content.map((c) => (c.id === 'b' ? { ...c, attachment: { ...c.attachment, title: 'b2' } } : c))
+            })
+        }
+    ])('a second conflict after a removed attachment came back with new data keeps the new data: $name', async ({ sent }) => {
+        const clients = createSharedMockClients();
+        const request = createRequestWithFlag(true, clients);
+        const id = `retry-${sequence}`;
+        const put = (items) => request.put(`/4_0_0/DocumentReference/${id}`).send(documentWith(id, items)).set(getHeaders());
+        await send(put([['a', 'A'], ['b', 'B']]));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        const read = (await send(request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()))).body;
+        const statuses = [];
+        let xRequestId;
+        let removed = false;
+        let returned = false;
+        const bulkWrite = Collection.prototype.bulkWrite;
+        const bulkSpy = jest.spyOn(Collection.prototype, 'bulkWrite').mockImplementation(async function (...args) {
+            if (!removed && this.collectionName === 'DocumentReference_4_0_0') {
+                removed = true;
+                statuses.push((await send(put([['b', 'B']]))).status);
+                mockHttpContext({ systemGeneratedRequestId: xRequestId });
+            }
+            return bulkWrite.apply(this, args);
+        });
+        const replaceOne = Collection.prototype.replaceOne;
+        const replaceSpy = jest.spyOn(Collection.prototype, 'replaceOne').mockImplementation(async function (...args) {
+            if (removed && !returned && this.collectionName === 'DocumentReference_4_0_0') {
+                returned = true;
+                statuses.push((await send(put([['a', 'D'], ['b', 'B']]))).status);
+                mockHttpContext({ systemGeneratedRequestId: xRequestId });
+            }
+            return replaceOne.apply(this, args);
+        });
+
+        let response;
+        try {
+            const body = sent(read, id);
+            sequence += 1;
+            xRequestId = mockHttpContext({ systemGeneratedRequestId: `version-conflict-retry-${sequence}` });
+            response = await request.post('/4_0_0/DocumentReference/$merge').send(body).set(getHeaders());
+            await drainPostRequest(xRequestId);
+        } finally {
+            bulkSpy.mockRestore();
+            replaceSpy.mockRestore();
+        }
+
+        expect(statuses).toEqual([200, 200]);
+        expect(response.status).toBe(200);
+        const written = await readDocumentReferenceFromMongo(id);
+        expect(written.meta.versionId).toBe('4');
+        for (const { attachment } of written.content) {
+            expect(attachment._blobMeta).toBeDefined();
+            const key = `DocumentReference_4_0_0/${v1._uuid}/${attachment._blobMeta.hash}/${new Date(attachment._blobMeta.lastUpdated).getTime()}`;
+            const bytes = clients.live.uploadedData[key];
+            expect(bytes).toBeDefined();
+            expect(await computeContentHashAsync(bytes)).toBe(attachment._blobMeta.hash);
+        }
+        const current = (await request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(current.description).toBe('written by X');
+        expect(contentView(current)).toEqual(['a:Dx81920', 'b:Bx81920']);
+    });
+
+    // X resends a unchanged, but Y changes a twice right before X checks a's live object, so Y's second cleanup
+    // deletes it: X re-uploads the same bytes, its write then loses a version conflict and the retry must keep
+    // Y's data, as when the object still existed
+    test.each([
+        { name: '$merge of the read body', sent: (read) => ({ ...read, description: 'written by X' }) },
+        {
+            name: '$merge changing the title of b',
+            sent: (read) => ({
+                ...read, description: 'written by X',
+                content: read.content.map((c) => (c.id === 'b' ? { ...c, attachment: { ...c.attachment, title: 'b2' } } : c))
+            })
+        }
+    ])('a retry after re-uploading unchanged data whose object was deleted keeps the concurrent data: $name', async ({ sent }) => {
+        const clients = createSharedMockClients();
+        const request = createRequestWithFlag(true, clients);
+        const id = `retry-${sequence}`;
+        await send(request.put(`/4_0_0/DocumentReference/${id}`).send(documentWith(id, [['a', 'A'], ['b', 'B']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        const read = (await send(request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()))).body;
+        const merge = (body) => request.post('/4_0_0/DocumentReference/$merge').send(body).set(getHeaders());
+        const statuses = [];
+        let xRequestId;
+        let yDone = false;
+        const existsAsync = clients.live.existsAsync.bind(clients.live);
+        const exists = jest.spyOn(clients.live, 'existsAsync').mockImplementation(async (key) => {
+            if (!yDone && key.includes(`/${v1._uuid}/`)) {
+                yDone = true;
+                statuses.push((await send(merge(documentWith(id, [['a', 'C']])))).status);
+                statuses.push((await send(merge(documentWith(id, [['a', 'D']])))).status);
+                mockHttpContext({ systemGeneratedRequestId: xRequestId });
+            }
+            return existsAsync(key);
+        });
+
+        let response;
+        try {
+            const body = sent(read);
+            sequence += 1;
+            xRequestId = mockHttpContext({ systemGeneratedRequestId: `version-conflict-retry-${sequence}` });
+            response = await merge(body);
+            await drainPostRequest(xRequestId);
+        } finally {
+            exists.mockRestore();
+        }
+
+        expect(statuses).toEqual([200, 200]);
+        expect(response.status).toBe(200);
+        const written = await readDocumentReferenceFromMongo(id);
+        expect(written.meta.versionId).toBe('4');
+        for (const { attachment } of written.content) {
+            const key = `DocumentReference_4_0_0/${v1._uuid}/${attachment._blobMeta.hash}/${new Date(attachment._blobMeta.lastUpdated).getTime()}`;
+            expect(await computeContentHashAsync(clients.live.uploadedData[key])).toBe(attachment._blobMeta.hash);
+        }
+        const current = (await request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(current.description).toBe('written by X');
+        expect(contentView(current)).toEqual(['a:Dx81920', 'b:Bx81920']);
+    });
+
+    // a's live object is missing and X resends a unchanged, so X uploads the same bytes again (self-heal); Y changes
+    // only the description before X's bulk write, so X retries: the retry keeps X's upload, not the missing object
+    test.each([
+        { name: '$merge of the read body', sent: (read) => ({ ...read, description: 'written by X' }), expected: ['a:Ax81920', 'b:Bx81920'] },
+        {
+            name: '$merge changing the title of a',
+            sent: (read) => ({
+                ...read, description: 'written by X',
+                content: read.content.map((c) => (c.id === 'a' ? { ...c, attachment: { ...c.attachment, title: 'a2' } } : c))
+            }),
+            expected: ['a:Ax81920', 'b:Bx81920']
+        },
+        {
+            name: '$merge of the read body, items without ids', plain: true,
+            sent: (read) => ({ ...read, description: 'written by X' }), expected: [':Ax81920', ':Bx81920']
+        }
+    ])('a retry after a self-heal keeps the re-uploaded object: $name', async ({ sent, plain, expected }) => {
+        const clients = createSharedMockClients();
+        const request = createRequestWithFlag(true, clients);
+        const id = `retry-${sequence}`;
+        await send(request.put(`/4_0_0/DocumentReference/${id}`).send(documentWith(id, [['a', 'A'], ['b', 'B']], undefined, plain)).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+        const read = (await send(request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()))).body;
+        const blobMetaOfA = v1.content[0].attachment._blobMeta;
+        delete clients.live.uploadedData[`DocumentReference_4_0_0/${v1._uuid}/${blobMetaOfA.hash}/${new Date(blobMetaOfA.lastUpdated).getTime()}`];
+        const merge = (body) => request.post('/4_0_0/DocumentReference/$merge').send(body).set(getHeaders());
+        const statuses = [];
+        let xRequestId;
+        let yDone = false;
+        const bulkWrite = Collection.prototype.bulkWrite;
+        const bulkSpy = jest.spyOn(Collection.prototype, 'bulkWrite').mockImplementation(async function (...args) {
+            if (!yDone && this.collectionName === 'DocumentReference_4_0_0') {
+                yDone = true;
+                const { content, ...withoutContent } = documentWith(id, []);
+                statuses.push((await send(merge({ ...withoutContent, description: 'written by Y' }))).status);
+                mockHttpContext({ systemGeneratedRequestId: xRequestId });
+            }
+            return bulkWrite.apply(this, args);
+        });
+
+        let response;
+        try {
+            const body = sent(read);
+            sequence += 1;
+            xRequestId = mockHttpContext({ systemGeneratedRequestId: `version-conflict-retry-${sequence}` });
+            response = await merge(body);
+            await drainPostRequest(xRequestId);
+        } finally {
+            bulkSpy.mockRestore();
+        }
+
+        expect(statuses).toEqual([200]);
+        expect(response.status).toBe(200);
+        const written = await readDocumentReferenceFromMongo(id);
+        expect(written.meta.versionId).toBe('3');
+        for (const { attachment } of written.content) {
+            const key = `DocumentReference_4_0_0/${v1._uuid}/${attachment._blobMeta.hash}/${new Date(attachment._blobMeta.lastUpdated).getTime()}`;
+            const bytes = clients.live.uploadedData[key];
+            expect(bytes).toBeDefined();
+            expect(await computeContentHashAsync(bytes)).toBe(attachment._blobMeta.hash);
+        }
+        // X's first upload is not left behind
+        expect(Object.values(clients.live.uploadedData).filter((bytes) => bytes === DATA.A)).toHaveLength(1);
+        const current = (await request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
+        expect(current.description).toBe('written by X');
+        expect(contentView(current)).toEqual(expected);
     });
 });

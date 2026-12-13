@@ -62,8 +62,10 @@ const FIRST_READ_CACHE_NAME = 'base64DataManager.firstRead';
  *            written over.
  *
  *            Two request-scoped stashes keyed by `{uuid}|{resolved-path}` coordinate these steps
- *            without re-fetching from S3: originalData `{ hash, content?, changed }` (INSERT) and
- *            currentData `{ content, hash }` (RETRIEVE).
+ *            without re-fetching from S3: originalData `{ hash, content?, changed, dataChanged? }`
+ *            (INSERT; a retry re-stash keeps in `dataChanged` whether the caller changed the data,
+ *            as `changed` then means this request uploaded the object) and currentData
+ *            `{ content, hash }` (RETRIEVE).
  *
  *            Every entry point is a no-op when the feature is disabled or the resource type has no
  *            configured paths, so callers may invoke it unconditionally.
@@ -793,6 +795,7 @@ class Base64DataManager {
             }
             const hash = await computeContentHashAsync(value);
             const priorBlobMeta = parent[blobMetaLeaf];
+            let selfHeal = false;
 
             if (!alwaysCreateNew) {
                 // $merge path: hash-skip unchanged content, self-healing a missing live object.
@@ -824,6 +827,7 @@ class Base64DataManager {
                         return;
                     }
                     // else fall through to upload — self-heal under a fresh key.
+                    selfHeal = true;
                 } else if (unchanged) {
                     // Unchanged with no sidecar to self-heal against — true no-op.
                     this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, { hash, changed: false });
@@ -841,8 +845,10 @@ class Base64DataManager {
             // Stash our key info + bytes so conflict reconciliation can reuse or re-upload without
             // copying the whole incoming resource. `previousLastUpdated` records the superseded live
             // key so the post-commit cleanup deletes it
+            // A self-heal re-uploads the committed bytes: the caller did not change the data.
             this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
-                hash, content: value, changed: true, lastUpdated: new Date(candidateMs), rawSize,
+                hash, content: value, changed: true, dataChanged: !selfHeal,
+                lastUpdated: new Date(candidateMs), rawSize,
                 previousLastUpdated: priorBlobMeta ? priorBlobMeta.lastUpdated : undefined
             });
             // Plain sidecar object, never a `BlobMeta`: the $merge flow uses plain objects, and the
@@ -1171,9 +1177,13 @@ class Base64DataManager {
      * `currentResource`'s:
      *  - equal → data matches the current version; keep `mergeResult` as-is.
      *  - differ → this request's data must win: point the sidecar at a live object holding its bytes
-     *    (reuse its own if it still exists, else re-upload from the stash) and record the superseded
-     *    key for cleanup. This is what makes a `$merge` retry re-assert the caller's `data` over a
-     *    concurrent writer even though the original upload was hash-skipped.
+     *    (a fresh upload when the stash has them, else its own object if it still exists) and record
+     *    the superseded key for cleanup. This is what makes a `$merge` retry re-assert the caller's
+     *    `data` over a concurrent writer even though the original upload was hash-skipped.
+     *  Inside an array (with `ownResource`) a merge re-asserts only data the caller changed: an
+     *  element whose data it did not change takes the pointer of the current element with the same
+     *  id, or none without an id, as for a GridFS file (`_followOwnElements`). A full replace
+     *  (`smartMerge` false) and a path outside an array always re-assert.
      *
      * Path-aware. Returns `mergeResult` (reconciled) when the diff saw a change; a version-bumped
      * copy via `forceWriteFactory` when the diff saw nothing but the data diverges; `null` when the
@@ -1230,7 +1240,7 @@ class Base64DataManager {
             mergeResult = result || forceWriteFactory(currentResource); // force this request's write through
         }
         for (const leaf of diverged) {
-            await this._reconcileDivergedLeafAsync(mergeResult, leaf, requestInfo);
+            await this._reconcileDivergedLeafAsync(mergeResult, leaf, requestInfo, currentResource);
         }
         return mergeResult;
     }
@@ -1381,6 +1391,7 @@ class Base64DataManager {
         const storedPointers = [];
         const storedFileIds = new Set();
         const storedFileIdById = new Map();
+        const storedPointerById = new Map();
         const storedIds = new Set();
         const storedPairs = new Set();
         const pairOf = (fileId, pointer) => `${fileId}|${pointer.hash}|${this._toEpochMs(pointer.lastUpdated)}`;
@@ -1393,6 +1404,7 @@ class Base64DataManager {
             const id = (this._parentAt(currentResource, elementSegments, indices) || {}).id;
             if (id !== undefined) {
                 storedIds.add(id);
+                storedPointerById.set(id, pointer);
             }
             if (fileId) {
                 storedFileIds.add(fileId);
@@ -1440,6 +1452,34 @@ class Base64DataManager {
                 const sameId = element.id !== undefined ? own.find((candidate) => candidate.id === element.id) : undefined;
                 if (!sameId || !samePointer(sameId.blobMeta, blobMeta)) {
                     blobMeta = undefined; // this request's inline data or GridFS upload, or a side that cannot be told
+                }
+            }
+            // A merge that did not change this data keeps no pointer of its own read the current
+            // version does not hold, as for a file: the current pointer of the element with the same
+            // id wins (also when it has none), and without an id none rather than old bytes.
+            if (blobMeta && smartMerge !== false && !storedPointers.some((pointer) => samePointer(pointer, blobMeta))) {
+                const read = own.find((candidate) => samePointer(candidate.blobMeta, blobMeta));
+                const stash = read && read.originalData;
+                if (read && !(stash && (stash.dataChanged ?? stash.changed))) {
+                    const element = this._parentAt(mergedObject, elementSegments, indices) || {};
+                    if (element.id === undefined) {
+                        blobMeta = undefined;
+                    } else if (storedIds.has(element.id)) {
+                        blobMeta = storedPointerById.get(element.id);
+                    }
+                }
+            }
+            // A stored pointer with the hash of this request's own upload for the element with the
+            // same id (any element, without an id) gives way to that upload: the bytes are the same,
+            // and the stored object may be the missing one a self-heal replaced.
+            if (blobMeta && storedPointers.some((pointer) => samePointer(pointer, blobMeta))) {
+                const element = this._parentAt(mergedObject, elementSegments, indices) || {};
+                const upload = own.find((candidate) => (element.id === undefined || candidate.id === element.id) &&
+                    candidate.originalData && candidate.originalData.changed &&
+                    candidate.blobMeta && candidate.blobMeta.hash === blobMeta.hash &&
+                    !samePointer(candidate.blobMeta, blobMeta));
+                if (upload) {
+                    blobMeta = upload.blobMeta;
                 }
             }
             moved = moved || !samePointer(blobMeta, pointerOf(parent));
@@ -1490,12 +1530,12 @@ class Base64DataManager {
     }
 
     /**
-     * Point one diverged leaf at a live object holding THIS request's bytes: reuse its own live
-     * object if it still exists, else re-upload the bytes from the stash. Sets the sidecar, strips
-     * inline `data`, and re-stashes {bytes, key, superseded key} for the history write and cleanup.
+     * Point one diverged leaf at a live object holding THIS request's bytes: a fresh upload when the
+     * stash has them, else its own live object if it still exists. Sets the sidecar, strips inline
+     * `data`, and re-stashes {bytes, key, superseded key} for the history write and cleanup.
      * @private
      */
-    async _reconcileDivergedLeafAsync (docToWrite, leaf, requestInfo) {
+    async _reconcileDivergedLeafAsync (docToWrite, leaf, requestInfo, currentResource) {
         const { dataSegments, blobMetaLeaf, indices, incomingHash, incomingLastUpdated, incomingRawSize, previousBlobMeta, initialLastUpdated } = leaf;
         const targetParent = this._parentAt(docToWrite, dataSegments, indices);
         if (!targetParent) {
@@ -1505,13 +1545,15 @@ class Base64DataManager {
         // Bytes (for the re-upload and the history write) come from the stash — originalData for a
         // changed leaf, else the currentData captured at RETRIEVE.
         const bytes = this._readRequestContent(requestInfo, docToWrite._uuid, dataSegments, indices);
+        const previous = this._readStashedOriginalData(requestInfo, docToWrite._uuid, dataSegments, indices);
 
-        // Reuse this request's own live object if it still exists; a hash-skip reused a prior
-        // version's key that a concurrent supersede may have deleted.
+        // With the bytes at hand upload a fresh object: a concurrent supersede may delete the
+        // reused key after any check, and a key newer than every committed version is outside
+        // its sweep. Without them reuse this request's own live object if it still exists.
         let lastUpdatedMs;
         let rawSize = incomingRawSize;
         const keyHash = this._liveKeyHash(dataSegments, incomingHash);
-        if (incomingLastUpdated) {
+        if (incomingLastUpdated && !bytes) {
             const incomingMs = this._toEpochMs(incomingLastUpdated);
             const incomingKey = this._buildLiveKey(docToWrite.resourceType, docToWrite._uuid, incomingMs, keyHash);
             logInfo('S3 exists', {
@@ -1534,6 +1576,16 @@ class Base64DataManager {
                 docToWrite, bytes, this._substituteIndices(dataSegments, indices), keyHash
             );
             rawSize = Math.ceil(Buffer.byteLength(bytes, 'utf8') / 1024);
+            // this request's own earlier upload, unless a version it committed before (an earlier batch) holds it
+            const previousKeyHash = previous && this._liveKeyHash(dataSegments, previous.hash);
+            if (previous && previous.changed && previous.lastUpdated && this._toEpochMs(previous.lastUpdated) !== lastUpdatedMs &&
+                !this._referencedLiveKeys(currentResource).has(this._buildLiveKey(
+                    docToWrite.resourceType, docToWrite._uuid, this._toEpochMs(previous.lastUpdated), previousKeyHash
+                ))) {
+                await this._deleteExactLiveObjectAsync(
+                    docToWrite.resourceType, docToWrite._uuid, previous.lastUpdated, previousKeyHash
+                );
+            }
         }
 
         // Plain sidecar object (see `_processEntry`).
@@ -1541,8 +1593,11 @@ class Base64DataManager {
         this._clearField(targetParent, dataSegments[dataSegments.length - 1]);
         // Re-stash: bytes for the history write, the new key, and the superseded key for cleanup.
         // Without bytes the reused object is this request's unchanged one: the history copy is refreshed.
+        // `changed` now means this request uploaded the object; `dataChanged` keeps whether the
+        // caller changed the data, for the next retry.
         this._stashOriginalData(requestInfo, docToWrite._uuid, dataSegments, indices, {
             hash: incomingHash, content: bytes || undefined, changed: !!bytes,
+            dataChanged: previous ? (previous.dataChanged ?? previous.changed) : !!bytes,
             lastUpdated: new Date(lastUpdatedMs), rawSize, previousLastUpdated
         });
     }
