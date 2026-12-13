@@ -1,4 +1,4 @@
-const { describe, expect, test } = require('@jest/globals');
+const { describe, expect, jest, test } = require('@jest/globals');
 const { createTestRequest, getHeaders, getTestContainer, mockHttpContext } = require('../../common');
 const {
     buildDocumentReference,
@@ -177,19 +177,23 @@ describe('DocumentReference live objects after a write: the current and the prev
         }
     });
 
-    test('deleting the resource deletes every live object of its attachments', async () => {
+    test('deleting the resource deletes every live object of its attachments, listing them once', async () => {
         const request = await createTestRequest(registerMockClients);
         const id = 'cleanup-delete';
         await seed(request, id, [DATA_A, DATA_A, DATA_B]);
         await write(request, 'PUT', id, { datas: [DATA_A, DATA_C, DATA_B] });
         const stored = await readDocumentReferenceFromMongo(id);
         expect(liveKeysOf(stored._uuid).length).toBeGreaterThan(0);
+        const list = jest.spyOn(getTestContainer().base64FieldCloudStorageClient, 'listObjectsAsync');
 
         newRequestId();
         await request.delete(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(204);
         await drainPostRequest(requestId);
 
         expect(liveKeysOf(stored._uuid)).toEqual([]);
+        // the attachments share the live prefix of the resource: one listing covers them all
+        expect(list.mock.calls.filter(([{ prefix }]) => prefix === `DocumentReference_4_0_0/${stored._uuid}/`)).toHaveLength(1);
+        list.mockRestore();
     });
 
     const withIds = (id, entries, extension) => ({

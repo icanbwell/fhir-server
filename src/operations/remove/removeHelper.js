@@ -173,11 +173,22 @@ class RemoveHelper {
             // resource's base64 leaves referenced — they're superseded by the history-bucket copy
             // persisted above. Never throws (deleteLiveObjectAsync catches + logs internally).
             for (const { resource, liveRefs } of liveObjectRefsByResource) {
+                // every leaf shares the {uuid}/ prefix and the sweep deletes keys at or before its
+                // bound, so one sweep with the latest bound deletes what one sweep per leaf would;
+                // a leaf whose bound cannot be read is skipped, as before
+                let latestMs = null;
                 for (const lastUpdated of liveRefs.values()) {
-                    await this.base64DataManager.deleteLiveObjectAsync(
-                        resource.resourceType, resource._uuid, lastUpdated
-                    );
+                    const ms = new Date(lastUpdated).getTime();
+                    if (Number.isFinite(ms) && (latestMs === null || ms > latestMs)) {
+                        latestMs = ms;
+                    }
                 }
+                if (latestMs === null) {
+                    continue; // no externalized leaf (e.g. a type without attachment fields)
+                }
+                await this.base64DataManager.deleteLiveObjectAsync(
+                    resource.resourceType, resource._uuid, latestMs
+                );
             }
 
             if (!skipAccessLogAndPostSave) {
