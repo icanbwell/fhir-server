@@ -9,7 +9,11 @@ jestObj.mock('../../../operations/common/logging', () => ({
     logWarn: jestObj.fn()
 }));
 
-const { getRequestDecompressor, DecompressedSizeLimitTransform } = require('../../../utils/requestDecompressor');
+const {
+    getRequestDecompressor,
+    DecompressedSizeLimitTransform,
+    resolveMaxBytes
+} = require('../../../utils/requestDecompressor');
 const { logWarn } = require('../../../operations/common/logging');
 
 /**
@@ -139,6 +143,17 @@ describe('getRequestDecompressor', () => {
             expect.stringContaining('PAYLOAD_LIMIT'),
             expect.anything()
         );
+    });
+
+    test.each([
+        ['a size string', '1kb', 1024],
+        ['a number of bytes', 2048, 2048],
+        ['an unparseable string', 'not-a-size', 50 * 1024 * 1024],
+        ['zero', '0', 50 * 1024 * 1024],
+        ['a negative size', '-1', 50 * 1024 * 1024],
+        ['undefined', undefined, 50 * 1024 * 1024]
+    ])('resolveMaxBytes resolves %s', (_name, input, expected) => {
+        expect(resolveMaxBytes(input)).toBe(expected);
     });
 
     test('the fallback limit is still enforced, not disabled', async () => {
