@@ -128,14 +128,14 @@ const SCENARIOS = [
         verb: 'merge', sent: [['', 'A'], ['', 'B']], expectedContent: [':Ax81920', ':Bx81920']
     },
     {
-        name: '$merge changing the title of a, Y set small data on a', stored: [['a', 'A'], ['b', 'B']],
+        name: '$merge changing the title of a, Y set small data on a: the data X sent wins, as for inline data', stored: [['a', 'A'], ['b', 'B']],
         concurrentWrite: (v1) => {
             const attachment = { ...v1.content[0].attachment, data: DATA.S };
             delete attachment._blobMeta;
             return { content: [{ ...v1.content[0], attachment }, v1.content[1]] };
         },
         verb: 'merge', sent: [['a', 'A']], edit: (body) => { body.content[0].attachment.title = 'a2'; },
-        expectedContent: ['a:Ux40', 'b:Bx81920']
+        expectedContent: ['a:Ax81920', 'b:Bx81920']
     }
 ];
 
@@ -1135,18 +1135,20 @@ describe('DocumentReference attachments when a write loses a version conflict an
     });
 
     // a second conflict: Y removes a before X's bulk write, then adds it back with new data right before X's
-    // retry writes, so X retries twice; a $merge that did not change a must keep Y's new data, as for a file
+    // retry writes, so X retries twice; a $merge that sent a again has its data win, as for inline data, and one
+    // that did not send it keeps Y's new data
     test.each([
-        { name: '$merge of the description only', sent: (read, id) => descriptionOnly(read, id) },
-        { name: '$merge of the read body', sent: (read) => ({ ...read, description: 'written by X' }) },
+        { name: '$merge of the description only', sent: (read, id) => descriptionOnly(read, id), expected: ['a:Dx81920', 'b:Bx81920'] },
+        { name: '$merge of the read body', sent: (read) => ({ ...read, description: 'written by X' }), expected: ['a:Ax81920', 'b:Bx81920'] },
         {
             name: '$merge changing the title of b',
+            expected: ['a:Ax81920', 'b:Bx81920'],
             sent: (read) => ({
                 ...read, description: 'written by X',
                 content: read.content.map((c) => (c.id === 'b' ? { ...c, attachment: { ...c.attachment, title: 'b2' } } : c))
             })
         }
-    ])('a second conflict after a removed attachment came back with new data keeps the new data: $name', async ({ sent }) => {
+    ])('a second conflict after a removed attachment came back with new data: $name', async ({ sent, expected }) => {
         const clients = createSharedMockClients();
         const request = createRequestWithFlag(true, clients);
         const id = `retry-${sequence}`;
@@ -1202,12 +1204,12 @@ describe('DocumentReference attachments when a write loses a version conflict an
         }
         const current = (await request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
         expect(current.description).toBe('written by X');
-        expect(contentView(current)).toEqual(['a:Dx81920', 'b:Bx81920']);
+        expect(contentView(current)).toEqual(expected);
     });
 
     // X resends a unchanged, but Y changes a twice right before X checks a's live object, so Y's second cleanup
-    // deletes it: X re-uploads the same bytes, its write then loses a version conflict and the retry must keep
-    // Y's data, as when the object still existed
+    // deletes it: X re-uploads the same bytes, its write then loses a version conflict and the retry keeps
+    // the data X sent, as when the object still existed
     test.each([
         { name: '$merge of the read body', sent: (read) => ({ ...read, description: 'written by X' }) },
         {
@@ -1217,7 +1219,7 @@ describe('DocumentReference attachments when a write loses a version conflict an
                 content: read.content.map((c) => (c.id === 'b' ? { ...c, attachment: { ...c.attachment, title: 'b2' } } : c))
             })
         }
-    ])('a retry after re-uploading unchanged data whose object was deleted keeps the concurrent data: $name', async ({ sent }) => {
+    ])('a retry after re-uploading unchanged data whose object was deleted keeps the data X sent: $name', async ({ sent }) => {
         const clients = createSharedMockClients();
         const request = createRequestWithFlag(true, clients);
         const id = `retry-${sequence}`;
@@ -1260,7 +1262,7 @@ describe('DocumentReference attachments when a write loses a version conflict an
         }
         const current = (await request.get(`/4_0_0/DocumentReference/${id}`).set(getHeaders()).expect(200)).body;
         expect(current.description).toBe('written by X');
-        expect(contentView(current)).toEqual(['a:Dx81920', 'b:Bx81920']);
+        expect(contentView(current)).toEqual(['a:Ax81920', 'b:Bx81920']);
     });
 
     // a's live object is missing and X resends a unchanged, so X uploads the same bytes again (self-heal); Y changes

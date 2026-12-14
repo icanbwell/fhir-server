@@ -1180,10 +1180,10 @@ class Base64DataManager {
      *    (a fresh upload when the stash has them, else its own object if it still exists) and record
      *    the superseded key for cleanup. This is what makes a `$merge` retry re-assert the caller's
      *    `data` over a concurrent writer even though the original upload was hash-skipped.
-     *  Inside an array (with `ownResource`) a merge re-asserts only data the caller changed: an
-     *  element whose data it did not change takes the pointer of the current element with the same
-     *  id, or none without an id, as for a GridFS file (`_followOwnElements`). A full replace
-     *  (`smartMerge` false) and a path outside an array always re-assert.
+     *  Inside an array (with `ownResource`) the element follows its own pointer as the merge carried it,
+     *  so the data this request sent wins, as for inline data, also when it only resent what it read. An
+     *  element whose data it did not send and whose object is gone takes the pointer of the current element
+     *  with the same id (`_reconcileDivergedLeafAsync`).
      *
      * Path-aware. Returns `mergeResult` (reconciled) when the diff saw a change; a version-bumped
      * copy via `forceWriteFactory` when the diff saw nothing but the data diverges; `null` when the
@@ -1391,7 +1391,6 @@ class Base64DataManager {
         const storedPointers = [];
         const storedFileIds = new Set();
         const storedFileIdById = new Map();
-        const storedPointerById = new Map();
         const storedIds = new Set();
         const storedPairs = new Set();
         const pairOf = (fileId, pointer) => `${fileId}|${pointer.hash}|${this._toEpochMs(pointer.lastUpdated)}`;
@@ -1404,7 +1403,6 @@ class Base64DataManager {
             const id = (this._parentAt(currentResource, elementSegments, indices) || {}).id;
             if (id !== undefined) {
                 storedIds.add(id);
-                storedPointerById.set(id, pointer);
             }
             if (fileId) {
                 storedFileIds.add(fileId);
@@ -1452,21 +1450,6 @@ class Base64DataManager {
                 const sameId = element.id !== undefined ? own.find((candidate) => candidate.id === element.id) : undefined;
                 if (!sameId || !samePointer(sameId.blobMeta, blobMeta)) {
                     blobMeta = undefined; // this request's inline data or GridFS upload, or a side that cannot be told
-                }
-            }
-            // A merge that did not change this data keeps no pointer of its own read the current
-            // version does not hold, as for a file: the current pointer of the element with the same
-            // id wins (also when it has none), and without an id none rather than old bytes.
-            if (blobMeta && smartMerge !== false && !storedPointers.some((pointer) => samePointer(pointer, blobMeta))) {
-                const read = own.find((candidate) => samePointer(candidate.blobMeta, blobMeta));
-                const stash = read && read.originalData;
-                if (read && !(stash && (stash.dataChanged ?? stash.changed))) {
-                    const element = this._parentAt(mergedObject, elementSegments, indices) || {};
-                    if (element.id === undefined) {
-                        blobMeta = undefined;
-                    } else if (storedIds.has(element.id)) {
-                        blobMeta = storedPointerById.get(element.id);
-                    }
                 }
             }
             // A stored pointer with the hash of this request's own upload for the element with the
@@ -1553,6 +1536,12 @@ class Base64DataManager {
         let lastUpdatedMs;
         let rawSize = incomingRawSize;
         const keyHash = this._liveKeyHash(dataSegments, incomingHash);
+        // Data this request only resent and has no bytes for: its own object may be deleted by a
+        // concurrent writer after any check, so the element follows the current one instead.
+        if (!bytes && previous && !(previous.dataChanged ?? previous.changed) &&
+            this._followCurrentElement(docToWrite, leaf, requestInfo, currentResource)) {
+            return;
+        }
         if (incomingLastUpdated && !bytes) {
             const incomingMs = this._toEpochMs(incomingLastUpdated);
             const incomingKey = this._buildLiveKey(docToWrite.resourceType, docToWrite._uuid, incomingMs, keyHash);
@@ -1600,6 +1589,48 @@ class Base64DataManager {
             dataChanged: previous ? (previous.dataChanged ?? previous.changed) : !!bytes,
             lastUpdated: new Date(lastUpdatedMs), rawSize, previousLastUpdated
         });
+    }
+
+    /**
+     * Last resort for an array element whose data this request did not change: its own object is gone
+     * and it holds no bytes to upload again. The element takes the pointer of the current element with
+     * the same id, or none without an id. False, nothing done: outside an array, or no current element
+     * with this id.
+     * @param {Object} docToWrite
+     * @param {Object} leaf - as `_collectDivergedLeaves` returns it.
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @param {Object} currentResource
+     * @returns {boolean}
+     * @private
+     */
+    _followCurrentElement (docToWrite, leaf, requestInfo, currentResource) {
+        const { dataSegments, blobMetaLeaf, indices } = leaf;
+        if (indices.length === 0) {
+            return false;
+        }
+        const elementSegments = dataSegments.slice(0, dataSegments.lastIndexOf('[]') + 2);
+        const targetParent = this._parentAt(docToWrite, dataSegments, indices);
+        const id = (this._parentAt(docToWrite, elementSegments, indices) || {}).id;
+        let pointer;
+        if (id !== undefined) {
+            this._processPathsSync(currentResource, dataSegments, [], ({ parent, indices: at }) => {
+                const element = this._parentAt(currentResource, elementSegments, at) || {};
+                if (element.id === id && parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash) {
+                    pointer = parent[blobMetaLeaf];
+                }
+            });
+        }
+        if (id !== undefined && !pointer) {
+            return false; // the element is gone from the current version: it comes back with its own object
+        }
+        if (pointer) {
+            targetParent[blobMetaLeaf] = { ...pointer };
+        } else {
+            this._clearField(targetParent, blobMetaLeaf);
+        }
+        this._stashOriginalData(requestInfo, docToWrite._uuid, dataSegments, indices, undefined);
+        this._stashCurrentData(requestInfo, docToWrite._uuid, dataSegments, indices, undefined);
+        return true;
     }
 
     /**
