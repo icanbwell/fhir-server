@@ -73,8 +73,8 @@ request examples. Stop the stack with `make down`.
   databases (`fhir-w<JEST_WORKER_ID>`, set in `TestMongoDatabaseManager`), so CI runs the integration
   tests with `--maxWorkers=2`. Tests must not share files or other global state across test files.
 - Tests that need the real ClickHouse container are listed in `jest/testGroups.js`. CI runs them
-  in their own job (`JEST_TEST_GROUP=clickhouse`, one process, shared tables) and everything else with
-  `JEST_TEST_GROUP=default`, where no container starts. A new test that enables ClickHouse
+  in chunks 15 and 16 (`JEST_TEST_GROUP=clickhouse`, one process each, shared tables) and everything
+  else in chunks 1 to 14 with `JEST_TEST_GROUP=default`, where no container starts. A new test that enables ClickHouse
   (`ENABLE_CLICKHOUSE=1`, `CLICKHOUSE_HOST`, a real `ClickHouseClientManager`) must be added to that list.
   Unset, `JEST_TEST_GROUP` runs everything.
 - `make tests`/`yarn test` runs the full suite in one Node process with `--max-old-space-size=20240`

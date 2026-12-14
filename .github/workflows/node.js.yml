@@ -62,22 +62,40 @@ jobs:
         run: corepack enable
       - run: | # retry since mongo memory server fails to download sometimes
           yarn install || yarn install
+      - name: select the tests of this chunk
+        run: |
+          DEFAULT_CHUNKS=14
+          CHUNK=${{ matrix.shard }}
+          if [ "$CHUNK" -le "$DEFAULT_CHUNKS" ]; then
+            {
+              echo "JEST_TEST_GROUP=default"
+              echo "JEST_WORKERS=${{ inputs.workers || 2 }}"
+              echo "JEST_SHARD=$CHUNK/$DEFAULT_CHUNKS"
+              echo "NODE_HEAP_MB=6144"
+            } >> "$GITHUB_ENV"
+          else
+            {
+              echo "JEST_TEST_GROUP=clickhouse"
+              echo "JEST_WORKERS=1"
+              echo "JEST_SHARD=$((CHUNK - DEFAULT_CHUNKS))/$((${{ strategy.job-total }} - DEFAULT_CHUNKS))"
+              echo "NODE_HEAP_MB=10240"
+            } >> "$GITHUB_ENV"
+          fi
       - name: start resource sampler
         run: |
           nohup vmstat -n 5 > "$RUNNER_TEMP/vmstat.log" 2>&1 &
-      # The workers share one MongoDB; each uses its own databases (see TestMongoDatabaseManager).
-      # The tests that need ClickHouse run in the test-clickhouse job, so no container starts here.
+      # Chunks 1 to 14 run every test except the ClickHouse ones, with workers that share one
+      # MongoDB and each use their own databases (see TestMongoDatabaseManager); no container starts.
+      # Chunks 15 and 16 run the tests that need ClickHouse, one process each because those tests
+      # share a container and truncate its tables.
       - name: jest
         run: |
-          ./node_modules/.bin/jest --config jest.config.js --no-watchman --silent --maxWorkers=${{ inputs.workers || 2 }} --forceExit --logHeapUsage --coverage --coverageReporters=json --shard=${{ matrix.shard }}/${{ strategy.job-total }}
-        env:
-          JEST_TEST_GROUP: default
-          NODE_OPTIONS: "--max-old-space-size=6144 --expose-gc"
+          NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB --expose-gc" ./node_modules/.bin/jest --config jest.config.js --no-watchman --silent --maxWorkers=$JEST_WORKERS --forceExit --logHeapUsage --coverage --coverageReporters=json --shard=$JEST_SHARD
       - name: resource usage
         if: ${{ !cancelled() }}
         run: |
           pkill vmstat || true
-          awk -v workers="${{ inputs.workers || 2 }}" -v shard="${{ matrix.shard }}" '
+          awk -v workers="$JEST_WORKERS" -v shard="${{ matrix.shard }}" -v group="$JEST_TEST_GROUP" '
             NR == 2 { for (i = 1; i <= NF; i++) col[$i] = i; next }
             NR > 3 && $1 ~ /^[0-9]+$/ {
               busy = 100 - $col["id"]; n++; sum += busy
@@ -89,7 +107,7 @@ jobs:
             }
             END {
               if (n == 0) { print "no samples"; exit }
-              printf "| shard %s | workers %s | samples %d | cpu avg %.0f%% | cpu max %.0f%% | samples >= 90%% cpu %.0f%% | io wait avg %.0f%% | min available memory %.1f GB |\n", shard, workers, n, sum / n, max, 100 * high / n, iowait / n, minAvail / 1048576
+              printf "| chunk %s (%s) | workers %s | samples %d | cpu avg %.0f%% | cpu max %.0f%% | samples >= 90%% cpu %.0f%% | io wait avg %.0f%% | min available memory %.1f GB |\n", shard, group, workers, n, sum / n, max, 100 * high / n, iowait / n, minAvail / 1048576
             }' "$RUNNER_TEMP/vmstat.log" | tee -a "$GITHUB_STEP_SUMMARY"
           free -m | tee -a "$GITHUB_STEP_SUMMARY"
       - name: upload coverage
@@ -97,36 +115,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: coverage-part-integration-${{ matrix.shard }}
-          path: coverage/coverage-final.json
-          if-no-files-found: warn
-          retention-days: 1
-  test-clickhouse:
-    runs-on: ubuntu-latest
-    name: test (clickhouse)
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Use Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version-file: '.nvmrc'
-      - name: Enable Corepack
-        run: corepack enable
-      - run: | # retry since mongo memory server fails to download sometimes
-          yarn install || yarn install
-      # These tests share one ClickHouse container and truncate its tables, so they run in one process.
-      - name: jest (clickhouse)
-        run: |
-          ./node_modules/.bin/jest --config jest.config.js --no-watchman --silent --runInBand --forceExit --logHeapUsage --coverage --coverageReporters=json
-        env:
-          JEST_TEST_GROUP: clickhouse
-          NODE_OPTIONS: "--max-old-space-size=10240 --expose-gc"
-      - name: upload coverage
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: coverage-part-clickhouse
           path: coverage/coverage-final.json
           if-no-files-found: warn
           retention-days: 1
@@ -161,7 +149,7 @@ jobs:
   coverage:
     runs-on: ubuntu-latest
     name: coverage report
-    needs: [ build, test-clickhouse, test-unit ]
+    needs: [ build, test-unit ]
     if: ${{ !cancelled() }}
     steps:
       - uses: actions/checkout@v7
