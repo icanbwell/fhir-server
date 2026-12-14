@@ -29,6 +29,7 @@ const LOG_MESSAGE = 'Patient scoped token read a resource type with no patient f
 const PATIENT_WILDCARD = 'patient/*.* user/*.* access/*.*';
 const PATIENT_SYSTEM_WILDCARD = 'patient/*.* system/*.* access/*.*';
 const PATIENT_ONE_CODE = 'patient/*.read user/*.read access/client.*';
+const PATIENT_TWO_CODES = 'patient/*.read user/*.read access/client.* access/other.*';
 const SERVICE_WILDCARD = 'user/*.* access/*.*';
 
 function createMockInstance (ClassType) {
@@ -54,6 +55,8 @@ describe('ScopesValidator patient-scoped non-patient read log', () => {
                 user: 'test-user',
                 scope,
                 userType: 'test-user-type',
+                issuer: 'https://issuer.example/pool-a',
+                clientId: 'client-a',
                 personIdFromJwtToken: 'person-1'
             },
             resourceType,
@@ -88,12 +91,15 @@ describe('ScopesValidator patient-scoped non-patient read log', () => {
     });
 
     test.each([
-        // scope, resourceType, hasWildcardAccess
-        [PATIENT_WILDCARD, 'Bundle', true],
-        [PATIENT_WILDCARD, 'Practitioner', true],
-        [PATIENT_SYSTEM_WILDCARD, 'Bundle', true],
-        [PATIENT_ONE_CODE, 'Bundle', false]
-    ])('flag on: scope %p reading %s is logged with hasWildcardAccess=%p', async (scope, resourceType, hasWildcardAccess) => {
+        // scope, resourceType, accessCodes, hasWildcardAccess
+        [PATIENT_WILDCARD, 'Bundle', ['*'], true],
+        [PATIENT_WILDCARD, 'Practitioner', ['*'], true],
+        [PATIENT_SYSTEM_WILDCARD, 'Bundle', ['*'], true],
+        [PATIENT_ONE_CODE, 'Bundle', ['client'], false],
+        [PATIENT_TWO_CODES, 'Bundle', ['client', 'other'], false]
+    ])('flag on: scope %p reading %s is logged with accessCodes=%p and hasWildcardAccess=%p', async (
+        scope, resourceType, accessCodes, hasWildcardAccess
+    ) => {
         setFlag('true');
 
         const result = await validate({ scope, resourceType });
@@ -106,10 +112,29 @@ describe('ScopesValidator patient-scoped non-patient read log', () => {
                 accessRequested: 'read',
                 action: 'search',
                 userType: 'test-user-type',
+                issuer: 'https://issuer.example/pool-a',
+                clientId: 'client-a',
+                accessCodes,
                 hasWildcardAccess,
                 hasPersonId: true
             }
         ]]);
+    });
+
+    test('flag on: a request without issuer or client id is still logged', async () => {
+        setFlag('true');
+
+        const result = await scopesValidator.isScopesValidAsync({
+            requestInfo: { user: 'test-user', scope: PATIENT_WILDCARD, personIdFromJwtToken: 'person-1' },
+            resourceType: 'Bundle',
+            accessRequested: 'read',
+            action: 'search'
+        });
+
+        expect(result).toBeUndefined();
+        expect(logged()).toHaveLength(1);
+        expect(logged()[0][1].issuer).toBeUndefined();
+        expect(logged()[0][1].clientId).toBeUndefined();
     });
 
     test.each([
@@ -144,7 +169,7 @@ describe('ScopesValidator patient-scoped non-patient read log', () => {
         expect(logged()).toEqual([]);
     });
 
-    test('the log line carries no user identifier and no scope string', async () => {
+    test('the log line carries no user identifier, person id or scope string', async () => {
         setFlag('true');
 
         await validate({ scope: PATIENT_WILDCARD, resourceType: 'Bundle' });

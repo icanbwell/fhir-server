@@ -226,12 +226,15 @@ class ScopesValidator {
                             this.configManager.logPatientScopeNonPatientResourceReads &&
                             this.scopesManager.hasPatientScope({scope})
                         ) {
-                            // no user identifier or scope string: this line is for counting only
+                            // names the issuer, client and tenant access codes; never a user or the scope string
                             logInfo('Patient scoped token read a resource type with no patient filter', {
                                 resourceType,
                                 accessRequested,
                                 action,
                                 userType: requestInfo.userType,
+                                issuer: requestInfo.issuer,
+                                clientId: requestInfo.clientId,
+                                accessCodes,
                                 hasWildcardAccess: accessCodes.includes('*'),
                                 hasPersonId: Boolean(requestInfo.personIdFromJwtToken)
                             });
