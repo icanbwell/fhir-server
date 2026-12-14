@@ -5,6 +5,11 @@ name: Node.js CI
 
 on:
   workflow_dispatch:
+    inputs:
+      workers:
+        description: 'Jest workers per integration shard'
+        required: false
+        default: '2'
   push:
     branches:
       - main
@@ -57,14 +62,36 @@ jobs:
         run: corepack enable
       - run: | # retry since mongo memory server fails to download sometimes
           yarn install || yarn install
-      # Two workers share one MongoDB; each uses its own databases (see TestMongoDatabaseManager).
+      - name: start resource sampler
+        run: |
+          nohup vmstat -n 5 > "$RUNNER_TEMP/vmstat.log" 2>&1 &
+      # The workers share one MongoDB; each uses its own databases (see TestMongoDatabaseManager).
       # The tests that need ClickHouse run in the test-clickhouse job, so no container starts here.
       - name: jest
         run: |
-          ./node_modules/.bin/jest --config jest.config.js --no-watchman --silent --maxWorkers=2 --forceExit --logHeapUsage --coverage --coverageReporters=json --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+          ./node_modules/.bin/jest --config jest.config.js --no-watchman --silent --maxWorkers=${{ inputs.workers || 2 }} --forceExit --logHeapUsage --coverage --coverageReporters=json --shard=${{ matrix.shard }}/${{ strategy.job-total }}
         env:
           JEST_TEST_GROUP: default
           NODE_OPTIONS: "--max-old-space-size=6144 --expose-gc"
+      - name: resource usage
+        if: ${{ !cancelled() }}
+        run: |
+          pkill vmstat || true
+          awk -v workers="${{ inputs.workers || 2 }}" -v shard="${{ matrix.shard }}" '
+            NR == 2 { for (i = 1; i <= NF; i++) col[$i] = i; next }
+            NR > 3 && $1 ~ /^[0-9]+$/ {
+              busy = 100 - $col["id"]; n++; sum += busy
+              if (busy > max) max = busy
+              if (busy >= 90) high++
+              avail = $col["free"] + $col["buff"] + $col["cache"]
+              if (n == 1 || avail < minAvail) minAvail = avail
+              iowait += $col["wa"]
+            }
+            END {
+              if (n == 0) { print "no samples"; exit }
+              printf "| shard %s | workers %s | samples %d | cpu avg %.0f%% | cpu max %.0f%% | samples >= 90%% cpu %.0f%% | io wait avg %.0f%% | min available memory %.1f GB |\n", shard, workers, n, sum / n, max, 100 * high / n, iowait / n, minAvail / 1048576
+            }' "$RUNNER_TEMP/vmstat.log" | tee -a "$GITHUB_STEP_SUMMARY"
+          free -m | tee -a "$GITHUB_STEP_SUMMARY"
       - name: upload coverage
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
