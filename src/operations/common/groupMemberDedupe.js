@@ -163,8 +163,8 @@ function entryIndexesOfRepeatedMembers(memberUuids) {
 }
 
 /**
- * The uuid a member's entity.reference resolves to, computed the way referenceGlobalIdHandler
- * stamps entity._uuid on save, so `Patient/x`, `Patient/x|<owner>` and `Patient/<uuid>` are the
+ * The uuid a member's entity.reference resolves to, computed the way the write serializer's reference
+ * enrichment (`enrichReference`) stamps entity._uuid on save, so `Patient/x`, `Patient/x|<owner>` and `Patient/<uuid>` are the
  * same member. As on save, a reference with no `|<owner>` uses the entity's own
  * _sourceAssigningAuthority when it has one, and the Group's otherwise.
  *

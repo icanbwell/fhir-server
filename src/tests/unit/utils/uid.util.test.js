@@ -5,11 +5,8 @@ const {
     getHash,
     generateUUID,
     isUuid,
-    generateUUIDv5,
-    convertToMongoUuid,
-    convertFromMongoUuid
+    generateUUIDv5
 } = require('../../../utils/uid.util');
-const { UUID } = require('mongodb').BSON;
 
 describe('uid.util', () => {
     describe('getHash', () => {
@@ -37,6 +34,10 @@ describe('uid.util', () => {
             const uuid1 = generateUUIDv5('test-name');
             const uuid2 = generateUUIDv5('test-name');
             expect(uuid1).toBe(uuid2);
+        });
+
+        test('returns the known uuid for a known name', () => {
+            expect(generateUUIDv5('2354|A')).toStrictEqual('a28ad76e-41dd-5c0d-b52d-a5841690c3bd');
         });
 
         test('returns different UUIDs for different names', () => {
@@ -97,37 +98,6 @@ describe('uid.util', () => {
         test('returns truthy for UUID without dashes pattern match', () => {
             // The regex checks for the standard dashed format
             expect(isUuid('12345678-1234-1234-1234-123456789abc')).toBeTruthy();
-        });
-    });
-
-    describe('convertToMongoUuid', () => {
-        test('returns same UUID instance if already a UUID', () => {
-            const mongoUuid = new UUID();
-            const result = convertToMongoUuid(mongoUuid);
-            expect(result).toBe(mongoUuid);
-        });
-
-        test('converts hex string to mongo UUID', () => {
-            const hexString = '550e8400e29b41d4a716446655440000';
-            const result = convertToMongoUuid(hexString);
-            expect(result).toBeInstanceOf(UUID);
-        });
-    });
-
-    describe('convertFromMongoUuid', () => {
-        test('converts mongo UUID to hex string with dashes', () => {
-            const hexString = '550e8400e29b41d4a716446655440000';
-            const mongoUuid = UUID.createFromHexString(hexString);
-            const result = convertFromMongoUuid(mongoUuid);
-            expect(typeof result).toBe('string');
-            expect(result).toContain('-');
-        });
-
-        test('roundtrip: convertTo then convertFrom returns equivalent string', () => {
-            const hexString = '550e8400e29b41d4a716446655440000';
-            const mongoUuid = convertToMongoUuid(hexString);
-            const result = convertFromMongoUuid(mongoUuid);
-            expect(result.replace(/-/g, '')).toBe(hexString);
         });
     });
 });

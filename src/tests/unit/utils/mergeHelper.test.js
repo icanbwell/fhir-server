@@ -77,6 +77,30 @@ describe('mergeHelper - mergeObject', () => {
             expect(result.name).toHaveLength(1);
         });
 
+        test.each([
+            {
+                name: 'the same items in a different order',
+                old: [{ val: 1 }, { val: 2 }, { val: 3 }],
+                newer: [{ val: 3 }, { val: 1 }, { val: 2 }],
+                expected: [{ val: 1 }, { val: 2 }, { val: 3 }]
+            },
+            {
+                name: 'an item that is also in the stored array past the end of the stored array',
+                old: [{ val: 1 }],
+                newer: [{ val: 2 }, { val: 3 }, { val: 1 }],
+                expected: [{ val: 1 }, { val: 2 }, { val: 3 }]
+            },
+            {
+                name: 'one changed item among unchanged items at the same positions',
+                old: [{ val: 1 }, { val: 2 }, { val: 3 }],
+                newer: [{ val: 1 }, { val: 20 }, { val: 3 }],
+                expected: [{ val: 1 }, { val: 2 }, { val: 3 }, { val: 20 }]
+            }
+        ])('appends only the items not in the stored array given $name', ({ old, newer, expected }) => {
+            const result = mergeObject({ items: old }, { items: newer });
+            expect(result.items).toEqual(expected);
+        });
+
         test('null items in new array are handled without crash', () => {
             const old = { items: [{ val: 1 }] };
             const newer = { items: [null, { val: 2 }] };

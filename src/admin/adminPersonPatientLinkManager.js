@@ -1,8 +1,6 @@
 const { DatabaseQueryFactory } = require('../dataLayer/databaseQueryFactory');
-const { AdminResourceWriter } = require('./adminResourceWriter');
 const { FhirOperationsManager } = require('../operations/fhirOperationsManager');
 const { PostSaveProcessor } = require('../dataLayer/postSaveProcessor');
-const { logInfo } = require('../operations/common/logging');
 const { assertTypeEquals } = require('../utils/assertType');
 const { isUuid } = require('../utils/uid.util');
 const { SecurityTagSystem } = require('../utils/securityTagSystem');
@@ -21,7 +19,6 @@ class AdminPersonPatientLinkManager {
     /**
      * constructor
      * @param {DatabaseQueryFactory} databaseQueryFactory
-     * @param {AdminResourceWriter} adminResourceWriter
      * @param {FhirOperationsManager} fhirOperationsManager
      * @param {PostSaveProcessor} postSaveProcessor
      * @param {RemoveHelper} removeHelper
@@ -31,7 +28,6 @@ class AdminPersonPatientLinkManager {
     constructor (
         {
             databaseQueryFactory,
-            adminResourceWriter,
             fhirOperationsManager,
             postSaveProcessor,
             removeHelper,
@@ -44,12 +40,6 @@ class AdminPersonPatientLinkManager {
          */
         this.databaseQueryFactory = databaseQueryFactory;
         assertTypeEquals(databaseQueryFactory, DatabaseQueryFactory);
-
-        /**
-         * @type {AdminResourceWriter}
-         */
-        this.adminResourceWriter = adminResourceWriter;
-        assertTypeEquals(adminResourceWriter, AdminResourceWriter);
 
         /**
          * @type {FhirOperationsManager}
@@ -129,83 +119,6 @@ class AdminPersonPatientLinkManager {
             req,
             input: { bwellPersonId, externalPersonId }
         });
-    }
-
-    /**
-     * Removes a person to person link through the admin resource writer, which `deletePersonAsync`
-     * uses to unlink the Person it deletes. Finds the parent Person by `_uuid` or `_sourceId`
-     * and removes its links that name the child Person by `reference` or by `_uuid`.
-     * @param {import('http').IncomingMessage} req
-     * @param {string} bwellPersonId
-     * @param {string} externalPersonId
-     * @return {Promise<Object>}
-     */
-    async removePersonToPersonLinkThroughWriterAsync ({ req, bwellPersonId, externalPersonId }) {
-        bwellPersonId = bwellPersonId.replace('Person/', '');
-        externalPersonId = externalPersonId.replace('Person/', '');
-
-        /**
-         * @type {DatabaseQueryManager}
-         */
-        const databaseQueryManager = this.databaseQueryFactory.createQuery({
-            resourceType: 'Person',
-            base_version
-        });
-        const requestInfo = this.fhirOperationsManager.getRequestInfo(req);
-
-        /**
-         * @type {Person}
-         */
-        const bwellPerson = await databaseQueryManager.fastFindOneAsync({
-            query: { [isUuid(bwellPersonId) ? '_uuid' : '_sourceId']: bwellPersonId }
-        });
-        if (bwellPerson) {
-            if (bwellPerson.link) {
-                // check if a link target already exists in bwellPerson for externalPersonId
-                if (!bwellPerson.link.some(l => l.target && (
-                    l.target.reference === `Person/${externalPersonId}` ||
-                    l.target._uuid === `Person/${externalPersonId}`
-                ))) {
-                    return {
-                        message: `No Link exists from Person/${bwellPersonId} to Person/${externalPersonId}`,
-                        bwellPersonId,
-                        externalPersonId
-                    };
-                } else {
-                    logInfo('link before', { link: bwellPerson.link });
-                    bwellPerson.link = bwellPerson.link.filter(l => (
-                        l.target.reference !== `Person/${externalPersonId}` &&
-                        l.target._uuid !== `Person/${externalPersonId}`
-                    ));
-                    logInfo('link after', { link: bwellPerson.link });
-                }
-            } else {
-                return {
-                    message: `No Link exists from Person/${bwellPersonId} to Person/${externalPersonId}`,
-                    bwellPersonId,
-                    externalPersonId
-                };
-            }
-            await this.adminResourceWriter.writeAsync({
-                requestInfo,
-                base_version,
-                resourceType: 'Person',
-                resource: bwellPerson,
-                smartMerge: false
-            });
-
-            return {
-                message: `Removed link from Person/${bwellPersonId} to Person/${externalPersonId}`,
-                bwellPersonId,
-                externalPersonId
-            };
-        } else {
-            return {
-                message: `No Person found with id ${bwellPersonId}`,
-                bwellPersonId,
-                externalPersonId
-            };
-        }
     }
 
     /**
@@ -379,7 +292,9 @@ class AdminPersonPatientLinkManager {
     }
 
     /**
-     * deletes a Person and remove any links to it
+     * deletes a Person and remove any links to it. Each Person that links to it, in any tenant,
+     * has the link removed through the admin write runner's cleanup operation, and is answered
+     * with the id it is stored with.
      * @param {import('http').IncomingMessage} req
      * @param {string} requestId
      * @param {string} personId
@@ -411,12 +326,16 @@ class AdminPersonPatientLinkManager {
         // iterate and remove links to this person
         while (await personsLinkingToThisPersonId.hasNext()) {
             const parentPerson = await personsLinkingToThisPersonId.next();
-            const removePersonResult = await this.removePersonToPersonLinkThroughWriterAsync({
+            await this.adminWriteRunner.runAsync({
+                operation: 'removeLinkToDeletedPerson',
                 req,
+                input: { personId: parentPerson._uuid, deletedPersonId: personId }
+            });
+            parentPersonResponses.push({
+                message: `Removed link from Person/${parentPerson.id} to Person/${personId}`,
                 bwellPersonId: parentPerson.id,
                 externalPersonId: personId
             });
-            parentPersonResponses.push(removePersonResult);
         }
 
         const personToDelete = await databaseQueryManager.fastFindOneAsync({

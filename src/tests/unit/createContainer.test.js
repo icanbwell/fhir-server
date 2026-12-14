@@ -25,9 +25,9 @@
  *  - INV-G4: conditional registrations (kafkaClient, kafkaClientV2, clickHouseClientManager, ...)
  *    must resolve to the flag-appropriate implementation, not silently default to the "real" one
  *    when a feature is disabled (which would attempt real I/O in every environment).
- *  - INV-G5: preSaveHandlers documented ordering constraints (UuidColumnHandler after
- *    SourceAssigningAuthorityColumnHandler, ReferenceGlobalIdHandler after both) must hold, since
- *    getting this backwards silently corrupts every written resource's uuid/reference fields.
+ *  - INV-G5: preSaveHandlers documented ordering constraint (UuidColumnHandler after
+ *    SourceAssigningAuthorityColumnHandler) must hold, since getting this backwards silently
+ *    corrupts every written resource's uuid field.
  */
 
 const { describe, test, expect, jest: jestObj } = require('@jest/globals');
@@ -69,7 +69,6 @@ const { MergeManager } = require('../../operations/merge/mergeManager');
 const { MongoBulkWriteExecutor } = require('../../dataLayer/bulkWriteExecutors/mongoBulkWriteExecutor');
 const { SourceAssigningAuthorityColumnHandler } = require('../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
 const { UuidColumnHandler } = require('../../preSaveHandlers/handlers/uuidColumnHandler');
-const { ReferenceGlobalIdHandler } = require('../../preSaveHandlers/handlers/referenceGlobalIdHandler');
 const { OperationAccessManager } = require('../../utils/operationAccessManager');
 const { CMSManager } = require('../../utils/cmsManager');
 const { DelegatedAccessManager } = require('../../utils/delegatedAccessManager');
@@ -111,14 +110,18 @@ const { PatchBuilder } = require('../../operations/writePipeline/steps/build/pat
 const { PatchWriter } = require('../../operations/writePipeline/steps/write/patchWriter');
 const {
     ADMIN_LINK_WRITE_PROFILE,
+    ADMIN_LINK_CLEANUP_WRITE_PROFILE,
     ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
 } = require('../../operations/writePipeline/operations/admin/profile');
 const { ADMIN_OPERATIONS } = require('../../operations/writePipeline/operations/admin/adminOperations');
 const { AdminResponder } = require('../../operations/writePipeline/operations/admin/responder');
 const { ValidateResultStep } = require('../../operations/writePipeline/steps/validateResultStep');
 const { AdminTargetLoader } = require('../../operations/writePipeline/steps/load/adminTargetLoader');
+const { AnyTenantFinder } = require('../../operations/writePipeline/steps/load/anyTenantFinder');
 const { AdminTargetsAccessChecker } = require('../../operations/writePipeline/steps/access/adminTargetsAccessChecker');
 const { AdminResultAccessChecker } = require('../../operations/writePipeline/steps/access/adminResultAccessChecker');
+const { AccessTagChangeChecker } = require('../../operations/writePipeline/steps/access/accessTagChangeChecker');
+const { DelegatedOwnConsentResultChecker } = require('../../operations/writePipeline/steps/access/delegatedOwnConsentResultChecker');
 const { AdminBuilder } = require('../../operations/writePipeline/steps/build/adminBuilder');
 const { AdminWriteRunner } = require('../../admin/adminWriteRunner');
 const { ImportResponder } = require('../../operations/writePipeline/operations/import/responder');
@@ -366,6 +369,17 @@ describe('createContainer', () => {
 
     test('writePipeline still resolves the $merge and create profiles to their steps', () => {
         const pipeline = createContainer().writePipeline;
+        expect(MERGE_WRITE_PROFILE.variants).toStrictEqual({
+            findExisting: 'bulkViewControlMerge',
+            accessOnResult: 'delegatedOwnConsent'
+        });
+        expect(pipeline.stepVariants.accessOnResult.delegatedOwnConsent).toBeInstanceOf(AccessCheckStep);
+        expect(pipeline.stepVariants.accessOnResult.delegatedOwnConsent.accessChecker).toBeInstanceOf(
+            DelegatedOwnConsentResultChecker
+        );
+        expect(pipeline.stepVariants.accessOnResult.delegatedOwnConsent.accessChecker.accessTagChangeChecker).toBeNull();
+        expect(pipeline.accessOnResultStep.accessChecker).toBeInstanceOf(DelegatedOwnConsentResultChecker);
+        expect(pipeline.accessOnResultStep.accessChecker.accessTagChangeChecker).toBeInstanceOf(AccessTagChangeChecker);
         expect(pipeline.identifyStep.identityResolver).toBeInstanceOf(SourceIdentityResolver);
         expect(pipeline.buildDocumentStep.builder).toBeInstanceOf(SmartMergeBuilder);
         expect(pipeline.writeStep.writer).toBeInstanceOf(VersionedWriter);
@@ -380,7 +394,14 @@ describe('createContainer', () => {
             name: 'patch',
             accessRequested: 'u',
             action: 'patch',
-            off: ['identify', 'prepareBody', 'validateIncoming', 'validateNewResource', 'validateAgainstStored'],
+            off: [
+                'identify',
+                'prepareBody',
+                'validateIncoming',
+                'validateNewResource',
+                'serialize',
+                'validateAgainstStored'
+            ],
             variants: {
                 findExisting: 'search',
                 accessBeforeBuild: 'stored',
@@ -402,6 +423,7 @@ describe('createContainer', () => {
                 'prepareBody',
                 'validateIncoming',
                 'validateNewResource',
+                'serialize',
                 'validateAgainstStored'
             ],
             variants: {
@@ -424,6 +446,7 @@ describe('createContainer', () => {
                 'prepareBody',
                 'validateIncoming',
                 'validateNewResource',
+                'serialize',
                 'validateAgainstStored'
             ],
             variants: {
@@ -434,6 +457,41 @@ describe('createContainer', () => {
                 accessOnResult: 'admin'
             }
         });
+    });
+
+    test('the admin link cleanup profile is the admin link profile with the Person found in any tenant and both access checks and the result validation off', () => {
+        expect(ADMIN_LINK_CLEANUP_WRITE_PROFILE).toStrictEqual({
+            name: 'adminLinkCleanup',
+            accessRequested: 'u',
+            action: 'admin',
+            off: [
+                'scopeCheck',
+                'identify',
+                'prepareBody',
+                'validateIncoming',
+                'validateNewResource',
+                'serialize',
+                'validateAgainstStored',
+                'accessBeforeBuild',
+                'validateResult',
+                'accessOnResult'
+            ],
+            variants: {
+                findExisting: 'adminTargetsAnyTenant',
+                buildDocument: 'admin'
+            }
+        });
+    });
+
+    test('writePipeline registers the cleanup profile and finds its Person with a loader that reads any tenant', () => {
+        const container = createContainer();
+        const { findExisting } = container.writePipeline.stepVariants;
+
+        expect(container.writePipeline.registeredProfiles.has(ADMIN_LINK_CLEANUP_WRITE_PROFILE)).toBe(true);
+        const loader = findExisting.adminTargetsAnyTenant.existingResourceLoader;
+        expect(loader).toBeInstanceOf(AdminTargetLoader);
+        expect(loader.targetFinder).toBeInstanceOf(AnyTenantFinder);
+        expect(container.adminTargetLoader.targetFinder).toBe(container.accessFilteredFinder);
     });
 
     test('writePipeline registers both admin profiles and wires the admin variants to the registered admin services', () => {
@@ -467,9 +525,13 @@ describe('createContainer', () => {
     });
 
     test.each(Object.keys(ADMIN_OPERATIONS))(
-        'the %s admin operation runs under one of the two admin profiles',
+        'the %s admin operation runs under one of the admin profiles',
         (operationName) => {
-            expect([ADMIN_LINK_WRITE_PROFILE.name, ADMIN_PATIENT_REFERENCE_WRITE_PROFILE.name]).toContain(
+            expect([
+                ADMIN_LINK_WRITE_PROFILE.name,
+                ADMIN_LINK_CLEANUP_WRITE_PROFILE.name,
+                ADMIN_PATIENT_REFERENCE_WRITE_PROFILE.name
+            ]).toContain(
                 ADMIN_OPERATIONS[`${operationName}`].profile
             );
         }
@@ -506,20 +568,17 @@ describe('createContainer', () => {
         expect(writer.customTracer).toBe(container.customTracer);
     });
 
-    test('preSaveManager orders SourceAssigningAuthorityColumnHandler before UuidColumnHandler before ReferenceGlobalIdHandler', () => {
+    test('preSaveManager orders SourceAssigningAuthorityColumnHandler before UuidColumnHandler', () => {
         // preSave.js's factory comment: "UuidColumnHandler MUST come after
-        // SourceAssigningAuthorityColumnHandler since it uses sourceAssigningAuthority value" and
-        // "ReferenceGlobalIdHandler should come after SourceAssigningAuthorityColumnHandler and
-        // UuidColumnHandler". If a future edit reorders these, resources get uuid/reference-global-id
-        // fields computed from a stale/absent sourceAssigningAuthority -- a silent data-quality bug.
+        // SourceAssigningAuthorityColumnHandler since it uses sourceAssigningAuthority value".
+        // If a future edit reorders these, resources get uuid fields computed from a stale/absent
+        // sourceAssigningAuthority -- a silent data-quality bug.
         const container = createContainer();
         const handlers = container.preSaveManager.preSaveHandlers;
         const idxSAA = handlers.findIndex((h) => h instanceof SourceAssigningAuthorityColumnHandler);
         const idxUuid = handlers.findIndex((h) => h instanceof UuidColumnHandler);
-        const idxRef = handlers.findIndex((h) => h instanceof ReferenceGlobalIdHandler);
         expect(idxSAA).toBeGreaterThanOrEqual(0);
         expect(idxUuid).toBeGreaterThan(idxSAA);
-        expect(idxRef).toBeGreaterThan(idxUuid);
     });
 
     test('accessManager wires accessProviders to the shared cmsManager/delegatedAccessManager/resourceOperationAccessProvider singletons, in order', () => {

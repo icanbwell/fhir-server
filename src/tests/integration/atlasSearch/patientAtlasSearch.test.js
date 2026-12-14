@@ -25,6 +25,7 @@ const {
     getHeadersWithAdmin,
     createTestRequest
 } = require('../common');
+const { getWorkerDatabaseName } = require('../workerDatabaseName');
 
 const silentAdminLogger = { logInfo: () => {} };
 const SEARCH_URL = '/4_0_0/Patient?family=Smith&given=John&_bundle=1';
@@ -42,7 +43,7 @@ async function recreateAtlasSearchIndexesAsync () {
     const client = new MongoClient(process.env.MONGO_URL);
     try {
         await client.connect();
-        const db = client.db('fhir');
+        const db = client.db(getWorkerDatabaseName('fhir'));
         await createAllAtlasSearchIndexesAsync({
             getCollectionAsync: async (resourceType) => {
                 const collectionName = `${resourceType}_4_0_0`;

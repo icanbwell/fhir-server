@@ -7,7 +7,8 @@ jest.mock('../../../../../utils/delegatedAccessDecisionRecorder', () => ({
 const {
     recordDelegatedAccessDecision
 } = require('../../../../../utils/delegatedAccessDecisionRecorder');
-const { AUTH_USER_TYPES } = require('../../../../../constants');
+const { AUTH_USER_TYPES, CONSENT_CATEGORY } = require('../../../../../constants');
+const { ConfigManager } = require('../../../../../utils/configManager');
 const { DelegatedAccessRulesManager } = require('../../../../../utils/delegatedAccessRulesManager');
 const { ScopesValidator } = require('../../../../../operations/security/scopesValidator');
 const { ForbiddenError } = require('../../../../../utils/httpErrors');
@@ -75,6 +76,10 @@ const buildItem = (index, stored = null) => {
  */
 const buildRulesManager = ({ filteringRules = buildFilteringRules() } = {}) => {
     const manager = Object.create(DelegatedAccessRulesManager.prototype);
+    manager.configManager = Object.create(ConfigManager.prototype);
+    Object.defineProperty(manager.configManager, 'dataSharingAccessCodes', {
+        get: () => [CONSENT_CATEGORY.DATA_SHARING_ACCESS.CODE]
+    });
     manager.getFilteringRulesAsync = jest.fn(async () => ({ filteringRules }));
     return manager;
 };
@@ -397,6 +402,81 @@ describe('DelegatedAccessCheckStep', () => {
 
             expect(items[0].incoming.meta.security).toEqual([ownerTag, mammo, unclassified]);
             expect(items[0].status).toBe(WRITE_ITEM_STATUS.ACTIVE);
+        });
+    });
+
+    describe('the Consent that grants the delegate its permissions', () => {
+        const consentOf = (code) => ({
+            resourceType: 'Consent',
+            id: 'consent-id',
+            category: [{ coding: [{ system: CONSENT_CATEGORY.DATA_SHARING_ACCESS.SYSTEM, code }] }]
+        });
+        const SHARING = CONSENT_CATEGORY.DATA_SHARING_ACCESS.CODE;
+        const buildConsentItem = ({ incoming, stored = null }) => {
+            const item = new WriteItem({ index: 0, incoming });
+            item.stored = stored;
+            return item;
+        };
+        const forbiddenOnStored = async () => {
+            throw new ForbiddenError('not accessible');
+        };
+
+        test.each([
+            { name: 'a create', incoming: consentOf(SHARING), stored: null },
+            { name: 'an update', incoming: consentOf(SHARING), stored: consentOf(SHARING) },
+            { name: 'an update that turns another Consent into one', incoming: consentOf(SHARING), stored: consentOf('dataConnectionViewControl') },
+            { name: 'a patch of a stored one', incoming: { resourceType: 'Consent', id: 'consent-id' }, stored: consentOf(SHARING) }
+        ])('fails $name that writes it with a 403 and records own_consent_write', async ({ incoming, stored }) => {
+            const items = [buildConsentItem({ incoming, stored })];
+
+            await runDelegated({ items });
+
+            expect(items[0].status).toBe(WRITE_ITEM_STATUS.FAILED);
+            expect(items[0].failure.stage).toBe(WRITE_FAILURE_STAGE.ACCESS);
+            expect(items[0].failure.operationOutcome.issue[0].code).toBe('forbidden');
+            expect(recordDelegatedAccessDecision).toHaveBeenCalledWith({
+                decision: refuseDecision('own_consent_write'),
+                resourceType: 'Consent',
+                accessRequested: 'u',
+                actor: ACTOR
+            });
+        });
+
+        test('fails an update whose incoming resource is one without looking at a stored resource the caller cannot access', async () => {
+            const items = [buildConsentItem({ incoming: consentOf(SHARING), stored: consentOf('dataConnectionViewControl') })];
+
+            await runDelegated({ items, scopesValidator: buildScopesValidator(forbiddenOnStored) });
+
+            expect(items[0].status).toBe(WRITE_ITEM_STATUS.FAILED);
+            expect(recordedReasons()).toStrictEqual(['own_consent_write']);
+        });
+
+        test('leaves a patch of a stored one the caller cannot access to the access step and records nothing', async () => {
+            const items = [
+                buildConsentItem({
+                    incoming: { resourceType: 'Consent', id: 'consent-id' },
+                    stored: consentOf(SHARING)
+                })
+            ];
+
+            await runDelegated({ items, scopesValidator: buildScopesValidator(forbiddenOnStored) });
+
+            expect(items[0].status).toBe(WRITE_ITEM_STATUS.ACTIVE);
+            expect(recordDelegatedAccessDecision).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            { name: 'a create', stored: null },
+            { name: 'an update', stored: consentOf('dataConnectionViewControl') }
+        ])('keeps $name of a Consent of another category active and records an allow', async ({ stored }) => {
+            const items = [
+                buildConsentItem({ incoming: consentOf('dataConnectionViewControl'), stored })
+            ];
+
+            await runDelegated({ items });
+
+            expect(items[0].status).toBe(WRITE_ITEM_STATUS.ACTIVE);
+            expect(recordedReasons()).toStrictEqual([null]);
         });
     });
 

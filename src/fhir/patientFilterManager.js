@@ -1,3 +1,11 @@
+/**
+ * Patient-filterable resource types that a patient scope can read but never write: a patient-scoped
+ * caller finds these through its own patient, but writing one would change data about other patients
+ * (a Group's roster).
+ * @type {ReadonlySet<string>}
+ */
+const PATIENT_SCOPE_READ_ONLY_RESOURCE_TYPES = new Set(['Group']);
+
 class PatientFilterManager {
     constructor() {
         /**
@@ -159,6 +167,17 @@ class PatientFilterManager {
             Object.hasOwn(this.patientFilterWithQueryMapping, resourceType) ||
             Object.hasOwn(this.personFilterMapping, resourceType) ||
             Object.hasOwn(this.personFilterWithQueryMapping, resourceType);
+    }
+
+    /**
+     * Returns whether the specified resource type can be written with a patient scope: it is
+     * patient-filterable and not read-only for patient scopes
+     * @param {string} resourceType
+     * @returns {boolean}
+     */
+    canWriteResourceWithPatientScope({resourceType}) {
+        return this.canAccessResourceWithPatientScope({resourceType}) &&
+            !PATIENT_SCOPE_READ_ONLY_RESOURCE_TYPES.has(resourceType);
     }
 
     /**

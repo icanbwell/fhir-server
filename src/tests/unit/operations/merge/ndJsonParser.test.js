@@ -9,7 +9,12 @@ jest.mock('express-http-context', () => ({
 const httpContext = require('express-http-context');
 const { NdjsonParser } = require('../../../../operations/merge/ndJsonParser');
 const { ConfigManager } = require('../../../../utils/configManager');
-const { ACCESS_LOGS_ENTRY_DATA, STREAM_ACCESS_LOG_BODY_LIMIT } = require('../../../../constants');
+const bytesParse = require('bytes');
+const {
+    ACCESS_LOGS_ENTRY_DATA,
+    STREAM_ACCESS_LOG_BODY_LIMIT,
+    DEFAULT_PAYLOAD_LIMIT
+} = require('../../../../constants');
 
 /**
  * Creates a ConfigManager mock that passes assertTypeEquals
@@ -22,8 +27,95 @@ function createMockConfigManager(overrides = {}) {
         get: () => overrides.enableAccessLogs !== undefined ? overrides.enableAccessLogs : false,
         configurable: true
     });
+    Object.defineProperty(instance, 'payloadLimit', {
+        get: () => overrides.payloadLimit !== undefined ? overrides.payloadLimit : '50mb',
+        configurable: true
+    });
     return instance;
 }
+
+describe('NdjsonParser line length limit', () => {
+    /**
+     * Writes chunks to a parser and returns the first error it emits, if any
+     * @param {string[]} chunks
+     * @returns {Promise<Error|null>}
+     */
+    async function writeChunksAsync(chunks) {
+        const parser = new NdjsonParser({
+            configManager: createMockConfigManager({ payloadLimit: '10b' })
+        });
+        const error = new Promise((resolve) => parser.once('error', resolve));
+        parser.resume();
+        for (const chunk of chunks) {
+            parser.write(chunk);
+        }
+        parser.end();
+        return Promise.race([error, new Promise((resolve) => parser.once('end', () => resolve(null)))]);
+    }
+
+    test.each([
+        ['a single chunk without a newline', ['{"a":"1234567890"']],
+        ['chunks without a newline that add up', ['{"a":"12', '3456', '7890"}']],
+        ['an unterminated tail after a complete line', ['{"a":1}\n{"a":"1234567890"']],
+        ['a line completed by the chunk that carries its newline', ['{"a":"123', '4567890"}\n']]
+    ])('rejects a line over the limit: %s', async (_name, chunks) => {
+        const error = await writeChunksAsync(chunks);
+        expect(error).toBeInstanceOf(Error);
+        expect(error.statusCode).toBe(413);
+    });
+
+    test('accepts a multi-byte character split across chunks within the limit', async () => {
+        const bytes = Buffer.from('{"a":"é"}\n');
+        const split = bytes.indexOf(0xc3) + 1; // between the two bytes of 'é'
+        const parser = new NdjsonParser({
+            configManager: createMockConfigManager({ payloadLimit: '20b' })
+        });
+        const out = [];
+        parser.on('data', (d) => out.push(d));
+        const done = new Promise((resolve, reject) => {
+            parser.once('end', resolve);
+            parser.once('error', reject);
+        });
+        parser.write(bytes.subarray(0, split));
+        parser.write(bytes.subarray(split));
+        parser.end();
+        await done;
+        expect(out).toEqual([{ a: 'é' }]);
+    });
+
+    test('falls back to the default limit when the payload limit is unparseable', () => {
+        const parser = new NdjsonParser({
+            configManager: createMockConfigManager({ payloadLimit: 'not-a-size' })
+        });
+        expect(parser.maxLineBytes).toBe(bytesParse(DEFAULT_PAYLOAD_LIMIT));
+    });
+
+    // limit is 10 characters: '{"a":"123"}' is 11, '{"a":"12"}' is 10
+    test.each([
+        ['a complete line of exactly the limit', ['{"a":"12"}\n{"a":1}\n'], false],
+        ['a complete line one over the limit', ['{"a":"123"}\n{"a":1}\n'], true],
+        ['an unterminated tail of exactly the limit', ['{"a":1}\n{"a":"12"}'], false],
+        ['an unterminated tail one over the limit', ['{"a":1}\n{"a":"123"}'], true],
+        ['no-newline chunks adding up to exactly the limit', ['{"a":', '"12"}'], false],
+        ['no-newline chunks adding up to one over the limit', ['{"a":', '"123"}'], true],
+        // 'é' is 2 bytes: '{"a":"é"}' is 9 characters / 10 bytes, '{"a":"éé"}' is 10 characters / 12 bytes
+        ['a multi-byte line of exactly the limit in bytes', ['{"a":"é"}\n'], false],
+        ['a multi-byte line over the limit in bytes though not in characters', ['{"a":"éé"}\n'], true],
+        ['a multi-byte unterminated tail over the limit in bytes', ['{"a":"éé"}'], true],
+        ['multi-byte no-newline chunks over the limit in bytes', ['{"a":"é', 'é"}'], true]
+    ])('line limit boundary: %s', async (_name, chunks, shouldReject) => {
+        const error = await writeChunksAsync(chunks);
+        if (shouldReject) {
+            expect(error.statusCode).toBe(413);
+        } else {
+            expect(error).toBeNull();
+        }
+    });
+
+    test('accepts lines within the limit', async () => {
+        expect(await writeChunksAsync(['{"a":1}\n', '{"a":2}\n'])).toBeNull();
+    });
+});
 
 describe('NdjsonParser', () => {
     let configManager;

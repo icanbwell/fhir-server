@@ -111,7 +111,7 @@ describe('cross-tenant isolation on $everything', () => {
     // server deleted.
     //
     // Note the `|upstream_proa_source` suffix on the link targets in the person fixtures:
-    // ReferenceGlobalIdHandler derives a link target's _uuid as uuidv5(id|SAA) and defaults
+    // The write serializer's reference enrichment derives a link target's _uuid as uuidv5(id|SAA) and defaults
     // the SAA to the PARENT resource's when the reference omits it. Without the suffix these
     // cross-owner links resolve to a uuid that does not exist and the traversal silently
     // returns nothing. Verified: dropping the suffix makes the two IDG-5 tests below pass

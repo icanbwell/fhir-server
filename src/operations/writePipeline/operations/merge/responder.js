@@ -4,6 +4,7 @@ const { ParametersResourceValidator } = require('../../../merge/validators/param
 const { MergeManager } = require('../../../merge/mergeManager');
 const { BundleManager } = require('../../../common/bundleManager');
 const { MergeResultEntry } = require('../../../common/mergeResultEntry');
+const { isHiddenResourceForbiddenError } = require('../../../../utils/patientDataViewControlExclusion');
 const { buildOperationOutcomeFromIssues } = require('../../../../utils/operationOutcomeBuilder');
 const { FhirResourceSerializer } = require('../../../../fhir/fhirResourceSerializer');
 const BundleSerializer = require('../../../../fhir/serializers/4_0_0/resources/bundle');
@@ -195,10 +196,12 @@ class MergeResponder extends WriteResponder {
                 operationOutcome: failure.operationOutcome
             });
         }
-        return MergeResultEntry.createFromError({
-            error: failure.error,
-            resource: { id, _uuid: uuid, _sourceAssigningAuthority: sourceAssigningAuthority, resourceType }
-        });
+        const resource = { id, _uuid: uuid, _sourceAssigningAuthority: sourceAssigningAuthority, resourceType };
+        // a resource the user's Consent hides keeps its `forbidden` issue, like a scope-denied entry
+        if (isHiddenResourceForbiddenError(failure.error)) {
+            return MergeResultEntry.createFromForbiddenError({ error: failure.error, resource });
+        }
+        return MergeResultEntry.createFromError({ error: failure.error, resource });
     }
 
     /**

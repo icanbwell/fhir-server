@@ -199,4 +199,25 @@ describe('deletePerson', () => {
         await expectLinkRemovedAsync(OTHER_TENANT_PARENT_UUID, 'tenant-b');
         expect(await readStoredPersonAsync(CHILD_UUID)).toBeNull();
     });
+
+    test('removes the link of a Person whose stored document fails schema validation and deletes the Person', async () => {
+        const request = await createTestRequest();
+        await createPersonsAsync(request, [childPerson, parentPerson]);
+        const db = await getTestContainer().mongoDatabaseManager.getDatabaseForResourceAsync({
+            resourceType: 'Person'
+        });
+        await db
+            .collection('Person_4_0_0')
+            .updateOne({ _uuid: PARENT_UUID }, { $set: { gender: 'not-a-gender' } });
+
+        const result = await deletePersonAsync(request, CHILD_UUID);
+
+        expect(result.status).toBe(200);
+        expect(result.body).toMatchObject({ deletedCount: 1, error: null });
+        const parent = await readStoredPersonAsync(PARENT_UUID);
+        expect(parent.link.map((link) => link.target.reference)).toEqual([
+            'Patient/admin-delete-patient|tenant-a'
+        ]);
+        expect(await readStoredPersonAsync(CHILD_UUID)).toBeNull();
+    });
 });

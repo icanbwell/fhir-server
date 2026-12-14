@@ -21,6 +21,7 @@ const diagnosticReportFixture = require('./fixtures/DiagnosticReport/diagnosticR
 
 const CONSENTS = Object.freeze({
     write: require('./fixtures/Consent/consentWrite.json'),
+    writeIncludingConsent: require('./fixtures/Consent/consentWriteIncludingConsent.json'),
     observationNoCreate: require('./fixtures/Consent/consentObservationNoCreate.json'),
     observationNoUpdate: require('./fixtures/Consent/consentObservationNoUpdate.json'),
     compositionReadOnly: require('./fixtures/Consent/consentCompositionReadOnly.json'),

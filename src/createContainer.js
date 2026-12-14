@@ -80,7 +80,6 @@ const {BwellPersonFinder} = require('./utils/bwellPersonFinder');
 const {RequestSpecificCache} = require('./utils/requestSpecificCache');
 const {PatientFilterManager} = require('./fhir/patientFilterManager');
 const {AdminPersonPatientDataManager} = require('./admin/adminPersonPatientDataManager');
-const {AdminResourceWriter} = require('./admin/adminResourceWriter');
 const { AdminWriteRunner } = require('./admin/adminWriteRunner');
 const {ProxyPatientReferenceEnrichmentProvider} = require('./enrich/providers/proxyPatientReferenceEnrichmentProvider');
 const {KafkaClient} = require('./utils/kafkaClient');
@@ -91,7 +90,6 @@ const {R4ArgsParser} = require('./operations/query/r4ArgsParser');
 const {McpToolHandler} = require('./mcp/mcpToolHandler');
 const {K8sClient} = require('./utils/k8sClient');
 const {GlobalIdEnrichmentProvider} = require('./enrich/providers/globalIdEnrichmentProvider');
-const {ReferenceGlobalIdHandler} = require('./preSaveHandlers/handlers/referenceGlobalIdHandler');
 const {OwnerColumnHandler} = require('./preSaveHandlers/handlers/ownerColumnHandler');
 const {HashReferencesEnrichmentProvider} = require('./enrich/providers/hashedReferencesEnrichmentProvider');
 const {FhirResourceWriterFactory} = require('./operations/streaming/resourceWriters/fhirResourceWriterFactory');
@@ -139,6 +137,7 @@ const {CLOUD_STORAGE_CLIENTS} = require('./constants');
 const {MetaUuidEnrichmentProvider} = require('./enrich/providers/metaUuidEnrichmentProvider');
 const {GroupMemberEnrichmentProvider} = require('./enrich/providers/groupMemberEnrichmentProvider');
 const {GroupExtendedTagEnrichmentProvider} = require('./enrich/providers/groupExtendedTagEnrichmentProvider');
+const {GroupMemberPatientScopeFilterEnrichmentProvider} = require('./enrich/providers/groupMemberPatientScopeFilterEnrichmentProvider');
 const {CompositionSectionFilterEnrichmentProvider} = require('./enrich/providers/compositionSectionFilterEnrichmentProvider');
 const {DataViewControlCompositionEnrichmentProvider} = require('./enrich/providers/dataViewControlCompositionEnrichmentProvider');
 const {EverythingHelper} = require('./operations/everything/everythingHelper');
@@ -169,6 +168,7 @@ const { ScopeCheckStep } = require('./operations/writePipeline/steps/scopeCheckS
 const { IdentifyStep } = require('./operations/writePipeline/steps/identifyStep');
 const { FindExistingStep } = require('./operations/writePipeline/steps/findExistingStep');
 const { ValidateNewResourceStep } = require('./operations/writePipeline/steps/validateNewResourceStep');
+const { SerializeStep } = require('./operations/writePipeline/steps/serializeStep');
 const { SourceIdentityResolver } = require('./operations/writePipeline/steps/identify/sourceIdentityResolver');
 const { UrlIdentityResolver } = require('./operations/writePipeline/steps/identify/urlIdentityResolver');
 const { BulkPreloadLoader } = require('./operations/writePipeline/steps/load/bulkPreloadLoader');
@@ -177,12 +177,14 @@ const { ViewControlGuardedLoader } = require('./operations/writePipeline/steps/l
 const { VIEW_CONTROL_WRITE_OPERATION } = require('./utils/metrics');
 const { AccessFilteredFinder } = require('./operations/writePipeline/steps/load/accessFilteredFinder');
 const { AdminTargetLoader } = require('./operations/writePipeline/steps/load/adminTargetLoader');
+const { AnyTenantFinder } = require('./operations/writePipeline/steps/load/anyTenantFinder');
 const { PrepareBodyStep } = require('./operations/writePipeline/steps/prepareBodyStep');
 const { ValidateIncomingStep } = require('./operations/writePipeline/steps/validateIncomingStep');
 const { DelegatedAccessCheckStep } = require('./operations/writePipeline/steps/delegatedAccessCheckStep');
 const { AccessCheckStep } = require('./operations/writePipeline/steps/accessCheckStep');
 const { IncomingAndStoredAccessChecker } = require('./operations/writePipeline/steps/access/incomingAndStoredAccessChecker');
 const { AccessTagChangeChecker } = require('./operations/writePipeline/steps/access/accessTagChangeChecker');
+const { DelegatedOwnConsentResultChecker } = require('./operations/writePipeline/steps/access/delegatedOwnConsentResultChecker');
 const { StoredAccessChecker } = require('./operations/writePipeline/steps/access/storedAccessChecker');
 const { AdminTargetsAccessChecker } = require('./operations/writePipeline/steps/access/adminTargetsAccessChecker');
 const { AdminResultAccessChecker } = require('./operations/writePipeline/steps/access/adminResultAccessChecker');
@@ -208,6 +210,7 @@ const { UPDATE_WRITE_PROFILE } = require('./operations/writePipeline/operations/
 const { PATCH_WRITE_PROFILE } = require('./operations/writePipeline/operations/patch/profile');
 const {
     ADMIN_LINK_WRITE_PROFILE,
+    ADMIN_LINK_CLEANUP_WRITE_PROFILE,
     ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
 } = require('./operations/writePipeline/operations/admin/profile');
 const {
@@ -320,13 +323,16 @@ const createContainer = function () {
                 clickHouseClientManager: c.clickHouseClientManager,
                 configManager: c.configManager
             }),
-            c.groupExtendedTagEnrichmentProvider
+            c.groupExtendedTagEnrichmentProvider,
+            // last, so it also removes the count GroupMemberEnrichmentProvider sets
+            c.groupMemberPatientScopeFilterEnrichmentProvider
         ]
     }));
     container.register('identifierEnrichmentProvider', (c) => new IdentifierEnrichmentProvider({
         fhirTypesManager: c.fhirTypesManager
     }));
     container.register('groupExtendedTagEnrichmentProvider', () => new GroupExtendedTagEnrichmentProvider());
+    container.register('groupMemberPatientScopeFilterEnrichmentProvider', () => new GroupMemberPatientScopeFilterEnrichmentProvider());
     container.register('compositionSectionFilterEnrichmentProvider', (c) => new CompositionSectionFilterEnrichmentProvider({
         configManager: c.configManager
     }));
@@ -344,7 +350,8 @@ const createContainer = function () {
             identifierEnrichmentProvider: c.identifierEnrichmentProvider,
             compositionSectionFilterEnrichmentProvider: c.compositionSectionFilterEnrichmentProvider,
             groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider,
-            dataViewControlCompositionEnrichmentProvider: c.dataViewControlCompositionEnrichmentProvider
+            dataViewControlCompositionEnrichmentProvider: c.dataViewControlCompositionEnrichmentProvider,
+            groupMemberPatientScopeFilterEnrichmentProvider: c.groupMemberPatientScopeFilterEnrichmentProvider
         }
     ));
     container.register('preSaveManager', (c) => new PreSaveManager({
@@ -361,9 +368,7 @@ const createContainer = function () {
             new UnclassifiedSensitivityTagHandler({ configManager: c.configManager }),
             // UuidColumnHandler MUST come after SourceAssigningAuthorityColumnHandler since
             // it uses sourceAssigningAuthority value
-            c.uuidColumnHandler,
-            // ReferenceGlobalIdHandler should come after SourceAssigningAuthorityColumnHandler and UuidColumnHandler
-            new ReferenceGlobalIdHandler()
+            c.uuidColumnHandler
         ]
     }));
     container.register('groupMemberMerger', (c) => new GroupMemberMerger({ configManager: c.configManager }));
@@ -761,7 +766,7 @@ const createContainer = function () {
     }));
 
     container.register('adminTargetLoader', (c) => new AdminTargetLoader({
-        accessFilteredFinder: c.accessFilteredFinder,
+        targetFinder: c.accessFilteredFinder,
         r4ArgsParser: c.r4ArgsParser
     }));
 
@@ -796,7 +801,9 @@ const createContainer = function () {
         patientFilterManager: c.patientFilterManager,
         databaseAttachmentManager: c.databaseAttachmentManager,
         base64DataManager: c.base64DataManager,
-        resourceValidator: c.resourceValidator
+        resourceValidator: c.resourceValidator,
+        ownerColumnHandler: c.ownerColumnHandler,
+        sourceAssigningAuthorityColumnHandler: c.sourceAssigningAuthorityColumnHandler
     }));
 
     container.register('writePipeline', (c) => new WritePipeline({
@@ -821,6 +828,10 @@ const createContainer = function () {
         delegatedAccessCheckStep: new DelegatedAccessCheckStep({
             delegatedAccessRulesManager: c.delegatedAccessRulesManager,
             scopesValidator: c.scopesValidator
+        }),
+        serializeStep: new SerializeStep({
+            ownerColumnHandler: c.ownerColumnHandler,
+            sourceAssigningAuthorityColumnHandler: c.sourceAssigningAuthorityColumnHandler
         }),
         accessCheckStep: new AccessCheckStep({
             accessChecker: new IncomingAndStoredAccessChecker({
@@ -847,7 +858,10 @@ const createContainer = function () {
             configManager: c.configManager
         }),
         accessOnResultStep: new AccessCheckStep({
-            accessChecker: new AccessTagChangeChecker({ scopesValidator: c.scopesValidator })
+            accessChecker: new DelegatedOwnConsentResultChecker({
+                delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+                accessTagChangeChecker: new AccessTagChangeChecker({ scopesValidator: c.scopesValidator })
+            })
         }),
         attachmentsStep: new AttachmentsStep({
             preSaveManager: c.preSaveManager,
@@ -882,6 +896,12 @@ const createContainer = function () {
                     idFromItem: true
                 }),
                 adminTargets: new FindExistingStep({ existingResourceLoader: c.adminTargetLoader }),
+                adminTargetsAnyTenant: new FindExistingStep({
+                    existingResourceLoader: new AdminTargetLoader({
+                        targetFinder: new AnyTenantFinder({ databaseQueryFactory: c.databaseQueryFactory }),
+                        r4ArgsParser: c.r4ArgsParser
+                    })
+                }),
                 supplied: new FindExistingStep({ existingResourceLoader: new SuppliedExistingLoader() })
             },
             identify: {
@@ -943,7 +963,12 @@ const createContainer = function () {
                 })
             },
             accessOnResult: {
-                admin: new AccessCheckStep({ accessChecker: c.adminResultAccessChecker })
+                admin: new AccessCheckStep({ accessChecker: c.adminResultAccessChecker }),
+                delegatedOwnConsent: new AccessCheckStep({
+                    accessChecker: new DelegatedOwnConsentResultChecker({
+                        delegatedAccessRulesManager: c.delegatedAccessRulesManager
+                    })
+                })
             },
             attachments: {
                 alwaysCreateNew: new AttachmentsStep({
@@ -992,6 +1017,7 @@ const createContainer = function () {
             UPDATE_WRITE_PROFILE,
             PATCH_WRITE_PROFILE,
             ADMIN_LINK_WRITE_PROFILE,
+            ADMIN_LINK_CLEANUP_WRITE_PROFILE,
             ADMIN_PATIENT_REFERENCE_WRITE_PROFILE,
             IMPORT_WRITE_PROFILE,
             IMPORT_TASK_WRITE_PROFILE
@@ -1157,7 +1183,6 @@ const createContainer = function () {
         everythingRelatedResourceMapper: c.everythingRelatedResourceMapper,
         customTracer: c.customTracer,
         patientDataViewControlExclusion: c.patientDataViewControlExclusion,
-        mongoGroupMemberRepository: c.mongoGroupMemberRepository,
         auditLogger: c.auditLogger,
         postRequestProcessor: c.postRequestProcessor,
         redisStreamManager: c.redisStreamManager,
@@ -1523,14 +1548,6 @@ const createContainer = function () {
         return null;
     });
 
-    container.register('adminResourceWriter', (c) => new AdminResourceWriter({
-        databaseQueryFactory: c.databaseQueryFactory,
-        resourceMerger: c.resourceMerger,
-        fastDatabaseBulkInserter: c.fastDatabaseBulkInserter,
-        postRequestProcessor: c.postRequestProcessor,
-        requestSpecificCache: c.requestSpecificCache
-    }));
-
     container.register('adminWriteRunner', (c) => new AdminWriteRunner({
         fhirOperationsManager: c.fhirOperationsManager,
         writePipeline: c.writePipeline,
@@ -1541,7 +1558,6 @@ const createContainer = function () {
 
     container.register('adminPersonPatientLinkManager', (c) => new AdminPersonPatientLinkManager({
         databaseQueryFactory: c.databaseQueryFactory,
-        adminResourceWriter: c.adminResourceWriter,
         fhirOperationsManager: c.fhirOperationsManager,
         postSaveProcessor: c.postSaveProcessor,
         removeHelper: c.removeHelper,
@@ -1558,7 +1574,7 @@ const createContainer = function () {
             fhirOperationsManager: c.fhirOperationsManager,
             everythingOperation: c.everythingOperation,
             databaseQueryFactory: c.databaseQueryFactory,
-            adminResourceWriter: c.adminResourceWriter,
+            adminWriteRunner: c.adminWriteRunner,
             r4ArgsParser: c.r4ArgsParser
         }));
 

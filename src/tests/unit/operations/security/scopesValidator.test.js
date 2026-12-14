@@ -1,6 +1,7 @@
 const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
 const { ScopesValidator } = require('../../../../operations/security/scopesValidator');
 const { ScopesManager } = require('../../../../operations/security/scopesManager');
+const { PatientFilterManager } = require('../../../../fhir/patientFilterManager');
 const { FhirLoggingManager } = require('../../../../operations/common/fhirLoggingManager');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { PatientScopeManager } = require('../../../../operations/security/patientScopeManager');
@@ -1078,6 +1079,41 @@ describe('ScopesValidator', () => {
         test('returns true when at least one admin scope is a wildcard, even alongside a resource-specific one', () => {
             mockScopesManager.getAdminScopes = jest.fn().mockReturnValue(['admin/AuditEvent.write', 'admin/*.read']);
             expect(scopesValidator.isAdminScope({ scope: 'admin/AuditEvent.write admin/*.read' })).toBe(true);
+        });
+    });
+
+    describe('isScopesValidAsync - resource types that are read-only for patient scopes', () => {
+        const requestInfo = { user: 'testUser', scope: 'patient/*.* user/*.* access/client.*' };
+
+        beforeEach(() => {
+            Object.defineProperty(mockConfigManager, 'enableSmartV2CrudsScopes', {
+                value: true, configurable: true
+            });
+            // the real read-only rule, not a stub of it
+            mockScopesManager.patientFilterManager = new PatientFilterManager();
+            mockScopesManager.isAccessAllowedByPatientScopes.mockReturnValue(true);
+            mockScopesManager.getPatientScopes.mockReturnValue(['patient/*.*']);
+        });
+
+        test.each(['c', 'u', 'd', 'write'])('refuses a Group write (%p) under a patient scope', async (accessRequested) => {
+            const result = await scopesValidator.isScopesValidAsync({
+                requestInfo, resourceType: 'Group', accessRequested
+            });
+
+            expect(result).toBeInstanceOf(ServerError);
+            expect(result.statusCode).toBe(403);
+            expect(result.message).toContain('Write not allowed for Group using patient scope');
+        });
+
+        test.each([
+            ['Group', 'read'],
+            ['Observation', 'write']
+        ])('allows %s %p under a patient scope', async (resourceType, accessRequested) => {
+            const result = await scopesValidator.isScopesValidAsync({
+                requestInfo, resourceType, accessRequested
+            });
+
+            expect(result).toBeUndefined();
         });
     });
 });

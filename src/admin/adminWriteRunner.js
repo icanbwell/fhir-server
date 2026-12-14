@@ -7,6 +7,7 @@ const {
 } = require('../operations/writePipeline/operations/admin/adminOperations');
 const {
     ADMIN_LINK_WRITE_PROFILE,
+    ADMIN_LINK_CLEANUP_WRITE_PROFILE,
     ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
 } = require('../operations/writePipeline/operations/admin/profile');
 const { ParsedArgs } = require('../operations/query/parsedArgs');
@@ -26,6 +27,7 @@ const BASE_VERSION = VERSIONS['4_0_0'];
  */
 const ADMIN_WRITE_PROFILES = Object.freeze({
     [ADMIN_LINK_WRITE_PROFILE.name]: ADMIN_LINK_WRITE_PROFILE,
+    [ADMIN_LINK_CLEANUP_WRITE_PROFILE.name]: ADMIN_LINK_CLEANUP_WRITE_PROFILE,
     [ADMIN_PATIENT_REFERENCE_WRITE_PROFILE.name]: ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
 });
 

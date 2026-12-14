@@ -4,16 +4,11 @@ const { describe, test, expect, beforeEach, jest: jestObj } = require('@jest/glo
 
 const {
     findDuplicates,
-    findDuplicateResourcesByUuid,
     findDuplicateResourcesById,
-    findUniques,
-    findUniqueResourcesByUuid,
     groupBy,
     groupByLambda,
     getFirstElementOrNull,
     getFirstResourceOrNull,
-    getFirstBundleEntryOrNull,
-    removeEmptyEntriesAsync,
     removeDuplicatesWithLambda,
     removeDuplicatesByKey,
     sliceIntoChunks,
@@ -76,70 +71,6 @@ describe('list.util', () => {
         });
     });
 
-    describe('findUniques', () => {
-        test('returns only items with unique keys', () => {
-            const list = [
-                { id: '1', name: 'a' },
-                { id: '2', name: 'b' },
-                { id: '1', name: 'c' },
-                { id: '3', name: 'd' }
-            ];
-            const result = findUniques(list, e => e.id);
-            expect(result).toHaveLength(2);
-            expect(result).toEqual([
-                { id: '2', name: 'b' },
-                { id: '3', name: 'd' }
-            ]);
-        });
-
-        test('returns all items when all are unique', () => {
-            const list = [
-                { id: '1', name: 'a' },
-                { id: '2', name: 'b' },
-                { id: '3', name: 'c' }
-            ];
-            const result = findUniques(list, e => e.id);
-            expect(result).toHaveLength(3);
-        });
-
-        test('returns empty array when all items are duplicates', () => {
-            const list = [
-                { id: '1', name: 'a' },
-                { id: '1', name: 'b' }
-            ];
-            const result = findUniques(list, e => e.id);
-            expect(result).toHaveLength(0);
-        });
-
-        test('returns empty array for empty input', () => {
-            const result = findUniques([], e => e.id);
-            expect(result).toHaveLength(0);
-        });
-    });
-
-    describe('findDuplicateResourcesByUuid', () => {
-        test('identifies duplicate resources by resourceType and _uuid', () => {
-            const list = [
-                { resourceType: 'Patient', _uuid: 'uuid-1', id: 'p1' },
-                { resourceType: 'Patient', _uuid: 'uuid-2', id: 'p2' },
-                { resourceType: 'Patient', _uuid: 'uuid-1', id: 'p3' }
-            ];
-            const result = findDuplicateResourcesByUuid(list);
-            expect(result).toHaveLength(2);
-            expect(result[0]._uuid).toBe('uuid-1');
-            expect(result[1]._uuid).toBe('uuid-1');
-        });
-
-        test('same uuid but different resourceType are not duplicates', () => {
-            const list = [
-                { resourceType: 'Patient', _uuid: 'uuid-1' },
-                { resourceType: 'Observation', _uuid: 'uuid-1' }
-            ];
-            const result = findDuplicateResourcesByUuid(list);
-            expect(result).toHaveLength(0);
-        });
-    });
-
     describe('findDuplicateResourcesById', () => {
         test('identifies duplicate resources by resourceType and id', () => {
             const list = [
@@ -158,19 +89,6 @@ describe('list.util', () => {
             ];
             const result = findDuplicateResourcesById(list);
             expect(result).toHaveLength(0);
-        });
-    });
-
-    describe('findUniqueResourcesByUuid', () => {
-        test('returns resources that have unique resourceType/uuid combinations', () => {
-            const list = [
-                { resourceType: 'Patient', _uuid: 'uuid-1' },
-                { resourceType: 'Patient', _uuid: 'uuid-2' },
-                { resourceType: 'Patient', _uuid: 'uuid-1' }
-            ];
-            const result = findUniqueResourcesByUuid(list);
-            expect(result).toHaveLength(1);
-            expect(result[0]._uuid).toBe('uuid-2');
         });
     });
 
@@ -267,42 +185,6 @@ describe('list.util', () => {
 
         test('returns null for empty array', () => {
             expect(getFirstResourceOrNull([])).toBeNull();
-        });
-    });
-
-    describe('getFirstBundleEntryOrNull', () => {
-        test('returns first entry from non-empty array', () => {
-            const entries = [{ resource: { id: '1' } }, { resource: { id: '2' } }];
-            expect(getFirstBundleEntryOrNull(entries)).toEqual({ resource: { id: '1' } });
-        });
-
-        test('returns null for empty array', () => {
-            expect(getFirstBundleEntryOrNull([])).toBeNull();
-        });
-    });
-
-    describe('removeEmptyEntriesAsync', () => {
-        test('removes empty arrays from array of arrays', async () => {
-            const input = [[1, 2], [], [3], [], [4, 5]];
-            const result = await removeEmptyEntriesAsync(input);
-            expect(result).toEqual([[1, 2], [3], [4, 5]]);
-        });
-
-        test('returns empty array when all entries are empty', async () => {
-            const input = [[], [], []];
-            const result = await removeEmptyEntriesAsync(input);
-            expect(result).toEqual([]);
-        });
-
-        test('returns all arrays when none are empty', async () => {
-            const input = [[1], [2], [3]];
-            const result = await removeEmptyEntriesAsync(input);
-            expect(result).toEqual([[1], [2], [3]]);
-        });
-
-        test('returns empty array for empty input', async () => {
-            const result = await removeEmptyEntriesAsync([]);
-            expect(result).toEqual([]);
         });
     });
 

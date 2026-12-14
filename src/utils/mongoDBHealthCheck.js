@@ -21,7 +21,7 @@ module.exports.handleHealthCheckQuery = async (container) => {
             base_version: VERSIONS['4_0_0']
         });
         /**
-         * @type {{id: string, securityTagStructure: SecurityTagStructure}|null}
+         * @type {{id: string, securityTagStructure: Object}|null}
          */
         const cursor = await databaseQueryManager.findAsync({
             query: {},

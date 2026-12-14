@@ -82,12 +82,16 @@ function claimExtendedMemberRead(context) {
  * - Extended Group: one page of GroupMember_4_0_0 (never the full roster), at most
  *   configManager.graphqlGroupMemberMaxCount rows and configManager.mongoTimeout, and only one such
  *   page per request (claimExtendedMemberRead). An empty page (_count <= 0) returns [] without a read.
+ * - A caller whose token has a patient/ scope gets no members for either kind, and no roster is read.
  * @param {Object} parent - the Group
  * @param {{_offset: (number|null|undefined), _count: (number|null|undefined)}} args
  * @param {Object} context - GraphQL context ({container, dataApi, fhirRequestInfo})
  * @returns {Promise<Object[]|undefined>}
  */
 async function resolveGroupMemberAsync(parent, args, context) {
+    if (context.fhirRequestInfo?.isUser === true) {
+        return undefined;
+    }
     const { configManager } = context.container;
     const isExtended = parent && parent[MONGO_GROUP_EXTENDED_FIELD] === true &&
         configManager.enableExtendedGroup;

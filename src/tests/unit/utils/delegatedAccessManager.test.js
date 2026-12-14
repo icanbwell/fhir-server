@@ -350,7 +350,7 @@ describe('DelegatedAccessManager', () => {
             { operation: 'merge', method: 'POST', writesFlag: false, expected: 'writes_disabled', letter: 'u' },
             { operation: 'create', method: 'POST', writesFlag: true, extractionFlag: false, expected: 'writes_disabled', letter: 'c' },
             { operation: 'merge', method: 'POST', writesFlag: true, extractionFlag: false, expected: 'writes_disabled', letter: 'u' },
-                        { operation: 'create', method: 'POST', writesFlag: true, actorType: 'organization', expected: 'organization_actor_write', letter: 'c' },
+            { operation: 'create', method: 'POST', writesFlag: true, actorType: 'organization', expected: 'organization_actor_write', letter: 'c' },
             { operation: 'update', method: 'PUT', writesFlag: true, actorType: 'organization', expected: 'organization_actor_write', letter: 'u' },
             { operation: 'patch', method: 'PATCH', writesFlag: true, actorType: 'organization', expected: 'organization_actor_write', letter: 'u' },
             { operation: 'merge', method: 'POST', writesFlag: true, actorType: 'organization', expected: 'organization_actor_write', letter: 'u' },

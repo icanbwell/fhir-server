@@ -137,6 +137,20 @@ describe('graphqlGroupMemberPaging', () => {
             expect(getMemberCursorAsync).not.toHaveBeenCalled();
         });
 
+        test.each([
+            ['embedded', { _uuid: 'g-uuid', member: [{ entity: { reference: 'Patient/1' } }] }],
+            ['extended', extendedGroup()]
+        ])('a patient-scoped caller gets no members for an %s Group and no roster is read', async (_kind, parent) => {
+            const { context, getMemberPageAsync, getMemberCursorAsync } = buildContext({ isAdmin: false });
+            context.fhirRequestInfo = { scope: 'patient/*.read user/*.read', isUser: true };
+
+            const result = await resolveGroupMemberAsync(parent, {}, context);
+
+            expect(result).toBeUndefined();
+            expect(getMemberPageAsync).not.toHaveBeenCalled();
+            expect(getMemberCursorAsync).not.toHaveBeenCalled();
+        });
+
         test('extended Group with no paging args reads the maximum page size', async () => {
             const { context, getMemberPageAsync } = buildContext();
 

@@ -263,6 +263,15 @@ callers read this way.
   neither is refused, not widened), and the `Binary` is returned only if its `securityContext` is
   absent or exactly the parent CodeSystem (`isBinaryReadableViaCodeSystem`). GraphQL v2 has no such
   lookup.
+- **`Group` is read-only for patient-scoped tokens, and its roster is hidden.** A patient-scoped
+  caller finds the Groups that list one of its patients (`member.entity.reference`), but each Group
+  comes back without `member` and `quantity` (`GroupMemberPatientScopeFilterEnrichmentProvider`,
+  also applied to Groups in `contained`; an extended Group's roster is not streamed and GraphQL
+  `member` returns nothing). Every Group write is refused with 403: `PatientFilterManager.canWriteResourceWithPatientScope`
+  excludes `Group`, so `ScopesValidator.isScopesValidAsync` rejects the write for the resource type
+  and `PatientScopeManager.canWriteResourceAsync` rejects it per resource. This holds for mixed
+  tokens such as `patient/*.* user/*.* access/*.*` too. See
+  `docs/adr/0008-filter-group-member-for-patient-scoped-tokens.md`.
 - **Person `$everything`** narrows the *result set* (not the underlying access check) to only the
   explicitly-requested Person id(s) — a sibling Person sharing the same underlying Patient is
   resolved internally but excluded from the response. See `readme/personEverything.md`.
@@ -503,7 +512,9 @@ sequenceDiagram
    none denied: `unclassified` is refused (`unclassified_stored`), a denied label is refused
    (`sensitive_label_denied`), a label the Consent neither permits nor denies is refused
    (`sensitive_label_not_permitted`). A create has no stored resource and skips it, and the step
-   removes the labels the delegate sent on it. A delegate cannot choose the labels it saves: on a
+   removes the labels the delegate sent on it. A write of the data-sharing access Consent that
+   grants the delegate its permissions is refused (`own_consent_write`) whatever letters the
+   Consent grants for `Consent`. A delegate cannot choose the labels it saves: on a
    tagged type `UnclassifiedSensitivityTagHandler` saves only `unclassified`, as for every caller
    whose suppress header is not honoured; on any other type an update keeps the stored labels
    (`ResourceMerger.overWriteNonWritableFields`). The result is that a resource a delegate writes on a

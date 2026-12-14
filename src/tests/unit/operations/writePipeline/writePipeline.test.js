@@ -42,6 +42,7 @@ const { ValidateIncomingStep } = require('../../../../operations/writePipeline/s
 const { FindExistingStep } = require('../../../../operations/writePipeline/steps/findExistingStep');
 const { ValidateNewResourceStep } = require('../../../../operations/writePipeline/steps/validateNewResourceStep');
 const { DelegatedAccessCheckStep } = require('../../../../operations/writePipeline/steps/delegatedAccessCheckStep');
+const { SerializeStep } = require('../../../../operations/writePipeline/steps/serializeStep');
 const { AccessCheckStep } = require('../../../../operations/writePipeline/steps/accessCheckStep');
 const { ValidateAgainstStoredStep } = require('../../../../operations/writePipeline/steps/validateAgainstStoredStep');
 const { BuildDocumentStep } = require('../../../../operations/writePipeline/steps/buildDocumentStep');
@@ -66,6 +67,7 @@ const STEP_DEFINITIONS = Object.freeze([
     { name: 'findExisting', key: 'findExistingStep', type: FindExistingStep },
     { name: 'validateNewResource', key: 'validateNewResourceStep', type: ValidateNewResourceStep },
     { name: 'delegatedAccessCheck', key: 'delegatedAccessCheckStep', type: DelegatedAccessCheckStep },
+    { name: 'serialize', key: 'serializeStep', type: SerializeStep },
     { name: 'accessBeforeBuild', key: 'accessCheckStep', type: AccessCheckStep },
     { name: 'validateAgainstStored', key: 'validateAgainstStoredStep', type: ValidateAgainstStoredStep },
     { name: 'buildDocument', key: 'buildDocumentStep', type: BuildDocumentStep },
@@ -136,13 +138,13 @@ const buildStepVariants = (registered, calls = []) => Object.fromEntries(
  * each call in `calls`. Each step runs its function in `behaviors`, if any, and `received` keeps
  * the items each step got. The default write step also has a fake `afterFlushAsync` hook that
  * records `afterFlushAsync`. `stepVariants` is the pipeline's variant registry, none by default, and
- * `profiles` are the profiles it can run, `FAKE_PROFILE` and the merge profile by default.
+ * `profiles` are the profiles it can run, `FAKE_PROFILE` by default.
  */
 const buildPipeline = ({
     behaviors = {},
     calls = [],
     stepVariants = {},
-    profiles = [FAKE_PROFILE, MERGE_WRITE_PROFILE]
+    profiles = [FAKE_PROFILE]
 } = {}) => {
     const received = {};
     const steps = {};
@@ -281,15 +283,15 @@ describe('WritePipeline', () => {
     test.each([
         { name: 'a fake profile', profile: FAKE_PROFILE, stepsOff: [] },
         {
-            name: 'the merge profile',
-            profile: MERGE_WRITE_PROFILE,
+            name: 'a profile that turns off two steps',
+            profile: buildProfile({ off: ['validateAgainstStored', 'accessOnResult'] }),
             stepsOff: ['validateAgainstStored', 'accessOnResult']
         }
     ])('processAsync runs the fifteen steps in WRITE_STEP_NAMES order, less the steps off, for $name', async ({
         profile,
         stepsOff
     }) => {
-        const { pipeline, calls } = buildPipeline();
+        const { pipeline, calls } = buildPipeline({ profiles: [profile] });
 
         await pipeline.processAsync({ profile, context: buildContext(), items: buildItems(2) });
 
@@ -301,6 +303,7 @@ describe('WritePipeline', () => {
             'findExisting',
             'validateNewResource',
             'delegatedAccessCheck',
+            'serialize',
             'accessBeforeBuild',
             'validateAgainstStored',
             'buildDocument',
@@ -329,10 +332,14 @@ describe('WritePipeline', () => {
 
     test.each([
         { profile: CREATE_WRITE_PROFILE },
-        { profile: UPDATE_WRITE_PROFILE },
-        { profile: MERGE_WRITE_PROFILE }
+        { profile: UPDATE_WRITE_PROFILE }
     ])('the $profile.name profile turns the accessOnResult step off', ({ profile }) => {
         expect(profile.off).toContain('accessOnResult');
+    });
+
+    test('the merge profile runs the delegatedOwnConsent variant of the accessOnResult step', () => {
+        expect(MERGE_WRITE_PROFILE.off).not.toContain('accessOnResult');
+        expect(MERGE_PROFILE_WITH_VARIANTS.variants.accessOnResult).toBe('delegatedOwnConsent');
     });
 
     test('runs the accessOnResult step on the active items after validateResult and before attachments', async () => {
