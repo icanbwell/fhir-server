@@ -3,16 +3,24 @@
 ## Behavior
 
 With `ENABLE_EXTENDED_GROUP` on, a Group whose `member[]` is over `GROUP_MEMBER_PROMOTION_LIMIT`
-stays embedded when at least one of its members has no `entity.reference`. PATCH, POST, PUT and
-`$merge` write `member[]` inline: nothing is promoted, nothing is written to `GroupMember_4_0_0`,
-and no write is rejected for the member count.
+stays embedded when at least one of its members has no `entity.reference`, up to
+`GROUP_NON_PROMOTABLE_MEMBER_LIMIT` members (default 50,000). PATCH, POST, PUT and `$merge` write
+`member[]` inline: nothing is promoted, nothing is written to `GroupMember_4_0_0`, and no write is
+rejected for exceeding `GROUP_MEMBER_PROMOTION_LIMIT`.
+
+A write that would leave such a Group with more than `GROUP_NON_PROMOTABLE_MEMBER_LIMIT` members is
+rejected with `too-costly` on POST, PUT, `$merge` and PATCH. No kept-embedded line is logged, since
+nothing is stored; the 400 is logged like any other response. The cap has no room
+past the promotion limit when it is at or below it. A Group already stored over the cap can only be
+changed by a write that brings it to the cap or under.
 
 The members are counted on the document the limit is checked on: the patched Group for PATCH, the
 request body for POST and PUT, the merged result for `$merge`.
 
 A Group where every member has `entity.reference` is promoted on PATCH and rejected with
-`too-costly` on POST, PUT and `$merge` at the limit, as before. Extended Groups, ClickHouse-tracked
-Groups, Groups at or under the limit and servers with `ENABLE_EXTENDED_GROUP` off are unchanged.
+`too-costly` on POST, PUT and `$merge` at the limit, as before; the cap does not apply to it.
+Extended Groups, ClickHouse-tracked Groups, Groups at or under the limit and servers with
+`ENABLE_EXTENDED_GROUP` off are unchanged.
 
 A member has no reference when `!member.entity?.reference`, the test `promoteGroup` applied.
 
@@ -47,9 +55,18 @@ fails a precondition such as `If-Match`, or changes nothing, still logs.
   single decision point for PATCH and for POST, PUT and `$merge` stays one function.
 - `promoteExistingGroupIfNeeded` (PATCH) promotes when `overLimit`. When
   `membersWithoutReference > 0` it logs the skip with `operation: 'patch'` and returns `undefined`.
-- `getGroupMemberLimitError` (POST, PUT, `$merge`) takes an optional `operation`. It returns the
-  `too-costly` error when `overLimit`. When `membersWithoutReference > 0` and `operation` is set it
-  logs the skip, then returns `undefined`. PATCH still returns `undefined` before the decision.
+- `getGroupMemberLimitError` takes an optional `operation`. It runs the decision for every method.
+  When `membersWithoutReference > 0` and `member.length` is over
+  `configManager.groupNonPromotableMemberLimit` it returns a `too-costly` error whose guidance names
+  `entity.reference` instead of PATCH; this covers PATCH too, because the validator sees the patched
+  Group before `promoteExistingGroupIfNeeded` runs. PATCH otherwise returns `undefined`, and logs the
+  skip itself in `promoteExistingGroupIfNeeded`. For POST, PUT and `$merge` it returns the
+  `too-costly` error when `overLimit`; when `membersWithoutReference > 0` and `operation` is set it
+  logs the skip, then returns `undefined`.
+
+`src/utils/configManager.js`
+
+- `groupNonPromotableMemberLimit` reads `GROUP_NON_PROMOTABLE_MEMBER_LIMIT` (default 50,000).
 - `promoteGroup` no longer checks for a member without `entity.reference`: only Groups whose
   members all have one reach it. Its `logError` and `RethrownError` stay for roster-write failures
   and no longer carry member JSON.
@@ -78,6 +95,10 @@ Unit, `src/tests/unit/utils/groupPromotion.test.js`
   replaces the test that expected a `required` rejection.
 - `getGroupMemberLimitError`: no error and one log with an `operation`; no error and no log
   without one; `too-costly` when every member has a reference.
+- `getGroupMemberLimitError` with a member without reference over `groupNonPromotableMemberLimit`:
+  `too-costly` and no log for a write, a PATCH and a call without `operation`; guidance names
+  `entity.reference`; no error at exactly the cap; no cap for a fully referenced Group, an extended
+  Group or `ENABLE_EXTENDED_GROUP` off.
 
 Integration, `src/tests/integration/group/group_promotion.test.js`
 
@@ -88,13 +109,18 @@ Integration, `src/tests/integration/group/group_promotion.test.js`
   each logs once.
 - A PATCH that removes the last member without reference from a Group kept embedded promotes it.
 - `$validate` of an over-limit Group with such a member passes and logs nothing.
+- With `GROUP_NON_PROMOTABLE_MEMBER_LIMIT` at 5: POST at the cap is stored and logs once; POST,
+  PUT-update, `$merge`-update (counted on the merged result) and PATCH over the cap return
+  `too-costly` and leave the Group unchanged; a PATCH that brings a Group back to the cap is
+  accepted; a fully referenced Group over the cap is rejected at the promotion limit; `$validate`
+  over the cap reports `too-costly` and logs no kept-embedded line.
 - Existing `too-costly` and promotion tests for fully referenced Groups stay as they are.
 
 ## Docs
 
 `readme/extendedGroups.md`: the `GROUP_MEMBER_PROMOTION_LIMIT` rows and the promotion section state
-that a Group with a member missing `entity.reference` stays embedded past the limit and what is
-logged.
+that a Group with a member missing `entity.reference` stays embedded past the limit, up to
+`GROUP_NON_PROMOTABLE_MEMBER_LIMIT`, and what is logged; the settings table lists the new setting.
 
 ## Verification
 

@@ -19,9 +19,10 @@ const NOT_SUBJECT_TO_LIMIT = Object.freeze({ overLimit: false, membersWithoutRef
  * (POST, PUT, $merge) rejects the write with too-costly, pointing to PATCH.
  *
  * Promotion needs an entity.reference on every member. A Group over `limit` with a member that has
- * none is neither promoted nor rejected: it stays embedded, and `membersWithoutReference` reports
- * how many members lack one so the caller can log the skip. A count of 0 with `overLimit` false
- * means the Group is not subject to the limit at all.
+ * none is neither promoted nor rejected here: it stays embedded, and `membersWithoutReference`
+ * reports how many members lack one so the caller can log the skip. (getGroupMemberLimitError
+ * rejects it past groupNonPromotableMemberLimit.) A count of 0 with `overLimit` false means the
+ * Group is not subject to the limit at all.
  *
  * @param {Object} params
  * @param {Resource} params.doc
@@ -223,7 +224,8 @@ async function promoteGroup ({ doc, requestInfo, base_version, mongoGroupMemberR
  * Promotes a Group whose member[] a PATCH has pushed over groupMemberPromotionLimit. PATCH is the
  * only write that promotes; POST, PUT and $merge reject an over-limit member[] instead (see
  * getGroupMemberLimitError). A Group over the limit with a member that has no entity.reference is
- * not promoted: it stays embedded and the skip is logged.
+ * not promoted: it stays embedded and the skip is logged. getGroupMemberLimitError has already
+ * rejected such a Group past groupNonPromotableMemberLimit, during validation.
  *
  * @param {Object} params
  * @param {Resource} params.doc
@@ -248,16 +250,42 @@ async function promoteExistingGroupIfNeeded ({ doc, requestInfo, base_version, c
 }
 
 /**
- * too-costly error for a POST, PUT or $merge whose Group member[] exceeds
- * configManager.groupMemberPromotionLimit, or undefined when the write is allowed. Only PATCH
- * promotes a Group past that limit to extended member storage, so these writes never touch
- * GroupMember_4_0_0. For $merge, doc is the merged result, so the count includes the members the
- * Group already has. A no-op when ENABLE_EXTENDED_GROUP is off (see getGroupLimitDecision). Called
- * by ResourceValidator.validateResourceAsync, so every write that validates its body gets it.
- * PATCH is exempt (requestInfo.method) because it promotes the Group instead.
+ * too-costly error for a Group with a member that has no entity.reference, which is kept embedded
+ * past groupMemberPromotionLimit, whose member[] exceeds groupNonPromotableMemberLimit.
  *
- * A Group over the limit with a member that has no entity.reference is allowed: it is stored
- * embedded and, when the caller passes an `operation`, the skip is logged.
+ * @param {Object} params
+ * @param {Resource} params.doc
+ * @param {import('./configManager').ConfigManager} params.configManager
+ * @returns {BadRequestError}
+ */
+function createNonPromotableLimitError ({ doc, configManager }) {
+    const { message, options } = createTooCostlyError({
+        actual: doc.member.length,
+        limit: configManager.groupNonPromotableMemberLimit,
+        customGuidance: 'Only a Group whose members all have an entity.reference can move to ' +
+            'extended member storage, so a Group with a member that has none is capped at this ' +
+            'size. Give every member an entity.reference (or remove the members without one), ' +
+            'then add members with PATCH'
+    });
+    return new BadRequestError({ message }, options);
+}
+
+/**
+ * too-costly error for a write that leaves a Group's member[] over a limit, or undefined when the
+ * write is allowed. Two limits apply, depending on whether every member has an entity.reference:
+ *
+ * - Every member has one: a POST, PUT or $merge over configManager.groupMemberPromotionLimit is
+ *   rejected. Only PATCH promotes a Group past that limit to extended member storage, so these
+ *   writes never touch GroupMember_4_0_0. PATCH is exempt (requestInfo.method) because it
+ *   promotes the Group instead.
+ * - A member has none: the Group cannot be promoted, so it is stored embedded past
+ *   groupMemberPromotionLimit and, when the caller passes an `operation`, the skip is logged. Past
+ *   configManager.groupNonPromotableMemberLimit it is rejected on POST, PUT, $merge and PATCH
+ *   alike, and no kept-embedded line is logged because nothing is stored.
+ *
+ * For $merge, doc is the merged result, so the count includes the members the Group already has.
+ * A no-op when ENABLE_EXTENDED_GROUP is off (see getGroupLimitDecision). Called by
+ * ResourceValidator.validateResourceAsync, so every write that validates its body gets it.
  *
  * @param {Object} params
  * @param {Resource} params.doc
@@ -272,12 +300,19 @@ async function promoteExistingGroupIfNeeded ({ doc, requestInfo, base_version, c
 function getGroupMemberLimitError ({
     doc, configManager, requestInfo, currentResource, operation
 }) {
-    if (requestInfo?.method === 'PATCH') {
-        return undefined;
-    }
     const { overLimit, membersWithoutReference } = getGroupLimitDecision({
         doc, configManager, limit: configManager.groupMemberPromotionLimit, requestInfo, currentResource
     });
+    // membersWithoutReference is counted only for a Group over groupMemberPromotionLimit that is
+    // subject to it, so doc.member is an array here.
+    if (membersWithoutReference > 0 && doc.member.length > configManager.groupNonPromotableMemberLimit) {
+        return createNonPromotableLimitError({ doc, configManager });
+    }
+    // A PATCH promotes an over-limit Group instead of rejecting it, and logs the skip for a Group
+    // it keeps embedded in promoteExistingGroupIfNeeded.
+    if (requestInfo?.method === 'PATCH') {
+        return undefined;
+    }
     if (!overLimit) {
         // A caller that validates without writing ($validate) passes no operation and logs nothing.
         if (membersWithoutReference > 0 && operation) {
@@ -287,8 +322,7 @@ function getGroupMemberLimitError ({
     }
     const { message, options } = createTooCostlyError({
         actual: doc.member.length,
-        limit: configManager.groupMemberPromotionLimit,
-        operation: 'PUT'
+        limit: configManager.groupMemberPromotionLimit
     });
     return new BadRequestError({ message }, options);
 }

@@ -318,6 +318,79 @@ describe('getGroupMemberLimitError', () => {
             expect(skipLogCalls()).toEqual([]);
         });
     });
+
+    describe('a Group with a member without entity.reference, against groupNonPromotableMemberLimit', () => {
+        const cappedConfigManager = { ...configManager, groupNonPromotableMemberLimit: 5 };
+
+        function buildDocWithoutReference (memberCount) {
+            return Object.assign(
+                withoutReference(buildGroupDoc({ memberCount }), [1]),
+                { id: 'group-1' }
+            );
+        }
+
+        test.each([
+            { name: 'a POST, PUT or $merge', args: { operation: 'update' } },
+            { name: 'a PATCH', args: { operation: 'patch', requestInfo: { method: 'PATCH' } } },
+            { name: 'a $validate, which passes no operation', args: {} }
+        ])('is rejected with too-costly for $name and logs nothing', ({ args }) => {
+            const error = getGroupMemberLimitError({
+                doc: buildDocWithoutReference(6), configManager: cappedConfigManager, ...args
+            });
+
+            expect(error.statusCode).toBe(400);
+            expect(error.message).toBe('Group members count exceeds maximum (6 > 5)');
+            expect(error.issue[0].code).toBe('too-costly');
+            expect(skipLogCalls()).toEqual([]);
+        });
+
+        test('points the caller at entity.reference, not at adding more members with PATCH', () => {
+            const error = getGroupMemberLimitError({
+                doc: buildDocWithoutReference(6), configManager: cappedConfigManager, operation: 'update'
+            });
+
+            expect(error.issue[0].diagnostics).toContain('entity.reference');
+            expect(error.issue[0].diagnostics).not.toContain('Use PATCH');
+        });
+
+        test('is not rejected at exactly the cap, and logs the skip once', () => {
+            const error = getGroupMemberLimitError({
+                doc: buildDocWithoutReference(5), configManager: cappedConfigManager, operation: 'update'
+            });
+
+            expect(error).toBeUndefined();
+            expect(skipLogCalls()).toHaveLength(1);
+        });
+
+        test('does not apply to a Group where every member has a reference', () => {
+            const doc = buildGroupDoc({ memberCount: 6 });
+
+            const error = getGroupMemberLimitError({ doc, configManager: cappedConfigManager });
+            const patchError = getGroupMemberLimitError({
+                doc, configManager: cappedConfigManager, requestInfo: { method: 'PATCH' }
+            });
+
+            expect(error.message).toBe('Group members count exceeds maximum (6 > 3)');
+            expect(patchError).toBeUndefined();
+        });
+
+        test.each([
+            {
+                name: 'ENABLE_EXTENDED_GROUP is off',
+                configManager: { ...cappedConfigManager, enableExtendedGroup: false },
+                extended: false
+            },
+            {
+                name: 'the Group is already extended',
+                configManager: cappedConfigManager,
+                extended: true
+            }
+        ])('is not rejected when $name', ({ configManager: configManagerUnderTest, extended }) => {
+            const doc = withoutReference(buildGroupDoc({ memberCount: 6, extended }), [1]);
+
+            expect(getGroupMemberLimitError({ doc, configManager: configManagerUnderTest })).toBeUndefined();
+        });
+    });
 });
 
 describe('promoteExistingGroupIfNeeded', () => {
