@@ -7,6 +7,7 @@ const { ndjsonToJsonText } = require('ndjson-to-json-text');
 const { fhirContentTypes } = require('../../utils/contentTypes');
 const { csv2json } = require('csv42');
 const sortBy = require('lodash.sortby');
+const { stripWorkerDatabaseSuffix } = require('./testMongoDatabaseManager');
 
 /**
  * @typedef JestUtils
@@ -15,12 +16,6 @@ const sortBy = require('lodash.sortby');
  * @property {function(Object): string} printExpected
  * @property {function(Object): string} printReceived
  */
-
-/**
- * The per-worker suffix `TestMongoDatabaseManager` adds to database names (`fhir-w2`), removed so
- * the `queryDatabase` tag matches the worker-independent name in expected files.
- */
-const WORKER_DATABASE_SUFFIX = /-w\d+$/;
 
 function cleanMeta (resource) {
     assertIsValid(resource, 'resource is null');
@@ -37,7 +32,7 @@ function cleanMeta (resource) {
                 delete tag.display;
             }
             if (tag.system === 'https://www.icanbwell.com/queryDatabase' && tag.code) {
-                tag.code = tag.code.replace(WORKER_DATABASE_SUFFIX, '');
+                tag.code = stripWorkerDatabaseSuffix(tag.code);
             }
         });
     }

@@ -11,6 +11,16 @@ function getWorkerDatabaseName (baseName) {
     return `${baseName}-w${process.env.JEST_WORKER_ID || '1'}`;
 }
 
+/**
+ * Removes the per-worker suffix from a database name, so `fhir-w2` becomes `fhir`. Expected files
+ * hold the plain name.
+ * @param {string} databaseName
+ * @returns {string}
+ */
+function stripWorkerDatabaseSuffix (databaseName) {
+    return databaseName.replace(/-w\d+$/, '');
+}
+
 class TestMongoDatabaseManager extends MongoDatabaseManager {
     async getClientConfigAsync () {
         const mongoUrl = await getMongoUrlAsync();
@@ -113,5 +123,6 @@ class TestMongoDatabaseManager extends MongoDatabaseManager {
 }
 
 module.exports = {
-    TestMongoDatabaseManager
+    TestMongoDatabaseManager,
+    stripWorkerDatabaseSuffix
 };

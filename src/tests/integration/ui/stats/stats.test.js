@@ -12,6 +12,7 @@ const { describe, beforeEach, afterEach, jest, test, expect } = require('@jest/g
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { PostRequestProcessor } = require('../../../../utils/postRequestProcessor');
 const { ConfigManager } = require('../../../../utils/configManager');
+const { stripWorkerDatabaseSuffix } = require('../../testMongoDatabaseManager');
 
 class MockConfigManager extends ConfigManager {
     get enableStatsEndpoint () {
@@ -72,6 +73,7 @@ describe('Stats Tests', () => {
             const spyFn = jest.fn();
             // noinspection JSUnresolvedFunction
             expect(resp).toHaveResponse(expectedStats1Resource, (response) => {
+                response.database = stripWorkerDatabaseSuffix(response.database);
                 response?.collections.forEach((c) => {
                     // indexes can be added or removed, so delete it from expected output
                     if (c.indexes && Array.isArray(c.indexes)) {
