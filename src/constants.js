@@ -8,8 +8,15 @@
  */
 const APPLY_DATA_VIEW_CONTROL_PARAM = '_applyDataViewControl';
 
+/**
+ * Default HTTP request payload limit, used when PAYLOAD_LIMIT is unset or can't be parsed.
+ * @type {string}
+ */
+const DEFAULT_PAYLOAD_LIMIT = '50mb';
+
 module.exports = {
     APPLY_DATA_VIEW_CONTROL_PARAM,
+    DEFAULT_PAYLOAD_LIMIT,
     CLIENT: 'client',
     CLIENT_DB: 'client_db',
     AUDIT_EVENT_CLIENT: 'auditEventClient',
