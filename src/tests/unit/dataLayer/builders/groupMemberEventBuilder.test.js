@@ -83,7 +83,7 @@ describe('GroupMemberEventBuilder', () => {
                 });
             }).toThrow(
                 'Member reference missing _uuid for Group group-1: Patient/123. ' +
-                    'Pre-save handler (referenceGlobalIdHandler) must run before event building.'
+                    'Reference enrichment (write serializer) must run before event building.'
             );
         });
 
@@ -106,7 +106,7 @@ describe('GroupMemberEventBuilder', () => {
                 });
             }).toThrow(
                 'Member reference missing _sourceId for Group group-1: Patient/123. ' +
-                    'Pre-save handler (referenceGlobalIdHandler) must run before event building.'
+                    'Reference enrichment (write serializer) must run before event building.'
             );
         });
     });

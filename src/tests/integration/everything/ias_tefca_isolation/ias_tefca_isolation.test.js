@@ -64,7 +64,7 @@ describe('IAS/TEFCA connectionType=ias isolation', () => {
   // REACHABILITY CONTROL — load-bearing for both assertions below. They claim the IAS
   // upstream records are NOT returned; that only means something if they ARE returned to
   // someone. Note the `|tc_epic` suffix on the link target in the person fixture:
-  // ReferenceGlobalIdHandler derives a link's _uuid as uuidv5(id|sourceAssigningAuthority),
+  // The write serializer's reference enrichment derives a link's _uuid as uuidv5(id|sourceAssigningAuthority),
   // defaulting to the PARENT's authority when omitted — so without the suffix the link
   // dangles and these tests pass against a server with no access control at all.
   test('reachability control: the IAS upstream records ARE returned to a full-access caller', async () => {
