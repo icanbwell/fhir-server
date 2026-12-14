@@ -121,20 +121,53 @@ describe('ScopesValidator patient-scoped non-patient read log', () => {
         ]]);
     });
 
-    test('flag on: a request without issuer or client id is still logged', async () => {
-        setFlag('true');
-
-        const result = await scopesValidator.isScopesValidAsync({
-            requestInfo: { user: 'test-user', scope: PATIENT_WILDCARD, personIdFromJwtToken: 'person-1' },
+    const validateWith = ({ issuer, clientId, scope = PATIENT_WILDCARD }) =>
+        scopesValidator.isScopesValidAsync({
+            requestInfo: { user: 'test-user', scope, issuer, clientId, personIdFromJwtToken: 'person-1' },
             resourceType: 'Bundle',
             accessRequested: 'read',
             action: 'search'
         });
 
+    test.each([
+        // issuer, clientId
+        [undefined, undefined],
+        [null, null],
+        ['', '']
+    ])('flag on: issuer %p and client id %p are logged as none', async (issuer, clientId) => {
+        setFlag('true');
+
+        const result = await validateWith({ issuer, clientId });
+
         expect(result).toBeUndefined();
         expect(logged()).toHaveLength(1);
-        expect(logged()[0][1].issuer).toBeUndefined();
-        expect(logged()[0][1].clientId).toBeUndefined();
+        expect(logged()[0][1].issuer).toBe('none');
+        expect(logged()[0][1].clientId).toBe('none');
+    });
+
+    test.each([
+        // name, value, logged as
+        ['a newline', 'https://issuer.example/a\nb', 'https://issuer.example/ab'],
+        ['a tab and a null byte', 'x\ty\u0000z', 'xyz'],
+        ['only control characters', '\n\r\t', 'none'],
+        ['a number', 12345, '12345'],
+        ['a 500 character value', 'a'.repeat(500), 'a'.repeat(200)]
+    ])('flag on: a client id with %s is logged as %p', async (_name, value, expected) => {
+        setFlag('true');
+
+        await validateWith({ issuer: 'https://issuer.example/pool-a', clientId: value });
+
+        expect(logged()[0][1].clientId).toBe(expected);
+    });
+
+    test('flag on: a token with more than 50 access codes logs the first 50', async () => {
+        setFlag('true');
+        const codes = Array.from({ length: 60 }, (_value, index) => `tenant${index}`);
+        const scope = `patient/*.read user/*.read ${codes.map((code) => `access/${code}.*`).join(' ')}`;
+
+        await validateWith({ issuer: 'https://issuer.example/pool-a', clientId: 'client-a', scope });
+
+        expect(logged()[0][1].accessCodes).toEqual(codes.slice(0, 50));
     });
 
     test.each([

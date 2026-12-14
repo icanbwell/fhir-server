@@ -25,6 +25,25 @@ const {
     isV2Suffix
 } = require('./smartScopeParser');
 
+const LOG_VALUE_MAX_LENGTH = 200;
+const LOG_ACCESS_CODES_MAX = 50;
+const LOG_NO_VALUE = 'none';
+
+/**
+ * Token claims are logged as plain text: a missing value becomes 'none' so it still groups,
+ * control characters are removed so a claim cannot add or split a log line, and the length is capped.
+ * @param {*} value
+ * @returns {string}
+ */
+function toLogSafeValue (value) {
+    const text = value === undefined || value === null ? '' : String(value);
+    const cleaned = Array.from(text)
+        .filter((character) => character.charCodeAt(0) > 31 && character.charCodeAt(0) !== 127)
+        .join('')
+        .slice(0, LOG_VALUE_MAX_LENGTH);
+    return cleaned.length > 0 ? cleaned : LOG_NO_VALUE;
+}
+
 class ScopesValidator {
     /**
      * constructor
@@ -232,9 +251,9 @@ class ScopesValidator {
                                 accessRequested,
                                 action,
                                 userType: requestInfo.userType,
-                                issuer: requestInfo.issuer,
-                                clientId: requestInfo.clientId,
-                                accessCodes,
+                                issuer: toLogSafeValue(requestInfo.issuer),
+                                clientId: toLogSafeValue(requestInfo.clientId),
+                                accessCodes: accessCodes.slice(0, LOG_ACCESS_CODES_MAX).map(toLogSafeValue),
                                 hasWildcardAccess: accessCodes.includes('*'),
                                 hasPersonId: Boolean(requestInfo.personIdFromJwtToken)
                             });
