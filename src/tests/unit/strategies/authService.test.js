@@ -675,6 +675,34 @@ describe('AuthService', () => {
     });
 
     describe('processUserInfo', () => {
+        describe('issuer and client id on the context', () => {
+            test.each([
+                // jwt_payload, client_id, expected issuer, expected clientId
+                [{ iss: 'https://issuer.example/pool-a' }, 'client-a', 'https://issuer.example/pool-a', 'client-a'],
+                [{ iss: 'https://issuer.example/pool-a' }, undefined, 'https://issuer.example/pool-a', undefined],
+                [{}, 'client-a', undefined, 'client-a'],
+                [{}, undefined, undefined, undefined]
+            ])('payload %p with client %p records issuer %p and client %p', async (
+                jwtPayload, clientId, issuer, expectedClientId
+            ) => {
+                const done = jest.fn();
+
+                await authService.processUserInfo({
+                    username: 'testuser',
+                    subject: 'sub1',
+                    isUser: false,
+                    jwt_payload: jwtPayload,
+                    done,
+                    client_id: clientId,
+                    scope: 'user/*.read access/client.*'
+                });
+
+                const { context } = done.mock.calls[0][2];
+                expect(context.issuer).toBe(issuer);
+                expect(context.clientId).toBe(expectedClientId);
+            });
+        });
+
         describe('all-tenant access restriction', () => {
             // hasAllTenantAccessScope must never miss a scope that ScopesManager treats as all-tenant
             test.each([
