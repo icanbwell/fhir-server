@@ -1,5 +1,8 @@
 const { transform, transformIgnorePatterns } = require('./jest/transformConfig');
 const { collectCoverageFrom, coveragePathIgnorePatterns } = require('./jest/coverageConfig');
+const { getTestGroup, getGroupTestPathConfig } = require('./jest/testGroups');
+
+const groupTestPathConfig = getGroupTestPathConfig(getTestGroup());
 
 /** @type {import('jest').Config} */
 module.exports = {
@@ -16,7 +19,9 @@ module.exports = {
     transformIgnorePatterns,
     collectCoverageFrom,
     coveragePathIgnorePatterns,
+    ...(groupTestPathConfig.testMatch && { testMatch: groupTestPathConfig.testMatch }),
     testPathIgnorePatterns: [
+        ...groupTestPathConfig.testPathIgnorePatterns,
         '<rootDir>/src/tests/integration/performance/',
         // Has its own dedicated config (jest.atlasSearch.config.js) -- needs a real Atlas
         // Search deployment (mongodb-atlas-local), not this suite's MongoMemoryReplSet, which
@@ -35,6 +40,9 @@ module.exports = {
         '<rootDir>/src/tests/integration/testSetup.js',
         '<rootDir>/jest/retryFailedTestFiles.js'
     ],
+    // Only applies when jest runs with workers (not --runInBand): restarts a worker whose memory
+    // grows past this between test files, so a long run doesn't accumulate a multi-GB heap.
+    workerIdleMemoryLimit: '3GB',
     testTimeout: 60000,
     injectGlobals: false
 };
