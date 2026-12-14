@@ -5,6 +5,11 @@ name: Node.js CI
 
 on:
   workflow_dispatch:
+    inputs:
+      workers:
+        description: 'Jest workers per integration shard'
+        required: false
+        default: '3'
   push:
     branches:
       - main
@@ -57,11 +62,32 @@ jobs:
         run: corepack enable
       - run: | # retry since mongo memory server fails to download sometimes
           yarn install || yarn install
+      - name: select the tests of this chunk
+        run: |
+          DEFAULT_CHUNKS=14
+          CHUNK=${{ matrix.shard }}
+          if [ "$CHUNK" -le "$DEFAULT_CHUNKS" ]; then
+            {
+              echo "JEST_TEST_GROUP=default"
+              echo "JEST_WORKERS=${{ inputs.workers || 3 }}"
+              echo "JEST_SHARD=$CHUNK/$DEFAULT_CHUNKS"
+              echo "NODE_HEAP_MB=6144"
+            } >> "$GITHUB_ENV"
+          else
+            {
+              echo "JEST_TEST_GROUP=clickhouse"
+              echo "JEST_WORKERS=1"
+              echo "JEST_SHARD=$((CHUNK - DEFAULT_CHUNKS))/$((${{ strategy.job-total }} - DEFAULT_CHUNKS))"
+              echo "NODE_HEAP_MB=10240"
+            } >> "$GITHUB_ENV"
+          fi
+      # Chunks 1 to 14 run every test except the ClickHouse ones, with workers that share one
+      # MongoDB and each use their own databases (see TestMongoDatabaseManager); no container starts.
+      # Chunks 15 and 16 run the tests that need ClickHouse, one process each because those tests
+      # share a container and truncate its tables.
       - name: jest
         run: |
-          ./node_modules/.bin/jest --config jest.config.js --no-watchman --silent --runInBand --forceExit --logHeapUsage --coverage --coverageReporters=json --shard=${{ matrix.shard }}/${{ strategy.job-total }}
-        env:
-          NODE_OPTIONS: "--max-old-space-size=10240 --expose-gc"
+          NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB --expose-gc" ./node_modules/.bin/jest --config jest.config.js --no-watchman --silent --maxWorkers=$JEST_WORKERS --forceExit --logHeapUsage --coverage --coverageReporters=json --shard=$JEST_SHARD
       - name: upload coverage
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

@@ -179,14 +179,14 @@ describe('Person and Patient $everything Tests', () => {
 
             // Generate unique filename
             // get folder containing this test
-            const tempFolder = __dirname + '/temp';
+            const tempFolder = __dirname + '/temp/csv';
             // if subfolder temp from current folder exists then delete it
             if (fs.existsSync(tempFolder)) {
                 fs.rmSync(tempFolder, {recursive: true, force: true});
             }
             // if subfolder temp from current folder does not exist then create it
             if (!fs.existsSync(tempFolder)) {
-                fs.mkdirSync(tempFolder);
+                fs.mkdirSync(tempFolder, { recursive: true });
             }
             const filename = `export_${new Date().toISOString().replace(/:/g, '-')}.zip`;
             const filepath = tempFolder + '/' + filename;
@@ -361,14 +361,14 @@ describe('Person and Patient $everything Tests', () => {
 
             // Generate unique filename
             // get folder containing this test
-            const tempFolder = __dirname + '/temp';
+            const tempFolder = __dirname + '/temp/csv';
             // if subfolder temp from current folder exists then delete it
             if (fs.existsSync(tempFolder)) {
                 fs.rmSync(tempFolder, {recursive: true, force: true});
             }
             // if subfolder temp from current folder does not exist then create it
             if (!fs.existsSync(tempFolder)) {
-                fs.mkdirSync(tempFolder);
+                fs.mkdirSync(tempFolder, { recursive: true });
             }
             const filename = `export_${new Date().toISOString().replace(/:/g, '-')}.zip`;
             const filepath = tempFolder + '/' + filename;
@@ -542,14 +542,14 @@ describe('Person and Patient $everything Tests', () => {
 
             // Generate unique filename
             // get folder containing this test
-            const tempFolder = __dirname + '/temp';
+            const tempFolder = __dirname + '/temp/csv';
             // if subfolder temp from current folder exists then delete it
             if (fs.existsSync(tempFolder)) {
                 fs.rmSync(tempFolder, {recursive: true, force: true});
             }
             // if subfolder temp from current folder does not exist then create it
             if (!fs.existsSync(tempFolder)) {
-                fs.mkdirSync(tempFolder);
+                fs.mkdirSync(tempFolder, { recursive: true });
             }
             const filename = `export_${new Date().toISOString().replace(/:/g, '-')}.zip`;
             const filepath = tempFolder + '/' + filename;
