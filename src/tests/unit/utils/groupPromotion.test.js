@@ -65,6 +65,16 @@ function skipLogCalls () {
     return mockLogInfo.mock.calls.filter(([message]) => message === SKIP_LOG_MESSAGE);
 }
 
+const REJECT_LOG_MESSAGE = 'Group rejected over the non-promotable member limit';
+
+/**
+ * The logInfo calls that report a Group rejected for having more members than
+ * groupNonPromotableMemberLimit.
+ */
+function rejectLogCalls () {
+    return mockLogInfo.mock.calls.filter(([message]) => message === REJECT_LOG_MESSAGE);
+}
+
 beforeEach(() => {
     mockLogInfo.mockClear();
 });
@@ -333,7 +343,7 @@ describe('getGroupMemberLimitError', () => {
             { name: 'a POST, PUT or $merge', args: { operation: 'update' } },
             { name: 'a PATCH', args: { operation: 'patch', requestInfo: { method: 'PATCH' } } },
             { name: 'a $validate, which passes no operation', args: {} }
-        ])('is rejected with too-costly for $name and logs nothing', ({ args }) => {
+        ])('is rejected with too-costly for $name and is not logged as kept embedded', ({ args }) => {
             const error = getGroupMemberLimitError({
                 doc: buildDocWithoutReference(6), configManager: cappedConfigManager, ...args
             });
@@ -342,6 +352,32 @@ describe('getGroupMemberLimitError', () => {
             expect(error.message).toBe('Group members count exceeds maximum (6 > 5)');
             expect(error.issue[0].code).toBe('too-costly');
             expect(skipLogCalls()).toEqual([]);
+        });
+
+        test.each([
+            { name: 'a POST, PUT or $merge', args: { operation: 'update' } },
+            { name: 'a PATCH', args: { operation: 'patch', requestInfo: { method: 'PATCH' } } }
+        ])('logs the rejection once, with ids and counts only, for $name', ({ args }) => {
+            getGroupMemberLimitError({
+                doc: buildDocWithoutReference(6), configManager: cappedConfigManager, ...args
+            });
+
+            expect(rejectLogCalls()).toEqual([[
+                REJECT_LOG_MESSAGE,
+                {
+                    groupId: 'group-1',
+                    operation: args.operation,
+                    memberCount: 6,
+                    membersWithoutReference: 1,
+                    limit: 5
+                }
+            ]]);
+        });
+
+        test('logs no rejection for a $validate, which passes no operation', () => {
+            getGroupMemberLimitError({ doc: buildDocWithoutReference(6), configManager: cappedConfigManager });
+
+            expect(rejectLogCalls()).toEqual([]);
         });
 
         test('points the caller at entity.reference, not at adding more members with PATCH', () => {
@@ -353,13 +389,14 @@ describe('getGroupMemberLimitError', () => {
             expect(error.issue[0].diagnostics).not.toContain('Use PATCH');
         });
 
-        test('is not rejected at exactly the cap, and logs the skip once', () => {
+        test('is not rejected at exactly the cap, and logs the skip once and no rejection', () => {
             const error = getGroupMemberLimitError({
                 doc: buildDocWithoutReference(5), configManager: cappedConfigManager, operation: 'update'
             });
 
             expect(error).toBeUndefined();
             expect(skipLogCalls()).toHaveLength(1);
+            expect(rejectLogCalls()).toEqual([]);
         });
 
         test('does not apply to a Group where every member has a reference', () => {

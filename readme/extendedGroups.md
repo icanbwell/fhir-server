@@ -329,8 +329,10 @@ identified only by `entity.identifier`, stays a regular Group. PATCH, POST, PUT 
 Group for PATCH, the body for POST and PUT, and the merged result for `$merge`.
 
 Such a Group is capped at `GROUP_NON_PROMOTABLE_MEMBER_LIMIT` members. A POST, PUT, `$merge` or
-PATCH that would leave it with more is rejected with `too-costly` and nothing is written or logged.
-The cap does not apply to a Group whose members all have an `entity.reference`, which is promoted or
+PATCH that would leave it with more is rejected with `too-costly` and nothing is written. The
+rejection logs one info line, `Group rejected over the non-promotable member limit`, with `groupId`,
+`operation`, `memberCount`, `membersWithoutReference` and `limit` (the cap); `$validate` reports the
+error and logs nothing. The cap does not apply to a Group whose members all have an `entity.reference`, which is promoted or
 rejected at `GROUP_MEMBER_PROMOTION_LIMIT` as in section 4. A value at or below
 `GROUP_MEMBER_PROMOTION_LIMIT` leaves a Group with a member without a reference no room past that
 limit. A Group already stored over the cap can only be changed by a write that brings it to the cap

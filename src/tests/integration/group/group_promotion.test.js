@@ -57,6 +57,7 @@ function groupBody(groupId, members) {
 }
 
 const SKIP_LOG_MESSAGE = 'Group kept embedded past the promotion limit';
+const REJECT_LOG_MESSAGE = 'Group rejected over the non-promotable member limit';
 
 /**
  * Members identified only by entity.identifier, so they have no entity.reference.
@@ -352,6 +353,15 @@ describe('Group promotion to extended member storage', () => {
             .map(([, fields]) => fields);
     }
 
+    /**
+     * The fields of each log for a Group rejected over GROUP_NON_PROMOTABLE_MEMBER_LIMIT, in order.
+     */
+    function rejectLogs() {
+        return mockLogInfo.mock.calls
+            .filter(([message]) => message === REJECT_LOG_MESSAGE)
+            .map(([, fields]) => fields);
+    }
+
     describe('a Group with a member missing entity.reference stays embedded past the limit', () => {
         test('PATCH: keeps member[] inline, writes no roster and logs the skip once', async () => {
             const created = await createGroup({ member: buildMembers(3, 'patch-no-ref') });
@@ -574,7 +584,7 @@ describe('Group promotion to extended member storage', () => {
             ]);
         });
 
-        test('POST over the cap: rejected with too-costly, nothing is written', async () => {
+        test('POST over the cap: rejected with too-costly, nothing is written, the rejection is logged', async () => {
             const createResp = await createGroup({
                 member: [
                     ...buildMembers(5, 'post-over-cap'),
@@ -588,6 +598,15 @@ describe('Group promotion to extended member storage', () => {
                 'member.entity.identifier.value': 'post-over-cap-0'
             })).toBe(0);
             expect(skipLogs()).toEqual([]);
+            expect(rejectLogs()).toEqual([
+                {
+                    groupId: expect.any(String),
+                    operation: 'create',
+                    memberCount: 6,
+                    membersWithoutReference: 1,
+                    limit: 5
+                }
+            ]);
         });
 
         test('PUT-update over the cap: rejected, the existing Group is unchanged', async () => {
@@ -604,6 +623,9 @@ describe('Group promotion to extended member storage', () => {
             expect((await getGroupDoc(groupId)).meta.versionId).toBe('1');
             await expectNotPromoted(groupId, 2);
             expect(skipLogs()).toEqual([]);
+            expect(rejectLogs()).toEqual([
+                { groupId, operation: 'update', memberCount: 6, membersWithoutReference: 1, limit: 5 }
+            ]);
         });
 
         test('$merge-update over the cap: counted on the merged result, the Group is unchanged', async () => {
@@ -628,6 +650,9 @@ describe('Group promotion to extended member storage', () => {
             expect(mergeResp.body.issue.diagnostics).toContain('6 > 5');
             expect((await getGroupDoc(groupId)).meta.versionId).toBe('1');
             await expectNotPromoted(groupId, 4);
+            expect(rejectLogs()).toEqual([
+                { groupId, operation: 'merge', memberCount: 6, membersWithoutReference: 1, limit: 5 }
+            ]);
         });
 
         test('PATCH over the cap: rejected, the Group keeps its members and version', async () => {
@@ -644,6 +669,9 @@ describe('Group promotion to extended member storage', () => {
             expect((await getGroupDoc(groupId)).meta.versionId).toBe('3');
             await expectNotPromoted(groupId, 5);
             expect(skipLogs()).toHaveLength(2);
+            expect(rejectLogs()).toEqual([
+                { groupId, operation: 'patch', memberCount: 6, membersWithoutReference: 1, limit: 5 }
+            ]);
         });
 
         test('PATCH that brings the Group back to the cap is accepted', async () => {
@@ -670,7 +698,7 @@ describe('Group promotion to extended member storage', () => {
             expect(createResp.body.issue[0].diagnostics).toContain('(6 > 3)');
         });
 
-        test('$validate over the cap: reports too-costly and logs nothing', async () => {
+        test('$validate over the cap: reports too-costly and logs neither a skip nor a rejection', async () => {
             const body = groupBody('validate-over-cap', [
                 ...buildMembers(5, 'validate-over-cap'),
                 ...buildMembersWithoutReference(1, 'validate-over-cap')
@@ -683,6 +711,7 @@ describe('Group promotion to extended member storage', () => {
 
             expect(JSON.stringify(validateResp.body)).toContain('too-costly');
             expect(skipLogs()).toEqual([]);
+            expect(rejectLogs()).toEqual([]);
         });
     });
 

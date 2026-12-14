@@ -9,8 +9,8 @@ stays embedded when at least one of its members has no `entity.reference`, up to
 rejected for exceeding `GROUP_MEMBER_PROMOTION_LIMIT`.
 
 A write that would leave such a Group with more than `GROUP_NON_PROMOTABLE_MEMBER_LIMIT` members is
-rejected with `too-costly` on POST, PUT, `$merge` and PATCH. No kept-embedded line is logged, since
-nothing is stored; the 400 is logged like any other response. The cap has no room
+rejected with `too-costly` on POST, PUT, `$merge` and PATCH. Nothing is stored, and the rejection is
+logged once (see Rejection log). The cap has no room
 past the promotion limit when it is at or below it. A Group already stored over the cap can only be
 changed by a write that brings it to the cap or under.
 
@@ -39,6 +39,24 @@ one before the pipeline starts. `memberCount` is the count in the document the l
 on. The log holds ids and counts only, never member content. The message is stable so a log query
 can group on `groupId`. A PUT logs during validation, before its write is built, so a PUT that then
 fails a precondition such as `If-Match`, or changes nothing, still logs.
+
+## Rejection log
+
+Each write rejected for exceeding `GROUP_NON_PROMOTABLE_MEMBER_LIMIT` logs once at info level:
+
+```
+Group rejected over the non-promotable member limit
+{ groupId, operation, memberCount, membersWithoutReference, limit }
+```
+
+`limit` is the value of `GROUP_NON_PROMOTABLE_MEMBER_LIMIT`; the other fields are as in the skip log,
+and the line holds ids and counts only. The existing `Write check failed for resource` line already
+records that a Group write failed with `too-costly`, with its id and operation, but it is written the
+same way for a rejection at the promotion limit and for the other `too-costly` rejections, so it does
+not say the cap was the reason or give the counts. `$validate` passes no `operation`, so
+it reports `too-costly` and logs nothing. Like the skip log it is written during validation, so a
+request that would also fail a later check still logs it. A Group over `GROUP_MEMBER_PROMOTION_LIMIT`
+whose members all have a reference is rejected as before and logs nothing here.
 
 ## Design
 
@@ -96,9 +114,11 @@ Unit, `src/tests/unit/utils/groupPromotion.test.js`
 - `getGroupMemberLimitError`: no error and one log with an `operation`; no error and no log
   without one; `too-costly` when every member has a reference.
 - `getGroupMemberLimitError` with a member without reference over `groupNonPromotableMemberLimit`:
-  `too-costly` and no log for a write, a PATCH and a call without `operation`; guidance names
-  `entity.reference`; no error at exactly the cap; no cap for a fully referenced Group, an extended
-  Group or `ENABLE_EXTENDED_GROUP` off.
+  `too-costly` for a write, a PATCH and a call without `operation`; no skip log; one rejection log
+  with `{ groupId, operation, memberCount, membersWithoutReference, limit }` for a write and a
+  PATCH, none without `operation`; guidance names `entity.reference`; no error and no rejection
+  log at exactly the cap; no cap for a fully referenced Group, an extended Group or
+  `ENABLE_EXTENDED_GROUP` off.
 
 Integration, `src/tests/integration/group/group_promotion.test.js`
 
@@ -111,9 +131,10 @@ Integration, `src/tests/integration/group/group_promotion.test.js`
 - `$validate` of an over-limit Group with such a member passes and logs nothing.
 - With `GROUP_NON_PROMOTABLE_MEMBER_LIMIT` at 5: POST at the cap is stored and logs once; POST,
   PUT-update, `$merge`-update (counted on the merged result) and PATCH over the cap return
-  `too-costly` and leave the Group unchanged; a PATCH that brings a Group back to the cap is
-  accepted; a fully referenced Group over the cap is rejected at the promotion limit; `$validate`
-  over the cap reports `too-costly` and logs no kept-embedded line.
+  `too-costly`, leave the Group unchanged and each log one rejection (`create`, `update`, `merge`,
+  `patch`, `limit: 5`); a PATCH that brings a Group back to the cap is accepted; a fully
+  referenced Group over the cap is rejected at the promotion limit; `$validate` over the cap
+  reports `too-costly` and logs neither a skip nor a rejection.
 - Existing `too-costly` and promotion tests for fully referenced Groups stay as they are.
 
 ## Docs

@@ -394,8 +394,9 @@ class ResourceValidator {
      *   that does its own check of what the write links to should pass false.
      * @property {string|undefined} operation - the write profile name (create, update, merge, ...),
      *   set only by the write pipeline steps. It labels the log written when a Group over the
-     *   member limit stays embedded; a caller that validates without writing, such as $validate,
-     *   passes none, so nothing is logged.
+     *   member limit stays embedded, and the one written when a Group with a member missing
+     *   entity.reference is rejected over the non-promotable member limit; a caller that validates
+     *   without writing, such as $validate, passes none, so nothing is logged.
      *
      * @param {ValidateResourceAsyncParams}
      * @returns {Promise<OperationOutcome | null>}

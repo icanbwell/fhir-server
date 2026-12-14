@@ -117,6 +117,27 @@ function logGroupKeptEmbedded ({ doc, operation, membersWithoutReference }) {
 }
 
 /**
+ * Logs that a write was rejected because a Group with a member that has no entity.reference has
+ * more members than groupNonPromotableMemberLimit. Ids and counts only: never member content.
+ *
+ * @param {Object} params
+ * @param {Resource} params.doc - the Group the limit was counted on
+ * @param {string} params.operation - the write profile name, e.g. 'create'
+ * @param {number} params.membersWithoutReference
+ * @param {number} params.limit - groupNonPromotableMemberLimit
+ * @returns {void}
+ */
+function logGroupRejectedOverCap ({ doc, operation, membersWithoutReference, limit }) {
+    logInfo('Group rejected over the non-promotable member limit', {
+        groupId: doc.id,
+        operation,
+        memberCount: doc.member.length,
+        membersWithoutReference,
+        limit
+    });
+}
+
+/**
  * Writes doc.member into GroupMember_4_0_0, then strips member[] and sets MONGO_GROUP_EXTENDED_FIELD
  * (`_extended`) on doc -- the caller must not have staged doc for its own write yet, so the
  * strip+flag rides along in the SAME physical write and the SAME meta.versionId bump the caller
@@ -280,7 +301,8 @@ function createNonPromotableLimitError ({ doc, configManager }) {
  * - A member has none: the Group cannot be promoted, so it is stored embedded past
  *   groupMemberPromotionLimit and, when the caller passes an `operation`, the skip is logged. Past
  *   configManager.groupNonPromotableMemberLimit it is rejected on POST, PUT, $merge and PATCH
- *   alike, and no kept-embedded line is logged because nothing is stored.
+ *   alike. Nothing is stored, and when the caller passes an `operation` the rejection is logged
+ *   once so the Groups turned away for this reason can be found.
  *
  * For $merge, doc is the merged result, so the count includes the members the Group already has.
  * A no-op when ENABLE_EXTENDED_GROUP is off (see getGroupLimitDecision). Called by
@@ -305,6 +327,15 @@ function getGroupMemberLimitError ({
     // membersWithoutReference is counted only for a Group over groupMemberPromotionLimit that is
     // subject to it, so doc.member is an array here.
     if (membersWithoutReference > 0 && doc.member.length > configManager.groupNonPromotableMemberLimit) {
+        // A caller that validates without writing ($validate) passes no operation and logs nothing.
+        if (operation) {
+            logGroupRejectedOverCap({
+                doc,
+                operation,
+                membersWithoutReference,
+                limit: configManager.groupNonPromotableMemberLimit
+            });
+        }
         return createNonPromotableLimitError({ doc, configManager });
     }
     // A PATCH promotes an over-limit Group instead of rejecting it, and logs the skip for a Group
