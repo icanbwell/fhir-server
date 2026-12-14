@@ -40,6 +40,9 @@ module.exports = {
         '<rootDir>/src/tests/integration/testSetup.js',
         '<rootDir>/jest/retryFailedTestFiles.js'
     ],
+    // Only applies when jest runs with workers (not --runInBand): restarts a worker whose memory
+    // grows past this between test files, so a long run doesn't accumulate a multi-GB heap.
+    workerIdleMemoryLimit: '3GB',
     testTimeout: 60000,
     injectGlobals: false
 };

@@ -57,13 +57,14 @@ jobs:
         run: corepack enable
       - run: | # retry since mongo memory server fails to download sometimes
           yarn install || yarn install
+      # Two workers share one MongoDB; each uses its own databases (see TestMongoDatabaseManager).
       # The tests that need ClickHouse run in the test-clickhouse job, so no container starts here.
       - name: jest
         run: |
-          ./node_modules/.bin/jest --config jest.config.js --no-watchman --silent --runInBand --forceExit --logHeapUsage --coverage --coverageReporters=json --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+          ./node_modules/.bin/jest --config jest.config.js --no-watchman --silent --maxWorkers=2 --forceExit --logHeapUsage --coverage --coverageReporters=json --shard=${{ matrix.shard }}/${{ strategy.job-total }}
         env:
           JEST_TEST_GROUP: default
-          NODE_OPTIONS: "--max-old-space-size=10240 --expose-gc"
+          NODE_OPTIONS: "--max-old-space-size=6144 --expose-gc"
       - name: upload coverage
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

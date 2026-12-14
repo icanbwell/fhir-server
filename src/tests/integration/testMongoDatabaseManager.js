@@ -1,12 +1,22 @@
 const { MongoDatabaseManager } = require('../../utils/mongoDatabaseManager');
 const { getMongoUrlAsync } = require('./mongoTestRunner');
 
+/**
+ * Returns the database name for this Jest worker. Workers share one mongod, so each gets its own
+ * databases and `dropDatabase()` in one worker cannot wipe data another worker is using.
+ * @param {string} baseName
+ * @returns {string}
+ */
+function getWorkerDatabaseName (baseName) {
+    return `${baseName}-w${process.env.JEST_WORKER_ID || '1'}`;
+}
+
 class TestMongoDatabaseManager extends MongoDatabaseManager {
     async getClientConfigAsync () {
         const mongoUrl = await getMongoUrlAsync();
         return {
             connection: mongoUrl, // set by https://github.com/shelfio/jest-mongodb
-            db_name: 'fhir',
+            db_name: getWorkerDatabaseName('fhir'),
             options: {}
         };
     }
@@ -15,7 +25,7 @@ class TestMongoDatabaseManager extends MongoDatabaseManager {
         const mongoUrl = await getMongoUrlAsync();
         return {
             connection: mongoUrl,
-            db_name: 'audit-event',
+            db_name: getWorkerDatabaseName('audit-event'),
             options: {}
         };
     }
@@ -24,7 +34,7 @@ class TestMongoDatabaseManager extends MongoDatabaseManager {
         const mongoUrl = await getMongoUrlAsync();
         return {
             connection: mongoUrl,
-            db_name: 'audit-event',
+            db_name: getWorkerDatabaseName('audit-event'),
             options: {}
         };
     }
@@ -33,7 +43,7 @@ class TestMongoDatabaseManager extends MongoDatabaseManager {
         const mongoUrl = await getMongoUrlAsync();
         return {
             connection: mongoUrl,
-            db_name: 'access-logs',
+            db_name: getWorkerDatabaseName('access-logs'),
             options: {}
         };
     }
