@@ -191,51 +191,75 @@ class QueryParser {
         };
 
         /**
-         * Recursively extract security tags from nested query structure
+         * Intersects two tag constraints (null = unconstrained)
+         */
+        const intersect = (a, b) => (a === null ? b : b === null ? a : a.filter((t) => b.includes(t)));
+
+        /**
+         * Recursively extract security tag constraints. Conditions combined by $and (or
+         * by being siblings in one object) are intersected so a caller supplied
+         * `_security` filter can only narrow the scope derived tags, never widen them.
          * @param {Object} obj - Query object to search
+         * @returns {{access: string[]|null, owner: string[]|null}}
          */
         const extractRecursive = (obj) => {
+            let access = null;
+            let owner = null;
             if (!obj || typeof obj !== 'object') {
-                return;
+                return { access, owner };
             }
 
             // Check for meta.security $elemMatch
             if (obj['meta.security'] && obj['meta.security'].$elemMatch) {
                 const elemMatch = obj['meta.security'].$elemMatch;
-
-                // Extract access tags
                 const accessCodes = extractCodesFromElemMatch(elemMatch, ACCESS_SYSTEM);
-                result.accessTags.push(...accessCodes);
-
-                // Extract owner tags
+                if (accessCodes.length > 0) {
+                    access = intersect(access, accessCodes);
+                }
                 const ownerCodes = extractCodesFromElemMatch(elemMatch, OWNER_SYSTEM);
-                result.ownerTags.push(...ownerCodes);
+                if (ownerCodes.length > 0) {
+                    owner = intersect(owner, ownerCodes);
+                }
             }
 
             // Check for _access.* index fields (alternative MongoDB index-based query format)
             for (const key of Object.keys(obj)) {
-                if (key.startsWith('_access.')) {
-                    const accessCode = key.substring('_access.'.length);
-                    if (obj[key] === 1) {
-                        result.accessTags.push(accessCode);
-                    }
+                if (key.startsWith('_access.') && obj[key] === 1) {
+                    access = intersect(access, [key.substring('_access.'.length)]);
                 }
             }
 
-            // Recurse into $and and $or arrays
+            // $and branches must all hold: intersect their constraints
             if (obj.$and && Array.isArray(obj.$and)) {
-                obj.$and.forEach(extractRecursive);
+                for (const condition of obj.$and) {
+                    const r = extractRecursive(condition);
+                    access = intersect(access, r.access);
+                    owner = intersect(owner, r.owner);
+                }
             }
+            // $or branches: union of the constrained branches
             if (obj.$or && Array.isArray(obj.$or)) {
-                obj.$or.forEach(extractRecursive);
+                let orAccess = null;
+                let orOwner = null;
+                for (const condition of obj.$or) {
+                    const r = extractRecursive(condition);
+                    if (r.access !== null) orAccess = [...(orAccess || []), ...r.access];
+                    if (r.owner !== null) orOwner = [...(orOwner || []), ...r.owner];
+                }
+                access = intersect(access, orAccess);
+                owner = intersect(owner, orOwner);
             }
+            return { access, owner };
         };
 
-        extractRecursive(query);
+        const { access, owner } = extractRecursive(query);
 
-        // Deduplicate tags
-        result.accessTags = [...new Set(result.accessTags)];
-        result.ownerTags = [...new Set(result.ownerTags)];
+        // An empty intersection means no tag can satisfy the query: use a tag that
+        // never matches instead of an empty list (which would disable filtering).
+        const NO_MATCH_TAG = '__no_matching_security_tag__';
+        const finalize = (tags) => (tags === null ? [] : tags.length > 0 ? [...new Set(tags)] : [NO_MATCH_TAG]);
+        result.accessTags = finalize(access);
+        result.ownerTags = finalize(owner);
 
         logDebug('Extracted security tags from query', {
             accessTags: result.accessTags,
