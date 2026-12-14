@@ -811,6 +811,24 @@ async function handleAdminDelete (
                 logInfo('', { 'req.query': req.query });
                 const personId = req.query.personId;
                 if (personId) {
+                    if (typeof personId !== 'string') {
+                        throw new BadRequestError(new Error('Invalid personId parameter'));
+                    }
+                    await assertResourceWriteScopeAsync({
+                        container, req, resourceType: 'Person', accessRequested: 'd'
+                    });
+                    const cleanPersonId = personId.replace('Person/', '');
+                    const personToCheck = await container.databaseQueryFactory.createQuery({
+                        resourceType: 'Person', base_version: '4_0_0'
+                    }).findOneAsync({ query: { $or: [{ id: cleanPersonId }, { _uuid: cleanPersonId }] } });
+                    if (personToCheck) {
+                        // the caller's access/ tenant scopes must cover the Person being deleted
+                        container.scopesValidator.isAccessToResourceAllowedByAccessScopes({
+                            requestInfo: FhirRequestInfoBuilder.fromRequest(req),
+                            resource: personToCheck,
+                            accessRequested: 'write'
+                        });
+                    }
                     /**
                      * @type {AdminPersonPatientLinkManager}
                      */
