@@ -1,4 +1,5 @@
 const { logInfo, logError } = require('../../../operations/common/logging');
+const { SECURITY_TAG_SYSTEMS } = require('../../../constants/securityTagSystems');
 
 /**
  * Executor for ClickHouse Group member queries
@@ -51,6 +52,7 @@ class QueryExecutor {
         const mongoResult = await this._fetchGroupsFromMongo({
             mongoProvider,
             groupIds,
+            queryParams: queryDef.query_params,
             options,
             extraInfo
         });
@@ -103,11 +105,28 @@ class QueryExecutor {
     static async _fetchGroupsFromMongo({
         mongoProvider,
         groupIds,
+        queryParams = {},
         options,
         extraInfo
     }) {
-        // MongoDB fetches ONLY this page (no skip/limit/sort - ClickHouse handled pagination)
-        const mongoQuery = { id: { $in: groupIds } };
+        // MongoDB fetches ONLY this page (no skip/limit/sort - ClickHouse handled pagination).
+        // `id` is not unique across tenants, so re-apply the caller's security tags.
+        const conditions = [{ id: { $in: groupIds } }];
+        if (Array.isArray(queryParams.accessTags) && queryParams.accessTags.length > 0) {
+            conditions.push({
+                'meta.security': {
+                    $elemMatch: { system: SECURITY_TAG_SYSTEMS.ACCESS, code: { $in: queryParams.accessTags } }
+                }
+            });
+        }
+        if (Array.isArray(queryParams.ownerTags) && queryParams.ownerTags.length > 0) {
+            conditions.push({
+                'meta.security': {
+                    $elemMatch: { system: SECURITY_TAG_SYSTEMS.OWNER, code: { $in: queryParams.ownerTags } }
+                }
+            });
+        }
+        const mongoQuery = conditions.length === 1 ? conditions[0] : { $and: conditions };
         const mongoOptions = {
             ...options,
             limit: groupIds.length,  // Limit to this page size
