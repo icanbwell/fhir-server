@@ -9,7 +9,7 @@ on:
       workers:
         description: 'Jest workers per integration shard'
         required: false
-        default: '2'
+        default: '3'
   push:
     branches:
       - main
@@ -69,7 +69,7 @@ jobs:
           if [ "$CHUNK" -le "$DEFAULT_CHUNKS" ]; then
             {
               echo "JEST_TEST_GROUP=default"
-              echo "JEST_WORKERS=${{ inputs.workers || 2 }}"
+              echo "JEST_WORKERS=${{ inputs.workers || 3 }}"
               echo "JEST_SHARD=$CHUNK/$DEFAULT_CHUNKS"
               echo "NODE_HEAP_MB=6144"
             } >> "$GITHUB_ENV"

@@ -71,7 +71,7 @@ request examples. Stop the stack with `make down`.
 - Logs are `SILENT` by default; change `LOGLEVEL` in `jest/setEnvVars.js` to `DEBUG` or `SILLY` for troubleshooting
 - Local runs use `--runInBand` (serial). Workers share one in-memory MongoDB but each gets its own
   databases (`fhir-w<JEST_WORKER_ID>`, set in `TestMongoDatabaseManager`), so CI runs the integration
-  tests with `--maxWorkers=2`. Tests must not share files or other global state across test files.
+  tests with `--maxWorkers=3`. Tests must not share files or other global state across test files.
 - Tests that need the real ClickHouse container are listed in `jest/testGroups.js`. CI runs them
   in chunks 15 and 16 (`JEST_TEST_GROUP=clickhouse`, one process each, shared tables) and everything
   else in chunks 1 to 14 with `JEST_TEST_GROUP=default`, where no container starts. A new test that enables ClickHouse
