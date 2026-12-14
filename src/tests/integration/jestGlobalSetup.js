@@ -12,8 +12,11 @@ require('../../../jest/patchClickHouseManager');
 
 const { startTestMongoServerAsync } = require('./mongoTestRunner');
 const { startTestClickHouseAsync } = require('./clickHouseTestRunner');
+const { getTestGroup, groupNeedsClickHouse } = require('../../../jest/testGroups');
 
 module.exports = async () => {
     await startTestMongoServerAsync();
-    await startTestClickHouseAsync();
+    if (groupNeedsClickHouse(getTestGroup())) {
+        await startTestClickHouseAsync();
+    }
 };

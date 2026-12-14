@@ -57,16 +57,48 @@ jobs:
         run: corepack enable
       - run: | # retry since mongo memory server fails to download sometimes
           yarn install || yarn install
+      # The tests that need ClickHouse run in the test-clickhouse job, so no container starts here.
       - name: jest
         run: |
           ./node_modules/.bin/jest --config jest.config.js --no-watchman --silent --runInBand --forceExit --logHeapUsage --coverage --coverageReporters=json --shard=${{ matrix.shard }}/${{ strategy.job-total }}
         env:
+          JEST_TEST_GROUP: default
           NODE_OPTIONS: "--max-old-space-size=10240 --expose-gc"
       - name: upload coverage
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: coverage-part-integration-${{ matrix.shard }}
+          path: coverage/coverage-final.json
+          if-no-files-found: warn
+          retention-days: 1
+  test-clickhouse:
+    runs-on: ubuntu-latest
+    name: test (clickhouse)
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Use Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: '.nvmrc'
+      - name: Enable Corepack
+        run: corepack enable
+      - run: | # retry since mongo memory server fails to download sometimes
+          yarn install || yarn install
+      # These tests share one ClickHouse container and truncate its tables, so they run in one process.
+      - name: jest (clickhouse)
+        run: |
+          ./node_modules/.bin/jest --config jest.config.js --no-watchman --silent --runInBand --forceExit --logHeapUsage --coverage --coverageReporters=json
+        env:
+          JEST_TEST_GROUP: clickhouse
+          NODE_OPTIONS: "--max-old-space-size=10240 --expose-gc"
+      - name: upload coverage
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-part-clickhouse
           path: coverage/coverage-final.json
           if-no-files-found: warn
           retention-days: 1
@@ -101,7 +133,7 @@ jobs:
   coverage:
     runs-on: ubuntu-latest
     name: coverage report
-    needs: [ build, test-unit ]
+    needs: [ build, test-clickhouse, test-unit ]
     if: ${{ !cancelled() }}
     steps:
       - uses: actions/checkout@v7

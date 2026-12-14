@@ -1,5 +1,8 @@
 const { transform, transformIgnorePatterns } = require('./jest/transformConfig');
 const { collectCoverageFrom, coveragePathIgnorePatterns } = require('./jest/coverageConfig');
+const { getTestGroup, getGroupTestPathConfig } = require('./jest/testGroups');
+
+const groupTestPathConfig = getGroupTestPathConfig(getTestGroup());
 
 /** @type {import('jest').Config} */
 module.exports = {
@@ -16,7 +19,9 @@ module.exports = {
     transformIgnorePatterns,
     collectCoverageFrom,
     coveragePathIgnorePatterns,
+    ...(groupTestPathConfig.testMatch && { testMatch: groupTestPathConfig.testMatch }),
     testPathIgnorePatterns: [
+        ...groupTestPathConfig.testPathIgnorePatterns,
         '<rootDir>/src/tests/integration/performance/',
         // Has its own dedicated config (jest.atlasSearch.config.js) -- needs a real Atlas
         // Search deployment (mongodb-atlas-local), not this suite's MongoMemoryReplSet, which
