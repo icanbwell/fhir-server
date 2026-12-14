@@ -7,7 +7,7 @@ const { ndjsonToJsonText } = require('ndjson-to-json-text');
 const { fhirContentTypes } = require('../../utils/contentTypes');
 const { csv2json } = require('csv42');
 const sortBy = require('lodash.sortby');
-const { stripWorkerDatabaseSuffix } = require('./testMongoDatabaseManager');
+const { stripWorkerDatabaseSuffix } = require('./workerDatabaseName');
 
 /**
  * @typedef JestUtils

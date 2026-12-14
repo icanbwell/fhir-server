@@ -12,7 +12,7 @@ const { describe, beforeEach, afterEach, jest, test, expect } = require('@jest/g
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { PostRequestProcessor } = require('../../../../utils/postRequestProcessor');
 const { ConfigManager } = require('../../../../utils/configManager');
-const { stripWorkerDatabaseSuffix } = require('../../testMongoDatabaseManager');
+const { stripWorkerDatabaseSuffix } = require('../../workerDatabaseName');
 
 class MockConfigManager extends ConfigManager {
     get enableStatsEndpoint () {
