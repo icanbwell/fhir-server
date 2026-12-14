@@ -95,10 +95,9 @@ function isGroupOverLimit ({ doc, configManager, limit, requestInfo, currentReso
 async function promoteGroup ({ doc, requestInfo, base_version, mongoGroupMemberRepository }) {
     const members = doc.member;
     try {
-        // Members appended via a standard JSON-Patch op on the embedded array never go through
-        // referenceGlobalIdHandler (that only runs later, inside patch.js's own replaceOneAsync
-        // call) -- so entity._uuid/_sourceId may not be populated yet. enrichMemberReferences
-        // mirrors that handler for exactly this kind of bypass and is a no-op for any entry
+        // Members appended via a standard JSON-Patch op on the embedded array may not have gone through the
+        // write serializer's reference enrichment yet -- so entity._uuid/_sourceId may not be
+        // populated. enrichMemberReferences mirrors that enrichment for exactly this kind of bypass and is a no-op for any entry
         // that's already enriched.
         enrichMemberReferences(members, doc._sourceAssigningAuthority);
 

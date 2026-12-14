@@ -4,7 +4,12 @@ const { PatientFilterManager } = require('../../../../fhir/patientFilterManager'
 const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../../../dataLayer/base64DataManager');
 const { ResourceValidator } = require('../../../common/resourceValidator');
+const { OwnerColumnHandler } = require('../../../../preSaveHandlers/handlers/ownerColumnHandler');
+const {
+    SourceAssigningAuthorityColumnHandler
+} = require('../../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
 const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../fhir/writeEnrichments');
 const { BadRequestError } = require('../../../../utils/httpErrors');
 const { generateUUID } = require('../../../../utils/uid.util');
 const { GRIDFS: { RETRIEVE }, BLOB_OP } = require('../../../../constants');
@@ -60,6 +65,8 @@ class AdminBuilder {
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
      * @param {ResourceValidator} resourceValidator
+     * @param {OwnerColumnHandler} ownerColumnHandler
+     * @param {SourceAssigningAuthorityColumnHandler} sourceAssigningAuthorityColumnHandler
      */
     constructor ({
         insertBuilder,
@@ -68,7 +75,9 @@ class AdminBuilder {
         patientFilterManager,
         databaseAttachmentManager,
         base64DataManager,
-        resourceValidator
+        resourceValidator,
+        ownerColumnHandler,
+        sourceAssigningAuthorityColumnHandler
     }) {
         /**
          * @type {InsertBuilder}
@@ -105,6 +114,16 @@ class AdminBuilder {
          */
         this.resourceValidator = resourceValidator;
         assertTypeEquals(resourceValidator, ResourceValidator);
+        /**
+         * @type {OwnerColumnHandler}
+         */
+        this.ownerColumnHandler = ownerColumnHandler;
+        assertTypeEquals(ownerColumnHandler, OwnerColumnHandler);
+        /**
+         * @type {SourceAssigningAuthorityColumnHandler}
+         */
+        this.sourceAssigningAuthorityColumnHandler = sourceAssigningAuthorityColumnHandler;
+        assertTypeEquals(sourceAssigningAuthorityColumnHandler, SourceAssigningAuthorityColumnHandler);
         /**
          * @type {Map<string, function(Object): Promise<WriteFailure|null>>}
          */
@@ -158,7 +177,11 @@ class AdminBuilder {
             return this._noChange(item);
         }
         document.link = [...links, { target: { reference } }];
-        item.incoming = FhirResourceWriteSerializer.serialize({ obj: document });
+        await this._deriveSourceAssigningAuthorityAsync({ document });
+        item.incoming = FhirResourceWriteSerializer.serialize({
+            obj: document,
+            context: { enrich: ALL_WRITE_ENRICHMENTS }
+        });
         this._setRequestMethod({ context, method: 'PATCH' });
         return await this.smartMergeBuilder.buildAsync({ item, context });
     }
@@ -170,7 +193,9 @@ class AdminBuilder {
      * the validator's meta check (meta.source when required, one owner tag, no empty security
      * system or code), because the admin profiles turn off the step that checks a new resource's
      * meta, and returns a `BUILD` failure carrying the check's OperationOutcome (a 400) when it
-     * fails, with nothing built. Otherwise has the insert builder build it.
+     * fails, with nothing built. Otherwise gives it its `_sourceAssigningAuthority` from the owner and
+     * source assigning authority handlers, serializes it again with its references enriched, and
+     * has the insert builder build it.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @returns {Promise<WriteFailure|null>}
@@ -198,6 +223,12 @@ class AdminBuilder {
                 operationOutcome: metaOutcome
             });
         }
+        await this.ownerColumnHandler.preSaveAsync({ resource: item.incoming });
+        await this.sourceAssigningAuthorityColumnHandler.preSaveAsync({ resource: item.incoming });
+        item.incoming = FhirResourceWriteSerializer.serialize({
+            obj: item.incoming,
+            context: { enrich: ALL_WRITE_ENRICHMENTS }
+        });
         this._setRequestMethod({ context, method: 'POST' });
         return await this.insertBuilder.buildAsync({ item, context });
     }
@@ -255,7 +286,11 @@ class AdminBuilder {
         }
         const document = await this._hydratedStoredAsync({ item, context });
         document.link = document.link.filter((link) => !pointsToLinkTarget(link));
-        item.incoming = FhirResourceWriteSerializer.serialize({ obj: document });
+        await this._deriveSourceAssigningAuthorityAsync({ document });
+        item.incoming = FhirResourceWriteSerializer.serialize({
+            obj: document,
+            context: { enrich: ALL_WRITE_ENRICHMENTS }
+        });
         this._setRequestMethod({ context, method: 'PATCH' });
         return await this.replaceBuilder.buildAsync({ item, context });
     }
@@ -280,9 +315,28 @@ class AdminBuilder {
         }
         const document = await this._hydratedStoredAsync({ item, context });
         this._rewritablePatientReference(document).reference = reference;
-        item.incoming = FhirResourceWriteSerializer.serialize({ obj: document });
+        await this._deriveSourceAssigningAuthorityAsync({ document });
+        item.incoming = FhirResourceWriteSerializer.serialize({
+            obj: document,
+            context: { enrich: ALL_WRITE_ENRICHMENTS }
+        });
         this._setRequestMethod({ context, method: 'PATCH' });
         return await this.replaceBuilder.buildAsync({ item, context });
+    }
+
+    /**
+     * Gives a copy of a stored document the `_sourceAssigningAuthority` it lacks (a document stored
+     * before the column existed) from its `meta.security` tags, with the owner and source assigning
+     * authority handlers, so its references can be enriched. A document that has the value is left as it is.
+     * @param {Object} document
+     * @returns {Promise<void>}
+     */
+    async _deriveSourceAssigningAuthorityAsync ({ document }) {
+        if (document._sourceAssigningAuthority) {
+            return;
+        }
+        await this.ownerColumnHandler.preSaveAsync({ resource: document });
+        await this.sourceAssigningAuthorityColumnHandler.preSaveAsync({ resource: document });
     }
 
     /**

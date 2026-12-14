@@ -23,6 +23,7 @@ from generatorScripts.fhir_xml_schema_parser import FhirEntity, FhirXmlSchemaPar
 # then add an entry here with the entity name and template path
 CUSTOM_SERIALIZERS_CONFIG = {
     "Coding": "custom_serializers/coding.jinja2",
+    "Reference": "custom_serializers/reference.jinja2",
     "DocumentReference": "custom_serializers/document_reference.jinja2",
     "DocumentReferenceContent": "custom_serializers/document_reference_content.jinja2",
 }

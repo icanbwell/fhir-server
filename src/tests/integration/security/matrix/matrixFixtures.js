@@ -20,7 +20,7 @@
 //                                                                via any traversal
 //
 // Person graph, with |sourceAssigningAuthority on every cross-owner link.
-// (ReferenceGlobalIdHandler derives a link target's _uuid as uuidv5(id|SAA) and
+// (the write serializer's reference enrichment derives a link target's _uuid as uuidv5(id|SAA) and
 // defaults to the PARENT's authority when the suffix is omitted, which silently
 // produces a dangling link and a test that passes for the wrong reason.)
 //
