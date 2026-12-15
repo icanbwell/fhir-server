@@ -9,8 +9,8 @@ describe('QueryBuilder', () => {
         test('returns query with HAVING clause for memberReferenceUuid', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-123',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10
             });
 
@@ -26,8 +26,8 @@ describe('QueryBuilder', () => {
         test('returns query with HAVING clause for memberReferenceSourceId', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceSourceId: 'Patient/abc',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 20
             });
 
@@ -38,8 +38,8 @@ describe('QueryBuilder', () => {
         test('includes afterGroupId seek cursor when provided', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-123',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10,
                 afterGroupId: 'group-42'
             });
@@ -51,8 +51,8 @@ describe('QueryBuilder', () => {
         test('includes OFFSET when skip > 0 and no afterGroupId', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-123',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10,
                 afterGroupId: null,
                 skip: 50
@@ -66,8 +66,8 @@ describe('QueryBuilder', () => {
         test('uses basic query (no offset, no cursor) when skip=0 and no afterGroupId', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-123',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 5,
                 afterGroupId: null,
                 skip: 0
@@ -78,47 +78,63 @@ describe('QueryBuilder', () => {
             expect(result.query).toContain('LIMIT {limit:UInt32}');
         });
 
-        test('includes accessTags in HAVING clause and query_params', () => {
+        test('includes an access tag clause in HAVING clause and query_params', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-123',
-                accessTags: ['tag1', 'tag2'],
-                ownerTags: [],
+                accessTagClauses: [['tag1', 'tag2']],
+                ownerTagClauses: [],
                 limit: 10
             });
 
-            expect(result.query).toContain('hasAny(argMaxMerge(access_tags), {accessTags:Array(String)})');
-            expect(result.query_params.accessTags).toEqual(['tag1', 'tag2']);
+            expect(result.query).toContain('hasAny(argMaxMerge(access_tags), {accessTags0:Array(String)})');
+            expect(result.query_params.accessTags0).toEqual(['tag1', 'tag2']);
         });
 
-        test('includes ownerTags in HAVING clause and query_params', () => {
+        test('includes an owner tag clause in HAVING clause and query_params', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-123',
-                accessTags: [],
-                ownerTags: ['owner1'],
+                accessTagClauses: [],
+                ownerTagClauses: [['owner1']],
                 limit: 10
             });
 
-            expect(result.query).toContain('hasAny(argMaxMerge(owner_tags), {ownerTags:Array(String)})');
-            expect(result.query_params.ownerTags).toEqual(['owner1']);
+            expect(result.query).toContain('hasAny(argMaxMerge(owner_tags), {ownerTags0:Array(String)})');
+            expect(result.query_params.ownerTags0).toEqual(['owner1']);
         });
 
-        test('does not include accessTags/ownerTags in params when arrays are empty', () => {
+        test('requires a tag of every AND-ed clause: one hasAny per clause', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-123',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [['scope-a'], ['caller-b', 'caller-c']],
+                ownerTagClauses: [],
                 limit: 10
             });
 
-            expect(result.query_params.accessTags).toBeUndefined();
-            expect(result.query_params.ownerTags).toBeUndefined();
+            expect(result.query).toContain(
+                'hasAny(argMaxMerge(access_tags), {accessTags0:Array(String)}) AND ' +
+                'hasAny(argMaxMerge(access_tags), {accessTags1:Array(String)})'
+            );
+            expect(result.query_params.accessTags0).toEqual(['scope-a']);
+            expect(result.query_params.accessTags1).toEqual(['caller-b', 'caller-c']);
+        });
+
+        test('does not include tag params or hasAny when there are no clauses', () => {
+            const result = QueryBuilder.buildFindGroupsByMemberQuery({
+                memberReferenceUuid: 'Patient/uuid-123',
+                accessTagClauses: [],
+                ownerTagClauses: [],
+                limit: 10
+            });
+
+            expect(result.query).not.toContain('hasAny');
+            expect(Object.keys(result.query_params).filter((k) => /Tags/.test(k))).toEqual([]);
         });
 
         test('sets memberReferenceUuid to empty string when not provided', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceSourceId: 'Patient/src-1',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10
             });
 
@@ -128,8 +144,8 @@ describe('QueryBuilder', () => {
         test('sets memberReferenceSourceId to empty string when not provided', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10
             });
 
@@ -139,8 +155,8 @@ describe('QueryBuilder', () => {
         test('prefers afterGroupId over skip when both provided', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10,
                 afterGroupId: 'grp-99',
                 skip: 100
@@ -153,8 +169,8 @@ describe('QueryBuilder', () => {
         test('groups by group_id and entity_reference', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10
             });
 
@@ -164,8 +180,8 @@ describe('QueryBuilder', () => {
         test('orders results by group_id', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10
             });
 
@@ -179,8 +195,8 @@ describe('QueryBuilder', () => {
         ])('selects the group id and the member reference of each row (%s)', (_label, paging) => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10,
                 ...paging
             });
@@ -214,8 +230,8 @@ describe('QueryBuilder', () => {
         test('returns count query wrapping the grouped subquery', () => {
             const result = QueryBuilder.buildCountGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
-                accessTags: [],
-                ownerTags: []
+                accessTagClauses: [],
+                ownerTagClauses: []
             });
 
             expect(result.query).toContain('SELECT count() as total');
@@ -227,8 +243,8 @@ describe('QueryBuilder', () => {
             const result = QueryBuilder.buildCountGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
                 memberReferenceSourceId: 'Patient/src-1',
-                accessTags: [],
-                ownerTags: []
+                accessTagClauses: [],
+                ownerTagClauses: []
             });
 
             expect(result.query).toContain('argMaxMerge(entity_reference_uuid) = {memberReferenceUuid:String}');
@@ -238,21 +254,23 @@ describe('QueryBuilder', () => {
         test('includes security tags when provided', () => {
             const result = QueryBuilder.buildCountGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
-                accessTags: ['access1'],
-                ownerTags: ['owner1']
+                accessTagClauses: [['access1'], ['access2']],
+                ownerTagClauses: [['owner1']]
             });
 
-            expect(result.query).toContain('hasAny(argMaxMerge(access_tags), {accessTags:Array(String)})');
-            expect(result.query).toContain('hasAny(argMaxMerge(owner_tags), {ownerTags:Array(String)})');
-            expect(result.query_params.accessTags).toEqual(['access1']);
-            expect(result.query_params.ownerTags).toEqual(['owner1']);
+            expect(result.query).toContain('hasAny(argMaxMerge(access_tags), {accessTags0:Array(String)})');
+            expect(result.query).toContain('hasAny(argMaxMerge(access_tags), {accessTags1:Array(String)})');
+            expect(result.query).toContain('hasAny(argMaxMerge(owner_tags), {ownerTags0:Array(String)})');
+            expect(result.query_params.accessTags0).toEqual(['access1']);
+            expect(result.query_params.accessTags1).toEqual(['access2']);
+            expect(result.query_params.ownerTags0).toEqual(['owner1']);
         });
 
         test('does not include limit or offset', () => {
             const result = QueryBuilder.buildCountGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
-                accessTags: [],
-                ownerTags: []
+                accessTagClauses: [],
+                ownerTagClauses: []
             });
 
             expect(result.query).not.toContain('LIMIT');
@@ -391,8 +409,8 @@ describe('QueryBuilder', () => {
     describe('_buildActiveMemberHavingClause (private, tested through public methods)', () => {
         test('always includes event_type and inactive clauses', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10
             });
 
@@ -404,8 +422,8 @@ describe('QueryBuilder', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
                 memberReferenceSourceId: 'Patient/src-1',
-                accessTags: ['a'],
-                ownerTags: ['o'],
+                accessTagClauses: [['a']],
+                ownerTagClauses: [['o']],
                 limit: 10
             });
 
@@ -419,8 +437,8 @@ describe('QueryBuilder', () => {
         test('omits entity_reference_uuid clause when not provided', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceSourceId: 'Patient/src-1',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10
             });
 
@@ -430,8 +448,8 @@ describe('QueryBuilder', () => {
         test('omits entity_reference_source_id clause when not provided', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [],
+                ownerTagClauses: [],
                 limit: 10
             });
 

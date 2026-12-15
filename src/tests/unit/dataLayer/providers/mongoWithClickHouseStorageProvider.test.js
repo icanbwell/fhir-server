@@ -273,71 +273,73 @@ describe('MongoWithClickHouseStorageProvider', () => {
     });
 
     describe('QueryParser.extractSecurityTags', () => {
+        const ACCESS = 'https://www.icanbwell.com/access';
+        const OWNER = 'https://www.icanbwell.com/owner';
+        const accessTag = (code) => ({ 'meta.security': { $elemMatch: { system: ACCESS, code } } });
+
         test.each([
             [
                 '$elemMatch access tag',
-                { 'meta.security': { $elemMatch: { system: 'https://www.icanbwell.com/access', code: 'client1' } } },
-                { accessTags: ['client1'], ownerTags: [] }
+                accessTag('client1'),
+                { accessTagClauses: [['client1']], ownerTagClauses: [] }
             ],
             [
                 '$elemMatch owner tag',
-                { 'meta.security': { $elemMatch: { system: 'https://www.icanbwell.com/owner', code: 'bwell' } } },
-                { accessTags: [], ownerTags: ['bwell'] }
+                { 'meta.security': { $elemMatch: { system: OWNER, code: 'bwell' } } },
+                { accessTagClauses: [], ownerTagClauses: [['bwell']] }
             ],
             [
-                '_access.* index format',
+                '_access.* index fields are each required',
                 { '_access.client1': 1, '_access.client2': 1 },
-                { accessTags: ['client1', 'client2'], ownerTags: [] }
+                { accessTagClauses: [['client1'], ['client2']], ownerTagClauses: [] }
             ],
             [
                 'wildcard as literal',
                 { '_access.*': 1 },
-                { accessTags: ['*'], ownerTags: [] }
+                { accessTagClauses: [['*']], ownerTagClauses: [] }
             ],
             [
                 'no security tags',
                 { 'member.entity.reference': 'Patient/123' },
-                { accessTags: [], ownerTags: [] }
+                { accessTagClauses: [], ownerTagClauses: [] }
             ],
             [
                 '$in operator',
-                { 'meta.security': { $elemMatch: { system: 'https://www.icanbwell.com/access', code: { $in: ['c1', 'c2'] } } } },
-                { accessTags: ['c1', 'c2'], ownerTags: [] }
+                accessTag({ $in: ['c1', 'c2'] }),
+                { accessTagClauses: [['c1', 'c2']], ownerTagClauses: [] }
             ],
             [
                 '$eq operator',
-                { 'meta.security': { $elemMatch: { system: 'https://www.icanbwell.com/access', code: { $eq: 'client1' } } } },
-                { accessTags: ['client1'], ownerTags: [] }
+                accessTag({ $eq: 'client1' }),
+                { accessTagClauses: [['client1']], ownerTagClauses: [] }
+            ],
+            [
+                "a caller's _security filter AND-ed with the scope stays a separate clause",
+                { $and: [{ '_access.scope-a': 1 }, accessTag('caller-b')] },
+                { accessTagClauses: [['scope-a'], ['caller-b']], ownerTagClauses: [] }
+            ],
+            [
+                'a multi-code scope $or becomes one clause',
+                { $or: [{ '_access.c1': 1 }, { '_access.c2': 1 }] },
+                { accessTagClauses: [['c1', 'c2']], ownerTagClauses: [] }
+            ],
+            [
+                '$or yields no clause when a branch has no tag condition',
+                { $or: [accessTag('c1'), { id: 'group-1' }] },
+                { accessTagClauses: [], ownerTagClauses: [] }
+            ],
+            [
+                '$nor is left out',
+                { $and: [{ '_access.scope-a': 1 }, { $nor: [accessTag('caller-b')] }] },
+                { accessTagClauses: [['scope-a']], ownerTagClauses: [] }
+            ],
+            [
+                'duplicate codes and clauses are removed',
+                { $and: [{ '_access.client1': 1 }, { '_access.client1': 1 }, accessTag({ $in: ['c2', 'c3', 'c2'] })] },
+                { accessTagClauses: [['client1'], ['c2', 'c3']], ownerTagClauses: [] }
             ]
         ])('%s', (_, query, expected) => {
-            const result = QueryParser.extractSecurityTags(query);
-            expect(result.accessTags).toEqual(expect.arrayContaining(expected.accessTags));
-            expect(result.ownerTags).toEqual(expect.arrayContaining(expected.ownerTags));
-            expect(result.accessTags.length).toBe(expected.accessTags.length);
-            expect(result.ownerTags.length).toBe(expected.ownerTags.length);
-        });
-
-        test('deduplicates tags', () => {
-            const query = { $and: [{ '_access.client1': 1 }, { '_access.client1': 1 }] };
-            const { accessTags } = QueryParser.extractSecurityTags(query);
-            expect(accessTags).toEqual(['client1']);
-        });
-
-        test('extracts from nested $and/$or', () => {
-            const query = {
-                $or: [
-                    { 'meta.security': { $elemMatch: { system: 'https://www.icanbwell.com/access', code: 'c1' } } },
-                    { 'meta.security': { $elemMatch: { system: 'https://www.icanbwell.com/access', code: 'c2' } } }
-                ]
-            };
-            const { accessTags } = QueryParser.extractSecurityTags(query);
-            expect(accessTags).toEqual(expect.arrayContaining(['c1', 'c2']));
-        });
-
-        test('ignores _access fields with non-1 values', () => {
-            const query = { '_access.client1': 1, '_access.client2': 0 };
-            const { accessTags } = QueryParser.extractSecurityTags(query);
-            expect(accessTags).toEqual(['client1']);
+            expect(QueryParser.extractSecurityTags(query)).toEqual(expected);
         });
     });
 

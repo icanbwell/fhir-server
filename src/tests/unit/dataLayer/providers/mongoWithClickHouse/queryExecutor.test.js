@@ -223,6 +223,46 @@ describe('QueryExecutor', () => {
             });
         });
 
+        test('re-applies one $elemMatch per tag clause to the MongoDB fetch', async () => {
+            mockClickHouseManager.queryAsync.mockResolvedValue([
+                { group_id: GROUP_UUID_1, entity_reference: 'Patient/p1' }
+            ]);
+            mockMongoProvider.findAsync.mockResolvedValue({});
+
+            await QueryExecutor.executeGroupMemberSearch({
+                clickHouseManager: mockClickHouseManager,
+                mongoProvider: mockMongoProvider,
+                queryDef,
+                limit: 10,
+                securityTagClauses: {
+                    accessTagClauses: [['scope-a'], ['caller-b', 'caller-c']],
+                    ownerTagClauses: [['owner-1']]
+                },
+                options: {},
+                extraInfo: {}
+            });
+
+            const accessMatch = (codes) => ({
+                'meta.security': { $elemMatch: { system: 'https://www.icanbwell.com/access', code: { $in: codes } } }
+            });
+            expect(mockMongoProvider.findAsync).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    query: {
+                        $and: [
+                            { _uuid: { $in: [GROUP_UUID_1] } },
+                            accessMatch(['scope-a']),
+                            accessMatch(['caller-b', 'caller-c']),
+                            {
+                                'meta.security': {
+                                    $elemMatch: { system: 'https://www.icanbwell.com/owner', code: { $in: ['owner-1'] } }
+                                }
+                            }
+                        ]
+                    }
+                })
+            );
+        });
+
         test('returns an empty result and logs when no row has an authority', async () => {
             mockClickHouseManager.queryAsync
                 .mockResolvedValueOnce([{ group_id: 'orphan-group', entity_reference: 'Patient/p1' }])

@@ -29,7 +29,10 @@ const { EVENT_TYPES } = require('../../../constants/clickHouseConstants');
  *     return Groups owned by a different tenant, even when both contain the
  *     same member. This is permanent coverage for the security filter.
  *
- * (c) Two tenants store a Group with the same id. Member rows are keyed on
+ * (c) A caller's `_security` filter is AND-ed with the scope's access filter:
+ *     it can only narrow the scope, and a Group carrying a tag of each still matches.
+ *
+ * (d) Two tenants store a Group with the same id. Member rows are keyed on
  *     that id, so every read and the update diff must also match the Group's
  *     source assigning authority to stay inside one tenant's Group.
  */
@@ -262,6 +265,53 @@ describe('Group ClickHouse member search: _id filter and tenant isolation', () =
         expect(bundle.entry).toBeDefined();
         expect(bundle.entry).toHaveLength(1);
         expect(bundle.entry[0].resource.id).toBe(oneId);
+    });
+
+    describe("a caller's _security filter next to the scope's access filter", () => {
+        const memberReference = 'Patient/security-filter-member';
+        const scopedHeaders = {
+            ...getHeaders('user/*.* access/tenantaaa.*'),
+            [USE_EXTERNAL_STORAGE_HEADER]: 'true'
+        };
+        const securityFilter = '_security=https://www.icanbwell.com/access|tenantbbb';
+
+        test('does not widen the scope to Groups the scope cannot read', async () => {
+            const gb = await createGroupWithMember({
+                name: 'Tenant B Only Group',
+                memberReference,
+                meta: metaForTenant('tenantbbb'),
+                headers: getTestHeadersWithExternalStorage()
+            });
+            await waitForMemberEvent(gb);
+            await syncClickHouseMaterializedViews();
+
+            const response = await getSharedRequest()
+                .get(`/4_0_0/Group?member=${memberReference}&${securityFilter}`)
+                .set(scopedHeaders);
+
+            expect(response.status).toBe(200);
+            expect(response.body.entry || []).toHaveLength(0);
+        });
+
+        test('returns a Group that carries a tag of both filters', async () => {
+            const meta = metaForTenant('tenantaaa');
+            meta.security.push({ system: 'https://www.icanbwell.com/access', code: 'tenantbbb' });
+            const gab = await createGroupWithMember({
+                name: 'Tenant A And B Group',
+                memberReference,
+                meta,
+                headers: getTestHeadersWithExternalStorage()
+            });
+            await waitForMemberEvent(gab);
+            await syncClickHouseMaterializedViews();
+
+            const response = await getSharedRequest()
+                .get(`/4_0_0/Group?member=${memberReference}&${securityFilter}`)
+                .set(scopedHeaders);
+
+            expect(response.status).toBe(200);
+            expect(response.body.entry.map((e) => e.resource.id)).toEqual([gab]);
+        });
     });
 
     describe('two tenants store a Group with the same id', () => {
