@@ -140,6 +140,11 @@ How it works:
   be simpler, but it resets a connection that a blocked worker has not yet taken. The primary also
   counts the connections written to the worker that its load reports had not yet shown it
   received in `fhir_cluster_connections_unconfirmed_total`, as connections that may be lost.
+- At startup the primary does not listen until the first worker has sent a load report
+  (`listenWhenWorkerReadyAsync`). Listening sooner accepts connections that no worker can take;
+  closing them resets the client and counts `no_worker` drops, which is what the kubelet's startup
+  probe hit on every new pod. Until then the port refuses connections, as it does with Node's
+  round-robin, and the probe retries.
 - During shutdown the primary closes its listener once every worker is draining or has exited. A
   late client is then refused, which it can retry elsewhere, instead of being accepted and reset,
   and the primary exits as it does today.

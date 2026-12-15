@@ -520,7 +520,7 @@ const clusterConnectionsDispatchedCounter = meter.createCounter('fhir_cluster_co
 });
 
 const clusterConnectionsDroppedCounter = meter.createCounter('fhir_cluster_connections_dropped_total', {
-    description: 'Connections the cluster primary closed without serving, by reason (no_worker: every worker is starting, draining or gone; send_failed: the hand-off to the chosen worker failed; worker_exited: the worker exited before taking a connection sent to it). send_failed and worker_exited count only failures no other worker could take; a connection already written to a worker that died counts in fhir_cluster_connections_unconfirmed_total instead. Expected briefly at pod start and at the end of shutdown; anything else means the pod is refusing traffic.'
+    description: 'Connections the cluster primary closed without serving, by reason (no_worker: every worker is starting, draining or gone; send_failed: the hand-off to the chosen worker failed; worker_exited: the worker exited before taking a connection sent to it). send_failed and worker_exited count only failures no other worker could take; a connection already written to a worker that died counts in fhir_cluster_connections_unconfirmed_total instead. The primary listens only once a worker is ready, so none are expected at pod start; any drop means the pod is refusing traffic, for example while every worker restarts.'
 });
 
 const clusterConnectionsRetriedCounter = meter.createCounter('fhir_cluster_connections_retried_total', {
