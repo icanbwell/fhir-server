@@ -233,6 +233,8 @@ describe('JWT Bearer Strategy', () => {
                     expect(info).toEqual({
                         scope: 'group1 group2 access/*.*',
                         context: {
+                            issuer: 'https://example.com',
+                            clientId: 'testClientId',
                             username: 'testUser'
                         }
                     });
@@ -329,6 +331,8 @@ describe('JWT Bearer Strategy', () => {
                     expect(info).toStrictEqual({
                         scope: 'patient/*.* user/*.* access/*.*',
                         context: {
+                            issuer: 'https://example.com',
+                            clientId: 'testClientId',
                             isUser: true,
                             username: 'clientFhirPerson',
                             subject: 'jwt-subject',
