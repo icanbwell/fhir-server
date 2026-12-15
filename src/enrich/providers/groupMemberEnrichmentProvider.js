@@ -134,10 +134,13 @@ class GroupMemberEnrichmentProvider extends EnrichmentProvider {
      */
     async _enrichGroupResource(resource) {
         try {
-            const groupId = resource.id;
+            // Member events carry the Group's stored id and source assigning authority. The
+            // stored id is `_sourceId`: `id` may already hold the `_uuid` (Prefer: global_id).
+            const groupId = resource._sourceId || resource.id;
+            const sourceAssigningAuthority = resource._sourceAssigningAuthority;
 
             // Query ClickHouse for current member count
-            const memberCount = await this._getMemberCount(groupId);
+            const memberCount = await this._getMemberCount({ groupId, sourceAssigningAuthority });
 
             logDebug('Enriching Group resource', {
                 groupId,
@@ -169,12 +172,16 @@ class GroupMemberEnrichmentProvider extends EnrichmentProvider {
     }
 
     /**
-     * Get current member count for a Group from ClickHouse
-     * @param {string} groupId - Group ID
+     * Get current member count for a Group from ClickHouse. The events are matched on the
+     * Group's id and its source assigning authority, so a Group of another tenant with the
+     * same id is not counted.
+     * @param {Object} params
+     * @param {string} params.groupId - The Group's stored resource id
+     * @param {string} params.sourceAssigningAuthority - The Group's `_sourceAssigningAuthority`
      * @returns {Promise<number>} Number of active members
      * @private
      */
-    async _getMemberCount(groupId) {
+    async _getMemberCount({ groupId, sourceAssigningAuthority }) {
         try {
             const query = `
                 SELECT count() as count
@@ -184,6 +191,7 @@ class GroupMemberEnrichmentProvider extends EnrichmentProvider {
                         ${QueryFragments.argMaxWithTieBreaker('event_type')} as latest_event_type
                     FROM ${TABLES.GROUP_MEMBER_EVENTS}
                     ${QueryFragments.whereGroupId('', true)}
+                      AND group_source_assigning_authority = {sourceAssigningAuthority:String}
                     ${QueryFragments.groupByEntityReference()}
                     HAVING ${QueryFragments.activeMembers()}
                 )
@@ -191,11 +199,12 @@ class GroupMemberEnrichmentProvider extends EnrichmentProvider {
 
             const rows = await this.clickHouseClientManager.queryAsync({
                 query,
-                query_params: { groupId }
+                query_params: { groupId, sourceAssigningAuthority }
             });
 
             logDebug('ClickHouse member count query result', {
                 groupId,
+                sourceAssigningAuthority,
                 rowsLength: rows.length,
                 firstRow: rows[0],
                 count: rows.length > 0 ? rows[0].count : null,
@@ -206,7 +215,8 @@ class GroupMemberEnrichmentProvider extends EnrichmentProvider {
         } catch (error) {
             logError('Error querying member count from ClickHouse', {
                 error: error.message,
-                groupId
+                groupId,
+                sourceAssigningAuthority
             });
             return 0;
         }

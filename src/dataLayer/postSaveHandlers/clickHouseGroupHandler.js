@@ -354,14 +354,19 @@ class ClickHouseGroupHandler extends BasePostSaveHandler {
     }
 
     /**
-     * Gets current member references from repository
+     * Gets the Group's current member references from the repository, matched on its `id`
+     * and its source assigning authority, so a Group of another tenant with the same `id`
+     * is not read
      *
-     * @param {string} groupId - Group resource ID
+     * @param {Object} groupResource - FHIR Group resource
      * @returns {Promise<Set<string>>} Set of current member references
      * @private
      */
-    async _getCurrentMembers(groupId) {
-        const references = await this.repository.getActiveMembers(groupId);
+    async _getCurrentMembers(groupResource) {
+        const references = await this.repository.getActiveMembers(
+            groupResource.id,
+            groupResource._sourceAssigningAuthority
+        );
         return new Set(references);
     }
 
@@ -376,7 +381,7 @@ class ClickHouseGroupHandler extends BasePostSaveHandler {
     async _handleUpdateAsync(groupResource, { smartMerge } = {}) {
         try {
             // Get current members from repository
-            const currentReferences = await this._getCurrentMembers(groupResource.id);
+            const currentReferences = await this._getCurrentMembers(groupResource);
 
             // Compute diff
             const { additions, removals: computedRemovals } = GroupMemberDiffComputer.compute(

@@ -820,12 +820,16 @@ class BulkDataExportRunner {
         const references = [];
         const pageSize = this.patientReferenceBatchSize || 100;
         let afterReference = null;
-        // Roster events are keyed on the Group's resource id (see clickHouseGroupHandler).
-        const rosterGroupId = groupDoc.id;
+        // Roster events are keyed on the Group's resource id and source assigning authority
+        // (see clickHouseGroupHandler); the id alone can name another tenant's Group too.
+        const rosterGroupKey = {
+            groupId: groupDoc.id,
+            sourceAssigningAuthority: groupDoc._sourceAssigningAuthority
+        };
         // Seek pagination over the roster (members-only page, no per-page count); keep Patient members.
         for (;;) {
             const members = await groupProvider.getActiveMembersPageAsync(
-                rosterGroupId,
+                rosterGroupKey,
                 { limit: pageSize, afterReference },
                 securityContext
             );

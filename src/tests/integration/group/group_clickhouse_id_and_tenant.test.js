@@ -11,6 +11,8 @@ const {
 } = require('./groupTestSetup');
 const { getHeaders } = require('../common');
 const { USE_EXTERNAL_STORAGE_HEADER } = require('../../../utils/contextDataBuilder');
+const { generateUUIDv5 } = require('../../../utils/uid.util');
+const { EVENT_TYPES } = require('../../../constants/clickHouseConstants');
 
 /**
  * ClickHouse Group member search: `_id` filter and cross-tenant isolation
@@ -26,6 +28,10 @@ const { USE_EXTERNAL_STORAGE_HEADER } = require('../../../utils/contextDataBuild
  * (b) Tenant isolation: a search scoped to one tenant's access tag must not
  *     return Groups owned by a different tenant, even when both contain the
  *     same member. This is permanent coverage for the security filter.
+ *
+ * (c) Two tenants store a Group with the same id. Member rows are keyed on
+ *     that id, so every read and the update diff must also match the Group's
+ *     source assigning authority to stay inside one tenant's Group.
  */
 describe('Group ClickHouse member search: _id filter and tenant isolation', () => {
     beforeAll(async () => {
@@ -256,5 +262,138 @@ describe('Group ClickHouse member search: _id filter and tenant isolation', () =
         expect(bundle.entry).toBeDefined();
         expect(bundle.entry).toHaveLength(1);
         expect(bundle.entry[0].resource.id).toBe(oneId);
+    });
+
+    describe('two tenants store a Group with the same id', () => {
+        const SHARED_GROUP_ID = 'shared-group';
+        const TENANT_A = 'tenantaaa';
+        const TENANT_B = 'tenantbbb';
+
+        /**
+         * Returns the member search reference for a Patient stored by a tenant: references
+         * inherit the Group's source assigning authority, so the member's `_uuid` is the
+         * uuid v5 of `id|tenant`.
+         * @param {string} patientId
+         * @param {string} tenant
+         * @returns {string}
+         */
+        function memberSearchReference(patientId, tenant) {
+            return `Patient/${generateUUIDv5(`${patientId}|${tenant}`)}`;
+        }
+
+        /**
+         * Stores the shared Group id for a tenant with PUT.
+         * @param {string} tenant
+         * @param {string[]} patientIds
+         * @returns {Promise<void>}
+         */
+        async function putSharedGroup(tenant, patientIds) {
+            const response = await getSharedRequest()
+                .put(`/4_0_0/Group/${SHARED_GROUP_ID}`)
+                .send({
+                    resourceType: 'Group',
+                    id: SHARED_GROUP_ID,
+                    type: 'person',
+                    actual: true,
+                    meta: metaForTenant(tenant),
+                    member: patientIds.map((id) => ({ entity: { reference: `Patient/${id}` } }))
+                })
+                .set(getTestHeadersWithExternalStorage());
+
+            expect([200, 201]).toContain(response.status);
+        }
+
+        /**
+         * Waits until the shared Group id has at least `count` member events, then syncs the
+         * materialized views.
+         * @param {number} count
+         * @returns {Promise<void>}
+         */
+        async function waitForSharedGroupEvents(count) {
+            const clickHouseManager = getClickHouseManager();
+            await waitForData(
+                async () => {
+                    const rows = await clickHouseManager.queryAsync({
+                        query: 'SELECT count() as count FROM fhir.Group_4_0_0_MemberEvents WHERE group_id = {groupId:String}',
+                        query_params: { groupId: SHARED_GROUP_ID }
+                    });
+                    return parseInt(rows[0].count) >= count;
+                },
+                { description: `${count} member events for group ${SHARED_GROUP_ID}` }
+            );
+            await syncClickHouseMaterializedViews();
+        }
+
+        /**
+         * Tenant B stores the Group with one member, tenant A stores it with one member and
+         * then updates it to two.
+         * @returns {Promise<void>}
+         */
+        async function storeSharedGroupForBothTenants() {
+            await putSharedGroup(TENANT_B, ['same-id-b1']);
+            await putSharedGroup(TENANT_A, ['same-id-a1']);
+            await waitForSharedGroupEvents(2);
+            await putSharedGroup(TENANT_A, ['same-id-a1', 'same-id-a2']);
+            await waitForSharedGroupEvents(3);
+        }
+
+        /**
+         * @param {Object} resource
+         * @returns {string|undefined} The resource's owner tag code
+         */
+        function ownerOf(resource) {
+            return resource.meta.security.find((s) => s.system === 'https://www.icanbwell.com/owner')?.code;
+        }
+
+        test("an update by one tenant does not remove the other tenant's members", async () => {
+            await storeSharedGroupForBothTenants();
+
+            const removals = await getClickHouseManager().queryAsync({
+                query: `SELECT count() as count FROM fhir.Group_4_0_0_MemberEvents
+                    WHERE group_id = {groupId:String} AND event_type = {eventType:String}`,
+                query_params: { groupId: SHARED_GROUP_ID, eventType: EVENT_TYPES.MEMBER_REMOVED }
+            });
+            expect(parseInt(removals[0].count)).toBe(0);
+
+            const response = await getSharedRequest()
+                .get(`/4_0_0/Group?member=${memberSearchReference('same-id-b1', TENANT_B)}`)
+                .set({
+                    ...getHeaders(`user/*.* access/${TENANT_B}.*`),
+                    [USE_EXTERNAL_STORAGE_HEADER]: 'true'
+                });
+
+            expect(response.status).toBe(200);
+            expect(response.body.entry).toHaveLength(1);
+            expect(ownerOf(response.body.entry[0].resource)).toBe(TENANT_B);
+        });
+
+        test("a member search returns only the Group of the member's tenant", async () => {
+            await storeSharedGroupForBothTenants();
+
+            const response = await getSharedRequest()
+                .get(`/4_0_0/Group?member=${memberSearchReference('same-id-a1', TENANT_A)}`)
+                .set(getTestHeadersWithExternalStorage());
+
+            expect(response.status).toBe(200);
+            expect(response.body.entry).toHaveLength(1);
+            expect(ownerOf(response.body.entry[0].resource)).toBe(TENANT_A);
+        });
+
+        test.each(['global_id=false', 'global_id=true'])(
+            "each tenant's Group counts only its own members (Prefer: %s)",
+            async (prefer) => {
+                await storeSharedGroupForBothTenants();
+
+                const response = await getSharedRequest()
+                    .get(`/4_0_0/Group?_id=${SHARED_GROUP_ID}`)
+                    .set({ ...getTestHeadersWithExternalStorage(), prefer });
+
+                expect(response.status).toBe(200);
+                const quantityByOwner = Object.fromEntries(
+                    response.body.entry.map((e) => [ownerOf(e.resource), e.resource.quantity])
+                );
+                expect(quantityByOwner).toEqual({ [TENANT_A]: 2, [TENANT_B]: 1 });
+            }
+        );
     });
 });

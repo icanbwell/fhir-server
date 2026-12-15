@@ -314,6 +314,33 @@ describe('GroupMemberEnrichmentProvider', () => {
             expect(resource.member).toBeDefined();
         });
 
+        test.each([
+            {
+                label: 'the resource id when no _sourceId is set',
+                resource: { id: 'group1', _sourceAssigningAuthority: 'tenant-a' },
+                expectedGroupId: 'group1'
+            },
+            {
+                label: 'the stored _sourceId when id holds the global id',
+                resource: {
+                    id: '11111111-1111-4111-8111-111111111111',
+                    _sourceId: 'group1',
+                    _sourceAssigningAuthority: 'tenant-a'
+                },
+                expectedGroupId: 'group1'
+            }
+        ])('counts members by $label and the source assigning authority', async ({ resource, expectedGroupId }) => {
+            mockClickHouseClientManager.queryAsync.mockResolvedValue([{ count: '2' }]);
+
+            const result = await provider._enrichGroupResource({ resourceType: 'Group', ...resource });
+
+            expect(result.quantity).toBe(2);
+            expect(mockClickHouseClientManager.queryAsync.mock.calls[0][0].query_params).toEqual({
+                groupId: expectedGroupId,
+                sourceAssigningAuthority: 'tenant-a'
+            });
+        });
+
         test('on ClickHouse error, strips member and sets quantity to 0', async () => {
             mockClickHouseClientManager.queryAsync.mockRejectedValue(new Error('Query failed'));
 
@@ -353,12 +380,12 @@ describe('GroupMemberEnrichmentProvider', () => {
         test('returns parsed integer count from ClickHouse query', async () => {
             mockClickHouseClientManager.queryAsync.mockResolvedValue([{ count: '15' }]);
 
-            const count = await provider._getMemberCount('group-123');
+            const count = await provider._getMemberCount({ groupId: 'group-123', sourceAssigningAuthority: 'tenant-a' });
 
             expect(count).toBe(15);
             expect(mockClickHouseClientManager.queryAsync).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    query_params: { groupId: 'group-123' }
+                    query_params: { groupId: 'group-123', sourceAssigningAuthority: 'tenant-a' }
                 })
             );
         });
@@ -366,7 +393,7 @@ describe('GroupMemberEnrichmentProvider', () => {
         test('returns 0 when query returns empty results', async () => {
             mockClickHouseClientManager.queryAsync.mockResolvedValue([]);
 
-            const count = await provider._getMemberCount('group-empty');
+            const count = await provider._getMemberCount({ groupId: 'group-empty', sourceAssigningAuthority: 'tenant-a' });
 
             expect(count).toBe(0);
         });
@@ -374,24 +401,28 @@ describe('GroupMemberEnrichmentProvider', () => {
         test('returns 0 on query error', async () => {
             mockClickHouseClientManager.queryAsync.mockRejectedValue(new Error('Timeout'));
 
-            const count = await provider._getMemberCount('group-error');
+            const count = await provider._getMemberCount({ groupId: 'group-error', sourceAssigningAuthority: 'tenant-a' });
 
             expect(count).toBe(0);
             expect(logError).toHaveBeenCalledWith('Error querying member count from ClickHouse', expect.objectContaining({
                 error: 'Timeout',
-                groupId: 'group-error'
+                groupId: 'group-error',
+                sourceAssigningAuthority: 'tenant-a'
             }));
         });
 
         test('passes correct SQL query structure', async () => {
             mockClickHouseClientManager.queryAsync.mockResolvedValue([{ count: '0' }]);
 
-            await provider._getMemberCount('group-abc');
+            await provider._getMemberCount({ groupId: 'group-abc', sourceAssigningAuthority: 'tenant-a' });
 
             const callArgs = mockClickHouseClientManager.queryAsync.mock.calls[0][0];
             expect(callArgs.query).toContain('SELECT count() as count');
             expect(callArgs.query).toContain('group_member_events');
-            expect(callArgs.query_params).toEqual({ groupId: 'group-abc' });
+            expect(callArgs.query).toContain(
+                'AND group_source_assigning_authority = {sourceAssigningAuthority:String}'
+            );
+            expect(callArgs.query_params).toEqual({ groupId: 'group-abc', sourceAssigningAuthority: 'tenant-a' });
         });
     });
 });

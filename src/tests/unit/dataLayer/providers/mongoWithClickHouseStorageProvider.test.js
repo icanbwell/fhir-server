@@ -5,8 +5,12 @@ const { STORAGE_PROVIDER_TYPES } = require('../../../../dataLayer/providers/stor
 const { QueryFragments } = require('../../../../utils/clickHouse/queryFragments');
 const { QueryParser } = require('../../../../dataLayer/providers/mongoWithClickHouse/queryParser');
 const { USE_EXTERNAL_STORAGE_HEADER } = require('../../../../utils/contextDataBuilder');
+const { generateUUIDv5 } = require('../../../../utils/uid.util');
 
 const extraInfoWithHeader = { headers: { [USE_EXTERNAL_STORAGE_HEADER]: 'true' } };
+const GROUP_KEY = { groupId: 'group-1', sourceAssigningAuthority: 'tenant-a' };
+const FULL_ACCESS = { hasFullAccess: true };
+const GROUP_UUID = '11111111-1111-4111-8111-111111111111';
 
 describe('MongoWithClickHouseStorageProvider', () => {
     let provider;
@@ -101,10 +105,18 @@ describe('MongoWithClickHouseStorageProvider', () => {
             const query = withSecurityTags({ 'member.entity._sourceId': 'Patient/123' });
             const mockCursor = {};
 
-            mockClickHouseClientManager.queryAsync.mockResolvedValue([
-                { group_id: 'group-1' },
-                { group_id: 'group-2' }
-            ]);
+            mockClickHouseClientManager.queryAsync
+                .mockResolvedValueOnce([
+                    { group_id: GROUP_UUID, entity_reference: 'Patient/123' },
+                    { group_id: 'group-2', entity_reference: 'Patient/123' }
+                ])
+                .mockResolvedValueOnce([
+                    {
+                        group_id: 'group-2',
+                        entity_reference: 'Patient/123',
+                        group_source_assigning_authority: 'tenant-a'
+                    }
+                ]);
             mockMongoStorageProvider.findAsync.mockResolvedValue(mockCursor);
 
             await provider.findAsync({ query, options: {}, extraInfo: extraInfoWithHeader });
@@ -112,7 +124,21 @@ describe('MongoWithClickHouseStorageProvider', () => {
             expect(mockClickHouseClientManager.queryAsync).toHaveBeenCalled();
             expect(mockMongoStorageProvider.findAsync).toHaveBeenCalledWith(
                 expect.objectContaining({
-                    query: { id: { $in: ['group-1', 'group-2'] } },
+                    query: {
+                        $and: [
+                            { _uuid: { $in: [GROUP_UUID, generateUUIDv5('group-2|tenant-a')] } },
+                            {
+                                'meta.security': {
+                                    $elemMatch: { system: 'https://www.icanbwell.com/access', code: { $in: ['test'] } }
+                                }
+                            },
+                            {
+                                'meta.security': {
+                                    $elemMatch: { system: 'https://www.icanbwell.com/owner', code: { $in: ['bwell'] } }
+                                }
+                            }
+                        ]
+                    },
                     extraInfo: extraInfoWithHeader
                 })
             );
@@ -158,7 +184,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
             const options = { limit: 50 };
 
             mockClickHouseClientManager.queryAsync
-                .mockResolvedValueOnce([{ group_id: 'group-1' }]);
+                .mockResolvedValueOnce([{ group_id: GROUP_UUID, entity_reference: 'Patient/123' }]);
             mockMongoStorageProvider.findAsync.mockResolvedValue({});
 
             await provider.findAsync({ query, options, extraInfo: extraInfoWithHeader });
@@ -334,12 +360,54 @@ describe('MongoWithClickHouseStorageProvider', () => {
         });
     });
 
+    describe('Group member reads need the Group id and its source assigning authority', () => {
+        test.each([
+            ['getCurrentMembersWithCountAsync', (key) => provider.getCurrentMembersWithCountAsync(key, {}, FULL_ACCESS)],
+            ['getActiveMembersPageAsync', (key) => provider.getActiveMembersPageAsync(key, {}, FULL_ACCESS)],
+            ['getActiveMemberCountAsync', (key) => provider.getActiveMemberCountAsync(key, FULL_ACCESS)]
+        ])('%s rejects a key without an authority and a bare id, before querying', async (_name, read) => {
+            for (const key of [{ groupId: 'group-1' }, 'group-1', { sourceAssigningAuthority: 'tenant-a' }]) {
+                await expect(read(key)).rejects.toThrow(
+                    'A Group member read needs the Group id and its source assigning authority'
+                );
+            }
+            expect(mockClickHouseClientManager.queryAsync).not.toHaveBeenCalled();
+        });
+
+        test('threads the authority into BOTH count and roster queries', async () => {
+            mockClickHouseClientManager.queryAsync.mockResolvedValue([{ count: '1' }]);
+
+            await provider.getCurrentMembersWithCountAsync(GROUP_KEY, {}, FULL_ACCESS);
+
+            const countCall = mockClickHouseClientManager.queryAsync.mock.calls[0][0];
+            const rosterCall = mockClickHouseClientManager.queryAsync.mock.calls[1][0];
+            expect(countCall.query_params).toMatchObject(GROUP_KEY);
+            expect(rosterCall.query_params).toMatchObject(GROUP_KEY);
+        });
+
+        test('threads the authority into the roster page query', async () => {
+            mockClickHouseClientManager.queryAsync.mockResolvedValue([]);
+
+            await provider.getActiveMembersPageAsync(GROUP_KEY, { limit: 10 }, FULL_ACCESS);
+
+            expect(mockClickHouseClientManager.queryAsync.mock.calls[0][0].query_params).toMatchObject(GROUP_KEY);
+        });
+
+        test('threads the authority into the count query', async () => {
+            mockClickHouseClientManager.queryAsync.mockResolvedValue([{ count: '3' }]);
+
+            await provider.getActiveMemberCountAsync(GROUP_KEY, FULL_ACCESS);
+
+            expect(mockClickHouseClientManager.queryAsync.mock.calls[0][0].query_params).toMatchObject(GROUP_KEY);
+        });
+    });
+
     describe('getCurrentMembersWithCountAsync tenant scope', () => {
         // Note: the shared ServerError base rewrites the prototype, so instanceof/class
         // matching is unreliable. Assert on statusCode + message, matching repo convention.
         test('rejects with 403 when no tags and no full access (fail closed)', async () => {
             const err = await provider
-                .getCurrentMembersWithCountAsync('group-1', {}, { hasFullAccess: false, accessTags: [], ownerTags: [] })
+                .getCurrentMembersWithCountAsync(GROUP_KEY, {}, { hasFullAccess: false, accessTags: [], ownerTags: [] })
                 .catch(e => e);
 
             expect(err.statusCode).toBe(403);
@@ -348,7 +416,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
         });
 
         test('rejects with 403 when securityContext omitted (safe default)', async () => {
-            const err = await provider.getCurrentMembersWithCountAsync('group-1', {}).catch(e => e);
+            const err = await provider.getCurrentMembersWithCountAsync(GROUP_KEY, {}).catch(e => e);
 
             expect(err.statusCode).toBe(403);
             expect(mockClickHouseClientManager.queryAsync).not.toHaveBeenCalled();
@@ -357,7 +425,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
         test('admin with full access bypasses tag filtering and runs queries', async () => {
             mockClickHouseClientManager.queryAsync.mockResolvedValue([{ count: '2' }]);
 
-            await provider.getCurrentMembersWithCountAsync('group-1', {}, { hasFullAccess: true });
+            await provider.getCurrentMembersWithCountAsync(GROUP_KEY, {}, { hasFullAccess: true });
 
             expect(mockClickHouseClientManager.queryAsync).toHaveBeenCalled();
             const rosterCall = mockClickHouseClientManager.queryAsync.mock.calls[1][0];
@@ -367,7 +435,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
         test('threads accessTags into the roster query params', async () => {
             mockClickHouseClientManager.queryAsync.mockResolvedValue([{ count: '1' }]);
 
-            await provider.getCurrentMembersWithCountAsync('group-1', {}, { accessTags: ['clientA'] });
+            await provider.getCurrentMembersWithCountAsync(GROUP_KEY, {}, { accessTags: ['clientA'] });
 
             const rosterCall = mockClickHouseClientManager.queryAsync.mock.calls[1][0];
             expect(rosterCall.query_params.accessTags).toEqual(['clientA']);
@@ -376,7 +444,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
         test('threads accessTags into BOTH count and roster queries (a leaked count is a leak too)', async () => {
             mockClickHouseClientManager.queryAsync.mockResolvedValue([{ count: '1' }]);
 
-            await provider.getCurrentMembersWithCountAsync('group-1', {}, { accessTags: ['clientA'] });
+            await provider.getCurrentMembersWithCountAsync(GROUP_KEY, {}, { accessTags: ['clientA'] });
 
             // Promise.all runs left-to-right: call 0 = count, call 1 = roster
             const countCall = mockClickHouseClientManager.queryAsync.mock.calls[0][0];
@@ -388,7 +456,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
         test('owner-only non-admin scope filters both queries and carries no accessTags param', async () => {
             mockClickHouseClientManager.queryAsync.mockResolvedValue([{ count: '1' }]);
 
-            await provider.getCurrentMembersWithCountAsync('group-1', {}, { ownerTags: ['bwell'] });
+            await provider.getCurrentMembersWithCountAsync(GROUP_KEY, {}, { ownerTags: ['bwell'] });
 
             const countCall = mockClickHouseClientManager.queryAsync.mock.calls[0][0];
             const rosterCall = mockClickHouseClientManager.queryAsync.mock.calls[1][0];
@@ -400,7 +468,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
 
         test('rejects with 403 when accessTags is a bare string (malformed input fails closed)', async () => {
             const err = await provider
-                .getCurrentMembersWithCountAsync('group-1', {}, { accessTags: 'clientA' })
+                .getCurrentMembersWithCountAsync(GROUP_KEY, {}, { accessTags: 'clientA' })
                 .catch(e => e);
 
             expect(err.statusCode).toBe(403);
@@ -409,7 +477,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
 
         test('rejects with 403 when securityContext is null (malformed input fails closed)', async () => {
             const err = await provider
-                .getCurrentMembersWithCountAsync('group-1', {}, null)
+                .getCurrentMembersWithCountAsync(GROUP_KEY, {}, null)
                 .catch(e => e);
 
             expect(err.statusCode).toBe(403);
@@ -421,7 +489,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
     describe('getActiveMembersPageAsync tenant scope', () => {
         test('rejects with 403 when no tags and no full access (fail closed)', async () => {
             const err = await provider
-                .getActiveMembersPageAsync('group-1', {}, { hasFullAccess: false, accessTags: [], ownerTags: [] })
+                .getActiveMembersPageAsync(GROUP_KEY, {}, { hasFullAccess: false, accessTags: [], ownerTags: [] })
                 .catch(e => e);
 
             expect(err.statusCode).toBe(403);
@@ -430,7 +498,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
         });
 
         test('rejects with 403 when securityContext omitted (safe default)', async () => {
-            const err = await provider.getActiveMembersPageAsync('group-1', {}).catch(e => e);
+            const err = await provider.getActiveMembersPageAsync(GROUP_KEY, {}).catch(e => e);
 
             expect(err.statusCode).toBe(403);
             expect(mockClickHouseClientManager.queryAsync).not.toHaveBeenCalled();
@@ -440,7 +508,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
             const rows = [{ entity_reference: 'Patient/1', entity_type: 'Patient', inactive: 0 }];
             mockClickHouseClientManager.queryAsync.mockResolvedValue(rows);
 
-            const members = await provider.getActiveMembersPageAsync('group-1', { limit: 50 }, { accessTags: ['clientA'] });
+            const members = await provider.getActiveMembersPageAsync(GROUP_KEY, { limit: 50 }, { accessTags: ['clientA'] });
 
             expect(members).toEqual(rows);
             expect(mockClickHouseClientManager.queryAsync).toHaveBeenCalledTimes(1);
@@ -453,7 +521,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
             mockClickHouseClientManager.queryAsync.mockResolvedValue([]);
 
             await provider.getActiveMembersPageAsync(
-                'group-1',
+                GROUP_KEY,
                 { limit: 10, afterReference: 'Patient/5' },
                 { ownerTags: ['bwell'] }
             );
@@ -467,7 +535,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
 
     describe('getActiveMemberCountAsync tenant scope', () => {
         test('rejects with 403 when no tags and no full access (fail closed)', async () => {
-            const err = await provider.getActiveMemberCountAsync('group-1', { hasFullAccess: false }).catch(e => e);
+            const err = await provider.getActiveMemberCountAsync(GROUP_KEY, { hasFullAccess: false }).catch(e => e);
 
             expect(err.statusCode).toBe(403);
             expect(mockClickHouseClientManager.queryAsync).not.toHaveBeenCalled();
@@ -476,7 +544,7 @@ describe('MongoWithClickHouseStorageProvider', () => {
         test('runs and threads accessTags into the count query params', async () => {
             mockClickHouseClientManager.queryAsync.mockResolvedValue([{ count: '3' }]);
 
-            const count = await provider.getActiveMemberCountAsync('group-1', { accessTags: ['clientA'] });
+            const count = await provider.getActiveMemberCountAsync(GROUP_KEY, { accessTags: ['clientA'] });
 
             expect(count).toBe(3);
             expect(mockClickHouseClientManager.queryAsync).toHaveBeenCalledTimes(1);

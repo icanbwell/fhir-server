@@ -62,19 +62,23 @@ describe('GroupMemberRepository', () => {
     });
 
     describe('getActiveMembers', () => {
-        test('calls queryAsync with correct query and params', async () => {
+        test('reads the events of the Group with the id and the source assigning authority', async () => {
             mockClickHouseClient.queryAsync.mockResolvedValue([
                 { entity_reference: 'Patient/1' },
                 { entity_reference: 'Patient/2' }
             ]);
 
-            await repository.getActiveMembers('group-123');
+            await repository.getActiveMembers('group-123', 'tenant-a');
 
             expect(mockClickHouseClient.queryAsync).toHaveBeenCalledTimes(1);
             const callArgs = mockClickHouseClient.queryAsync.mock.calls[0][0];
-            expect(callArgs.query_params).toEqual({ groupId: 'group-123' });
+            expect(callArgs.query_params).toEqual({ groupId: 'group-123', sourceAssigningAuthority: 'tenant-a' });
             expect(callArgs.query).toContain('SELECT entity_reference');
             expect(callArgs.query).toContain('fhir.Group_4_0_0_MemberEvents');
+            expect(callArgs.query).toContain('WHERE group_id = {groupId:String}');
+            expect(callArgs.query).toContain(
+                'AND group_source_assigning_authority = {sourceAssigningAuthority:String}'
+            );
         });
 
         test('returns mapped entity_reference values', async () => {
@@ -84,7 +88,7 @@ describe('GroupMemberRepository', () => {
                 { entity_reference: 'Patient/3' }
             ]);
 
-            const result = await repository.getActiveMembers('group-456');
+            const result = await repository.getActiveMembers('group-456', 'tenant-a');
 
             expect(result).toEqual(['Patient/1', 'Patient/2', 'Patient/3']);
         });
@@ -92,7 +96,7 @@ describe('GroupMemberRepository', () => {
         test('returns empty array when queryAsync returns null', async () => {
             mockClickHouseClient.queryAsync.mockResolvedValue(null);
 
-            const result = await repository.getActiveMembers('group-empty');
+            const result = await repository.getActiveMembers('group-empty', 'tenant-a');
 
             expect(result).toEqual([]);
         });
@@ -100,7 +104,7 @@ describe('GroupMemberRepository', () => {
         test('returns empty array when queryAsync returns empty array', async () => {
             mockClickHouseClient.queryAsync.mockResolvedValue([]);
 
-            const result = await repository.getActiveMembers('group-none');
+            const result = await repository.getActiveMembers('group-none', 'tenant-a');
 
             expect(result).toEqual([]);
         });
@@ -109,15 +113,15 @@ describe('GroupMemberRepository', () => {
             const originalError = new Error('Connection timeout');
             mockClickHouseClient.queryAsync.mockRejectedValue(originalError);
 
-            await expect(repository.getActiveMembers('group-fail'))
+            await expect(repository.getActiveMembers('group-fail', 'tenant-a'))
                 .rejects
                 .toThrow(RethrownError);
 
             try {
-                await repository.getActiveMembers('group-fail');
+                await repository.getActiveMembers('group-fail', 'tenant-a');
             } catch (err) {
                 expect(err.message).toBe('Error retrieving active members from repository');
-                expect(err.args).toEqual({ groupId: 'group-fail' });
+                expect(err.args).toEqual({ groupId: 'group-fail', sourceAssigningAuthority: 'tenant-a' });
             }
         });
     });

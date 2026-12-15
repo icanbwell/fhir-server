@@ -12,6 +12,15 @@ const { USE_EXTERNAL_STORAGE_HEADER } = require('../../utils/contextDataBuilder'
 const { isTrue } = require('../../utils/isTrue');
 
 /**
+ * Names one Group's member rows in ClickHouse. The rows carry the Group's resource `id`, which
+ * two tenants can share, and its source assigning authority: together the two name one Group,
+ * as its `_uuid` does.
+ * @typedef {Object} GroupMemberKey
+ * @property {string} groupId - The Group's resource `id`
+ * @property {string} sourceAssigningAuthority - The Group's `_sourceAssigningAuthority`
+ */
+
+/**
  * MongoDB + ClickHouse Storage Provider for resources with dual-write storage
  *
  * Handles resources stored in BOTH MongoDB AND ClickHouse:
@@ -92,15 +101,15 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
      * Uses HAVING pattern (canonical for ID-only queries on AggregatingMergeTree)
      * Active-by-default: Counts only event_type=MEMBER_ADDED AND inactive=0 members
      *
-     * @param {string} groupId - Group ID
+     * @param {GroupMemberKey} groupKey
      * @param {Object} [options]
      * @param {string[]} [options.accessTags] - Access security tags for tenant filtering
      * @param {string[]} [options.ownerTags] - Owner security tags for tenant filtering
      * @returns {{query: string, query_params: Object}}
      * @private
      */
-    _buildCountQuery(groupId, { accessTags = [], ownerTags = [] } = {}) {
-        return QueryBuilder.buildActiveMemberCount({ groupId, accessTags, ownerTags });
+    _buildCountQuery({ groupId, sourceAssigningAuthority }, { accessTags = [], ownerTags = [] } = {}) {
+        return QueryBuilder.buildActiveMemberCount({ groupId, sourceAssigningAuthority, accessTags, ownerTags });
     }
 
     /**
@@ -108,7 +117,7 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
      * Uses canonical subquery + outer WHERE pattern (for AggregatingMergeTree)
      * Active-by-default: Returns only event_type=MEMBER_ADDED AND inactive=0 members
      *
-     * @param {string} groupId - Group ID
+     * @param {GroupMemberKey} groupKey
      * @param {Object} options
      * @param {number} options.limit - Page size
      * @param {string|null} options.afterReference - Seek cursor (entity_reference to start after)
@@ -117,8 +126,26 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
      * @returns {{query: string, query_params: Object}}
      * @private
      */
-    _buildRosterQuery(groupId, { limit, afterReference = null, accessTags = [], ownerTags = [] }) {
-        return QueryBuilder.buildActiveMembers({ groupId, limit, afterReference, accessTags, ownerTags });
+    _buildRosterQuery(
+        { groupId, sourceAssigningAuthority },
+        { limit, afterReference = null, accessTags = [], ownerTags = [] }
+    ) {
+        return QueryBuilder.buildActiveMembers({
+            groupId, sourceAssigningAuthority, limit, afterReference, accessTags, ownerTags
+        });
+    }
+
+    /**
+     * Throws when the Group key does not name both the Group's `id` and its source assigning
+     * authority, so a roster or count is never read for every tenant's Group with that `id`.
+     * @param {GroupMemberKey} groupKey
+     * @throws {Error}
+     * @private
+     */
+    _assertGroupKey(groupKey) {
+        if (!groupKey?.groupId || !groupKey?.sourceAssigningAuthority) {
+            throw new Error('A Group member read needs the Group id and its source assigning authority');
+        }
     }
 
     /**
@@ -126,7 +153,7 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
      * Uses argMaxMerge on pre-aggregated state (not argMax on events)
      * Returns only active members (event_type=MEMBER_ADDED AND inactive=0)
      *
-     * @param {string} groupId - Group ID to query
+     * @param {GroupMemberKey} groupKey - The Group to query
      * @param {Object} options - Query options
      * @param {number} options.limit - Page size (default 100)
      * @param {string|null} options.afterReference - Seek cursor (entity_reference to start after)
@@ -136,13 +163,14 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
      * @param {boolean} securityContext.hasFullAccess - True for admin/full-access callers
      * @returns {Promise<{members: Array<Object>, totalCount: number}>}
      */
-    async getCurrentMembersWithCountAsync(groupId, { limit = 100, afterReference = null } = {}, securityContext = {}) {
+    async getCurrentMembersWithCountAsync(groupKey, { limit = 100, afterReference = null } = {}, securityContext = {}) {
         const { accessTags, ownerTags, hasFullAccess } = this._normalizeTenantContext(securityContext);
         // Fail closed before touching ClickHouse.
         this._assertTenantScope({ accessTags, ownerTags, hasFullAccess });
+        this._assertGroupKey(groupKey);
         try {
-            const countQuery = this._buildCountQuery(groupId, { accessTags, ownerTags });
-            const rosterQuery = this._buildRosterQuery(groupId, { limit, afterReference, accessTags, ownerTags });
+            const countQuery = this._buildCountQuery(groupKey, { accessTags, ownerTags });
+            const rosterQuery = this._buildRosterQuery(groupKey, { limit, afterReference, accessTags, ownerTags });
 
             // Run queries in parallel for performance
             const [countResult, members] = await Promise.all([
@@ -159,7 +187,7 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
         } catch (error) {
             logError('Error querying current members from ClickHouse current state table', {
                 error: error.message,
-                groupId,
+                groupKey,
                 limit,
                 afterReference
             });
@@ -167,7 +195,7 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
             throw new RethrownError({
                 message: 'Error getting current members with count from ClickHouse',
                 error,
-                args: { groupId, limit, afterReference }
+                args: { groupKey, limit, afterReference }
             });
         }
     }
@@ -177,7 +205,7 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
      * Uses argMaxMerge on pre-aggregated current state table
      * Returns only active members (event_type=MEMBER_ADDED AND inactive=0)
      *
-     * @param {string} groupId - Group ID to query
+     * @param {GroupMemberKey} groupKey - The Group to query
      * @param {Object} options - Query options
      * @param {number} options.limit - Page size (default 100)
      * @param {string|null} options.afterReference - Seek cursor (entity_reference to start after)
@@ -187,12 +215,13 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
      * @param {boolean} securityContext.hasFullAccess - True for admin/full-access callers
      * @returns {Promise<Array<Object>>} Array of member objects
      */
-    async getActiveMembersPageAsync(groupId, { limit = 100, afterReference = null } = {}, securityContext = {}) {
+    async getActiveMembersPageAsync(groupKey, { limit = 100, afterReference = null } = {}, securityContext = {}) {
         const { accessTags, ownerTags, hasFullAccess } = this._normalizeTenantContext(securityContext);
         // Fail closed before touching ClickHouse.
         this._assertTenantScope({ accessTags, ownerTags, hasFullAccess });
+        this._assertGroupKey(groupKey);
         try {
-            const rosterQuery = this._buildRosterQuery(groupId, { limit, afterReference, accessTags, ownerTags });
+            const rosterQuery = this._buildRosterQuery(groupKey, { limit, afterReference, accessTags, ownerTags });
 
             const members = await this.clickHouseClientManager.queryAsync(rosterQuery);
 
@@ -200,7 +229,7 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
         } catch (error) {
             logError('Error querying active members page from ClickHouse current state table', {
                 error: error.message,
-                groupId,
+                groupKey,
                 limit,
                 afterReference
             });
@@ -208,7 +237,7 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
             throw new RethrownError({
                 message: 'Error getting active members page from ClickHouse',
                 error,
-                args: { groupId, limit, afterReference }
+                args: { groupKey, limit, afterReference }
             });
         }
     }
@@ -218,33 +247,34 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
      * Uses argMaxMerge on pre-aggregated current state table
      * Counts members where event_type=MEMBER_ADDED AND inactive=0
      *
-     * @param {string} groupId - Group ID to query
+     * @param {GroupMemberKey} groupKey - The Group to query
      * @param {Object} securityContext - Caller tenant scope
      * @param {string[]} securityContext.accessTags - Access security tags
      * @param {string[]} securityContext.ownerTags - Owner security tags
      * @param {boolean} securityContext.hasFullAccess - True for admin/full-access callers
      * @returns {Promise<number>} Count of active, non-inactive members
      */
-    async getActiveMemberCountAsync(groupId, securityContext = {}) {
+    async getActiveMemberCountAsync(groupKey, securityContext = {}) {
         const { accessTags, ownerTags, hasFullAccess } = this._normalizeTenantContext(securityContext);
         // Fail closed before touching ClickHouse.
         this._assertTenantScope({ accessTags, ownerTags, hasFullAccess });
+        this._assertGroupKey(groupKey);
         try {
             const result = await this.clickHouseClientManager.queryAsync(
-                this._buildCountQuery(groupId, { accessTags, ownerTags })
+                this._buildCountQuery(groupKey, { accessTags, ownerTags })
             );
 
             return parseInt(result[0]?.count || 0);
         } catch (error) {
             logError('Error querying active member count from ClickHouse current state table', {
                 error: error.message,
-                groupId
+                groupKey
             });
 
             throw new RethrownError({
                 message: 'Error getting active member count from ClickHouse',
                 error,
-                args: { groupId }
+                args: { groupKey }
             });
         }
     }

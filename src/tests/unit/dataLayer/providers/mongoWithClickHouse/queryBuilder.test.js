@@ -171,6 +171,43 @@ describe('QueryBuilder', () => {
 
             expect(result.query).toContain('ORDER BY group_id');
         });
+
+        test.each([
+            ['first page', {}],
+            ['seek cursor', { afterGroupId: 'group-42' }],
+            ['offset', { skip: 50 }]
+        ])('selects the group id and the member reference of each row (%s)', (_label, paging) => {
+            const result = QueryBuilder.buildFindGroupsByMemberQuery({
+                memberReferenceUuid: 'Patient/uuid-1',
+                accessTags: [],
+                ownerTags: [],
+                limit: 10,
+                ...paging
+            });
+
+            expect(result.query).toContain('SELECT group_id, entity_reference');
+        });
+    });
+
+    describe('buildGroupSourceAssigningAuthorityQuery', () => {
+        test('reads the authority of each row from the current state table by group id and member', () => {
+            const result = QueryBuilder.buildGroupSourceAssigningAuthorityQuery({
+                groupIds: ['group-1', 'group-2'],
+                entityReferences: ['Patient/p1']
+            });
+
+            expect(result.query).toContain(`FROM ${TABLES.GROUP_MEMBER_CURRENT} FINAL`);
+            expect(result.query).toContain(
+                'argMaxMerge(group_source_assigning_authority) AS group_source_assigning_authority'
+            );
+            expect(result.query).toContain('WHERE group_id IN {groupIds:Array(String)}');
+            expect(result.query).toContain('AND entity_reference IN {entityReferences:Array(String)}');
+            expect(result.query).toContain('GROUP BY group_id, entity_reference');
+            expect(result.query_params).toEqual({
+                groupIds: ['group-1', 'group-2'],
+                entityReferences: ['Patient/p1']
+            });
+        });
     });
 
     describe('buildCountGroupsByMemberQuery', () => {
@@ -227,6 +264,7 @@ describe('QueryBuilder', () => {
         test('returns query for active members of a group', () => {
             const result = QueryBuilder.buildActiveMembers({
                 groupId: 'grp-1',
+                sourceAssigningAuthority: 'tenant-a',
                 limit: 50
             });
 
@@ -237,6 +275,22 @@ describe('QueryBuilder', () => {
             expect(result.query).toContain('WHERE group_id = {groupId:String}');
             expect(result.query_params.groupId).toBe('grp-1');
             expect(result.query_params.limit).toBe(50);
+        });
+
+        test('keeps only the rows of the Group with the given source assigning authority', () => {
+            const result = QueryBuilder.buildActiveMembers({
+                groupId: 'grp-1',
+                sourceAssigningAuthority: 'tenant-a',
+                limit: 50
+            });
+
+            expect(result.query).toContain(
+                'argMaxMerge(group_source_assigning_authority) AS group_source_assigning_authority'
+            );
+            expect(result.query).toContain(
+                'AND group_source_assigning_authority = {sourceAssigningAuthority:String}'
+            );
+            expect(result.query_params.sourceAssigningAuthority).toBe('tenant-a');
         });
 
         test('includes cursor clause when afterReference provided', () => {
@@ -295,13 +349,29 @@ describe('QueryBuilder', () => {
 
     describe('buildActiveMemberCount', () => {
         test('returns count query for active members of a group', () => {
-            const result = QueryBuilder.buildActiveMemberCount({ groupId: 'grp-1' });
+            const result = QueryBuilder.buildActiveMemberCount({
+                groupId: 'grp-1',
+                sourceAssigningAuthority: 'tenant-a'
+            });
 
             expect(result.query).toContain('SELECT count() as count');
             expect(result.query).toContain(TABLES.GROUP_MEMBER_CURRENT);
             expect(result.query).toContain('FINAL');
             expect(result.query).toContain('WHERE group_id = {groupId:String}');
-            expect(result.query_params).toEqual({ groupId: 'grp-1' });
+            expect(result.query_params).toEqual({ groupId: 'grp-1', sourceAssigningAuthority: 'tenant-a' });
+        });
+
+        test('counts only the rows of the Group with the given source assigning authority', () => {
+            const result = QueryBuilder.buildActiveMemberCount({
+                groupId: 'grp-1',
+                sourceAssigningAuthority: 'tenant-a',
+                accessTags: ['clientA']
+            });
+
+            expect(result.query).toContain(
+                'AND argMaxMerge(group_source_assigning_authority) = {sourceAssigningAuthority:String}'
+            );
+            expect(result.query).toContain('hasAny(argMaxMerge(access_tags), {accessTags:Array(String)})');
         });
 
         test('uses HAVING clause for active member filtering', () => {

@@ -30,26 +30,32 @@ class GroupMemberRepository {
      * Uses event log aggregation to compute current state from history.
      * Returns only the reference strings for efficient set operations.
      *
+     * Events are keyed on the Group's resource `id`, which two tenants can share, so the
+     * events are also matched on the Group's source assigning authority: together the two
+     * name one Group, as its `_uuid` does.
+     *
      * @param {string} groupId - Group resource ID
+     * @param {string} sourceAssigningAuthority - The Group's `_sourceAssigningAuthority`
      * @returns {Promise<string[]>} Array of member reference strings
      *
      * @example
-     * const references = await repository.getActiveMembers('group-123');
+     * const references = await repository.getActiveMembers('group-123', 'client-a');
      * // Returns: ['Patient/1', 'Patient/2', ...]
      */
-    async getActiveMembers(groupId) {
+    async getActiveMembers(groupId, sourceAssigningAuthority) {
         try {
             const query = `
                 SELECT entity_reference
                 FROM ${TABLES.GROUP_MEMBER_EVENTS}
                 ${QueryFragments.whereGroupId('', true)}
+                  AND group_source_assigning_authority = {sourceAssigningAuthority:String}
                 ${QueryFragments.groupByEntityReference()}
                 HAVING ${QueryFragments.activeMembers()}
             `;
 
             const results = await this.client.queryAsync({
                 query,
-                query_params: { groupId }
+                query_params: { groupId, sourceAssigningAuthority }
             });
 
             return (results || []).map(row => row.entity_reference);
@@ -57,7 +63,7 @@ class GroupMemberRepository {
             throw new RethrownError({
                 message: 'Error retrieving active members from repository',
                 error,
-                args: { groupId }
+                args: { groupId, sourceAssigningAuthority }
             });
         }
     }
