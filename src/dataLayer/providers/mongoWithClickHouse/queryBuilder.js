@@ -14,17 +14,14 @@ class QueryBuilder {
      * Builds query to find Groups containing a specific member
      * Supports pagination (seek cursor or offset) and security tag filtering
      *
-     * Each row holds the Group's resource `id` and the member's `entity_reference`; see
-     * buildGroupSourceAssigningAuthorityQuery for how a row is mapped to one Group.
-     *
      * Searches on entity_reference_uuid or entity_reference_source_id columns,
      * which are AggregateFunction columns filtered via HAVING with argMaxMerge().
      *
      * @param {Object} params
      * @param {string} [params.memberReferenceUuid] - UUID reference (e.g., "Patient/<uuidv5>")
      * @param {string} [params.memberReferenceSourceId] - Source ID reference (e.g., "Patient/123")
-     * @param {string[][]} params.accessTagClauses - AND-ed access tag clauses (see QueryParser.extractSecurityTags)
-     * @param {string[][]} params.ownerTagClauses - AND-ed owner tag clauses
+     * @param {string[][]} params.accessTagClauses - AND-ed access tag clauses (QueryParser.extractSecurityTags)
+     * @param {string[][]} params.ownerTagClauses - AND-ed owner tag clauses (QueryParser.extractSecurityTags)
      * @param {number} params.limit - Page size
      * @param {string|null} params.afterGroupId - Seek cursor (group_id to start after)
      * @param {number} params.skip - Offset for numeric pagination (fallback)
@@ -67,7 +64,7 @@ class QueryBuilder {
                 ? `WHERE group_id > {afterGroupId:String} AND ${requestedIdsPredicate}`
                 : 'WHERE group_id > {afterGroupId:String}';
             query = `
-                SELECT group_id, entity_reference
+                SELECT group_id
                 FROM ${TABLES.GROUP_MEMBER_CURRENT_BY_ENTITY} FINAL
                 ${whereClause}
                 GROUP BY group_id, entity_reference
@@ -79,7 +76,7 @@ class QueryBuilder {
         } else if (skip > 0) {
             const whereClause = hasRequestedIds ? `WHERE ${requestedIdsPredicate}` : '';
             query = `
-                SELECT group_id, entity_reference
+                SELECT group_id
                 FROM ${TABLES.GROUP_MEMBER_CURRENT_BY_ENTITY} FINAL
                 ${whereClause}
                 GROUP BY group_id, entity_reference
@@ -92,7 +89,7 @@ class QueryBuilder {
         } else {
             const whereClause = hasRequestedIds ? `WHERE ${requestedIdsPredicate}` : '';
             query = `
-                SELECT group_id, entity_reference
+                SELECT group_id
                 FROM ${TABLES.GROUP_MEMBER_CURRENT_BY_ENTITY} FINAL
                 ${whereClause}
                 GROUP BY group_id, entity_reference
@@ -106,42 +103,14 @@ class QueryBuilder {
     }
 
     /**
-     * Builds query for the source assigning authority of the Group of each member row a member
-     * search returned. The member search table keys rows on the Group's resource `id`, which
-     * two tenants can share, and does not hold the authority; the current state table holds
-     * the same (group_id, entity_reference) rows, built from the same events, with it. The
-     * rows are looked up by the page's group ids (the table's sort key prefix) and member
-     * references; the caller pairs each result with its row by both.
-     *
-     * @param {Object} params
-     * @param {string[]} params.groupIds - Group resource ids of the page's rows
-     * @param {string[]} params.entityReferences - Member references of the page's rows
-     * @returns {{query: string, query_params: Object}}
-     */
-    static buildGroupSourceAssigningAuthorityQuery({ groupIds, entityReferences }) {
-        const query = `
-            SELECT
-                group_id,
-                entity_reference,
-                argMaxMerge(group_source_assigning_authority) AS group_source_assigning_authority
-            FROM ${TABLES.GROUP_MEMBER_CURRENT} FINAL
-            WHERE group_id IN {groupIds:Array(String)}
-              AND entity_reference IN {entityReferences:Array(String)}
-            GROUP BY group_id, entity_reference
-        `;
-
-        return { query, query_params: { groupIds, entityReferences } };
-    }
-
-    /**
      * Builds count query for Groups containing a specific member
      * Matches filtering logic from findGroupsByMemberQuery
      *
      * @param {Object} params
      * @param {string} [params.memberReferenceUuid] - UUID reference
      * @param {string} [params.memberReferenceSourceId] - Source ID reference
-     * @param {string[][]} params.accessTagClauses - AND-ed access tag clauses (see QueryParser.extractSecurityTags)
-     * @param {string[][]} params.ownerTagClauses - AND-ed owner tag clauses
+     * @param {string[][]} params.accessTagClauses - AND-ed access tag clauses (QueryParser.extractSecurityTags)
+     * @param {string[][]} params.ownerTagClauses - AND-ed owner tag clauses (QueryParser.extractSecurityTags)
      * @param {string[]|null} [params.requestedIds] - Requested `_id` constraint; when present, restricts the count to these group ids so total matches the id-filtered result set
      * @returns {{query: string, query_params: Object}}
      */
@@ -191,27 +160,15 @@ class QueryBuilder {
      * Tenant filtering: access_tags/owner_tags are projected from the current
      * state table and filtered in the outer WHERE when tags are provided.
      *
-     * Rows are keyed on the Group's resource `id`, which two tenants can share, so the
-     * Group's source assigning authority is projected too and must match: together the
-     * two name one Group, as its `_uuid` does.
-     *
      * @param {Object} params
      * @param {string} params.groupId - Group ID to query
-     * @param {string} params.sourceAssigningAuthority - The Group's `_sourceAssigningAuthority`
      * @param {number} params.limit - Page size
      * @param {string|null} params.afterReference - Seek cursor (entity_reference to start after)
      * @param {string[]} params.accessTags - Access security tags for tenant filtering
      * @param {string[]} params.ownerTags - Owner security tags for tenant filtering
      * @returns {{query: string, query_params: Object}}
      */
-    static buildActiveMembers({
-        groupId,
-        sourceAssigningAuthority,
-        limit,
-        afterReference = null,
-        accessTags = [],
-        ownerTags = []
-    }) {
+    static buildActiveMembers({ groupId, limit, afterReference = null, accessTags = [], ownerTags = [] }) {
         const cursorClause = afterReference
             ? 'AND entity_reference > {afterReference:String}'
             : '';
@@ -235,15 +192,13 @@ class QueryBuilder {
                     argMaxMerge(event_type)  AS event_type,
                     argMaxMerge(inactive)    AS inactive,
                     argMaxMerge(access_tags) AS access_tags,
-                    argMaxMerge(owner_tags)  AS owner_tags,
-                    argMaxMerge(group_source_assigning_authority) AS group_source_assigning_authority
+                    argMaxMerge(owner_tags)  AS owner_tags
                 FROM ${TABLES.GROUP_MEMBER_CURRENT} FINAL
                 WHERE group_id = {groupId:String}
                 GROUP BY entity_reference
             )
             WHERE event_type = '${EVENT_TYPES.MEMBER_ADDED}'
               AND inactive = 0
-              AND group_source_assigning_authority = {sourceAssigningAuthority:String}
               ${accessTagClause}
               ${ownerTagClause}
               ${cursorClause}
@@ -253,7 +208,6 @@ class QueryBuilder {
 
         const query_params = {
             groupId,
-            sourceAssigningAuthority,
             limit,
             ...(afterReference && { afterReference }),
             ...(accessTags.length > 0 && { accessTags }),
@@ -268,20 +222,15 @@ class QueryBuilder {
      *
      * Tenant filtering: access_tags/owner_tags clauses are appended to the
      * HAVING when tags are provided (reuses _buildActiveMemberHavingClause).
-     * The Group's source assigning authority must match too, as in buildActiveMembers.
      *
      * @param {Object} params
      * @param {string} params.groupId - Group ID to query
-     * @param {string} params.sourceAssigningAuthority - The Group's `_sourceAssigningAuthority`
      * @param {string[]} params.accessTags - Access security tags for tenant filtering
      * @param {string[]} params.ownerTags - Owner security tags for tenant filtering
      * @returns {{query: string, query_params: Object}}
      */
-    static buildActiveMemberCount({ groupId, sourceAssigningAuthority, accessTags = [], ownerTags = [] }) {
-        const havingClause = [
-            this._buildActiveMemberHavingClause(accessTags, ownerTags),
-            'argMaxMerge(group_source_assigning_authority) = {sourceAssigningAuthority:String}'
-        ].join(' AND ');
+    static buildActiveMemberCount({ groupId, accessTags = [], ownerTags = [] }) {
+        const havingClause = this._buildActiveMemberHavingClause(accessTags, ownerTags);
 
         const query = `
             SELECT count() as count
@@ -296,37 +245,11 @@ class QueryBuilder {
 
         const query_params = {
             groupId,
-            sourceAssigningAuthority,
             ...(accessTags.length > 0 && { accessTags }),
             ...(ownerTags.length > 0 && { ownerTags })
         };
 
         return { query, query_params };
-    }
-
-    /**
-     * Builds one `hasAny` per AND-ed tag clause, so a row must carry a tag of every clause, as
-     * the MongoDB query requires. Each clause gets its own parameter (accessTags0, ...).
-     *
-     * @param {string[][]} accessTagClauses - AND-ed access tag clauses
-     * @param {string[][]} ownerTagClauses - AND-ed owner tag clauses
-     * @returns {{clauses: string[], params: Object<string, string[]>}}
-     * @private
-     */
-    static _buildTagClauseFilter(accessTagClauses, ownerTagClauses) {
-        const clauses = [];
-        const params = {};
-        for (const [column, prefix, tagClauses] of [
-            ['access_tags', 'accessTags', accessTagClauses],
-            ['owner_tags', 'ownerTags', ownerTagClauses]
-        ]) {
-            tagClauses.forEach((codes, index) => {
-                const name = `${prefix}${index}`;
-                clauses.push(`hasAny(argMaxMerge(${column}), {${name}:Array(String)})`);
-                params[name] = codes;
-            });
-        }
-        return { clauses, params };
     }
 
     /**
@@ -374,6 +297,30 @@ class QueryBuilder {
         return clauses.join(' AND ');
     }
 
+    /**
+     * Builds one HAVING `hasAny` per tag clause, so each AND-ed security condition of the
+     * query is applied on its own instead of being merged into one list
+     *
+     * @param {string[][]} accessTagClauses - AND-ed access tag clauses
+     * @param {string[][]} ownerTagClauses - AND-ed owner tag clauses
+     * @returns {{clauses: string[], params: Object}} HAVING conditions and their parameters
+     * @private
+     */
+    static _buildTagClauseFilter(accessTagClauses, ownerTagClauses) {
+        const clauses = [];
+        const params = {};
+        for (const [column, prefix, tagClauses] of [
+            ['access_tags', 'accessTags', accessTagClauses],
+            ['owner_tags', 'ownerTags', ownerTagClauses]
+        ]) {
+            tagClauses.forEach((codes, index) => {
+                const name = `${prefix}${index}`;
+                clauses.push(`hasAny(argMaxMerge(${column}), {${name}:Array(String)})`);
+                params[name] = codes;
+            });
+        }
+        return { clauses, params };
+    }
 }
 
 module.exports = { QueryBuilder };

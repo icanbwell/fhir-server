@@ -284,7 +284,6 @@ describe('ClickHouseGroupHandler', () => {
                 doc: {
                     id: 'group-1',
                     _uuid: 'uuid-1',
-                    _sourceAssigningAuthority: 'owner1',
                     member: [],
                     meta: {
                         security: [
@@ -304,7 +303,6 @@ describe('ClickHouseGroupHandler', () => {
 
             // Should call appendEvents to process removals
             expect(mockGroupMemberRepository.appendEvents).toHaveBeenCalled();
-            expect(mockGroupMemberRepository.getActiveMembers).toHaveBeenCalledWith('group-1', 'owner1');
         });
 
         test('should process member updates when member field is provided with values', async () => {
@@ -330,7 +328,6 @@ describe('ClickHouseGroupHandler', () => {
                 doc: {
                     id: 'group-1',
                     _uuid: 'uuid-1',
-                    _sourceAssigningAuthority: 'owner1',
                     member: [],
                     meta: {
                         security: [
@@ -350,7 +347,6 @@ describe('ClickHouseGroupHandler', () => {
 
             // Should call appendEvents to process additions and removals
             expect(mockGroupMemberRepository.appendEvents).toHaveBeenCalled();
-            expect(mockGroupMemberRepository.getActiveMembers).toHaveBeenCalledWith('group-1', 'owner1');
         });
 
         test('should skip processing when useExternalStorage is false', async () => {

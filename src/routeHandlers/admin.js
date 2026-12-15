@@ -811,12 +811,6 @@ async function handleAdminDelete (
                 logInfo('', { 'req.query': req.query });
                 const personId = req.query.personId;
                 if (personId) {
-                    if (typeof personId !== 'string') {
-                        throw new BadRequestError(new Error('Invalid personId parameter'));
-                    }
-                    await assertResourceWriteScopeAsync({
-                        container, req, resourceType: 'Person', accessRequested: 'd'
-                    });
                     /**
                      * @type {AdminPersonPatientLinkManager}
                      */

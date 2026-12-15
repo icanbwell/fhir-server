@@ -114,7 +114,6 @@ describe('BulkDataExportRunner - useExternalStorage Header Requirement', () => {
             // Setup: Group with external storage tag
             mockGroupDoc = {
                 id: 'test-group',
-                _sourceAssigningAuthority: 'samsung',
                 meta: {
                     tag: [{
                         system: 'https://www.icanbwell.com/externalStorageFields',
@@ -149,7 +148,7 @@ describe('BulkDataExportRunner - useExternalStorage Header Requirement', () => {
 
             expect(result).toEqual(['Patient/123', 'Patient/456']);
             expect(mockGroupProvider.getActiveMembersPageAsync).toHaveBeenCalledWith(
-                { groupId: 'test-group', sourceAssigningAuthority: 'samsung' },
+                'test-group',
                 expect.objectContaining({ limit: 100 }),
                 expect.objectContaining({ accessTags: ['samsung'] })
             );

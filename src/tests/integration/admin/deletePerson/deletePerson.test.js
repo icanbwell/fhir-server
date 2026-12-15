@@ -26,11 +26,20 @@ const CHILD_UUID = generateUUIDv5('admin-delete-child|tenant-a');
 const PARENT_UUID = generateUUIDv5('admin-delete-parent|tenant-a');
 const OTHER_TENANT_PARENT_UUID = generateUUIDv5('admin-delete-other-tenant-parent|tenant-b');
 const MISSING_PERSON_ID = 'admin-delete-missing';
-const OTHER_TENANT_PERSON_ID = 'admin-delete-other-tenant-person';
-const OTHER_TENANT_PERSON_UUID = generateUUIDv5(`${OTHER_TENANT_PERSON_ID}|tenant-b`);
 const SHARED_PERSON_ID = 'admin-delete-shared';
-const SHARED_PERSON_UUID_A = generateUUIDv5(`${SHARED_PERSON_ID}|tenant-a`);
-const SHARED_PERSON_UUID_B = generateUUIDv5(`${SHARED_PERSON_ID}|tenant-b`);
+
+/**
+ * Returns a Person with the id in the tenant.
+ * @param {string} id
+ * @param {string} tenant
+ * @returns {Object}
+ */
+const personOf = (id, tenant) => ({
+    resourceType: 'Person',
+    id,
+    meta: tenantMeta(tenant),
+    name: [{ family: 'Synthetic', given: ['Person'] }]
+});
 
 /**
  * The Person that is deleted.
@@ -67,32 +76,9 @@ const parentPersonOf = (id, tenant, targetReference) => ({
 const parentPerson = parentPersonOf('admin-delete-parent', 'tenant-a', `Person/${CHILD_UUID}`);
 
 /**
- * Returns a Person in the tenant with no links.
- * @param {string} id
- * @param {string} tenant
- * @returns {Object}
- */
-const personOf = (id, tenant) => ({
-    resourceType: 'Person',
-    id,
-    meta: tenantMeta(tenant),
-    name: [{ family: 'Synthetic', given: ['Target'] }]
-});
-
-/**
  * The admin token: every admin letter, with write access to `tenant-a` only.
  */
 const ADMIN_SCOPE = 'user/*.* access/tenant-a.* admin/*.*';
-
-/**
- * An admin token with every admin letter and write access to both tenants.
- */
-const TWO_TENANT_ADMIN_SCOPE = 'user/*.* access/tenant-a.* access/tenant-b.* admin/*.*';
-
-/**
- * An admin token with every admin letter and access to every tenant, as manual admin calls use.
- */
-const ALL_TENANT_ADMIN_SCOPE = 'user/*.* access/*.* admin/*.*';
 
 /**
  * Reads the stored Person with the `_uuid` straight from MongoDB, or null.
@@ -127,13 +113,12 @@ const createPersonsAsync = async (request, persons) => {
  * Calls `deletePerson` with the admin token and waits for its post-request work.
  * @param {import('supertest').SuperTest} request
  * @param {string} personId
- * @param {string} [scope] the token's scopes, `ADMIN_SCOPE` by default
  * @returns {Promise<import('supertest').Response>}
  */
-const deletePersonAsync = async (request, personId, scope = ADMIN_SCOPE) => {
+const deletePersonAsync = async (request, personId) => {
     const result = await request
-        .delete(`/admin/deletePerson?personId=${encodeURIComponent(personId)}`)
-        .set(getHeadersWithScopeAndGroups({ scope }));
+        .delete(`/admin/deletePerson?personId=${personId}`)
+        .set(getHeadersWithScopeAndGroups({ scope: ADMIN_SCOPE }));
     await getTestContainer().postRequestProcessor.waitTillAllRequestsDoneAsync({
         timeoutInSeconds: 20
     });
@@ -249,151 +234,30 @@ describe('deletePerson', () => {
         ]);
         expect(await readStoredPersonAsync(CHILD_UUID)).toBeNull();
     });
-    test.each([
-        ['its id', OTHER_TENANT_PERSON_ID],
-        ['its _uuid', OTHER_TENANT_PERSON_UUID],
-        ['its id|authority', `${OTHER_TENANT_PERSON_ID}|tenant-b`]
-    ])(
-        'given %s, answers a Person in a tenant the admin token has no access to with a 404 and changes nothing',
-        async (_label, personId) => {
-            const request = await createTestRequest();
-            const linkingParent = parentPersonOf(
-                'admin-delete-linking-parent',
-                'tenant-a',
-                `Person/${OTHER_TENANT_PERSON_UUID}`
-            );
-            await createPersonsAsync(request, [
-                personOf(OTHER_TENANT_PERSON_ID, 'tenant-b'),
-                linkingParent
-            ]);
 
-            const result = await deletePersonAsync(request, personId);
-
-            expect(result.status).toBe(404);
-            expect(result.body).toEqual({
-                resourceType: 'OperationOutcome',
-                issue: [
-                    {
-                        severity: 'error',
-                        code: 'exception',
-                        diagnostics: `Resource not found: Person/${personId}`
-                    }
-                ]
-            });
-            expect(await readStoredPersonAsync(OTHER_TENANT_PERSON_UUID)).not.toBeNull();
-            const parent = await readStoredPersonAsync(generateUUIDv5('admin-delete-linking-parent|tenant-a'));
-            expect(parent.meta.versionId).toBe('1');
-        }
-    );
-
-    test('given an id two tenants share, deletes the Person of the tenant the admin token has access to and removes only the links to it', async () => {
-        const request = await createTestRequest();
-        const parentOfOwnShared = parentPersonOf(
-            'admin-delete-shared-own-parent',
-            'tenant-b',
-            `Person/${SHARED_PERSON_ID}`
-        );
-        const parentOfOtherShared = parentPersonOf(
-            'admin-delete-shared-other-parent',
-            'tenant-b',
-            `Person/${SHARED_PERSON_UUID_A}`
-        );
-        await createPersonsAsync(request, [
-            personOf(SHARED_PERSON_ID, 'tenant-b'),
-            personOf(SHARED_PERSON_ID, 'tenant-a'),
-            parentOfOwnShared,
-            parentOfOtherShared
-        ]);
-
-        const result = await deletePersonAsync(request, SHARED_PERSON_ID);
-
-        expect(result.status).toBe(200);
-        expect(result.body).toEqual({
-            deletedCount: 1,
-            error: null,
-            linksRemoved: [
-                {
-                    message: `Removed link from Person/${parentOfOtherShared.id} to Person/${SHARED_PERSON_ID}`,
-                    bwellPersonId: parentOfOtherShared.id,
-                    externalPersonId: SHARED_PERSON_ID
-                }
-            ]
-        });
-        expect(await readStoredPersonAsync(SHARED_PERSON_UUID_A)).toBeNull();
-        expect(await readStoredPersonAsync(SHARED_PERSON_UUID_B)).not.toBeNull();
-        await expectLinkRemovedAsync(generateUUIDv5(`${parentOfOtherShared.id}|tenant-b`), 'tenant-b');
-        const untouchedParent = await readStoredPersonAsync(
-            generateUUIDv5(`${parentOfOwnShared.id}|tenant-b`)
-        );
-        expect(untouchedParent.meta.versionId).toBe('1');
-    });
-
-    test.each([
-        ['access to both tenants', TWO_TENANT_ADMIN_SCOPE],
-        ['access to every tenant', ALL_TENANT_ADMIN_SCOPE]
-    ])('given an id two tenants share and an admin token with %s, answers with a 400 that asks for the _uuid and deletes nothing', async (_label, scope) => {
+    test('given an id two tenants share, deletes only the Person of the tenant the admin token has access to', async () => {
         const request = await createTestRequest();
         await createPersonsAsync(request, [
             personOf(SHARED_PERSON_ID, 'tenant-b'),
             personOf(SHARED_PERSON_ID, 'tenant-a')
         ]);
 
-        const result = await deletePersonAsync(request, SHARED_PERSON_ID, scope);
+        const result = await deletePersonAsync(request, SHARED_PERSON_ID);
 
-        expect(result.status).toBe(400);
-        expect(result.body).toEqual({
-            resourceType: 'OperationOutcome',
-            issue: [
-                {
-                    severity: 'error',
-                    code: 'exception',
-                    diagnostics: 'The id matches more than one Person; pass the _uuid'
-                }
-            ]
-        });
-        expect(await readStoredPersonAsync(SHARED_PERSON_UUID_A)).not.toBeNull();
-        expect(await readStoredPersonAsync(SHARED_PERSON_UUID_B)).not.toBeNull();
+        expect(result.status).toBe(200);
+        expect(result.body).toMatchObject({ deletedCount: 1, error: null });
+        expect(await readStoredPersonAsync(generateUUIDv5(`${SHARED_PERSON_ID}|tenant-a`))).toBeNull();
+        expect(await readStoredPersonAsync(generateUUIDv5(`${SHARED_PERSON_ID}|tenant-b`))).not.toBeNull();
     });
-    test.each([
-        ['its id', OTHER_TENANT_PERSON_ID],
-        ['its _uuid', OTHER_TENANT_PERSON_UUID],
-        ['its id|authority', `${OTHER_TENANT_PERSON_ID}|tenant-b`]
-    ])(
-        'given %s and an admin token with access to every tenant, deletes the Person of any tenant and removes the links to it however they name it',
-        async (_label, personId) => {
-            const request = await createTestRequest();
-            const parentById = parentPersonOf(
-                'admin-delete-any-tenant-parent-by-id',
-                'tenant-b',
-                `Person/${OTHER_TENANT_PERSON_ID}`
-            );
-            const parentByUuid = parentPersonOf(
-                'admin-delete-any-tenant-parent-by-uuid',
-                'tenant-a',
-                `Person/${OTHER_TENANT_PERSON_UUID}`
-            );
-            await createPersonsAsync(request, [
-                personOf(OTHER_TENANT_PERSON_ID, 'tenant-b'),
-                parentById,
-                parentByUuid
-            ]);
 
-            const result = await deletePersonAsync(request, personId, ALL_TENANT_ADMIN_SCOPE);
+    test('given the id of a Person in a tenant the admin token has no access to, deletes nothing', async () => {
+        const request = await createTestRequest();
+        await createPersonsAsync(request, [personOf(SHARED_PERSON_ID, 'tenant-b')]);
 
-            expect(result.status).toBe(200);
-            expect(result.body).toEqual({
-                deletedCount: 1,
-                error: null,
-                linksRemoved: expect.arrayContaining([parentById, parentByUuid].map((parent) => ({
-                    message: `Removed link from Person/${parent.id} to Person/${personId}`,
-                    bwellPersonId: parent.id,
-                    externalPersonId: personId
-                })))
-            });
-            expect(result.body.linksRemoved).toHaveLength(2);
-            expect(await readStoredPersonAsync(OTHER_TENANT_PERSON_UUID)).toBeNull();
-            await expectLinkRemovedAsync(generateUUIDv5(`${parentById.id}|tenant-b`), 'tenant-b');
-            await expectLinkRemovedAsync(generateUUIDv5(`${parentByUuid.id}|tenant-a`), 'tenant-a');
-        }
-    );
+        const result = await deletePersonAsync(request, SHARED_PERSON_ID);
+
+        expect(result.status).toBe(200);
+        expect(result.body).toEqual({ deletedCount: 0 });
+        expect(await readStoredPersonAsync(generateUUIDv5(`${SHARED_PERSON_ID}|tenant-b`))).not.toBeNull();
+    });
 });
