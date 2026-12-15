@@ -115,6 +115,7 @@ class RemoveHelper {
                 uuidList.push(resourceUuid);
 
                 await this.databaseAttachmentManager.transformAttachments(resource, DELETE);
+                const storedLastUpdated = resource.meta.lastUpdated;
                 if (!preserveLastUpdated) {
                     resource.meta.lastUpdated = new Date(
                         moment.utc().format('YYYY-MM-DDTHH:mm:ss.SSSZ')
@@ -127,9 +128,10 @@ class RemoveHelper {
                 // time (never externalized, over threshold) gets a brand-new `_blobMeta` with no
                 // corresponding live object, so capturing first correctly excludes it here. A leaf
                 // with no `_blobMeta` at all still gets a boundary (`resource.meta.lastUpdated`, set
-                // above) so a stray object from an earlier externalized version whose own supersede
-                // cleanup never ran still gets swept.
-                const liveRefs = this.base64DataManager.getLiveObjectRefsOrResourceLastUpdated(resource);
+                // above; inside an array the deleted version's, so a write racing this DELETE keeps
+                // its objects) so a stray object from an earlier externalized version whose own
+                // supersede cleanup never ran still gets swept.
+                const liveRefs = this.base64DataManager.getLiveObjectRefsOrResourceLastUpdated(resource, storedLastUpdated);
                 // Ensure this version's base64 data (if any) is durably in the history bucket, and
                 // strip it from `resource` to `_blobMeta`-only, BEFORE it's snapshotted into history
                 // below — a no-op for a resource type with no configured base64 paths.
@@ -171,11 +173,22 @@ class RemoveHelper {
             // resource's base64 leaves referenced — they're superseded by the history-bucket copy
             // persisted above. Never throws (deleteLiveObjectAsync catches + logs internally).
             for (const { resource, liveRefs } of liveObjectRefsByResource) {
+                // every leaf shares the {uuid}/ prefix and the sweep deletes keys at or before its
+                // bound, so one sweep with the latest bound deletes what one sweep per leaf would;
+                // a leaf whose bound cannot be read is skipped, as before
+                let latestMs = null;
                 for (const lastUpdated of liveRefs.values()) {
-                    await this.base64DataManager.deleteLiveObjectAsync(
-                        resource.resourceType, resource._uuid, lastUpdated
-                    );
+                    const ms = new Date(lastUpdated).getTime();
+                    if (Number.isFinite(ms) && (latestMs === null || ms > latestMs)) {
+                        latestMs = ms;
+                    }
                 }
+                if (latestMs === null) {
+                    continue; // no externalized leaf (e.g. a type without attachment fields)
+                }
+                await this.base64DataManager.deleteLiveObjectAsync(
+                    resource.resourceType, resource._uuid, latestMs
+                );
             }
 
             if (!skipAccessLogAndPostSave) {
