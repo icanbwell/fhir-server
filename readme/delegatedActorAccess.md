@@ -348,7 +348,7 @@ An `action` of a per-resource `permit` provision can limit its write letters (`c
     "url": "https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter",
     "valueExpression": {
       "language": "application/x-fhir-query",
-      "expression": "Observation?patient:exact=Patient/<uuid>,Patient/person.<uuid>"
+      "expression": "QuestionnaireResponse?patient:exact=Patient/<uuid>,Patient/person.<uuid>"
     }
   }]
 }
@@ -360,11 +360,17 @@ An `action` of a per-resource `permit` provision can limit its write letters (`c
 | Resource type | Parameters a filter may use | Field matched |
 |---|---|---|
 | `Appointment` | `patient`, `actor` | `participant.actor.reference` |
-| `Condition` | `patient`, `subject` | `subject.reference` |
-| `Observation` | `patient`, `subject` | `subject.reference` |
+| `CareTeam` | `patient`, `subject` | `subject.reference` |
+| `DocumentReference` | `patient`, `subject` | `subject.reference` |
+| `Patient` | `_id`, `id` | `id` |
 | `Person` | `_id`, `id` | `id` |
+| `QuestionnaireResponse` | `patient`, `subject` | `subject.reference` |
+| `RelatedPerson` | `patient` | `patient.reference` |
+| `Task` | `patient`, `subject` | `for.reference` |
 
-  Person is matched on its own id, so its filter lists ids rather than references. Every other resource type is refused for a delegated write, with or without a filter: the mapping is the one place that decides both which types a delegate writes and what its filter may say. Adding a type means adding it there, with a parameter the FHIR search parameters define on the field `PatientFilterManager` maps for it, which a unit test checks.
+  Patient and Person are matched on their own id, so their filters list ids rather than references. No clinical
+  observation type is on the list: a delegate writes the resources of the patient's own care, such as its
+  appointments, documents and tasks, not its clinical record. Every other resource type is refused for a delegated write, with or without a filter: the mapping is the one place that decides both which types a delegate writes and what its filter may say. Adding a type means adding it there, with a parameter the FHIR search parameters define on the field `PatientFilterManager` maps for it, which a unit test checks.
 - A reference field takes `Patient/<uuid>` and the proxy `Patient/person.<uuid>` together in one list, each with or without a `|<sourceAssigningAuthority>` suffix. Every value is read into the patient to compare with the same way the server reads that reference off a resource: an id it takes for a uuid compares as itself with the authority dropped, and any other id compares as the v5 uuid derived from `<id>|<sourceAssigningAuthority>`, so `Patient/12345|client` names the patient whose `_uuid` comes from that pair. `isUuid` finds a uuid anywhere in an id, so a prefixed id such as `person.<uuid>` or any other `<prefix>.<uuid>` is one the server keeps verbatim, and so does the filter. A source id with no authority is refused, since it would name one patient in every tenant holding that id. A proxy matches only a proxy that is listed.
 - Every Patient reference in the resource must be in the list and there must be at least one. References to other types are ignored, and so is a reference whose type is not `Patient` at all, a misspelled `Patients/<uuid>` among them: a resource whose only reference is one of those names no patient and is refused, rather than being saved under a reference the delegate could never read back. On an update the stored resource and the incoming resource must both satisfy it; on a patch or `$merge` the built document must.
 - The filter is checked on top of the patient scope checks.

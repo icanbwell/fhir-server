@@ -135,7 +135,7 @@ function patientValueOf(value, isIdField = false) {
 /**
  * Parses the filter extension of one Consent `action` for a resource type. The extension is
  * `valueExpression` of language `application/x-fhir-query` with an expression such as
- * `Observation?patient:exact=Patient/<uuid>,Patient/person.<uuid>`. A resource type with no filter
+ * `QuestionnaireResponse?patient:exact=Patient/<uuid>,Patient/person.<uuid>`. A resource type with no filter
  * target is `invalid` whatever the action says, because a write of it cannot be checked against a
  * patient; on every other type, no extension is `none`. An extension that is not exactly one usable
  * filter is `invalid` too: more than one extension, another language, an expression that is not

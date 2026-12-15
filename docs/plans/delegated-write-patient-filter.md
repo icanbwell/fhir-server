@@ -59,12 +59,12 @@ mapping" below), not derived. Each listed name must still be a FHIR search param
 parameters.
 
 - A reference field takes the names defined on it that can target a Patient: `patient` for most types, and
-  often a second name on the same field, such as `subject` for Observation and Condition or `actor` for
-  Appointment. A name on another field is not accepted, so Appointment takes `patient` and `actor` but not
+  often a second name on the same field, such as `subject` for CareTeam and QuestionnaireResponse or
+  `actor` for Appointment. A name on another field is not accepted, so Appointment takes `patient` and `actor` but not
   `practitioner` or `location`.
-- Person is matched on the resource's own id, which the universal `_id` parameter covers, and `id` is
-  accepted as a second spelling. It is not a reference field, so the values are plain `<uuid>` (checked
-  with `isUuid`), not `Person/<uuid>`, and are compared with the resource's own `_uuid`. A type prefix or a
+- Patient and Person are matched on the resource's own id, which the universal `_id` parameter covers, and
+  `id` is accepted as a second spelling. It is not a reference field, so the values are plain `<uuid>`
+  (checked with `isUuid`), not `Patient/<uuid>`, and are compared with the resource's own `_uuid`. A type prefix or a
   `person.` proxy value on it is unusable.
 - A type that is not listed, whatever its mapping, has no filter target: a filter on it is unusable and its
   write letters are dropped. That covers types no delegate should write (Composition, a projection of other
@@ -125,9 +125,13 @@ accepts.
 | Resource type | Parameters | Field, from `PatientFilterManager` |
 |---|---|---|
 | `Appointment` | `patient`, `actor` | `participant.actor.reference` |
-| `Condition` | `patient`, `subject` | `subject.reference` |
-| `Observation` | `patient`, `subject` | `subject.reference` |
+| `CareTeam` | `patient`, `subject` | `subject.reference` |
+| `DocumentReference` | `patient`, `subject` | `subject.reference` |
+| `Patient` | `_id`, `id` | `id` |
 | `Person` | `_id`, `id` | `id` |
+| `QuestionnaireResponse` | `patient`, `subject` | `subject.reference` |
+| `RelatedPerson` | `patient` | `patient.reference` |
+| `Task` | `patient`, `subject` | `for.reference` |
 
 A type outside the mapping has no filter target, so its write letters are dropped as the Consent is read
 and the write is `resource_type_not_permitted`, with or without a filter extension. No configuration turns
@@ -172,7 +176,8 @@ filter.
 ## Tests
 
 Integration first, in `src/tests/integration/patientScope/delegated_writes/`, using the Consent fixture
-(`fixtures/Consent/consentWrite.json`) with the filter extension on the Observation `c` and `u` actions. Cases
+(`fixtures/Consent/consentWrite.json`) with the filter extension on the QuestionnaireResponse `c` and `u`
+actions. Cases
 as `test.each`:
 
 - create and update inside the filter: allowed;

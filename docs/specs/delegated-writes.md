@@ -117,7 +117,7 @@ The Consent decision (check 3) runs before the scope-letter evaluation (check 2)
 A write letter of a resource type can be limited to some patients. The `action` that names the letter carries an
 extension `https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter` whose
 `valueExpression` has the language `application/x-fhir-query` and an expression such as
-`Observation?patient:exact=Patient/<uuid>,Patient/person.<uuid>`.
+`QuestionnaireResponse?patient:exact=Patient/<uuid>,Patient/person.<uuid>`.
 
 - Only the write letters `c` and `u` are read. A filter on `r`, `s` or `d` is not read, and neither is the `d` letter
   itself. An action with no extension is not filtered.
@@ -126,9 +126,11 @@ extension `https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-
   listed proxy patient is never expanded into the patients its person links to, a listed patient never reaches its
   person's proxy, and no `Person.link` is followed on either side. An allow mapping,
   `src/utils/delegatedWriteFilterParams.json`, lists the resource types a delegate may write and the parameter
-  names each accepts: `Appointment` (`patient`, `actor`), `Condition` (`patient`, `subject`), `Observation`
-  (`patient`, `subject`) and `Person` (`_id`, `id`). Person is matched on its own id, so its filter lists plain
-  uuids rather than references. The field a filter is checked on is not in the mapping: it comes from
+  names each accepts: `Appointment` (`patient`, `actor`), `CareTeam`, `DocumentReference`, `QuestionnaireResponse`
+  and `Task` (`patient`, `subject`), `RelatedPerson` (`patient`), and `Patient` and `Person` (`_id`, `id`). Patient
+  and Person are matched on their own id, so their filters list plain uuids rather than references. No clinical
+  observation type is on the list: a delegate writes the resources of the patient's own care, not its clinical
+  record. The field a filter is checked on is not in the mapping: it comes from
   `PatientFilterManager`, the same source the patient-scope checks read.
 - A type outside the mapping cannot be written by a delegate at all, with or without a filter, so the mapping is
   the one place that decides both the writable types and what a filter may say about them. A type added to it

@@ -1,6 +1,10 @@
 {
     "Appointment": ["patient", "actor"],
-    "Condition": ["patient", "subject"],
-    "Observation": ["patient", "subject"],
-    "Person": ["_id", "id"]
+    "CareTeam": ["patient", "subject"],
+    "DocumentReference": ["patient", "subject"],
+    "Patient": ["_id", "id"],
+    "Person": ["_id", "id"],
+    "QuestionnaireResponse": ["patient", "subject"],
+    "RelatedPerson": ["patient"],
+    "Task": ["patient", "subject"]
 }

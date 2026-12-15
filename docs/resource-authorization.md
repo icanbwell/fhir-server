@@ -463,8 +463,9 @@ sequenceDiagram
    resource type the Consent does not list is `resource_type_not_permitted`. The Consent's `d`
    letter is not read at all, so a delete can never be granted. A write letter is also dropped as
    the Consent is read when the resource type is not in the delegated write allow mapping
-   (`src/utils/delegatedWriteFilterParams.json`, today `Appointment`, `Condition`, `Observation`
-   and `Person`), whatever the Consent grants. The write is then `resource_type_not_permitted`;
+   (`src/utils/delegatedWriteFilterParams.json`, today `Appointment`, `CareTeam`,
+   `DocumentReference`, `Patient`, `Person`, `QuestionnaireResponse`, `RelatedPerson` and `Task`),
+   whatever the Consent grants. The write is then `resource_type_not_permitted`;
    reads of those types are unaffected.
 4. **Query path** — because the actor holds a `patient/` scope, `SearchManager.constructQueryAsync`
    routes the request through the ordinary patient-scope/identity-graph branch (§5), **not** the

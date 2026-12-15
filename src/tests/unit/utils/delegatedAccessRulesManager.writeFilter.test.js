@@ -44,7 +44,7 @@ const permit = (resourceType, ...actions) => ({
     action: actions
 });
 
-const observationFilter = (...references) => `Observation?patient:exact=${references.join(',')}`;
+const questionnaireResponseFilter = (...references) => `QuestionnaireResponse?patient:exact=${references.join(',')}`;
 
 describe('DelegatedAccessRulesManager write filters', () => {
     let manager;
@@ -58,10 +58,10 @@ describe('DelegatedAccessRulesManager write filters', () => {
     describe('parseResourceAccess', () => {
         test('keeps the letters and has no filter when no action carries an extension', () => {
             const { resourcePermissions, writeFilters } = manager.parseResourceAccess({
-                nestedProvisions: [permit('Observation', action('c'), action('u'), action('r'))]
+                nestedProvisions: [permit('QuestionnaireResponse', action('c'), action('u'), action('r'))]
             });
 
-            expect(resourcePermissions.get('Observation')).toEqual(['c', 'r', 'u']);
+            expect(resourcePermissions.get('QuestionnaireResponse')).toEqual(['c', 'r', 'u']);
             expect(writeFilters.size).toBe(0);
             expect(logError).not.toHaveBeenCalled();
         });
@@ -70,23 +70,25 @@ describe('DelegatedAccessRulesManager write filters', () => {
             const { resourcePermissions, writeFilters } = manager.parseResourceAccess({
                 nestedProvisions: [
                     permit(
-                        'Observation',
-                        action('c', observationFilter(PATIENT_1, PATIENT_2)),
-                        action('u', observationFilter(PATIENT_1)),
+                        'QuestionnaireResponse',
+                        action('c', questionnaireResponseFilter(PATIENT_1, PATIENT_2)),
+                        action('u', questionnaireResponseFilter(PATIENT_1)),
                         action('r')
                     )
                 ]
             });
 
-            expect(resourcePermissions.get('Observation')).toEqual(['c', 'r', 'u']);
-            expect([...writeFilters.get('Observation').keys()].sort()).toEqual(['c', 'u']);
-            expect([...writeFilters.get('Observation').get('c').values].sort()).toEqual([UUID_1, UUID_2]);
-            expect([...writeFilters.get('Observation').get('u').values]).toEqual([UUID_1]);
+            expect(resourcePermissions.get('QuestionnaireResponse')).toEqual(['c', 'r', 'u']);
+            expect([...writeFilters.get('QuestionnaireResponse').keys()].sort()).toEqual(['c', 'u']);
+            expect([...writeFilters.get('QuestionnaireResponse').get('c').values].sort()).toEqual([UUID_1, UUID_2]);
+            expect([...writeFilters.get('QuestionnaireResponse').get('u').values]).toEqual([UUID_1]);
         });
 
         test.each([
             ['Composition, which a delegate never writes', 'Composition', `Composition?patient:exact=${PATIENT_1}`],
             ['Composition when no filter is given', 'Composition', undefined],
+            ['Observation, a clinical type the allow mapping does not list', 'Observation', `Observation?patient:exact=${PATIENT_1}`],
+            ['Condition, a clinical type the allow mapping does not list', 'Condition', undefined],
             ['Binary, which has no search parameter on its patient field', 'Binary', undefined],
             ['Subscription, whose person link is a query and not a field', 'Subscription', undefined],
             ['Organization, which is linked to no patient', 'Organization', undefined]
@@ -112,18 +114,18 @@ describe('DelegatedAccessRulesManager write filters', () => {
         test('does not permit the delete letter and does not read its filter', () => {
             const { resourcePermissions, writeFilters } = manager.parseResourceAccess({
                 nestedProvisions: [
-                    permit('Observation', action('d', 'garbage'), action('c', observationFilter(PATIENT_1)))
+                    permit('QuestionnaireResponse', action('d', 'garbage'), action('c', questionnaireResponseFilter(PATIENT_1)))
                 ]
             });
 
-            expect(resourcePermissions.get('Observation')).toEqual(['c']);
-            expect([...writeFilters.get('Observation').keys()]).toEqual(['c']);
+            expect(resourcePermissions.get('QuestionnaireResponse')).toEqual(['c']);
+            expect([...writeFilters.get('QuestionnaireResponse').keys()]).toEqual(['c']);
             expect(logError).not.toHaveBeenCalled();
         });
 
         test('leaves a type out when the delete letter is all it grants', () => {
             const { resourcePermissions, writeFilters } = manager.parseResourceAccess({
-                nestedProvisions: [permit('Observation', action('d', observationFilter(PATIENT_1)))]
+                nestedProvisions: [permit('QuestionnaireResponse', action('d', questionnaireResponseFilter(PATIENT_1)))]
             });
 
             expect(resourcePermissions.size).toBe(0);
@@ -134,11 +136,11 @@ describe('DelegatedAccessRulesManager write filters', () => {
         test('does not read a filter on the read letters', () => {
             const { resourcePermissions, writeFilters } = manager.parseResourceAccess({
                 nestedProvisions: [
-                    permit('Observation', action('r', observationFilter(PATIENT_1)), action('s', 'garbage'))
+                    permit('QuestionnaireResponse', action('r', questionnaireResponseFilter(PATIENT_1)), action('s', 'garbage'))
                 ]
             });
 
-            expect(resourcePermissions.get('Observation')).toEqual(['r', 's']);
+            expect(resourcePermissions.get('QuestionnaireResponse')).toEqual(['r', 's']);
             expect(writeFilters.size).toBe(0);
             expect(logError).not.toHaveBeenCalled();
         });
@@ -146,37 +148,37 @@ describe('DelegatedAccessRulesManager write filters', () => {
         test.each([
             {
                 name: 'an unusable filter',
-                actions: [action('c', 'Observation?code:exact=x'), action('u')],
+                actions: [action('c', 'QuestionnaireResponse?code:exact=x'), action('u')],
                 permitted: ['u'],
                 reason: 'parameter_not_supported',
                 letter: 'c'
             },
             {
                 name: 'a letter that is filtered in one action and not in another',
-                actions: [action('u', observationFilter(PATIENT_1)), action('u'), action('c')],
+                actions: [action('u', questionnaireResponseFilter(PATIENT_1)), action('u'), action('c')],
                 permitted: ['c'],
                 reason: 'mixed_filtered_and_unfiltered',
                 letter: 'u'
             },
             {
                 name: 'a letter that is filtered differently in two actions',
-                actions: [action('u', observationFilter(PATIENT_1)), action('u', observationFilter(PATIENT_2))],
+                actions: [action('u', questionnaireResponseFilter(PATIENT_1)), action('u', questionnaireResponseFilter(PATIENT_2))],
                 permitted: [],
                 reason: 'conflicting_filters',
                 letter: 'u'
             }
         ])('does not permit the letter of $name, and logs the reason once', ({ actions, permitted, reason, letter }) => {
             const { resourcePermissions, writeFilters } = manager.parseResourceAccess({
-                nestedProvisions: [permit('Observation', ...actions)],
+                nestedProvisions: [permit('QuestionnaireResponse', ...actions)],
                 consentId: 'synthetic-consent'
             });
 
-            expect(resourcePermissions.get('Observation') ?? []).toEqual(permitted);
-            expect(writeFilters.get('Observation')?.has(letter) ?? false).toBe(false);
+            expect(resourcePermissions.get('QuestionnaireResponse') ?? []).toEqual(permitted);
+            expect(writeFilters.get('QuestionnaireResponse')?.has(letter) ?? false).toBe(false);
             expect(logError).toHaveBeenCalledTimes(1);
             expect(logError).toHaveBeenCalledWith(expect.any(String), {
                 consentId: 'synthetic-consent',
-                resourceType: 'Observation',
+                resourceType: 'QuestionnaireResponse',
                 letter,
                 reason
             });
@@ -185,30 +187,30 @@ describe('DelegatedAccessRulesManager write filters', () => {
         test('combines the filters of two entries that name the same type', () => {
             const { writeFilters } = manager.parseResourceAccess({
                 nestedProvisions: [
-                    permit('Observation', action('c', observationFilter(PATIENT_1))),
-                    permit('Observation', action('c', observationFilter(PATIENT_1)))
+                    permit('QuestionnaireResponse', action('c', questionnaireResponseFilter(PATIENT_1))),
+                    permit('QuestionnaireResponse', action('c', questionnaireResponseFilter(PATIENT_1)))
                 ]
             });
 
-            expect([...writeFilters.get('Observation').get('c').values]).toEqual([UUID_1]);
+            expect([...writeFilters.get('QuestionnaireResponse').get('c').values]).toEqual([UUID_1]);
         });
 
         test('does not put the filter of one type on another', () => {
             const { resourcePermissions, writeFilters } = manager.parseResourceAccess({
                 nestedProvisions: [
-                    permit('Observation', action('c', observationFilter(PATIENT_1))),
-                    permit('Condition', action('c'))
+                    permit('QuestionnaireResponse', action('c', questionnaireResponseFilter(PATIENT_1))),
+                    permit('CareTeam', action('c'))
                 ]
             });
 
-            expect(resourcePermissions.get('Condition')).toEqual(['c']);
-            expect(writeFilters.has('Condition')).toBe(false);
+            expect(resourcePermissions.get('CareTeam')).toEqual(['c']);
+            expect(writeFilters.has('CareTeam')).toBe(false);
         });
 
         test('ignores a filter on a deny entry', () => {
             const { resourcePermissions, writeFilters } = manager.parseResourceAccess({
                 nestedProvisions: [
-                    { ...permit('Observation', action('c', observationFilter(PATIENT_1))), type: 'deny' }
+                    { ...permit('QuestionnaireResponse', action('c', questionnaireResponseFilter(PATIENT_1))), type: 'deny' }
                 ]
             });
 
@@ -220,10 +222,10 @@ describe('DelegatedAccessRulesManager write filters', () => {
     describe('parseResourcePermissions', () => {
         test('returns only the permitted letters by type', () => {
             const permissions = manager.parseResourcePermissions({
-                nestedProvisions: [permit('Observation', action('c', observationFilter(PATIENT_1)), action('s'))]
+                nestedProvisions: [permit('QuestionnaireResponse', action('c', questionnaireResponseFilter(PATIENT_1)), action('s'))]
             });
 
-            expect(permissions).toEqual(new Map([['Observation', ['c', 's']]]));
+            expect(permissions).toEqual(new Map([['QuestionnaireResponse', ['c', 's']]]));
         });
     });
 
@@ -234,9 +236,9 @@ describe('DelegatedAccessRulesManager write filters', () => {
                 value: manager.parseResourceAccess({
                     nestedProvisions: [
                         permit(
-                            'Observation',
-                            action('c', observationFilter(PATIENT_1)),
-                            action('u', observationFilter(PATIENT_1, PATIENT_2))
+                            'QuestionnaireResponse',
+                            action('c', questionnaireResponseFilter(PATIENT_1)),
+                            action('u', questionnaireResponseFilter(PATIENT_1, PATIENT_2))
                         )
                     ]
                 }).writeFilters,
@@ -246,13 +248,13 @@ describe('DelegatedAccessRulesManager write filters', () => {
         };
 
         test.each([
-            { name: 'a create', resourceType: 'Observation', accessRequested: 'c', isCreate: true, count: 1 },
-            { name: 'an update', resourceType: 'Observation', accessRequested: 'u', isCreate: false, count: 1 },
-            { name: 'a create through an update operation', resourceType: 'Observation', accessRequested: 'u', isCreate: true, count: 2 },
-            { name: 'a write of both letters', resourceType: 'Observation', accessRequested: 'write', isCreate: false, count: 2 },
-            { name: 'the delete letter', resourceType: 'Observation', accessRequested: 'd', isCreate: false, count: 0 },
-            { name: 'the read letters', resourceType: 'Observation', accessRequested: 'read', isCreate: false, count: 0 },
-            { name: 'a type with no filter', resourceType: 'Condition', accessRequested: 'c', isCreate: true, count: 0 }
+            { name: 'a create', resourceType: 'QuestionnaireResponse', accessRequested: 'c', isCreate: true, count: 1 },
+            { name: 'an update', resourceType: 'QuestionnaireResponse', accessRequested: 'u', isCreate: false, count: 1 },
+            { name: 'a create through an update operation', resourceType: 'QuestionnaireResponse', accessRequested: 'u', isCreate: true, count: 2 },
+            { name: 'a write of both letters', resourceType: 'QuestionnaireResponse', accessRequested: 'write', isCreate: false, count: 2 },
+            { name: 'the delete letter', resourceType: 'QuestionnaireResponse', accessRequested: 'd', isCreate: false, count: 0 },
+            { name: 'the read letters', resourceType: 'QuestionnaireResponse', accessRequested: 'read', isCreate: false, count: 0 },
+            { name: 'a type with no filter', resourceType: 'CareTeam', accessRequested: 'c', isCreate: true, count: 0 }
         ])('returns the filters of $name', ({ resourceType, accessRequested, isCreate, count }) => {
             expect(
                 manager.getWriteFilters({ filteringRules: filteringRules(), resourceType, accessRequested, isCreate })
@@ -260,7 +262,7 @@ describe('DelegatedAccessRulesManager write filters', () => {
         });
 
         test('returns no filter when the rules have none or there are no rules', () => {
-            const request = { resourceType: 'Observation', accessRequested: 'c', isCreate: true };
+            const request = { resourceType: 'QuestionnaireResponse', accessRequested: 'c', isCreate: true };
 
             expect(manager.getWriteFilters({ filteringRules: {}, ...request })).toEqual([]);
             expect(manager.getWriteFilters({ filteringRules: null, ...request })).toEqual([]);
@@ -277,7 +279,7 @@ describe('DelegatedAccessRulesManager write filters', () => {
         ])('decides $name', ({ accessRequested, values, allowed }) => {
             const filters = manager.getWriteFilters({
                 filteringRules: filteringRules(),
-                resourceType: 'Observation',
+                resourceType: 'QuestionnaireResponse',
                 accessRequested,
                 isCreate: false
             });

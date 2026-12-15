@@ -16,11 +16,11 @@ const REFUSED = { allowed: false, reason: 'write_filter_not_satisfied' };
 const ALLOWED = { allowed: true, reason: null };
 
 /**
- * Builds the rules of a Consent that filters the given letters of Observation by the given patient
+ * Builds the rules of a Consent that filters the given letters of QuestionnaireResponse by the given patient
  * references, each `Patient/<uuid>` or the proxy `Patient/person.<uuid>`.
  */
 const rulesFor = (letters, ...references) =>
-    rulesOn('Observation', 'patient', letters, references);
+    rulesOn('QuestionnaireResponse', 'patient', letters, references);
 
 /**
  * Builds the rules of a Consent that filters the given letters of the given resource type by the
@@ -71,15 +71,15 @@ const gateOver = (manager) => {
 };
 
 /**
- * Builds an Observation whose subject is the given patient id, a uuid or `person.<uuid>`.
+ * Builds an QuestionnaireResponse whose subject is the given patient id, a uuid or `person.<uuid>`.
  */
 const observationFor = (id, withUuid = false) => observationReferencing(`Patient/${id}`, withUuid);
 
 /**
- * Builds an Observation whose subject is the given reference, of any resource type.
+ * Builds an QuestionnaireResponse whose subject is the given reference, of any resource type.
  */
 const observationReferencing = (reference, withUuid = false) => ({
-    resourceType: 'Observation',
+    resourceType: 'QuestionnaireResponse',
     subject: { reference, ...(withUuid ? { _uuid: reference } : {}) }
 });
 

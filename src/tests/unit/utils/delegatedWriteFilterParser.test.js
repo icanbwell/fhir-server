@@ -30,12 +30,13 @@ describe('parseWriteFilter', () => {
         { name: 'an action with another extension', action: { extension: [{ url: 'urn:other', valueString: 'x' }] } },
         { name: 'no action', action: undefined }
     ])('returns none for $name', ({ action }) => {
-        expect(parseWriteFilter({ resourceType: 'Observation', action })).toEqual({ status: STATUS.NONE });
+        expect(parseWriteFilter({ resourceType: 'QuestionnaireResponse', action })).toEqual({ status: STATUS.NONE });
     });
 
     test.each([
         { name: 'Composition, a projection a delegate never writes', resourceType: 'Composition' },
-        { name: 'Patient, which the allow mapping does not list', resourceType: 'Patient' },
+        { name: 'Observation, a clinical type a delegate does not write', resourceType: 'Observation' },
+        { name: 'Condition, likewise', resourceType: 'Condition' },
         { name: 'Binary, which has no search parameter on its patient field', resourceType: 'Binary' },
         { name: 'Subscription, whose person link is a query', resourceType: 'Subscription' },
         { name: 'Organization, which is linked to no patient', resourceType: 'Organization' }
@@ -58,24 +59,45 @@ describe('parseWriteFilter', () => {
     test.each([
         {
             name: 'a patient and a proxy patient on a reference field',
-            resourceType: 'Observation',
-            expression: `Observation?patient:exact=Patient/${UUID_1},Patient/person.${UUID_2}`,
+            resourceType: 'QuestionnaireResponse',
+            expression: `QuestionnaireResponse?patient:exact=Patient/${UUID_1},Patient/person.${UUID_2}`,
             values: [UUID_1, `person.${UUID_2}`],
             field: 'subject.reference'
         },
         {
             name: 'the other parameter name of the type',
-            resourceType: 'Observation',
-            expression: `Observation?subject:exact=Patient/${UUID_1}`,
+            resourceType: 'QuestionnaireResponse',
+            expression: `QuestionnaireResponse?subject:exact=Patient/${UUID_1}`,
             values: [UUID_1],
             field: 'subject.reference'
         },
         {
-            name: 'Condition, on the same field as Observation',
-            resourceType: 'Condition',
-            expression: `Condition?patient:exact=Patient/${UUID_1}`,
+            name: 'DocumentReference, on the same field as QuestionnaireResponse',
+            resourceType: 'DocumentReference',
+            expression: `DocumentReference?patient:exact=Patient/${UUID_1}`,
             values: [UUID_1],
             field: 'subject.reference'
+        },
+        {
+            name: 'Patient, matched on its own id',
+            resourceType: 'Patient',
+            expression: `Patient?_id:exact=${UUID_1}`,
+            values: [UUID_1],
+            field: 'id'
+        },
+        {
+            name: 'RelatedPerson, on its own patient field',
+            resourceType: 'RelatedPerson',
+            expression: `RelatedPerson?patient:exact=Patient/${UUID_1}`,
+            values: [UUID_1],
+            field: 'patient.reference'
+        },
+        {
+            name: 'Task, whose patient field is `for`',
+            resourceType: 'Task',
+            expression: `Task?patient:exact=Patient/${UUID_1}`,
+            values: [UUID_1],
+            field: 'for.reference'
         },
         {
             name: 'Appointment, whose patients are an array field',
@@ -93,8 +115,8 @@ describe('parseWriteFilter', () => {
         },
         {
             name: 'an encoded value',
-            resourceType: 'Observation',
-            expression: `Observation?patient:exact=Patient%2F${UUID_1}`,
+            resourceType: 'QuestionnaireResponse',
+            expression: `QuestionnaireResponse?patient:exact=Patient%2F${UUID_1}`,
             values: [UUID_1],
             field: 'subject.reference'
         },
@@ -114,22 +136,22 @@ describe('parseWriteFilter', () => {
         },
         {
             name: 'a patient with a source assigning authority, which the stored reference drops',
-            resourceType: 'Observation',
-            expression: `Observation?patient:exact=Patient/${UUID_1}|client`,
+            resourceType: 'QuestionnaireResponse',
+            expression: `QuestionnaireResponse?patient:exact=Patient/${UUID_1}|client`,
             values: [UUID_1],
             field: 'subject.reference'
         },
         {
             name: 'a proxy patient with a source assigning authority',
-            resourceType: 'Observation',
-            expression: `Observation?patient:exact=Patient/person.${UUID_1}|client`,
+            resourceType: 'QuestionnaireResponse',
+            expression: `QuestionnaireResponse?patient:exact=Patient/person.${UUID_1}|client`,
             values: [`person.${UUID_1}`],
             field: 'subject.reference'
         },
         {
             name: 'a source id with its authority, as the uuid the server derives from it',
-            resourceType: 'Observation',
-            expression: 'Observation?patient:exact=Patient/12345|client',
+            resourceType: 'QuestionnaireResponse',
+            expression: 'QuestionnaireResponse?patient:exact=Patient/12345|client',
             values: [generateUUIDv5('12345|client')],
             field: 'subject.reference'
         },
@@ -156,22 +178,22 @@ describe('parseWriteFilter', () => {
         },
         {
             name: 'a prefixed uuid, which this server reads as a uuid of its own',
-            resourceType: 'Observation',
-            expression: `Observation?patient:exact=Patient/abc.${UUID_1}`,
+            resourceType: 'QuestionnaireResponse',
+            expression: `QuestionnaireResponse?patient:exact=Patient/abc.${UUID_1}`,
             values: [`abc.${UUID_1}`],
             field: 'subject.reference'
         },
         {
             name: 'a prefixed uuid with an authority, which the stored reference drops',
-            resourceType: 'Observation',
-            expression: `Observation?patient:exact=Patient/abc.${UUID_1}|client`,
+            resourceType: 'QuestionnaireResponse',
+            expression: `QuestionnaireResponse?patient:exact=Patient/abc.${UUID_1}|client`,
             values: [`abc.${UUID_1}`],
             field: 'subject.reference'
         },
         {
             name: 'an upper case uuid, which compares as the resource stores it',
-            resourceType: 'Observation',
-            expression: 'Observation?patient:exact=Patient/ABCDEF00-0000-5000-8000-000000000001',
+            resourceType: 'QuestionnaireResponse',
+            expression: 'QuestionnaireResponse?patient:exact=Patient/ABCDEF00-0000-5000-8000-000000000001',
             values: ['ABCDEF00-0000-5000-8000-000000000001'],
             field: 'subject.reference'
         },
@@ -200,15 +222,15 @@ describe('parseWriteFilter', () => {
     test.each([
         {
             name: 'a language other than a FHIR query',
-            expression: `Observation?patient:exact=Patient/${UUID_1}`,
+            expression: `QuestionnaireResponse?patient:exact=Patient/${UUID_1}`,
             language: 'text/fhirpath',
             reason: REASON.NOT_A_QUERY_EXPRESSION
         },
-        { name: 'an expression with no query', expression: 'Observation', reason: REASON.MALFORMED_EXPRESSION },
-        { name: 'an expression with no parameter', expression: 'Observation?', reason: REASON.MALFORMED_EXPRESSION },
+        { name: 'an expression with no query', expression: 'QuestionnaireResponse', reason: REASON.MALFORMED_EXPRESSION },
+        { name: 'an expression with no parameter', expression: 'QuestionnaireResponse?', reason: REASON.MALFORMED_EXPRESSION },
         {
             name: 'an expression with a second question mark',
-            expression: `Observation?patient:exact=Patient/${UUID_1}?x`,
+            expression: `QuestionnaireResponse?patient:exact=Patient/${UUID_1}?x`,
             reason: REASON.MALFORMED_EXPRESSION
         },
         {
@@ -218,12 +240,12 @@ describe('parseWriteFilter', () => {
         },
         {
             name: 'two parameters',
-            expression: `Observation?patient:exact=Patient/${UUID_1}&subject:exact=Patient/${UUID_1}`,
+            expression: `QuestionnaireResponse?patient:exact=Patient/${UUID_1}&subject:exact=Patient/${UUID_1}`,
             reason: REASON.PARAMETER_COUNT
         },
         {
             name: 'a parameter the type does not support',
-            expression: `Observation?code:exact=Patient/${UUID_1}`,
+            expression: `QuestionnaireResponse?code:exact=Patient/${UUID_1}`,
             reason: REASON.PARAMETER_NOT_SUPPORTED
         },
         {
@@ -234,12 +256,12 @@ describe('parseWriteFilter', () => {
         },
         {
             name: 'no modifier',
-            expression: `Observation?patient=Patient/${UUID_1}`,
+            expression: `QuestionnaireResponse?patient=Patient/${UUID_1}`,
             reason: REASON.MODIFIER_NOT_SUPPORTED
         },
         {
             name: 'another modifier',
-            expression: `Observation?patient:contains=Patient/${UUID_1}`,
+            expression: `QuestionnaireResponse?patient:contains=Patient/${UUID_1}`,
             reason: REASON.MODIFIER_NOT_SUPPORTED
         },
         {
@@ -262,42 +284,42 @@ describe('parseWriteFilter', () => {
         },
         {
             name: 'a parameter with no value',
-            expression: 'Observation?patient:exact',
+            expression: 'QuestionnaireResponse?patient:exact',
             reason: REASON.VALUE_NOT_SUPPORTED
         },
         {
             name: 'a value that is not a uuid',
-            expression: 'Observation?patient:exact=Patient/not-a-uuid',
+            expression: 'QuestionnaireResponse?patient:exact=Patient/not-a-uuid',
             reason: REASON.VALUE_NOT_SUPPORTED
         },
         {
             name: 'a source id with no authority, which could name another tenant\'s patient',
-            expression: 'Observation?patient:exact=Patient/12345',
+            expression: 'QuestionnaireResponse?patient:exact=Patient/12345',
             reason: REASON.VALUE_NOT_SUPPORTED
         },
         {
             name: 'an authority with no id',
-            expression: 'Observation?patient:exact=Patient/|client',
+            expression: 'QuestionnaireResponse?patient:exact=Patient/|client',
             reason: REASON.VALUE_NOT_SUPPORTED
         },
         {
             name: 'a value without the Patient prefix',
-            expression: `Observation?patient:exact=${UUID_1}`,
+            expression: `QuestionnaireResponse?patient:exact=${UUID_1}`,
             reason: REASON.VALUE_NOT_SUPPORTED
         },
         {
             name: 'a value of another resource type',
-            expression: `Observation?patient:exact=Group/${UUID_1}`,
+            expression: `QuestionnaireResponse?patient:exact=Group/${UUID_1}`,
             reason: REASON.VALUE_NOT_SUPPORTED
         },
         {
             name: 'an empty value in the list',
-            expression: `Observation?patient:exact=Patient/${UUID_1},`,
+            expression: `QuestionnaireResponse?patient:exact=Patient/${UUID_1},`,
             reason: REASON.VALUE_NOT_SUPPORTED
         },
         {
             name: 'a malformed percent escape',
-            expression: 'Observation?patient:exact=Patient%2',
+            expression: 'QuestionnaireResponse?patient:exact=Patient%2',
             reason: REASON.VALUE_NOT_SUPPORTED
         },
         {
@@ -313,12 +335,12 @@ describe('parseWriteFilter', () => {
             reason: REASON.VALUE_NOT_SUPPORTED
         },
         {
-            name: 'Patient, which the allow mapping does not list',
-            expression: `Patient?_id:exact=${UUID_1}`,
-            resourceType: 'Patient',
+            name: 'Observation, which the allow mapping does not list',
+            expression: `Observation?patient:exact=Patient/${UUID_1}`,
+            resourceType: 'Observation',
             reason: REASON.RESOURCE_TYPE_NOT_SUPPORTED
         }
-    ])('rejects $name', ({ expression, language, resourceType = 'Observation', reason }) => {
+    ])('rejects $name', ({ expression, language, resourceType = 'QuestionnaireResponse', reason }) => {
         expect(parseWriteFilter({ resourceType, action: actionWith(expression, language) })).toEqual({
             status: STATUS.INVALID,
             reason
@@ -361,10 +383,10 @@ describe('parseWriteFilter', () => {
     });
 
     test('rejects an action with more than one filter extension', () => {
-        const extension = actionWith(`Observation?patient:exact=Patient/${UUID_1}`).extension[0];
+        const extension = actionWith(`QuestionnaireResponse?patient:exact=Patient/${UUID_1}`).extension[0];
 
         const result = parseWriteFilter({
-            resourceType: 'Observation',
+            resourceType: 'QuestionnaireResponse',
             action: { extension: [extension, extension] }
         });
 
