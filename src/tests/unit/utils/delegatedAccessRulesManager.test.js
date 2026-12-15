@@ -404,12 +404,24 @@ describe('DelegatedAccessRulesManager', () => {
         it.each([
             ['read only', ['r', 's'], ['Condition'], [['Condition', ['r', 's']]]],
             [
-                'read and write',
+                'read and write, without the delete letter',
                 ['c', 'r', 'u', 'd', 's'],
-                ['QuestionnaireResponse'],
-                [['QuestionnaireResponse', ['c', 'r', 'u', 'd', 's']]]
+                ['Observation'],
+                [['Observation', ['c', 'r', 'u', 's']]]
             ],
-            ['letters out of order and repeated', ['s', 'r', 's', 'c'], ['Task'], [['Task', ['c', 'r', 's']]]],
+            ['the delete letter alone', ['d'], ['QuestionnaireResponse'], []],
+            [
+                'letters out of order and repeated',
+                ['s', 'r', 's', 'c'],
+                ['Appointment'],
+                [['Appointment', ['c', 'r', 's']]]
+            ],
+            [
+                'write letters on a type the allow mapping does not list',
+                ['c', 'r', 'u', 's'],
+                ['Task'],
+                [['Task', ['r', 's']]]
+            ],
             [
                 'several classes in one entry',
                 ['r', 's'],
@@ -449,7 +461,7 @@ describe('DelegatedAccessRulesManager', () => {
                 })
             ],
             [
-                'letters other than c, r, u, d and s',
+                'letters other than c, r, u and s',
                 resourceEntry({ letters: ['read', 'x'], classCodes: ['Condition'] })
             ],
             ['an entry without class', { type: 'permit', action: permissionCodings(['r', 's']) }],

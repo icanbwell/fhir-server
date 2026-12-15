@@ -17,6 +17,7 @@ const {
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../writeFailure');
 const { WriteItem } = require('../writeItem');
 const { WriteContext } = require('../writeContext');
+const { DelegatedWriteFilterGate } = require('./access/delegatedWriteFilterGate');
 
 /**
  * The `delegatedAccessCheck` step, once for the batch. It does nothing for a request that is not
@@ -30,15 +31,20 @@ const { WriteContext } = require('../writeContext');
  * `accessBeforeBuild` step, so the response never tells whether it exists or what labels it
  * carries. An item that writes the data-sharing access Consent that grants the delegate its
  * permissions, by its incoming or its accessible stored resource, is refused with
- * `own_consent_write` whatever the Consent grants. An item with no stored resource is a create and
- * is allowed. Every decision is recorded as a log line and a metric.
+ * `own_consent_write` whatever the Consent grants. A write letter the Consent filters by patient
+ * is also checked here: the stored resource must satisfy the filter, and so must the incoming
+ * resource of an operation that takes a whole resource (create, PUT), checked on a copy that has
+ * been through the pre-save handlers. A PATCH and a `$merge` have the built document checked by the
+ * `accessOnResult` step instead. An item that passes is allowed. Every decision is recorded as a
+ * log line and a metric.
  */
 class DelegatedAccessCheckStep {
     /**
      * @param {DelegatedAccessRulesManager} delegatedAccessRulesManager
      * @param {ScopesValidator} scopesValidator
+     * @param {DelegatedWriteFilterGate} delegatedWriteFilterGate
      */
-    constructor ({ delegatedAccessRulesManager, scopesValidator }) {
+    constructor ({ delegatedAccessRulesManager, scopesValidator, delegatedWriteFilterGate }) {
         /**
          * @type {DelegatedAccessRulesManager}
          */
@@ -49,6 +55,11 @@ class DelegatedAccessCheckStep {
          */
         this.scopesValidator = scopesValidator;
         assertTypeEquals(scopesValidator, ScopesValidator);
+        /**
+         * @type {DelegatedWriteFilterGate}
+         */
+        this.delegatedWriteFilterGate = delegatedWriteFilterGate;
+        assertTypeEquals(delegatedWriteFilterGate, DelegatedWriteFilterGate);
     }
 
     /**
@@ -88,7 +99,7 @@ class DelegatedAccessCheckStep {
             }
             const decision = writesOwnConsent
                 ? refuseDecision(DELEGATED_ACCESS_REASON.OWN_CONSENT_WRITE)
-                : this._decide({ filteringRules, item });
+                : await this._decideAsync({ filteringRules, item, context, profile });
             recordDelegatedAccessDecision({
                 decision,
                 resourceType: item.incoming.resourceType,
@@ -166,22 +177,67 @@ class DelegatedAccessCheckStep {
     }
 
     /**
-     * Returns the decision for one item: a refusal for no Consent, an allow for a create, else the
-     * rules manager's decision on the stored resource's labels.
+     * Returns the decision for one item: a refusal for no Consent, else the rules manager's decision
+     * on the stored resource's labels, then the patient filter of the write letters.
      * @param {Object|null} filteringRules
      * @param {WriteItem} item
-     * @returns {{allowed: boolean, reason: string|null}}
+     * @param {WriteContext} context
+     * @param {{accessRequested: string, off?: string[]}} profile
+     * @returns {Promise<{allowed: boolean, reason: string|null}>}
      */
-    _decide ({ filteringRules, item }) {
+    async _decideAsync ({ filteringRules, item, context, profile }) {
         if (!filteringRules) {
             return refuseDecision(DELEGATED_ACCESS_REASON.NO_CONSENT);
         }
-        if (!item.stored) {
+        if (item.stored) {
+            const labelsDecision = this.delegatedAccessRulesManager.decideStoredLabels({
+                filteringRules,
+                storedResource: item.stored
+            });
+            if (!labelsDecision.allowed) {
+                return labelsDecision;
+            }
+        }
+        return await this._decideWriteFilterAsync({ filteringRules, item, context, profile });
+    }
+
+    /**
+     * Returns the decision of the patient filter on the write letters for the item: the stored
+     * resource is checked as an update of it, and the incoming resource, when the profile has no
+     * `accessOnResult` step to check the built document, as a create when there is no stored
+     * resource.
+     * @param {Object} filteringRules
+     * @param {WriteItem} item
+     * @param {WriteContext} context
+     * @param {{accessRequested: string, off?: string[]}} profile
+     * @returns {Promise<{allowed: boolean, reason: string|null}>}
+     */
+    async _decideWriteFilterAsync ({ filteringRules, item, context, profile }) {
+        const { requestInfo } = context;
+        const { accessRequested } = profile;
+        if (item.stored) {
+            const storedDecision = await this.delegatedWriteFilterGate.decideAsync({
+                filteringRules,
+                requestInfo,
+                resource: item.stored,
+                accessRequested,
+                isCreate: false,
+                preSave: false
+            });
+            if (!storedDecision.allowed) {
+                return storedDecision;
+            }
+        }
+        if (!(profile.off ?? []).includes('accessOnResult')) {
             return allowDecision();
         }
-        return this.delegatedAccessRulesManager.decideStoredLabels({
+        return await this.delegatedWriteFilterGate.decideAsync({
             filteringRules,
-            storedResource: item.stored
+            requestInfo,
+            resource: item.incoming,
+            accessRequested,
+            isCreate: !item.stored,
+            preSave: true
         });
     }
 

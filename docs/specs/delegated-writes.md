@@ -19,7 +19,10 @@ refusal for any resource type.
   write runs on the write pipeline.
 - One function decides whether a delegate may do a requested access (`c`, `r`, `u`, `d`, `s`
   letters) on a resource type, from the Consent's per-resource permissions. Reads and writes both
-  call it.
+  call it. The Consent's `d` letter is not read at all, so delete can never be granted.
+- A delegate writes only the resource types an allow mapping lists, each with the filter parameter
+  names it accepts. Any other type loses its write letters as the Consent is read, whatever the
+  Consent grants. Reads of those types are unaffected.
 - Reads get that restriction only behind a separate flag,
   `ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS` (default off). Writes always get it.
 - A delegate can never choose the sensitivity labels of what it saves.
@@ -81,6 +84,10 @@ Consent is found. It applies to:
 | `c`, `u`, `d` (writes) | always, for a delegate |
 | `r`, `s` (reads) | `ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS` is on |
 
+A requested `d` always fails here, because the letters read from a Consent never include `d`. A `c`
+or `u` on a resource type a delegate cannot write fails the same way, because those letters are
+dropped as the Consent is read.
+
 With the read flag on, `$everything` and `$graph` also check each linked resource type they
 traverse through the same function, so the Consent must list those types with `r` and `s`. A
 linked type the Consent refuses is skipped, not an error.
@@ -94,14 +101,71 @@ without calling it.
 |---|-------|-------|------------|
 | 1 | Writes flag on, operation is create/update/patch/merge, method is not DELETE, actor is not an Organization | `DelegatedAccessManager.verifyAccess` | 403, before the operation runs |
 | 2 | Scope carries the operation letter for the type (v2 letters) | existing `ScopesValidator` | 403 |
+| 2a | The resource type is listed in the allow mapping `delegatedWriteFilterParams.json` | the Consent parse, which drops the write letters of any other type | 403 |
 | 3 | Consent is valid, and its letters for the type include the operation letter (`c` for create, `u` for update, patch and merge) | `scopeCheck` step, through `isScopesValidAsync` and the decision function | 403 |
-| 4 | A create, update, patch or merge that writes a Consent of the data-sharing access category, the Consent that grants the delegate its permissions: refused whatever letters the delegate's own Consent grants for `Consent`. The incoming resource and an accessible stored resource are checked in the `delegatedAccessCheck` step. A patch body is not a resource and a smart merge combines the stored and the incoming elements, so for patch and merge the built document is checked in the `accessOnResult` step. Other Consent categories follow check 3 only | `delegatedAccessCheck` step, `DelegatedOwnConsentResultChecker` | 403 |
+| 4 | A create, update, patch or merge that writes a Consent of the data-sharing access category, the Consent that grants the delegate its permissions: refused whatever letters the delegate's own Consent grants for `Consent`. The incoming resource and an accessible stored resource are checked in the `delegatedAccessCheck` step. A patch body is not a resource and a smart merge combines the stored and the incoming elements, so for patch and merge the built document is checked in the `accessOnResult` step. Other Consent categories follow check 3 only | `delegatedAccessCheck` step, `DelegatedResultAccessChecker` | 403 |
 | 5 | Update, patch, merge onto a stored resource the caller may access: every sensitivity label on it is permitted by the Consent and none is denied. A label neither permitted nor denied, and `unclassified`, refuse. The resource type does not matter. A create skips this | new `delegatedAccessCheck` step | 403 |
+| 5a | A write letter (`c`, `u`) the Consent filters by patient: the stored resource, and the incoming resource of a create or a PUT, must name only patients the filter lists (see "Patient filter on a write letter"). For patch and merge the built document is checked in the `accessOnResult` step | `delegatedAccessCheck` step, `DelegatedResultAccessChecker` | 403 |
 | 6 | On the document to save: for a tagged type drop every sensitivity-category label and keep only `unclassified`; for any other type keep the stored labels on an update and save a create with none | `UnclassifiedSensitivityTagHandler` (tagged types), resource merger and `delegatedAccessCheck` step (other types) | not a refusal |
 
 The Consent decision (check 3) runs before the scope-letter evaluation (check 2) inside
 `isScopesValidAsync`, so a request that fails both is labelled with the Consent reason, not
 `scope_missing`.
+
+## Patient filter on a write letter
+
+A write letter of a resource type can be limited to some patients. The `action` that names the letter carries an
+extension `https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter` whose
+`valueExpression` has the language `application/x-fhir-query` and an expression such as
+`Observation?patient:exact=Patient/<uuid>,Patient/person.<uuid>`.
+
+- Only the write letters `c` and `u` are read. A filter on `r`, `s` or `d` is not read, and neither is the `d` letter
+  itself. An action with no extension is not filtered.
+- The expression names the entry's resource type and one parameter with the `exact` modifier, the only modifier
+  accepted: the check compares the patients the filter lists with the ones the resource names, as written, so a
+  listed proxy patient is never expanded into the patients its person links to, a listed patient never reaches its
+  person's proxy, and no `Person.link` is followed on either side. An allow mapping,
+  `src/utils/delegatedWriteFilterParams.json`, lists the resource types a delegate may write and the parameter
+  names each accepts: `Appointment` (`patient`, `actor`), `Condition` (`patient`, `subject`), `Observation`
+  (`patient`, `subject`) and `Person` (`_id`, `id`). Person is matched on its own id, so its filter lists plain
+  uuids rather than references. The field a filter is checked on is not in the mapping: it comes from
+  `PatientFilterManager`, the same source the patient-scope checks read.
+- A type outside the mapping cannot be written by a delegate at all, with or without a filter, so the mapping is
+  the one place that decides both the writable types and what a filter may say about them. A type added to it
+  needs a parameter the FHIR search parameters define on the field `PatientFilterManager` maps for it; a unit test
+  checks every entry against both.
+- A reference field takes `Patient/<uuid>` and the proxy `Patient/person.<uuid>` in one list, each with or without a
+  `|<sourceAssigningAuthority>` suffix. A value is read into the patient to compare with exactly as the server reads
+  the same reference off a resource: an id the server takes for a uuid compares as itself, with the authority dropped,
+  and any other id compares as the v5 uuid derived from `<id>|<sourceAssigningAuthority>`, which is how `_uuid` is
+  built. `isUuid` finds a uuid anywhere in an id, so a prefixed id such as a proxy patient's `person.<uuid>`, or any
+  other `<prefix>.<uuid>`, is one of those the server keeps verbatim, and the filter keeps it verbatim too. So
+  `Patient/<uuid>|client` and `Patient/<uuid>` are the same patient, and a source id such as `Patient/12345|client`
+  names the patient whose `_uuid` that pair derives. A source id with no authority is refused, because it would name
+  one patient in every tenant that has that id. A proxy matches only a proxy
+  that is listed: it is not widened to the patients linked to that person, and a listed patient does not cover its
+  person's proxy.
+- The check compares the `_uuid` of the references in the resource. Every Patient reference in the resource, plain or
+  proxy, must be in the list, and there must be at least one. References to other types (for example a practitioner in
+  `Appointment.participant.actor`) are ignored, and a type that is not `Patient` at all, a misspelled `Patients/<uuid>`
+  among them, is one of those: a resource whose only reference is of another type names no patient and is refused
+  rather than saved under a reference the delegate could never address. A single-valued field is the same rule with
+  one reference, so what the delegate writes is a patient it can read back.
+- Both sides of the comparison are read by one function, `patientValueOf`. The gate reads the resource's references
+  itself rather than through `PatientScopeManager.getValueOfPropertyFromResource`, whose single-valued branch returns
+  the bare id without checking the resource type (its array branch does check); that reader also serves the person
+  properties, where the type is `Person`, so it cannot simply require `Patient`.
+- An update must satisfy the filter for the stored resource and for the incoming one, so a resource cannot be moved out
+  of or into a filtered patient. A create through an operation that asks only for `u` (PUT, `$merge`) must also satisfy
+  the filter of `c`.
+- The filter is in addition to every other check. A Consent that lists a patient the token is not linked to does not
+  allow writing for that patient.
+- A filter that cannot be used is not applied as "no filter": the letter is not permitted. That covers a language
+  other than `application/x-fhir-query`, a resource type other than the entry's, an unsupported type, parameter,
+  modifier or value, more than one parameter or extension, a letter filtered in one `action` and unfiltered in another,
+  and a letter with different filters in two actions. One error is logged for each resource type and reason, with the
+  Consent id and the letters and no filter content. The refusal is the ordinary `resource_type_not_permitted` 403.
+- A write that does not satisfy a filter is refused with a 403 and the reason `write_filter_not_satisfied`.
 
 ## The new `delegatedAccessCheck` step
 
@@ -224,7 +288,7 @@ three places that decide: the gate, the delegated branch of `isScopesValidAsync`
 - **Reasons:** `writes_disabled`, `operation_not_allowed`, `delete_refused`,
   `organization_actor_write`, `no_consent`, `consent_not_active` (revoked or outside its period),
   `scope_missing`, `resource_type_not_permitted`, `sensitive_label_denied`,
-  `sensitive_label_not_permitted`, `unclassified_stored`, `own_consent_write`. `consent_not_active` is in the
+  `sensitive_label_not_permitted`, `unclassified_stored`, `own_consent_write`, `write_filter_not_satisfied`. `consent_not_active` is in the
   vocabulary but is not emitted yet: the current Consent query cannot tell an inactive or expired
   Consent from none, so every no-match is recorded as `no_consent`. An ambiguous Consent is also
   recorded as `no_consent`.

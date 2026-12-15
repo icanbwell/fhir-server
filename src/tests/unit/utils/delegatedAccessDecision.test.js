@@ -38,7 +38,8 @@ describe('delegatedAccessDecision', () => {
                     'sensitive_label_denied',
                     'sensitive_label_not_permitted',
                     'unclassified_stored',
-                    'own_consent_write'
+                    'own_consent_write',
+                    'write_filter_not_satisfied'
                 ].sort()
             );
         });

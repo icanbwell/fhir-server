@@ -122,7 +122,7 @@ const { AnyTenantFinder } = require('../../operations/writePipeline/steps/load/a
 const { AdminTargetsAccessChecker } = require('../../operations/writePipeline/steps/access/adminTargetsAccessChecker');
 const { AdminResultAccessChecker } = require('../../operations/writePipeline/steps/access/adminResultAccessChecker');
 const { AccessTagChangeChecker } = require('../../operations/writePipeline/steps/access/accessTagChangeChecker');
-const { DelegatedOwnConsentResultChecker } = require('../../operations/writePipeline/steps/access/delegatedOwnConsentResultChecker');
+const { DelegatedResultAccessChecker } = require('../../operations/writePipeline/steps/access/delegatedResultAccessChecker');
 const { AdminBuilder } = require('../../operations/writePipeline/steps/build/adminBuilder');
 const { AdminWriteRunner } = require('../../admin/adminWriteRunner');
 const { ImportResponder } = require('../../operations/writePipeline/operations/import/responder');
@@ -366,21 +366,25 @@ describe('createContainer', () => {
         expect(step).toBeInstanceOf(DelegatedAccessCheckStep);
         expect(step.delegatedAccessRulesManager).toBe(container.delegatedAccessRulesManager);
         expect(step.scopesValidator).toBe(container.scopesValidator);
+        expect(step.delegatedWriteFilterGate).toBe(container.delegatedWriteFilterGate);
     });
 
     test('writePipeline still resolves the $merge and create profiles to their steps', () => {
-        const pipeline = createContainer().writePipeline;
+        const container = createContainer();
+        const pipeline = container.writePipeline;
         expect(MERGE_WRITE_PROFILE.variants).toStrictEqual({
             findExisting: 'bulkViewControlMerge',
-            accessOnResult: 'delegatedOwnConsent'
+            accessOnResult: 'delegated'
         });
-        expect(pipeline.stepVariants.accessOnResult.delegatedOwnConsent).toBeInstanceOf(AccessCheckStep);
-        expect(pipeline.stepVariants.accessOnResult.delegatedOwnConsent.accessChecker).toBeInstanceOf(
-            DelegatedOwnConsentResultChecker
-        );
-        expect(pipeline.stepVariants.accessOnResult.delegatedOwnConsent.accessChecker.accessTagChangeChecker).toBeNull();
-        expect(pipeline.accessOnResultStep.accessChecker).toBeInstanceOf(DelegatedOwnConsentResultChecker);
-        expect(pipeline.accessOnResultStep.accessChecker.accessTagChangeChecker).toBeInstanceOf(AccessTagChangeChecker);
+        expect(pipeline.stepVariants.accessOnResult.delegated).toBeInstanceOf(AccessCheckStep);
+        const mergeChecker = pipeline.stepVariants.accessOnResult.delegated.accessChecker;
+        expect(mergeChecker).toBeInstanceOf(DelegatedResultAccessChecker);
+        expect(mergeChecker.delegatedWriteFilterGate).toBe(container.delegatedWriteFilterGate);
+        expect(mergeChecker.accessTagChangeChecker).toBeNull();
+        const patchChecker = pipeline.accessOnResultStep.accessChecker;
+        expect(patchChecker).toBeInstanceOf(DelegatedResultAccessChecker);
+        expect(patchChecker.delegatedWriteFilterGate).toBe(container.delegatedWriteFilterGate);
+        expect(patchChecker.accessTagChangeChecker).toBeInstanceOf(AccessTagChangeChecker);
         expect(pipeline.identifyStep.identityResolver).toBeInstanceOf(SourceIdentityResolver);
         expect(pipeline.buildDocumentStep.builder).toBeInstanceOf(SmartMergeBuilder);
         expect(pipeline.writeStep.writer).toBeInstanceOf(VersionedWriter);

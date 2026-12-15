@@ -1,0 +1,6 @@
+{
+    "Appointment": ["patient", "actor"],
+    "Condition": ["patient", "subject"],
+    "Observation": ["patient", "subject"],
+    "Person": ["_id", "id"]
+}

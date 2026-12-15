@@ -19,7 +19,8 @@ const {
     patientHeaders,
     serviceHeaders,
     observation,
-    diagnosticReport,
+    appointment,
+    writeStatusOf,
     seedAsync,
     readStoredAsync,
     sensitivityCodes,
@@ -37,6 +38,7 @@ class MockConfigManager extends DelegatedWritesConfigManager {
     }
 }
 
+const APPOINTMENT_STATUS = writeStatusOf('Appointment');
 const ALLOWED = { status: 200, text: undefined };
 const REFUSED = { status: 403, text: CONSENT_FORBIDDEN_TEXT };
 
@@ -117,14 +119,16 @@ describe('Delegated writes and sensitivity labels, writes flag on', () => {
         test.each(untaggedCases)(
             '%s onto a stored resource of a type not tagged unclassified with %s keeps the stored labels',
             async (operation, _name, labels, expected) => {
-                const stored = diagnosticReport({ labels });
+                const stored = appointment({ labels });
                 await seedAsync(request, { resources: [stored] });
 
                 const resp = await UPDATE_WRITES[operation](request, stored);
 
                 expect(writeOutcome(operation, resp)).toEqual(expected);
-                const saved = await readStoredAsync('DiagnosticReport', stored.id);
-                expect(saved.status).toBe(expected.status === 200 ? 'amended' : 'final');
+                const saved = await readStoredAsync('Appointment', stored.id);
+                expect(saved.status).toBe(
+                    expected.status === 200 ? APPOINTMENT_STATUS.written : APPOINTMENT_STATUS.stored
+                );
                 expect(sensitivityCodes(saved)).toEqual([...labels].sort());
             }
         );
@@ -284,14 +288,14 @@ describe('Delegated writes and sensitivity labels, writes flag on', () => {
         test.each(bodyCases)(
             '%s sending %s cannot change the stored label',
             async (operation, _name, labels) => {
-                const stored = diagnosticReport({ labels: [LABEL.MAMMO] });
+                const stored = appointment({ labels: [LABEL.MAMMO] });
                 await seedAsync(request, { resources: [stored] });
 
-                const resp = await UPDATE_WRITES[operation](request, diagnosticReport({ labels }));
+                const resp = await UPDATE_WRITES[operation](request, appointment({ labels }));
 
                 expect(writeOutcome(operation, resp)).toEqual(ALLOWED);
-                const saved = await readStoredAsync('DiagnosticReport', stored.id);
-                expect(saved.status).toBe('amended');
+                const saved = await readStoredAsync('Appointment', stored.id);
+                expect(saved.status).toBe(APPOINTMENT_STATUS.written);
                 expect(sensitivityCodes(saved)).toEqual([LABEL.MAMMO]);
             }
         );
@@ -304,18 +308,21 @@ describe('Delegated writes and sensitivity labels, writes flag on', () => {
                 () => [{ op: 'add', path: '/meta/security/-', value: { system: SENSITIVITY_SYSTEM, code: UNCLASSIFIED } }]
             ]
         ])('patch %s cannot change the stored label', async (_name, operations) => {
-            const stored = diagnosticReport({ labels: [LABEL.MAMMO] });
+            const stored = appointment({ labels: [LABEL.MAMMO] });
             await seedAsync(request, { resources: [stored] });
-            const index = labelIndex(await readStoredAsync('DiagnosticReport', stored.id));
+            const index = labelIndex(await readStoredAsync('Appointment', stored.id));
 
             const resp = await request
-                .patch(`/4_0_0/DiagnosticReport/${stored.id}`)
-                .send([...operations(index), { op: 'replace', path: '/status', value: 'amended' }])
+                .patch(`/4_0_0/Appointment/${stored.id}`)
+                .send([
+                    ...operations(index),
+                    { op: 'replace', path: '/status', value: APPOINTMENT_STATUS.written }
+                ])
                 .set(delegatedPatchHeaders());
 
             expect(resp.status).toBe(200);
-            const saved = await readStoredAsync('DiagnosticReport', stored.id);
-            expect(saved.status).toBe('amended');
+            const saved = await readStoredAsync('Appointment', stored.id);
+            expect(saved.status).toBe(APPOINTMENT_STATUS.written);
             expect(sensitivityCodes(saved)).toEqual([LABEL.MAMMO]);
         });
 
@@ -326,12 +333,12 @@ describe('Delegated writes and sensitivity labels, writes flag on', () => {
 
                 const resp = await ALL_WRITES[operation](
                     request,
-                    diagnosticReport({ labels: [LABEL.MAMMO, LABEL.HIVST, UNCLASSIFIED] })
+                    appointment({ labels: [LABEL.MAMMO, LABEL.HIVST, UNCLASSIFIED] })
                 );
 
                 expect(resp.status).toBe(operation === 'create' ? 201 : 200);
                 expect(resp.body.operationOutcome).toBeUndefined();
-                const saved = await readStoredAsync('DiagnosticReport', resultId(resp));
+                const saved = await readStoredAsync('Appointment', resultId(resp));
                 expect(saved).not.toBeNull();
                 expect(sensitivityCodes(saved)).toEqual([]);
             }

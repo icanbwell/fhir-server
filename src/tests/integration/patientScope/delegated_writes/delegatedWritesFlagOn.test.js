@@ -66,6 +66,38 @@ const COMPOSITION_WRITES = Object.freeze({
 });
 
 /**
+ * Returns an Observation stored with no subject at all, which no patient scope can reach.
+ * @returns {Object}
+ */
+function subjectlessObservation() {
+    const resource = observation({ id: 'd1000000-0000-4000-8000-0000000000c1' });
+    delete resource.subject;
+    return resource;
+}
+
+/**
+ * The writes that add the given subject to a stored resource that has none. The patch adds the
+ * whole element, since a replace of a path that is not there is not a patch a server applies.
+ */
+const ADD_SUBJECT_WRITES = Object.freeze({
+    update: (request, resource, reference) =>
+        request
+            .put(`/4_0_0/Observation/${resource.id}`)
+            .send({ ...resource, subject: { reference } })
+            .set(delegatedHeaders()),
+    patch: (request, resource, reference) =>
+        request
+            .patch(`/4_0_0/Observation/${resource.id}`)
+            .send([{ op: 'add', path: '/subject', value: { reference } }])
+            .set(delegatedPatchHeaders()),
+    merge: (request, resource, reference) =>
+        request
+            .post('/4_0_0/Observation/$merge')
+            .send({ ...resource, subject: { reference } })
+            .set(delegatedHeaders())
+});
+
+/**
  * Returns the observation of grantor B, a Patient the delegate for grantor A has no access to.
  * @returns {Object}
  */
@@ -281,7 +313,7 @@ describe('Delegated writes, writes flag on', () => {
         );
 
         test.each(Object.keys(COMPOSITION_WRITES))(
-            'Composition %s is allowed with u for Composition in the Consent',
+            'Composition %s is refused even with u for Composition in the Consent',
             async (operation) => {
                 const stored = composition();
                 await seedAsync(request, { resources: [stored] });
@@ -289,10 +321,10 @@ describe('Delegated writes, writes flag on', () => {
                 const resp = await COMPOSITION_WRITES[operation](request, stored);
 
                 expect(writeOutcome(operation.split(' ')[0], resp)).toEqual({
-                    status: 200,
-                    text: undefined
+                    status: 403,
+                    text: CONSENT_FORBIDDEN_TEXT
                 });
-                expect((await readStoredAsync('Composition', stored.id)).status).toBe('amended');
+                expect((await readStoredAsync('Composition', stored.id)).status).toBe('final');
             }
         );
 
@@ -318,6 +350,18 @@ describe('Delegated writes, writes flag on', () => {
                 expect((await readStoredAsync('Composition', stored.id)).status).toBe('final');
             }
         );
+
+        test('a Composition is still read by the delegate', async () => {
+            const stored = composition();
+            await seedAsync(request, { resources: [stored] });
+
+            const resp = await request
+                .get(`/4_0_0/Composition/${stored.id}`)
+                .set(delegatedHeaders());
+
+            expect(resp.status).toBe(200);
+            expect(resp.body.id).toBe(stored.id);
+        });
     });
 
     describe('Consent state', () => {
@@ -490,6 +534,40 @@ describe('Delegated writes, writes flag on', () => {
                     text: PATIENT_SCOPE_WRITE_TEXT
                 });
                 const saved = await readStoredAsync('Observation', stored.id);
+                expect(saved.meta.versionId).toBe(before.meta.versionId);
+                expect(saved).toEqual(before);
+            }
+        );
+    });
+
+    describe('A stored resource that names no patient', () => {
+        test.each([
+            ['update', 403, 'forbidden'],
+            ['patch', 404, 'not-found'],
+            ['merge', 403, 'forbidden']
+        ])(
+            '%s that adds a patient to it returns %s and leaves it unchanged',
+            async (operation, expectedStatus, expectedCode) => {
+                const stored = subjectlessObservation();
+                await seedAsync(request, { resources: [stored] });
+                const before = await readStoredAsync('Observation', stored.id);
+
+                const resp = await ADD_SUBJECT_WRITES[operation](
+                    request,
+                    stored,
+                    `Patient/${PATIENT_A_ID}`
+                );
+
+                const outcome = writeOutcome(operation, resp);
+                expect(outcome.status).toBe(expectedStatus);
+                if (operation !== 'merge') {
+                    expect(resp.body.issue[0].code).toBe(expectedCode);
+                }
+                if (operation !== 'patch') {
+                    expect(outcome.text).toBe(PATIENT_SCOPE_WRITE_TEXT);
+                }
+                const saved = await readStoredAsync('Observation', stored.id);
+                expect(saved.subject).toBeUndefined();
                 expect(saved.meta.versionId).toBe(before.meta.versionId);
                 expect(saved).toEqual(before);
             }

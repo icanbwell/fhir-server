@@ -186,7 +186,7 @@ describe('Delegated writes of a data-sharing Consent', () => {
     });
 
     test.each(['update', 'patch', 'merge'])(
-        '%s of a Consent of another category follows the Consent letters and is allowed',
+        '%s of a Consent of another category is refused because Consent is not a type a delegate writes',
         async (operation) => {
             await seedAsync(request, {
                 consent: CONSENTS.writeIncludingConsent,
@@ -199,8 +199,11 @@ describe('Delegated writes of a data-sharing Consent', () => {
             );
             await waitForRequestAsync(resp);
 
-            expect(writeOutcome(operation, resp).status).toBe(200);
-            expect((await readStoredAsync('Consent', OTHER_CONSENT_ID)).status).toBe('inactive');
+            expect(writeOutcome(operation, resp)).toEqual({
+                status: 403,
+                text: CONSENT_FORBIDDEN_TEXT
+            });
+            expect((await readStoredAsync('Consent', OTHER_CONSENT_ID)).status).toBe('active');
         }
     );
 

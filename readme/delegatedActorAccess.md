@@ -129,7 +129,7 @@ In particular, it walks **nested provisions** under `Consent.provision.provision
 When `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS` is on, the same walk reads two more values into the filtering rules. Like `deniedSensitiveCategories`, both are non-enumerable, so they stay out of logs. With `ENABLE_DELEGATED_ACCESS_WRITES` on, a delegated write is checked against them; with `ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS` on, so is a delegated read (see "Delegated writes"). With neither on, nothing in the request path acts on them. When the extraction flag is off the rules are exactly what they were before.
 
 - `permittedSensitiveCategories`: the sensitive category codes of `permit` provisions that carry `securityLabel` entries (the counterpart of the denied list).
-- `resourcePermissions`: a `Map` from resource type to the CRUDS letters the Consent permits for it, in `c`, `r`, `u`, `d`, `s` order.
+- `resourcePermissions`: a `Map` from resource type to the CRUDS letters the Consent permits for it, in `c`, `r`, `u`, `s` order. The delete letter `d` is not read: a delegate is never allowed to delete, so a Consent cannot grant it.
 
 Each resource type is its own `permit` provision under `Consent.provision.provision`:
 
@@ -145,7 +145,7 @@ Each resource type is its own `permit` provision under `Consent.provision.provis
 }
 ```
 
-- Only `permit` provisions count. A `class` coding must be of the `http://hl7.org/fhir/resource-types` system and an `action` coding of the permission system above; the systems are matched case-insensitively. Other codings, and letters other than `c`, `r`, `u`, `d` and `s`, are ignored.
+- Only `permit` provisions count. A `class` coding must be of the `http://hl7.org/fhir/resource-types` system and an `action` coding of the permission system above; the systems are matched case-insensitively. Other codings, and letters other than `c`, `r`, `u` and `s`, are ignored, `d` among them.
 - Provisions that name the same resource type are combined. A resource type without a provision is not permitted.
 - `Organization` actors skip the Consent lookup (see "Organization actors"), so their rules carry neither value.
 
@@ -300,9 +300,11 @@ Only `create`, `update`, `patch` and `merge`; every write runs on the shared wri
 
 1. **Operation gate** (above): `DelegatedAccessManager.verifyAccess`, before the operation runs.
 2. **Scope letter**: the token's SMART v2 scope must carry the letter for the operation on the resource type (`c` for create, `u` for update, patch and `$merge`). A miss is `scope_missing`. Inside `isScopesValidAsync` this evaluation runs after the Consent decision in step 3, so a request that fails both is labelled with the Consent reason.
-3. **Consent decision**: `ScopesValidator.isScopesValidAsync` finds the Consent, then calls `DelegatedAccessRulesManager.decideResourceAccess`. The Consent's letters for the resource type must contain every requested letter. A resource type with no entry is `resource_type_not_permitted`; no valid Consent (none found, inactive, outside its period, or ambiguous) is `no_consent`.
-4. **Stored-label check**: the `delegatedAccessCheck` step of the write pipeline (see below).
-5. **Sensitivity labels on the saved document** (not a refusal; see below).
+3. **A resource type a delegate can write**: the allow mapping `src/utils/delegatedWriteFilterParams.json` lists the types a delegate may write, each with the filter parameter names it accepts. A `c` or `u` letter on any other type is dropped as the Consent is read, so the write is `resource_type_not_permitted` whatever the Consent grants. Reads of those types are unaffected.
+4. **Consent decision**: `ScopesValidator.isScopesValidAsync` finds the Consent, then calls `DelegatedAccessRulesManager.decideResourceAccess`. The Consent's letters for the resource type must contain every requested letter. A resource type with no entry is `resource_type_not_permitted`; no valid Consent (none found, inactive, outside its period, or ambiguous) is `no_consent`.
+5. **Stored-label check**: the `delegatedAccessCheck` step of the write pipeline (see below).
+6. **Patient filter on the write letters**: when the Consent filters `c` or `u` by patient, the stored and the incoming resource, or the built document of a patch or `$merge`, must name only the listed patients (see "Patient filter on a write letter").
+7. **Sensitivity labels on the saved document** (not a refusal; see below).
 
 ### The one decision function
 
@@ -312,6 +314,8 @@ Only `create`, `update`, `patch` and `merge`; every write runs on the shared wri
 |-------------------|--------------|
 | `c`, `u`, `d` (writes) | always, for a `RelatedPerson` delegate |
 | `r`, `s` (reads) | `ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS` is on |
+
+A requested `d` is checked like any other letter and always fails, because the Consent's letters never carry `d`. Delete is refused earlier anyway, by the operation gate.
 
 An `Organization` actor has no per-person Consent and is exempt from the letters check. With the read flag off, reads are exactly as before.
 
@@ -332,6 +336,39 @@ For each `sensitivity-category` label on the stored resource, in order of the la
 The resource type does not matter: when every label passes, the update is allowed, and on a type that is not tagged `unclassified` on write (not in `UNCLASSIFIED_TAGGING_RESOURCES`) it keeps the stored labels (see below).
 
 A stored resource with no sensitivity label is allowed. A delegate with no Consent has every item it may access refused with `no_consent`. A refused `$merge` entry is reported in that entry's `operationOutcome` and the request stays 200.
+
+### Patient filter on a write letter
+
+An `action` of a per-resource `permit` provision can limit its write letters (`c`, `u`) to some patients with the extension `https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter`:
+
+```json
+{
+  "coding": [{ "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission", "code": "c" }],
+  "extension": [{
+    "url": "https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter",
+    "valueExpression": {
+      "language": "application/x-fhir-query",
+      "expression": "Observation?patient:exact=Patient/<uuid>,Patient/person.<uuid>"
+    }
+  }]
+}
+```
+
+- An action with no extension is not filtered. A filter on `r` or `s` is not read.
+- The expression names the entry's resource type and one parameter with the `exact` modifier, which is the only modifier accepted. It is what the check does: the patients the filter lists are compared with the ones the resource names, as written. A listed proxy patient is never expanded into the patients its person links to, a listed patient never reaches its person's proxy, and no `Person.link` is followed on either side. The types a delegate may write, and the parameter names each accepts, are the allow mapping in `src/utils/delegatedWriteFilterParams.json`:
+
+| Resource type | Parameters a filter may use | Field matched |
+|---|---|---|
+| `Appointment` | `patient`, `actor` | `participant.actor.reference` |
+| `Condition` | `patient`, `subject` | `subject.reference` |
+| `Observation` | `patient`, `subject` | `subject.reference` |
+| `Person` | `_id`, `id` | `id` |
+
+  Person is matched on its own id, so its filter lists ids rather than references. Every other resource type is refused for a delegated write, with or without a filter: the mapping is the one place that decides both which types a delegate writes and what its filter may say. Adding a type means adding it there, with a parameter the FHIR search parameters define on the field `PatientFilterManager` maps for it, which a unit test checks.
+- A reference field takes `Patient/<uuid>` and the proxy `Patient/person.<uuid>` together in one list, each with or without a `|<sourceAssigningAuthority>` suffix. Every value is read into the patient to compare with the same way the server reads that reference off a resource: an id it takes for a uuid compares as itself with the authority dropped, and any other id compares as the v5 uuid derived from `<id>|<sourceAssigningAuthority>`, so `Patient/12345|client` names the patient whose `_uuid` comes from that pair. `isUuid` finds a uuid anywhere in an id, so a prefixed id such as `person.<uuid>` or any other `<prefix>.<uuid>` is one the server keeps verbatim, and so does the filter. A source id with no authority is refused, since it would name one patient in every tenant holding that id. A proxy matches only a proxy that is listed.
+- Every Patient reference in the resource must be in the list and there must be at least one. References to other types are ignored, and so is a reference whose type is not `Patient` at all, a misspelled `Patients/<uuid>` among them: a resource whose only reference is one of those names no patient and is refused, rather than being saved under a reference the delegate could never read back. On an update the stored resource and the incoming resource must both satisfy it; on a patch or `$merge` the built document must.
+- The filter is checked on top of the patient scope checks.
+- A filter that cannot be used (wrong language, another resource type, unsupported type, parameter, modifier or value, more than one parameter or extension, or a letter filtered in one action and not in another) is logged and the letter is not permitted. A write that does not satisfy the filter is a 403 with the reason `write_filter_not_satisfied`.
 
 ### Writes of the delegate's own Consent
 
@@ -354,7 +391,7 @@ A delegate cannot choose the sensitivity labels of what it saves.
 - **Audit.** Every delegated write attempt, allowed or refused, produces an AuditEvent with the two agents (the patient with `requestor: false`, the actor with `requestor: true`). On an allowed write, and on a refusal after the Consent lookup, `agent.policy` is the looked-up `Consent/<id>?version=<n>`: the lookup overwrites the reference taken from the token's `entitlements`. A refusal at the gate, before any lookup, audits the bare `Consent/<id>` from the token, or no policy when the token has none. A refusal that throws (the gate, or a refused create, update or patch) reaches the route's error audit, which writes a Security Alert AuditEvent. A refused `$merge` entry does not throw, so `WriteAuditor` writes one error AuditEvent (403) for each entry refused, next to the 400 and 413 entries, so a refused entry can be found by its id.
 - **Log.** One structured line per decision, `Delegated access decision`, with `decision` (`allow` or `refuse`), `reason`, `resourceType`, `operation` (`read` or `write`), `accessRequested`, `actorReference` and `consentPolicy` (the Consent id and version). A refusal is logged at `info`, an allow at `debug`. It never carries a token, scope list, Consent content or resource content.
 - **Metric.** `fhir_delegated_access_decision_total`, a counter with the labels `decision` (`allow`, `refuse`), `reason` (`none` for an allow), `resource_type` and `operation` (`read`, `write`). The actor and the Consent id are never labels. Both come from one helper, `recordDelegatedAccessDecision` (`src/utils/delegatedAccessDecisionRecorder.js`), so no call site builds its own log or label set.
-- **Reasons.** `writes_disabled`, `operation_not_allowed`, `delete_refused`, `organization_actor_write`, `no_consent`, `scope_missing`, `resource_type_not_permitted`, `sensitive_label_denied`, `sensitive_label_not_permitted`, `unclassified_stored`, `own_consent_write`. The vocabulary also has `consent_not_active`, but it is not emitted yet: the Consent query cannot tell an inactive or expired Consent from none, so every no-match, and an ambiguous Consent, is recorded as `no_consent`.
+- **Reasons.** `writes_disabled`, `operation_not_allowed`, `delete_refused`, `organization_actor_write`, `no_consent`, `scope_missing`, `resource_type_not_permitted`, `sensitive_label_denied`, `sensitive_label_not_permitted`, `unclassified_stored`, `own_consent_write`, `write_filter_not_satisfied`. The vocabulary also has `consent_not_active`, but it is not emitted yet: the Consent query cannot tell an inactive or expired Consent from none, so every no-match, and an ambiguous Consent, is recorded as `no_consent`.
 - **Where a decision is recorded.** Gate refusals in `DelegatedAccessManager.verifyAccess`; Consent and scope refusals, and the allow of a read, in `isScopesValidAsync`; the stored-label decision, and the allow of a write, in the `delegatedAccessCheck` step. A write's allow is recorded only by the step, so a write is never counted twice.
 
 ## Redis Caching

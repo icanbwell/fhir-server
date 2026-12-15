@@ -19,6 +19,9 @@ const {
 const {
     DelegatedAccessCheckStep
 } = require('../../../../../operations/writePipeline/steps/delegatedAccessCheckStep');
+const {
+    DelegatedWriteFilterGate
+} = require('../../../../../operations/writePipeline/steps/access/delegatedWriteFilterGate');
 const { WriteItem, WRITE_ITEM_STATUS } = require('../../../../../operations/writePipeline/writeItem');
 const { WRITE_FAILURE_STAGE } = require('../../../../../operations/writePipeline/writeFailure');
 const { WriteContext } = require('../../../../../operations/writePipeline/writeContext');
@@ -95,6 +98,17 @@ const buildScopesValidator = (check = async () => {}) => {
 };
 
 /**
+ * Builds the real write filter gate over the given rules manager. The pre-save manager is the
+ * database-free boundary and is not reached for a Consent with no write filter.
+ */
+const buildGate = (manager) => {
+    const gate = Object.create(DelegatedWriteFilterGate.prototype);
+    gate.delegatedAccessRulesManager = manager;
+    gate.preSaveManager = { preSaveAsync: jest.fn(async ({ resource }) => resource) };
+    return gate;
+};
+
+/**
  * Builds the step over the real rules manager and runs it for a delegated request.
  */
 const runDelegated = async ({
@@ -104,7 +118,8 @@ const runDelegated = async ({
 }) => {
     const step = new DelegatedAccessCheckStep({
         delegatedAccessRulesManager: manager,
-        scopesValidator
+        scopesValidator,
+        delegatedWriteFilterGate: buildGate(manager)
     });
     await step.runAsync({ items, context: buildContext(AUTH_USER_TYPES.delegatedUser), profile });
 };
@@ -127,7 +142,11 @@ describe('DelegatedAccessCheckStep', () => {
     ])('does nothing for a request whose user type is $userType', async ({ userType }) => {
         const manager = buildRulesManager();
         const scopesValidator = buildScopesValidator();
-        const step = new DelegatedAccessCheckStep({ delegatedAccessRulesManager: manager, scopesValidator });
+        const step = new DelegatedAccessCheckStep({
+            delegatedAccessRulesManager: manager,
+            scopesValidator,
+            delegatedWriteFilterGate: buildGate(manager)
+        });
         const items = [buildItem(0, storedWithLabels('HL-SENS-HIVST'))];
 
         await step.runAsync({ items, context: buildContext(userType), profile });
@@ -392,9 +411,11 @@ describe('DelegatedAccessCheckStep', () => {
         });
 
         test('leaves the labels of a create untouched for a request that is not delegated', async () => {
+            const manager = buildRulesManager();
             const step = new DelegatedAccessCheckStep({
-                delegatedAccessRulesManager: buildRulesManager(),
-                scopesValidator: buildScopesValidator()
+                delegatedAccessRulesManager: manager,
+                scopesValidator: buildScopesValidator(),
+                delegatedWriteFilterGate: buildGate(manager)
             });
             const items = [labelledItem(0, [ownerTag, mammo, unclassified])];
 
@@ -477,6 +498,96 @@ describe('DelegatedAccessCheckStep', () => {
 
             expect(items[0].status).toBe(WRITE_ITEM_STATUS.ACTIVE);
             expect(recordedReasons()).toStrictEqual([null]);
+        });
+    });
+
+    describe('patient filter on the write letters', () => {
+        const LISTED = '00000000-0000-5000-8000-000000000001';
+        const UNLISTED = '00000000-0000-5000-8000-000000000002';
+
+        /**
+         * Builds the rules of a Consent that lets a write onto Observation name only the listed patient.
+         */
+        const filteredRules = () => {
+            const rules = buildFilteringRules();
+            Object.defineProperty(rules, 'writeFilters', {
+                value: new Map([
+                    [
+                        'Observation',
+                        new Map(
+                            ['c', 'u'].map((letter) => [
+                                letter,
+                                { field: 'subject.reference', values: new Set([LISTED]) }
+                            ])
+                        )
+                    ]
+                ]),
+                enumerable: false
+            });
+            return rules;
+        };
+
+        const forPatient = (uuid) => ({
+            resourceType: 'Observation',
+            id: 'id-1',
+            subject: { reference: `Patient/${uuid}`, _uuid: `Patient/${uuid}` }
+        });
+
+        /**
+         * Builds an Observation item for the given patients, a create when there is no stored one.
+         */
+        const itemFor = ({ incoming, stored = null }) => {
+            const item = new WriteItem({ index: 0, incoming });
+            item.stored = stored;
+            return item;
+        };
+
+        /**
+         * Runs the step with a profile that checks the incoming resource (no `accessOnResult` step).
+         */
+        const run = async ({ items, profileOff = ['accessOnResult'] }) => {
+            const manager = buildRulesManager({ filteringRules: filteredRules() });
+            const step = new DelegatedAccessCheckStep({
+                delegatedAccessRulesManager: manager,
+                scopesValidator: buildScopesValidator(),
+                delegatedWriteFilterGate: buildGate(manager)
+            });
+            await step.runAsync({
+                items,
+                context: buildContext(AUTH_USER_TYPES.delegatedUser),
+                profile: { ...profile, off: profileOff }
+            });
+        };
+
+        test.each([
+            { name: 'a create for a listed patient', stored: null, incoming: forPatient(LISTED), status: WRITE_ITEM_STATUS.ACTIVE, reasons: [null] },
+            { name: 'a create for an unlisted patient', stored: null, incoming: forPatient(UNLISTED), status: WRITE_ITEM_STATUS.FAILED, reasons: ['write_filter_not_satisfied'] },
+            { name: 'an update of a listed patient', stored: forPatient(LISTED), incoming: forPatient(LISTED), status: WRITE_ITEM_STATUS.ACTIVE, reasons: [null] },
+            { name: 'an update that moves a resource to an unlisted patient', stored: forPatient(LISTED), incoming: forPatient(UNLISTED), status: WRITE_ITEM_STATUS.FAILED, reasons: ['write_filter_not_satisfied'] },
+            { name: 'an update of a stored resource of an unlisted patient', stored: forPatient(UNLISTED), incoming: forPatient(LISTED), status: WRITE_ITEM_STATUS.FAILED, reasons: ['write_filter_not_satisfied'] }
+        ])('decides $name', async ({ stored, incoming, status, reasons }) => {
+            const items = [itemFor({ incoming, stored })];
+
+            await run({ items });
+
+            expect(items[0].status).toBe(status);
+            expect(recordedReasons()).toStrictEqual(reasons);
+        });
+
+        test('leaves the incoming resource of a PATCH or a $merge to the accessOnResult step', async () => {
+            const items = [itemFor({ incoming: forPatient(UNLISTED), stored: forPatient(LISTED) })];
+
+            await run({ items, profileOff: [] });
+
+            expect(items[0].status).toBe(WRITE_ITEM_STATUS.ACTIVE);
+        });
+
+        test('still checks the stored resource of a PATCH or a $merge', async () => {
+            const items = [itemFor({ incoming: forPatient(LISTED), stored: forPatient(UNLISTED) })];
+
+            await run({ items, profileOff: [] });
+
+            expect(items[0].status).toBe(WRITE_ITEM_STATUS.FAILED);
         });
     });
 
