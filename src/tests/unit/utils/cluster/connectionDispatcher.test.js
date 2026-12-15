@@ -434,6 +434,20 @@ describe('ConnectionDispatcher', () => {
     });
 
     describe('listening once the first worker is ready', () => {
+        /** A dispatcher with its own load table, for tests that need a different net or port */
+        const createDispatcher = ({ netImpl = net, port = 0 } = {}) => {
+            const created = new ConnectionDispatcher({
+                cluster,
+                net: netImpl,
+                loadTable: new WorkerLoadTable({ reportIntervalMs: 25, blockedMsPerRequest: 10 }),
+                port,
+                log,
+                metrics
+            });
+            created.trackWorkers();
+            return created;
+        };
+
         test('does not listen before a worker has reported', async () => {
             const listening = dispatcher.listenWhenWorkerReadyAsync();
             fork(1);
@@ -482,15 +496,7 @@ describe('ConnectionDispatcher', () => {
 
         test('listens only once however many workers report', async () => {
             const createServer = jestObj.fn(net.createServer);
-            const counting = new ConnectionDispatcher({
-                cluster,
-                net: { createServer },
-                loadTable: new WorkerLoadTable({ reportIntervalMs: 25, blockedMsPerRequest: 10 }),
-                port: 0,
-                log,
-                metrics
-            });
-            counting.trackWorkers();
+            const counting = createDispatcher({ netImpl: { createServer } });
             const listening = counting.listenWhenWorkerReadyAsync();
             const first = fork(1);
             const second = fork(2);
@@ -519,15 +525,7 @@ describe('ConnectionDispatcher', () => {
             const occupier = net.createServer();
             await new Promise((resolve) => occupier.listen(0, resolve));
             try {
-                const busy = new ConnectionDispatcher({
-                    cluster,
-                    net,
-                    loadTable: new WorkerLoadTable({ reportIntervalMs: 25, blockedMsPerRequest: 10 }),
-                    port: occupier.address().port,
-                    log,
-                    metrics
-                });
-                busy.trackWorkers();
+                const busy = createDispatcher({ port: occupier.address().port });
                 const listening = busy.listenWhenWorkerReadyAsync();
 
                 cluster.emit('message', fork(1), loadReport(0));
@@ -536,6 +534,15 @@ describe('ConnectionDispatcher', () => {
             } finally {
                 await new Promise((resolve) => occupier.close(resolve));
             }
+        });
+
+        test('logs once that it is waiting when no worker is ready yet', () => {
+            dispatcher.listenWhenWorkerReadyAsync();
+
+            expect(log).toHaveBeenCalledWith(
+                'Connection dispatcher waiting for the first worker before listening',
+                { port: 0 }
+            );
         });
     });
 

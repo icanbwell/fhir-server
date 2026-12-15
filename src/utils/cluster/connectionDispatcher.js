@@ -211,7 +211,11 @@ class ConnectionDispatcher {
             };
             if (this.loadTable.readAvailableWorkerScores().length > 0) {
                 this.startListening();
+                return;
             }
+            this.log('Connection dispatcher waiting for the first worker before listening', {
+                port: this.port
+            });
         });
     }
 
