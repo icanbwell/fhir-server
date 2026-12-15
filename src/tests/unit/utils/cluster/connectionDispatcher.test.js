@@ -433,6 +433,119 @@ describe('ConnectionDispatcher', () => {
         expect(dispatcher.server).toBeNull();
     });
 
+    describe('listening once the first worker is ready', () => {
+        /** A dispatcher with its own load table, for tests that need a different net or port */
+        const createDispatcher = ({ netImpl = net, port = 0 } = {}) => {
+            const created = new ConnectionDispatcher({
+                cluster,
+                net: netImpl,
+                loadTable: new WorkerLoadTable({ reportIntervalMs: 25, blockedMsPerRequest: 10 }),
+                port,
+                log,
+                metrics
+            });
+            created.trackWorkers();
+            return created;
+        };
+
+        test('does not listen before a worker has reported', async () => {
+            const listening = dispatcher.listenWhenWorkerReadyAsync();
+            fork(1);
+
+            expect(dispatcher.server).toBeNull();
+
+            cluster.emit('message', cluster.workers[1], loadReport(0));
+            await listening;
+            await dispatcher.closeAsync();
+        });
+
+        test('starts listening on the first valid load report and resolves with the address', async () => {
+            const listening = dispatcher.listenWhenWorkerReadyAsync();
+            const worker = fork(1);
+
+            cluster.emit('message', worker, loadReport(0));
+            const address = await listening;
+
+            expect(dispatcher.server).not.toBeNull();
+            expect(address.port).toBeGreaterThan(0);
+            expect(log).toHaveBeenCalledWith(
+                'Connection dispatcher listening: first worker is ready',
+                { port: address.port }
+            );
+            await dispatcher.closeAsync();
+        });
+
+        test('listens at once when a worker is already ready', async () => {
+            const worker = fork(1);
+            cluster.emit('message', worker, loadReport(0));
+
+            await dispatcher.listenWhenWorkerReadyAsync();
+
+            expect(dispatcher.server).not.toBeNull();
+            await dispatcher.closeAsync();
+        });
+
+        test('ignores an invalid load report', () => {
+            dispatcher.listenWhenWorkerReadyAsync();
+            const worker = fork(1);
+
+            cluster.emit('message', worker, { type: CLUSTER_MESSAGE_TYPES.LOAD_REPORT, inFlight: 'x' });
+
+            expect(dispatcher.server).toBeNull();
+        });
+
+        test('listens only once however many workers report', async () => {
+            const createServer = jestObj.fn(net.createServer);
+            const counting = createDispatcher({ netImpl: { createServer } });
+            const listening = counting.listenWhenWorkerReadyAsync();
+            const first = fork(1);
+            const second = fork(2);
+
+            cluster.emit('message', first, loadReport(0));
+            cluster.emit('message', second, loadReport(0));
+            cluster.emit('message', first, loadReport(1));
+            await listening;
+
+            expect(createServer).toHaveBeenCalledTimes(1);
+            await counting.closeAsync();
+        });
+
+        test('never listens when shutdown starts before a worker is ready', async () => {
+            const listening = dispatcher.listenWhenWorkerReadyAsync();
+            const worker = fork(1);
+
+            dispatcher.closeOnceWorkersDrain();
+            cluster.emit('message', worker, loadReport(0));
+
+            await expect(listening).resolves.toBeNull();
+            expect(dispatcher.server).toBeNull();
+        });
+
+        test('rejects when the port is already in use', async () => {
+            const occupier = net.createServer();
+            await new Promise((resolve) => occupier.listen(0, resolve));
+            try {
+                const busy = createDispatcher({ port: occupier.address().port });
+                const listening = busy.listenWhenWorkerReadyAsync();
+
+                cluster.emit('message', fork(1), loadReport(0));
+
+                await expect(listening).rejects.toMatchObject({ code: 'EADDRINUSE' });
+            } finally {
+                await new Promise((resolve) => occupier.close(resolve));
+            }
+        });
+
+        test('logs once that it is waiting when no worker is ready yet', () => {
+            dispatcher.listenWhenWorkerReadyAsync();
+
+            expect(log).toHaveBeenCalledWith(
+                'Connection dispatcher waiting for the first worker before listening',
+                { port: 0 }
+            );
+        });
+    });
+
     test('listenAsync rejects when the port is already in use', async () => {
         const occupier = net.createServer();
         await new Promise((resolve) => occupier.listen(0, resolve));
