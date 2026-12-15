@@ -12,6 +12,8 @@ const UUID_1 = '00000000-0000-5000-8000-000000000001';
 const UUID_2 = '00000000-0000-5000-8000-000000000002';
 const PATIENT_1 = `Patient/${UUID_1}`;
 const PROXY_2 = `Patient/person.${UUID_2}`;
+const AUTHORITY = 'client';
+const SOURCE_ID = 'synthetic-source-id-1';
 const REFUSED = { allowed: false, reason: 'write_filter_not_satisfied' };
 const ALLOWED = { allowed: true, reason: null };
 
@@ -55,15 +57,16 @@ const rulesOn = (resourceType, parameter, letters, references) => {
 };
 
 /**
- * Builds the gate over the real rules manager and a pre-save manager that adds the `_uuid` the
- * real one adds to a reference.
+ * Builds the gate over the real rules manager and a pre-save manager that does what the real one
+ * does to a resource being written: it gives the resource its own source assigning authority and
+ * leaves the references alone, because their `_uuid` is written later, by the write serializer.
  */
 const gateOver = (manager) => {
     const gate = Object.create(DelegatedWriteFilterGate.prototype);
     gate.delegatedAccessRulesManager = manager;
     gate.preSaveManager = {
         preSaveAsync: jest.fn(async ({ resource }) => {
-            resource.subject._uuid = resource.subject.reference;
+            resource._sourceAssigningAuthority = AUTHORITY;
             return resource;
         })
     };
@@ -138,7 +141,7 @@ describe('DelegatedWriteFilterGate', () => {
                 preSave: true
             });
 
-            expect(resource.subject._uuid).toBeUndefined();
+            expect(resource._sourceAssigningAuthority).toBeUndefined();
             expect(gate.preSaveManager.preSaveAsync).toHaveBeenCalledTimes(1);
         });
 
@@ -217,6 +220,48 @@ describe('DelegatedWriteFilterGate', () => {
             });
 
             expect(decision).toEqual(expected);
+        });
+
+        test.each([
+            { name: 'resolves to a listed patient', listed: `Patient/${SOURCE_ID}|${AUTHORITY}`, expected: ALLOWED },
+            { name: 'resolves to a patient the filter does not list', listed: PATIENT_1, expected: REFUSED }
+        ])('decides a create whose subject is a source id that $name', async ({ listed, expected }) => {
+            const { manager, rules } = rulesFor(['c'], listed);
+            const gate = gateOver(manager);
+
+            const decision = await gate.decideAsync({
+                filteringRules: rules,
+                requestInfo: {},
+                resource: observationReferencing(`Patient/${SOURCE_ID}`),
+                accessRequested: 'c',
+                isCreate: true,
+                preSave: true
+            });
+
+            expect(decision).toEqual(expected);
+        });
+
+        test('on an array field refuses a source id the filter does not list next to a listed patient', async () => {
+            const { manager, rules } = rulesOn('Appointment', 'actor', ['c'], [PATIENT_1]);
+            const gate = gateOver(manager);
+            const appointment = {
+                resourceType: 'Appointment',
+                participant: [
+                    { actor: { reference: PATIENT_1 } },
+                    { actor: { reference: `Patient/${SOURCE_ID}` } }
+                ]
+            };
+
+            const decision = await gate.decideAsync({
+                filteringRules: rules,
+                requestInfo: {},
+                resource: appointment,
+                accessRequested: 'c',
+                isCreate: true,
+                preSave: true
+            });
+
+            expect(decision).toEqual(REFUSED);
         });
 
         test('reads a resource that has been through pre-save without running it again', async () => {

@@ -22,6 +22,10 @@ const {
     writeOutcome
 } = require('./delegatedWritesCommon');
 
+const appointmentFixture = require('./fixtures/Appointment/appointment.json');
+const patientAFixture = require('./fixtures/Patient/patientA.json');
+const personAFixture = require('./fixtures/Person/personA.json');
+
 /**
  * The suite config with delegated writes on.
  */
@@ -37,6 +41,7 @@ const PATIENT_B = `Patient/${PATIENT_B_ID}`;
 const PROXY_A = `Patient/person.${PERSON_A_ID}`;
 const AUTHORITY = 'client';
 const FILTERED_CONSENT_ID = 'e1000000-0000-4000-8000-0000000000f1';
+const SOURCE_ID = 'synthetic-source-id-1';
 const OPERATIONS = Object.freeze(['create', 'update', 'patch', 'merge']);
 const REFERENCE_CHANGE_TEXT = 'did not match with patient reference';
 const UPDATE_OPERATIONS = Object.freeze(['update', 'patch', 'merge']);
@@ -72,11 +77,15 @@ function filteredConsent({
  * @param {string} [params.language]
  * @returns {Object}
  */
-function consentWithFilters({ filters, language = FILTER_EXPRESSION_LANGUAGE }) {
+function consentWithFilters({
+    filters,
+    language = FILTER_EXPRESSION_LANGUAGE,
+    resourceType = 'QuestionnaireResponse'
+}) {
     const consent = deepcopy(CONSENTS.write);
     consent.id = FILTERED_CONSENT_ID;
     const entry = consent.provision.provision.find((provision) =>
-        provision.class?.some((classCoding) => classCoding.code === 'QuestionnaireResponse')
+        provision.class?.some((classCoding) => classCoding.code === resourceType)
     );
     for (const action of entry.action) {
         const expression = filters[`${action.coding[0].code}`];
@@ -386,6 +395,59 @@ describe('Delegated writes filtered by patient on the Consent', () => {
                 expect(await countStoredAsync('QuestionnaireResponse')).toBe(1);
             }
         );
+    });
+
+    describe('a patient reference that is not a uuid', () => {
+        const appointmentWith = (references) => ({
+            ...deepcopy(appointmentFixture),
+            participant: references.map((reference) => ({
+                actor: { reference },
+                status: 'accepted'
+            }))
+        });
+
+        const appointmentConsent = (listed) =>
+            consentWithFilters({
+                resourceType: 'Appointment',
+                filters: { c: `Appointment?actor:exact=${listed}` }
+            });
+
+        test.each([
+            ['a source id of its own', [`Patient/${SOURCE_ID}`]],
+            ['a source id next to the listed patient', [PATIENT_A, `Patient/${SOURCE_ID}`]]
+        ])('refuses a create naming %s', async (_name, references) => {
+            const consent = appointmentConsent(PATIENT_A);
+            await seedAsync(request, { consent });
+
+            const resp = await request
+                .post('/4_0_0/Appointment')
+                .send(appointmentWith(references))
+                .set(consentHeaders(consent, 'create'));
+            await waitForRequestAsync(resp);
+
+            expect(resp.status).toBe(403);
+            expect(await countStoredAsync('Appointment')).toBe(0);
+        });
+
+        test('allows a create whose source id resolves to a listed patient the grantor is linked to', async () => {
+            const consent = appointmentConsent(`Patient/${SOURCE_ID}|${AUTHORITY}`);
+            const sourceIdPatient = { ...deepcopy(patientAFixture), id: SOURCE_ID };
+            const linkedPerson = deepcopy(personAFixture);
+            linkedPerson.link.push({
+                target: { reference: `Patient/${SOURCE_ID}`, type: 'Patient' },
+                assurance: 'level4'
+            });
+            await seedAsync(request, { consent, resources: [sourceIdPatient, linkedPerson] });
+
+            const resp = await request
+                .post('/4_0_0/Appointment')
+                .send(appointmentWith([`Patient/${SOURCE_ID}`]))
+                .set(consentHeaders(consent, 'create'));
+            await waitForRequestAsync(resp);
+
+            expect(resp.status).toBe(201);
+            expect(await countStoredAsync('Appointment')).toBe(1);
+        });
     });
 
     describe('Decision metric', () => {

@@ -6,6 +6,9 @@ const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../../../../preSaveHandlers/preSaveOptions');
 const { NestedPropertyReader } = require('../../../../utils/nestedPropertyReader');
 const { ID_FIELD, patientValueOf } = require('../../../../utils/delegatedWriteFilterParser');
+const { enrichReference } = require('../../../../utils/referenceEnricher');
+
+const REFERENCE_SUFFIX = '.reference';
 
 /**
  * Checks a resource a delegate writes, or is about to write over, against the patient filter its
@@ -37,8 +40,7 @@ class DelegatedWriteFilterGate {
     /**
      * Decides whether the resource satisfies the filters of the write letters. `preSave` is for a
      * resource that has not been through the pre-save handlers (the incoming resource of a create
-     * or an update): it runs on a copy, so the references have their `_uuid` and the resource
-     * passed in is not changed.
+     * or an update): it runs on a copy, so the resource passed in is not changed.
      * @param {Object} params
      * @param {Object|null} params.filteringRules
      * @param {import('../../../../utils/fhirRequestInfo').FhirRequestInfo} params.requestInfo
@@ -46,9 +48,19 @@ class DelegatedWriteFilterGate {
      * @param {string} params.accessRequested
      * @param {boolean} params.isCreate whether this write creates the resource
      * @param {boolean} params.preSave
+     * @param {string} [params.storedSourceAssigningAuthority] the stored resource's authority, used
+     *  when the resource being written carries no owner or source assigning authority tag of its own
      * @returns {Promise<{allowed: boolean, reason: string|null}>}
      */
-    async decideAsync ({ filteringRules, requestInfo, resource, accessRequested, isCreate, preSave }) {
+    async decideAsync ({
+        filteringRules,
+        requestInfo,
+        resource,
+        accessRequested,
+        isCreate,
+        preSave,
+        storedSourceAssigningAuthority
+    }) {
         const filters = this.delegatedAccessRulesManager.getWriteFilters({
             filteringRules,
             resourceType: resource.resourceType,
@@ -66,38 +78,66 @@ class DelegatedWriteFilterGate {
             : resource;
         return this.delegatedAccessRulesManager.decideWriteFilter({
             filters,
-            patientValues: this._patientsOf({ resource: readable, field: filters[0].field })
+            patientValues: this._patientsOf({
+                resource: readable,
+                field: filters[0].field,
+                sourceAssigningAuthority:
+                    readable._sourceAssigningAuthority ?? storedSourceAssigningAuthority
+            })
         });
     }
 
     /**
-     * The patients the resource names on the field the filter is checked on. A reference field
-     * prefers the `_uuid` the pre-save handlers write and falls back to the reference as sent, and
-     * an id field is the resource's own `_uuid`. A reference of any resource type other than
-     * Patient is left out, as `Appointment.participant.actor` naming a practitioner is, so a
-     * resource whose only reference is of another type, a misspelled `Patients/<uuid>` among them,
-     * names no patient here and cannot satisfy a filter. That keeps the delegate from writing a
-     * reference it could not read back.
+     * The patients the resource names on the field the filter is checked on. An id field is the
+     * resource's own `_uuid`. A reference field is read through `enrichReference`, the same
+     * function the write serializer uses to give a reference its `_uuid`, so the patient compared
+     * here is the one the saved document will name however the reference is written: a uuid, a
+     * source id taking the resource's own authority, or an `id|authority` of its own. A reference
+     * of any resource type other than Patient is left out, as `Appointment.participant.actor`
+     * naming a practitioner is, so a resource whose only reference is of another type, a misspelled
+     * `Patients/<uuid>` among them, names no patient here and cannot satisfy a filter. That keeps
+     * the delegate from writing a reference it could not read back.
      * @param {Object} params
      * @param {Object} params.resource
      * @param {string} params.field
+     * @param {string} [params.sourceAssigningAuthority] the authority a reference with no authority
+     *  of its own takes, as the write serializer gives it
      * @returns {string[]}
      */
-    _patientsOf ({ resource, field }) {
+    _patientsOf ({ resource, field, sourceAssigningAuthority }) {
         if (field === ID_FIELD) {
             return resource._uuid ? [resource._uuid] : [];
         }
-        const stored = NestedPropertyReader.getNestedProperty({
+        const value = NestedPropertyReader.getNestedProperty({
             obj: resource,
-            path: field.replace('.reference', '._uuid')
+            path: field.slice(0, -REFERENCE_SUFFIX.length)
         });
-        const value = !stored || stored.length === 0
-            ? NestedPropertyReader.getNestedProperty({ obj: resource, path: field })
-            : stored;
         const references = Array.isArray(value) ? value : (value ? [value] : []);
         return references
-            .map((reference) => patientValueOf(reference))
+            .map((reference) => this._patientOfReference({ reference, sourceAssigningAuthority }))
             .filter((patient) => patient !== null);
+    }
+
+    /**
+     * The patient one reference names, or null when it names none this check can compare.
+     * @param {Object} params
+     * @param {Object} params.reference
+     * @param {string} [params.sourceAssigningAuthority]
+     * @returns {string|null}
+     */
+    _patientOfReference ({ reference, sourceAssigningAuthority }) {
+        if (!reference?.reference) {
+            return null;
+        }
+        const authority = reference._sourceAssigningAuthority ?? sourceAssigningAuthority;
+        if (!authority) {
+            return patientValueOf(reference.reference);
+        }
+        const enriched = enrichReference({
+            reference: deepcopy(reference),
+            sourceAssigningAuthority: authority
+        });
+        return patientValueOf(enriched._uuid);
     }
 }
 

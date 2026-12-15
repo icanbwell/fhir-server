@@ -157,6 +157,12 @@ extension `https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-
   itself rather than through `PatientScopeManager.getValueOfPropertyFromResource`, whose single-valued branch returns
   the bare id without checking the resource type (its array branch does check); that reader also serves the person
   properties, where the type is `Person`, so it cannot simply require `Patient`.
+- A reference on the resource is resolved with `enrichReference`, the same function the write serializer uses to give
+  a reference its `_uuid`, with the resource's own source assigning authority. The gate therefore compares the patient
+  the saved document will name, whether the reference is written as a uuid, as a source id taking the resource's
+  authority, or as an `id|authority` of its own. Reading the reference string instead would let a source id next to a
+  listed patient pass the filter and be saved as a patient the filter does not list, because the reference has no
+  `_uuid` yet: the write serializer adds it after this check runs.
 - An update must satisfy the filter for the stored resource and for the incoming one, so a resource cannot be moved out
   of or into a filtered patient. A create through an operation that asks only for `u` (PUT, `$merge`) must also satisfy
   the filter of `c`.

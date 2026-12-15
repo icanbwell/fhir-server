@@ -222,7 +222,8 @@ class DelegatedAccessCheckStep {
                 resource: item.stored,
                 accessRequested,
                 isCreate: false,
-                preSave: false
+                preSave: false,
+                storedSourceAssigningAuthority: item.stored._sourceAssigningAuthority
             });
             if (!storedDecision.allowed) {
                 return storedDecision;
@@ -237,7 +238,8 @@ class DelegatedAccessCheckStep {
             resource: item.incoming,
             accessRequested,
             isCreate: !item.stored,
-            preSave: true
+            preSave: true,
+            storedSourceAssigningAuthority: item.stored?._sourceAssigningAuthority
         });
     }
 

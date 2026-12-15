@@ -115,7 +115,8 @@ class DelegatedResultAccessChecker {
                 resource: item.candidate,
                 accessRequested,
                 isCreate: !item.stored,
-                preSave: false
+                preSave: false,
+                storedSourceAssigningAuthority: item.stored?._sourceAssigningAuthority
             });
         if (decision.allowed) {
             return null;
