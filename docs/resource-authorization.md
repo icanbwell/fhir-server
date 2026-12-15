@@ -225,10 +225,11 @@ as separate authorization paths, specifically to keep this restriction from bein
 
 Setting `LOG_PATIENT_SCOPE_NON_PATIENT_RESOURCE_READS=true` logs each allowed read on that
 fall-through path (`Patient scoped token read a resource type with no patient filter`) with the
-resource type, the interaction, the user type, whether the token has the wildcard access code and
-whether it carries a person id. It changes no response, and the line has no user identifier and
-no scope string. It is off by default and exists to measure which resource types patient-scoped
-callers read this way.
+resource type, the interaction, the user type, the token's issuer and client id, the access codes
+it grants for the request (`*`, or tenant slugs), whether the token has the wildcard access code
+and whether it carries a person id. It changes no response, and the line has no user identifier
+and no scope string. It is off by default and exists to measure which resource types
+patient-scoped callers read this way and which issuers and clients hold the wildcard access code.
 
 - `PatientScopeManager.getPatientIdsFromScopeAsync` (`src/operations/security/patientScopeManager.js`)
   resolves the JWT's person id into the proxy-patient id (`person.<uuid>`) plus every linked
@@ -263,6 +264,15 @@ callers read this way.
   neither is refused, not widened), and the `Binary` is returned only if its `securityContext` is
   absent or exactly the parent CodeSystem (`isBinaryReadableViaCodeSystem`). GraphQL v2 has no such
   lookup.
+- **`Group` is read-only for patient-scoped tokens, and its roster is hidden.** A patient-scoped
+  caller finds the Groups that list one of its patients (`member.entity.reference`), but each Group
+  comes back without `member` and `quantity` (`GroupMemberPatientScopeFilterEnrichmentProvider`,
+  also applied to Groups in `contained`; an extended Group's roster is not streamed and GraphQL
+  `member` returns nothing). Every Group write is refused with 403: `PatientFilterManager.canWriteResourceWithPatientScope`
+  excludes `Group`, so `ScopesValidator.isScopesValidAsync` rejects the write for the resource type
+  and `PatientScopeManager.canWriteResourceAsync` rejects it per resource. This holds for mixed
+  tokens such as `patient/*.* user/*.* access/*.*` too. See
+  `docs/adr/0008-filter-group-member-for-patient-scoped-tokens.md`.
 - **Person `$everything`** narrows the *result set* (not the underlying access check) to only the
   explicitly-requested Person id(s) — a sibling Person sharing the same underlying Patient is
   resolved internally but excluded from the response. See `readme/personEverything.md`.

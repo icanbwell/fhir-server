@@ -11,6 +11,7 @@ const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals
 const deepcopy = require('deepcopy');
 const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
 const { FhirResourceSerializer } = require('../../../../fhir/fhirResourceSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../fhir/writeEnrichments');
 
 const base_version = '4_0_0';
 const personId = '9b3326ba-2421-4b9a-9d57-1eba0481cbd4';
@@ -21,7 +22,11 @@ const identityExtensionUrls = [
     'https://www.icanbwell.com/sourceAssigningAuthority'
 ];
 
-const toWriteDoc = (resource) => FhirResourceWriteSerializer.serialize({ obj: deepcopy(resource) });
+const toWriteDoc = (resource) =>
+    FhirResourceWriteSerializer.serialize({
+        obj: { ...deepcopy(resource), _sourceAssigningAuthority: 'bwell' },
+        context: { enrich: ALL_WRITE_ENRICHMENTS }
+    });
 
 const withoutIdentityExtensions = (value) => {
     if (Array.isArray(value)) {

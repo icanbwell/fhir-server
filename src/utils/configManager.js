@@ -2,7 +2,8 @@ const {isTrue, isTrueWithFallback} = require('./isTrue');
 const {
     DEFAULT_CACHE_EXPIRY_TIME,
     DEFAULT_EVERYTHING_BATCH_SIZE,
-    CONSENT_CATEGORY
+    CONSENT_CATEGORY,
+    DEFAULT_PAYLOAD_LIMIT
 } = require('../constants');
 const { DEFAULT_CLICKHOUSE } = require('../constants/groupConstants');
 const { DEFAULT_ASSURANCE_MINIMUM_LEVEL } = require('./personLinkAssuranceLevel');
@@ -536,7 +537,7 @@ class ConfigManager {
      * @returns {string}
      */
     get payloadLimit() {
-        return env.PAYLOAD_LIMIT || '50mb';
+        return env.PAYLOAD_LIMIT || DEFAULT_PAYLOAD_LIMIT;
     }
 
     /**

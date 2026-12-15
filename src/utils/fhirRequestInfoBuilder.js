@@ -126,6 +126,8 @@ class FhirRequestInfoBuilder {
             accept: accepts(this.req).types(),
             isUser: this.isUser,
             userType: this.req.authInfo?.context?.userType,
+            issuer: this.req.authInfo?.context?.issuer,
+            clientId: this.req.authInfo?.context?.clientId,
             personIdFromJwtToken: this.personId,
             masterPersonIdFromJwtToken: this.req.authInfo?.context?.masterPersonIdFromJwtToken,
             managingOrganizationId: this.req.authInfo?.context?.managingOrganizationId,

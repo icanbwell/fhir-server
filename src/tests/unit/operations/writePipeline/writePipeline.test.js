@@ -42,6 +42,7 @@ const { ValidateIncomingStep } = require('../../../../operations/writePipeline/s
 const { FindExistingStep } = require('../../../../operations/writePipeline/steps/findExistingStep');
 const { ValidateNewResourceStep } = require('../../../../operations/writePipeline/steps/validateNewResourceStep');
 const { DelegatedAccessCheckStep } = require('../../../../operations/writePipeline/steps/delegatedAccessCheckStep');
+const { SerializeStep } = require('../../../../operations/writePipeline/steps/serializeStep');
 const { AccessCheckStep } = require('../../../../operations/writePipeline/steps/accessCheckStep');
 const { ValidateAgainstStoredStep } = require('../../../../operations/writePipeline/steps/validateAgainstStoredStep');
 const { BuildDocumentStep } = require('../../../../operations/writePipeline/steps/buildDocumentStep');
@@ -66,6 +67,7 @@ const STEP_DEFINITIONS = Object.freeze([
     { name: 'findExisting', key: 'findExistingStep', type: FindExistingStep },
     { name: 'validateNewResource', key: 'validateNewResourceStep', type: ValidateNewResourceStep },
     { name: 'delegatedAccessCheck', key: 'delegatedAccessCheckStep', type: DelegatedAccessCheckStep },
+    { name: 'serialize', key: 'serializeStep', type: SerializeStep },
     { name: 'accessBeforeBuild', key: 'accessCheckStep', type: AccessCheckStep },
     { name: 'validateAgainstStored', key: 'validateAgainstStoredStep', type: ValidateAgainstStoredStep },
     { name: 'buildDocument', key: 'buildDocumentStep', type: BuildDocumentStep },
@@ -301,6 +303,7 @@ describe('WritePipeline', () => {
             'findExisting',
             'validateNewResource',
             'delegatedAccessCheck',
+            'serialize',
             'accessBeforeBuild',
             'validateAgainstStored',
             'buildDocument',

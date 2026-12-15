@@ -90,7 +90,6 @@ const {R4ArgsParser} = require('./operations/query/r4ArgsParser');
 const {McpToolHandler} = require('./mcp/mcpToolHandler');
 const {K8sClient} = require('./utils/k8sClient');
 const {GlobalIdEnrichmentProvider} = require('./enrich/providers/globalIdEnrichmentProvider');
-const {ReferenceGlobalIdHandler} = require('./preSaveHandlers/handlers/referenceGlobalIdHandler');
 const {OwnerColumnHandler} = require('./preSaveHandlers/handlers/ownerColumnHandler');
 const {HashReferencesEnrichmentProvider} = require('./enrich/providers/hashedReferencesEnrichmentProvider');
 const {FhirResourceWriterFactory} = require('./operations/streaming/resourceWriters/fhirResourceWriterFactory');
@@ -138,6 +137,7 @@ const {CLOUD_STORAGE_CLIENTS} = require('./constants');
 const {MetaUuidEnrichmentProvider} = require('./enrich/providers/metaUuidEnrichmentProvider');
 const {GroupMemberEnrichmentProvider} = require('./enrich/providers/groupMemberEnrichmentProvider');
 const {GroupExtendedTagEnrichmentProvider} = require('./enrich/providers/groupExtendedTagEnrichmentProvider');
+const {GroupMemberPatientScopeFilterEnrichmentProvider} = require('./enrich/providers/groupMemberPatientScopeFilterEnrichmentProvider');
 const {CompositionSectionFilterEnrichmentProvider} = require('./enrich/providers/compositionSectionFilterEnrichmentProvider');
 const {DataViewControlCompositionEnrichmentProvider} = require('./enrich/providers/dataViewControlCompositionEnrichmentProvider');
 const {EverythingHelper} = require('./operations/everything/everythingHelper');
@@ -168,6 +168,7 @@ const { ScopeCheckStep } = require('./operations/writePipeline/steps/scopeCheckS
 const { IdentifyStep } = require('./operations/writePipeline/steps/identifyStep');
 const { FindExistingStep } = require('./operations/writePipeline/steps/findExistingStep');
 const { ValidateNewResourceStep } = require('./operations/writePipeline/steps/validateNewResourceStep');
+const { SerializeStep } = require('./operations/writePipeline/steps/serializeStep');
 const { SourceIdentityResolver } = require('./operations/writePipeline/steps/identify/sourceIdentityResolver');
 const { UrlIdentityResolver } = require('./operations/writePipeline/steps/identify/urlIdentityResolver');
 const { BulkPreloadLoader } = require('./operations/writePipeline/steps/load/bulkPreloadLoader');
@@ -323,13 +324,16 @@ const createContainer = function () {
                 clickHouseClientManager: c.clickHouseClientManager,
                 configManager: c.configManager
             }),
-            c.groupExtendedTagEnrichmentProvider
+            c.groupExtendedTagEnrichmentProvider,
+            // last, so it also removes the count GroupMemberEnrichmentProvider sets
+            c.groupMemberPatientScopeFilterEnrichmentProvider
         ]
     }));
     container.register('identifierEnrichmentProvider', (c) => new IdentifierEnrichmentProvider({
         fhirTypesManager: c.fhirTypesManager
     }));
     container.register('groupExtendedTagEnrichmentProvider', () => new GroupExtendedTagEnrichmentProvider());
+    container.register('groupMemberPatientScopeFilterEnrichmentProvider', () => new GroupMemberPatientScopeFilterEnrichmentProvider());
     container.register('compositionSectionFilterEnrichmentProvider', (c) => new CompositionSectionFilterEnrichmentProvider({
         configManager: c.configManager
     }));
@@ -347,7 +351,8 @@ const createContainer = function () {
             identifierEnrichmentProvider: c.identifierEnrichmentProvider,
             compositionSectionFilterEnrichmentProvider: c.compositionSectionFilterEnrichmentProvider,
             groupExtendedTagEnrichmentProvider: c.groupExtendedTagEnrichmentProvider,
-            dataViewControlCompositionEnrichmentProvider: c.dataViewControlCompositionEnrichmentProvider
+            dataViewControlCompositionEnrichmentProvider: c.dataViewControlCompositionEnrichmentProvider,
+            groupMemberPatientScopeFilterEnrichmentProvider: c.groupMemberPatientScopeFilterEnrichmentProvider
         }
     ));
     container.register('preSaveManager', (c) => new PreSaveManager({
@@ -364,9 +369,7 @@ const createContainer = function () {
             new UnclassifiedSensitivityTagHandler({ configManager: c.configManager }),
             // UuidColumnHandler MUST come after SourceAssigningAuthorityColumnHandler since
             // it uses sourceAssigningAuthority value
-            c.uuidColumnHandler,
-            // ReferenceGlobalIdHandler should come after SourceAssigningAuthorityColumnHandler and UuidColumnHandler
-            new ReferenceGlobalIdHandler()
+            c.uuidColumnHandler
         ]
     }));
     container.register('groupMemberMerger', (c) => new GroupMemberMerger({ configManager: c.configManager }));
@@ -803,7 +806,9 @@ const createContainer = function () {
         patientFilterManager: c.patientFilterManager,
         databaseAttachmentManager: c.databaseAttachmentManager,
         base64DataManager: c.base64DataManager,
-        resourceValidator: c.resourceValidator
+        resourceValidator: c.resourceValidator,
+        ownerColumnHandler: c.ownerColumnHandler,
+        sourceAssigningAuthorityColumnHandler: c.sourceAssigningAuthorityColumnHandler
     }));
 
     container.register('writePipeline', (c) => new WritePipeline({
@@ -829,6 +834,10 @@ const createContainer = function () {
             delegatedAccessRulesManager: c.delegatedAccessRulesManager,
             scopesValidator: c.scopesValidator,
             delegatedWriteFilterGate: c.delegatedWriteFilterGate
+        }),
+        serializeStep: new SerializeStep({
+            ownerColumnHandler: c.ownerColumnHandler,
+            sourceAssigningAuthorityColumnHandler: c.sourceAssigningAuthorityColumnHandler
         }),
         accessCheckStep: new AccessCheckStep({
             accessChecker: new IncomingAndStoredAccessChecker({
@@ -1182,7 +1191,6 @@ const createContainer = function () {
         everythingRelatedResourceMapper: c.everythingRelatedResourceMapper,
         customTracer: c.customTracer,
         patientDataViewControlExclusion: c.patientDataViewControlExclusion,
-        mongoGroupMemberRepository: c.mongoGroupMemberRepository,
         auditLogger: c.auditLogger,
         postRequestProcessor: c.postRequestProcessor,
         redisStreamManager: c.redisStreamManager,

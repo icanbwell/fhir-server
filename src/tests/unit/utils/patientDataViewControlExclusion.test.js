@@ -11,6 +11,7 @@ jest.mock('express-http-context', () => ({
 
 const {
     PatientDataViewControlExclusion,
+    isHiddenResourceForbiddenError,
     getUserViewControlExcludeMapAsync
 } = require('../../../utils/patientDataViewControlExclusion');
 const { PatientDataViewControlManager } = require('../../../utils/patientDataViewController');
@@ -525,17 +526,19 @@ describe('PatientDataViewControlExclusion', () => {
             ['its uuid', { _uuid: UUID_A, _sourceId: 'other', id: 'other' }],
             ['its source id', { _uuid: 'not-hidden-uuid', _sourceId: 'source-id-1', id: 'source-id-1' }],
             ['its id when no source id is set', { _uuid: 'not-hidden-uuid', _sourceId: undefined, id: 'source-id-1' }]
-        ])('throws a 404 for a stored resource hidden by %s, and records the block', async (_name, overrides) => {
+        ])('throws a 403 for a stored resource hidden by %s, and records the block', async (_name, overrides) => {
             const promise = assertNotHidden({ resource: stored(overrides), operation: 'update' });
 
-            await expect(promise).rejects.toMatchObject({ statusCode: 404 });
+            await expect(promise).rejects.toMatchObject({ statusCode: 403 });
+            expect(isHiddenResourceForbiddenError(await promise.catch((e) => e))).toBe(true);
             expect(blockedCalls()).toEqual([[1, { operation: 'update' }]]);
         });
 
-        test('names the id the request used, so it reads like a missing resource', async () => {
-            await expect(assertNotHidden({ id: 'requested-id' })).rejects.toThrow(
-                'Resource not found: CarePlan/requested-id'
-            );
+        test('names the id the request used and does not mention the Consent', async () => {
+            const error = await assertNotHidden({ id: 'requested-id' }).catch((e) => e);
+
+            expect(error.message).toBe('Access to CarePlan/requested-id is forbidden');
+            expect(error.message.toLowerCase()).not.toContain('consent');
         });
 
         test.each([

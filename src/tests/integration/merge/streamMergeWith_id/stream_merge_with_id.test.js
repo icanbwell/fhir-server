@@ -277,4 +277,31 @@ describe('Streaming Merge Tests (Fast Merge Serializer)', () => {
         const hasTransferEncoding = resp.headers['transfer-encoding'] !== undefined;
         expect(hasContentLength && hasTransferEncoding).toBe(false);
     });
+
+    // keep last: the express app caches PAYLOAD_LIMIT, so a low limit would affect later tests
+    test('streaming $merge rejects an NDJSON line over the payload limit with a 413', async () => {
+        const originalLimit = process.env.PAYLOAD_LIMIT;
+        process.env.PAYLOAD_LIMIT = '1kb';
+        try {
+            const request = await createTestRequest();
+            const oversizedLine = JSON.stringify({ ...person1Resource[0], note: 'x'.repeat(4096) });
+
+            const resp = await request
+                .post('/4_0_0/Person/1/$merge')
+                .send(oversizedLine)
+                .set({
+                    ...getHeaders(),
+                    'Content-Type': 'application/fhir+ndjson',
+                    Accept: 'application/fhir+ndjson'
+                });
+
+            expect(resp.status).toBe(413);
+        } finally {
+            if (originalLimit === undefined) {
+                delete process.env.PAYLOAD_LIMIT;
+            } else {
+                process.env.PAYLOAD_LIMIT = originalLimit;
+            }
+        }
+    });
 });

@@ -539,4 +539,19 @@ describe('PatientFilterManager', () => {
             expect(manager2.patientFilterMapping).not.toHaveProperty('TestResource');
         });
     });
+
+    describe('canWriteResourceWithPatientScope', () => {
+        test.each([
+            ['Observation', true],
+            ['Patient', true],
+            ['Group', false],
+            ['Organization', false]
+        ])('%s writable with a patient scope: %p', (resourceType, expected) => {
+            expect(manager.canWriteResourceWithPatientScope({ resourceType })).toBe(expected);
+        });
+
+        test('Group stays readable with a patient scope', () => {
+            expect(manager.canAccessResourceWithPatientScope({ resourceType: 'Group' })).toBe(true);
+        });
+    });
 });

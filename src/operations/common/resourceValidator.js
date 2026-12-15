@@ -21,6 +21,7 @@ const { recordValidationFailure, VALIDATION_STAGE, PATH } = require('../../utils
 const { ReferenceParser } = require('../../utils/referenceParser');
 const { generateUUIDv5 } = require('../../utils/uid.util');
 const { getGroupMemberLimitError } = require('../../utils/groupPromotion');
+const { enrichReference } = require('../../utils/referenceEnricher');
 
 class ResourceValidator {
     /**
@@ -100,13 +101,13 @@ class ResourceValidator {
      *      only happen for a bare-id lookup that resolved ambiguously; the caller must disambiguate
      *      with the target's `_uuid` or an explicit `sourceAssigningAuthority`.
      *   5. Exactly one accessible match -> allow, and (bare-id references only) rewrite the
-     *      reference to carry the resolved resource's real `sourceAssigningAuthority` so the correct
-     *      `_uuid` is generated at persist time -- see the rewrite block below.
+     *      reference to carry the resolved resource's real `sourceAssigningAuthority` and enrich it again, so the
+     *      correct `_uuid` is stored -- see the rewrite block below.
      *
      * Step-5 rewrite scope (partial, fail-safe): without the correction, when the accepted match's
      * real `sourceAssigningAuthority` differs from the referencing Person's own authority and the
-     * reference was a bare id, `referenceGlobalIdHandler`'s pre-save enrichment defaults the
-     * generated `_uuid` to the *referencing* resource's authority (see `updateReferenceAsync`),
+     * reference was a bare id, the write serializer's reference enrichment defaults the
+     * generated `_uuid` to the *referencing* resource's authority (see `enrichReference`),
      * which is wrong for a genuinely cross-tenant-but-accessible match (e.g. a consent-bridged PROA
      * patient, as in the W-chain tests). We now correct this on `resourceObj` -- the
      * resource instance the caller persists, which `create.js` passes directly. The
@@ -203,10 +204,10 @@ class ResourceValidator {
 
             // Reviewer step 5: exactly one accessible match. When the caller referenced
             // it by a bare id (no _uuid, no explicit authority) we rewrite the reference to carry the
-            // resolved resource's real sourceAssigningAuthority, so the correct _uuid is generated at
-            // persist time. This matters when the accessible match lives in a different authority than
-            // the referencing Person (e.g. a consent-bridged PROA patient): referenceGlobalIdHandler
-            // would otherwise default the generated _uuid to the referencing resource's authority and
+            // resolved resource's real sourceAssigningAuthority and enrich it again, so the correct _uuid is
+            // stored. This matters when the accessible match lives in a different authority than
+            // the referencing Person (e.g. a consent-bridged PROA patient): the write serializer's reference
+            // enrichment would otherwise default the generated _uuid to the referencing resource's authority and
             // link the wrong (or a non-existent) target.
             //
             // Fail-safe scope: we only rewrite on resourceObj -- the resource instance the caller
@@ -237,7 +238,7 @@ class ResourceValidator {
 
     /**
      * rewrite a matching Person.link target reference in place on the resource instance
-     * that will be persisted, so a corrected sourceAssigningAuthority flows into _uuid generation.
+     * that will be persisted, and enrich it again so the corrected sourceAssigningAuthority gives its _uuid.
      * No-op if the resource has no matching link (fail-safe).
      * @param {Resource} resourceObj
      * @param {string} originalReference
@@ -248,6 +249,11 @@ class ResourceValidator {
         for (const link of (resourceObj.link || [])) {
             if (link?.target?.reference === originalReference) {
                 link.target.reference = correctedReference;
+                enrichReference({
+                    reference: link.target,
+                    sourceAssigningAuthority:
+                        resourceObj._sourceAssigningAuthority || correctedReference.split('|')[1]
+                });
             }
         }
     }

@@ -11,6 +11,8 @@ const { GroupMemberPatchStrategy } = require('../../../patch/strategies/groupMem
 const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../../../dataLayer/base64DataManager');
 const { FhirResourceWriteNormalizeSerializer } = require('../../../../fhir/fhirResourceWriteNormalizeSerializer');
+const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { WRITE_ENRICHMENT } = require('../../../../fhir/writeEnrichments');
 const { BadRequestError } = require('../../../../utils/httpErrors');
 const { removeUnderscoreFieldsRecursive } = require('../../../../utils/removeUnderscoreFields');
 const { validateResource } = require('../../../../utils/validator.util');
@@ -95,15 +97,16 @@ class PatchBuilder {
             effectivePatch,
             requestInfo
         });
-        const resource = await this.applyPatchAsync({ hydrated, effectivePatch, requestInfo });
+        const patched = await this.applyPatchAsync({ hydrated, effectivePatch, requestInfo });
         const schemaFailure = await this.schemaFailureAsync({
             stored: item.stored,
-            resource,
+            resource: patched,
             requestInfo
         });
         if (schemaFailure) {
             return schemaFailure;
         }
+        const resource = this.enrichAndMergeMembers({ hydrated, resource: patched, requestInfo });
         item.appliedPatch = await this.appliedPatchAsync({ hydrated, resource });
         item.candidate = null;
         if (item.appliedPatch.length > 0 || this.hasMemberWritesToMake(item.memberWrites)) {
@@ -205,8 +208,8 @@ class PatchBuilder {
     /**
      * Validates the patch against the hydrated document, throwing a `BadRequestError` with the
      * first error, then applies it to a copy, reverts the fields a write may not change when the
-     * document has `meta`, runs preSave and keeps one entry per member of an embedded Group, where
-     * an entry the patch added or changed wins over a stored one. Returns the patched document.
+     * document has `meta` and runs preSave. Returns the patched document, which still has any
+     * field FHIR does not define, so the schema check sees it.
      * @param {Object} hydrated
      * @param {Object[]} effectivePatch
      * @param {import('../../../../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
@@ -235,12 +238,30 @@ class PatchBuilder {
                 preSaveOptions
             });
         }
-        resource = await this.preSaveManager.preSaveAsync({
+        return await this.preSaveManager.preSaveAsync({
             resource,
             options: preSaveOptions
         });
+    }
+
+    /**
+     * Gives every reference of the patched document its `_uuid`, `_sourceId` and
+     * `_sourceAssigningAuthority` again, so a reference the patch changed has the `_uuid` of its
+     * new value, then keeps one entry per member of an embedded Group, where an entry the patch
+     * added or changed wins over a stored one. Only the references are enriched here: the rest of
+     * the write serialization happens once the document is built.
+     * @param {Object} hydrated
+     * @param {Object} resource the patched document
+     * @param {import('../../../../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
+     * @returns {Object}
+     */
+    enrichAndMergeMembers ({ hydrated, resource, requestInfo }) {
+        const enriched = FhirResourceWriteSerializer.serialize({
+            obj: resource,
+            context: { enrich: [WRITE_ENRICHMENT.REFERENCES] }
+        });
         return this.groupMemberMerger.mergeMembers({
-            resource,
+            resource: enriched,
             requestInfo,
             olderEntries: unchangedStoredEntries(hydrated.member)
         });

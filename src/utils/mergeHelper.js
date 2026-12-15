@@ -97,6 +97,21 @@ function mergeArraysWithId (oldArray, newArrayItem, resultArray) {
 }
 
 /**
+ * Returns whether any item of the array is deeply equal to the item. An item usually sits at the
+ * same position in the stored array as in the incoming one, so that position is compared first and
+ * the whole array is scanned only when it does not match, which keeps a merge of a mostly
+ * unchanged array linear instead of comparing every pair.
+ * @param {Object[]} items
+ * @param {Object} item
+ * @param {number} likelyIndex
+ * @returns {boolean}
+ */
+function hasEqualItem ({ items, item, likelyIndex }) {
+    return (likelyIndex < items.length && deepEqual(items[`${likelyIndex}`], item)) ||
+        items.some(existingItem => deepEqual(existingItem, item));
+}
+
+/**
  * Merges two arrays and returns what the value of this array should be after merging
  * @param {Object[]} oldArray
  * @param {Object[]}newArray
@@ -130,13 +145,13 @@ function mergeArrays (oldArray, newArray) {
      */
     let resultArray = null;
     // iterate through all the new array and find any items that are not present in old array
-    for (const /** * @type {Object} */ newArrayItem of newArray) {
+    for (const [newArrayIndex, /** * @type {Object} */ newArrayItem] of newArray.entries()) {
         if (newArrayItem === null) { // skip any null elements
             continue;
         }
 
         // if newArray[i] does not match any item in oldArray then insert
-        if (oldArray.every(oldArrayItem => deepEqual(oldArrayItem, newArrayItem) === false)) {
+        if (!hasEqualItem({ items: oldArray, item: newArrayItem, likelyIndex: newArrayIndex })) {
             // if 'id' is present then use that to find matching elements
             if (typeof newArrayItem === 'object' && 'id' in newArrayItem) {
                 /**

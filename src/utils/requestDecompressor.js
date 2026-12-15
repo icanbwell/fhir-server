@@ -2,14 +2,15 @@ const zlib = require('zlib');
 const { Transform } = require('stream');
 const bytesParse = require('bytes');
 const { UnsupportedMediaTypeError, PayloadTooLargeError } = require('./httpErrors');
+const { DEFAULT_PAYLOAD_LIMIT } = require('../constants');
 const { logWarn } = require('../operations/common/logging');
 
 /**
  * Fallback cap on decompressed request bodies, used when no limit is passed in or the one that
- * was passed in can't be parsed. Matches ConfigManager.payloadLimit's own default.
+ * was passed in can't be parsed. Shares ConfigManager.payloadLimit's default.
  * @type {string}
  */
-const DEFAULT_MAX_DECOMPRESSED_SIZE = '50mb';
+const DEFAULT_MAX_DECOMPRESSED_SIZE = DEFAULT_PAYLOAD_LIMIT;
 
 /**
  * Guards against decompression-bomb DoS: the buffered $merge path gets a body-size cap for
@@ -54,8 +55,13 @@ class DecompressedSizeLimitTransform extends Transform {
  * @returns {number} the cap in bytes
  */
 function resolveMaxBytes (maxDecompressedSize) {
-    const maxBytes = bytesParse(maxDecompressedSize);
-    if (maxBytes !== null && maxBytes !== undefined) {
+    // bytes() formats a number into a string rather than parsing it, so numbers pass through
+    const maxBytes = typeof maxDecompressedSize === 'number'
+        ? maxDecompressedSize
+        : bytesParse(maxDecompressedSize);
+    // bytes() yields null when unparseable, and 0 or a negative number for '0' / '-1'; none of
+    // those is a usable cap (0 would 413 every non-empty request)
+    if (Number.isFinite(maxBytes) && maxBytes > 0) {
         return maxBytes;
     }
     logWarn(
@@ -105,5 +111,6 @@ function getRequestDecompressor (contentEncodingHeader, operationName = 'request
 
 module.exports = {
     getRequestDecompressor,
+    resolveMaxBytes,
     DecompressedSizeLimitTransform
 };

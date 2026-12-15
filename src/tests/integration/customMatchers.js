@@ -7,6 +7,7 @@ const { ndjsonToJsonText } = require('ndjson-to-json-text');
 const { fhirContentTypes } = require('../../utils/contentTypes');
 const { csv2json } = require('csv42');
 const sortBy = require('lodash.sortby');
+const { stripWorkerDatabaseSuffix } = require('./workerDatabaseName');
 
 /**
  * @typedef JestUtils
@@ -29,6 +30,9 @@ function cleanMeta (resource) {
             }
             if (tag.system === 'https://www.icanbwell.com/queryExplainSimple' && tag.display) {
                 delete tag.display;
+            }
+            if (tag.system === 'https://www.icanbwell.com/queryDatabase' && tag.code) {
+                tag.code = stripWorkerDatabaseSuffix(tag.code);
             }
         });
     }

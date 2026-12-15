@@ -321,5 +321,30 @@ describe('PatientScopeManager', () => {
             });
             expect(result).toBe(true);
         });
+
+        test('returns false for a Group under a patient scope, whatever it references', async () => {
+            const manager = new PatientScopeManager({
+                databaseQueryFactory: mockDatabaseQueryFactory,
+                personToPatientIdsExpander: mockPersonToPatientIdsExpander,
+                scopesManager: mockScopesManager,
+                patientFilterManager: new PatientFilterManager()
+            });
+            mockScopesManager.hasPatientScope = jest.fn().mockReturnValue(true);
+            const resource = {
+                _uuid: 'uuid-group-1',
+                resourceType: 'Group',
+                member: [{ entity: { reference: 'Patient/patient-1' } }]
+            };
+
+            const result = await manager.canWriteResourceAsync({
+                base_version: '4_0_0',
+                isUser: true,
+                personIdFromJwtToken: 'person-1',
+                resource,
+                scope: 'patient/*.* user/*.*'
+            });
+
+            expect(result).toBe(false);
+        });
     });
 });
