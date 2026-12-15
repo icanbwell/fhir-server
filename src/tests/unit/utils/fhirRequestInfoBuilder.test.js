@@ -271,6 +271,20 @@ describe('FhirRequestInfoBuilder', () => {
     });
 
     describe('build', () => {
+        test.each([
+            // context, expected issuer, expected clientId
+            [{ issuer: 'https://issuer.example/pool-a', clientId: 'client-a' }, 'https://issuer.example/pool-a', 'client-a'],
+            [{}, null, null]
+        ])('context %p gives issuer %p and client id %p', (context, issuer, clientId) => {
+            httpContext.get.mockReturnValue(undefined);
+
+            const req = createMockRequest({ authInfo: { scope: 'system/*.read', context } });
+            const result = new FhirRequestInfoBuilder(req).build();
+
+            expect(result.issuer).toBe(issuer);
+            expect(result.clientId).toBe(clientId);
+        });
+
         test('should use httpContext requestId when available', () => {
             httpContext.get.mockImplementation((key) => {
                 if (key === REQUEST_ID_TYPE.SYSTEM_GENERATED_REQUEST_ID) return 'ctx-sys-req-id';

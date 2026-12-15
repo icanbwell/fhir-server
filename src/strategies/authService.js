@@ -332,6 +332,13 @@ class AuthService {
             return;
         }
         const context = {};
+        // recorded for the patient-scope read log only; no access decision uses them
+        if (jwt_payload.iss) {
+            context.issuer = jwt_payload.iss;
+        }
+        if (client_id) {
+            context.clientId = client_id;
+        }
         if (username) {
             context.username = username;
         }
