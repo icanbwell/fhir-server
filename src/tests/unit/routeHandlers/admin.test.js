@@ -941,6 +941,41 @@ describe('routeHandlers/admin', () => {
                 requestId: mockReq.id,
                 personId: 'per-1'
             });
+            expect(mockContainer.scopesValidator.hasValidScopesAsync).toHaveBeenCalledWith(
+                expect.objectContaining({ resourceType: 'Person', accessRequested: 'd' })
+            );
+        });
+
+        test('rejects deletePerson with a repeated personId with a 400', async () => {
+            mockReq.params.op = 'deletePerson';
+            mockReq.query = { personId: ['per-1', 'per-2'] };
+            await handleAdminDelete(fnGetContainer, mockReq, mockRes);
+            expect(mockRes.status).toHaveBeenCalledWith(400);
+            expect(mockContainer.adminPersonPatientLinkManager.deletePersonAsync).not.toHaveBeenCalled();
+        });
+
+        test('rejects deletePerson when the resource-type scope check fails', async () => {
+            mockContainer.scopesValidator.hasValidScopesAsync.mockResolvedValueOnce(false);
+            mockReq.params.op = 'deletePerson';
+            mockReq.query = { personId: 'per-1' };
+            await handleAdminDelete(fnGetContainer, mockReq, mockRes);
+            expect(mockRes.status).toHaveBeenCalledWith(403);
+            expect(mockContainer.adminPersonPatientLinkManager.deletePersonAsync).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            ['a Person the caller cannot delete', new NotFoundError('Resource not found: Person/per-1'), 404],
+            [
+                'an id that matches more than one Person',
+                new BadRequestError(new Error('The id matches more than one Person; pass the _uuid')),
+                400
+            ]
+        ])('answers deletePerson of %s with the error\'s status', async (_label, error, status) => {
+            mockReq.params.op = 'deletePerson';
+            mockReq.query = { personId: 'per-1' };
+            mockContainer.adminPersonPatientLinkManager.deletePersonAsync.mockRejectedValue(error);
+            await handleAdminDelete(fnGetContainer, mockReq, mockRes);
+            expect(mockRes.status).toHaveBeenCalledWith(status);
         });
 
         test('handles deletePerson without personId', async () => {
