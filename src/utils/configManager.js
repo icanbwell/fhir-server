@@ -7,6 +7,7 @@ const {
 } = require('../constants');
 const { DEFAULT_CLICKHOUSE } = require('../constants/groupConstants');
 const { DEFAULT_ASSURANCE_MINIMUM_LEVEL } = require('./personLinkAssuranceLevel');
+const { parseHistoryReplayConfig } = require('./historyReplayConfig');
 
 const env = process.env;
 
@@ -1498,6 +1499,17 @@ class ConfigManager {
     get resourceHistoryClickHouseMaxPageSize() {
         const value = parseInt(env.RESOURCE_HISTORY_CLICKHOUSE_MAX_PAGE_SIZE, 10);
         return Number.isInteger(value) && value > 0 ? value : 100;
+    }
+
+    /**
+     * Settings of the job that replays MongoDB fallback history documents to Kafka, from one variable of
+     * comma-separated key=value pairs. Unset (default) means the job does nothing. Invalid input throws.
+     * Configuration: RESOURCE_HISTORY_REPLAY_CONFIG=enabled=true,lookbackDays=7,batchSize=100
+     * @return {{enabled: boolean, lookbackDays: number, batchSize: number, maxDocsPerRun: number,
+     *     maxRunSeconds: number, flushWaitSeconds: number}}
+     */
+    get resourceHistoryReplayConfig() {
+        return parseHistoryReplayConfig(env.RESOURCE_HISTORY_REPLAY_CONFIG);
     }
 
     /**

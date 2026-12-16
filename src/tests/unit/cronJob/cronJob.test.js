@@ -28,6 +28,8 @@ const mockContainer = {
     postSaveProcessor: 'mockPostSaveProcessor',
     bulkExportEventProducer: 'mockBulkExportEventProducer',
     k8sClient: 'mockK8sClient',
+    mongoDatabaseManager: 'mockMongoDatabaseManager',
+    historyKafkaProducer: 'mockHistoryKafkaProducer',
     register: jestObj.fn(function (name, factory) {
         this[name] = factory(this);
     })
