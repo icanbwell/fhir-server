@@ -132,6 +132,9 @@ class CronJobRunner {
     async replayHistoryFallbackAsync() {
         const config = this.configManager.resourceHistoryReplayConfig;
         if (!config.enabled) {
+            logInfo(
+                'History fallback replay is disabled (RESOURCE_HISTORY_REPLAY_CONFIG enabled=true to turn it on), skipping.'
+            );
             return;
         }
         const historyDb = await this.mongoDatabaseManager.getResourceHistoryDbAsync();

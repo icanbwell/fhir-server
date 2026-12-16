@@ -276,6 +276,7 @@ describe('CronJobRunner', () => {
 
             expect(runReplayAsync).not.toHaveBeenCalled();
             expect(mockMongoDatabaseManager.getResourceHistoryDbAsync).not.toHaveBeenCalled();
+            expect(logInfo).toHaveBeenCalledWith(expect.stringContaining('History fallback replay is disabled'));
         });
 
         test('replays the listed types from the history database when enabled', async () => {
