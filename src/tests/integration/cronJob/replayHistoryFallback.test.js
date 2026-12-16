@@ -4,7 +4,7 @@ const { commonBeforeEach, commonAfterEach, getTestRequestInfo } = require('../co
 const { createTestContainer } = require('../createTestContainer');
 const { HistoryKafkaProducer } = require('../../../dataLayer/historyKafkaProducer');
 const { MockKafkaClientV2 } = require('../mocks/mockKafkaClientV2');
-const { runReplayAsync } = require('../../../admin/scripts/replayHistoryFallback');
+const { runReplayAsync } = require('../../../cronJob/replayHistoryFallback');
 
 const observation = require('../dataLayer/databaseBulkInserter/fixtures/observation.json');
 

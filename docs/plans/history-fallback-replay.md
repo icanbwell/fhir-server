@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- No ticket IDs in code, comments, tests or docs. camelCase new files; scripts in `src/admin/scripts/`.
+- No ticket IDs in code, comments, tests or docs. camelCase new files; the job in `src/cronJob/`.
 - Jest: `--runInBand --forceExit`; unit tests use `--config jest.unit.config.js`.
 - No PHI in logs, metrics or fixtures.
 
@@ -39,7 +39,7 @@ A Mongo lease was built and removed; overlap is left to the scheduler.
 - [ ] Tests, implement (counter plus observable gauges reading module state), commit.
 
 ### Task 4: Replay script
-**Files:** Create `src/admin/scripts/replayHistoryFallback.js`; modify `src/admin/scripts/migrateHistoryToKafka.js` only to export what is reused; test `src/tests/unit/admin/scripts/replayHistoryFallback.test.js`.
+**Files:** Create `src/cronJob/replayHistoryFallback.js`; modify `src/admin/scripts/migrateHistoryToKafka.js` only to export what is reused; test `src/tests/unit/cronJob/replayHistoryFallback.test.js`.
 **Interfaces:** `buildReplayFilter(runStart: Date, lookbackDays: number): {_id: {$gte: ObjectId, $lt: ObjectId}}`; `replayTypeAsync({ resourceType, collection, historyKafkaProducer, config, runStart, deadline, remainingDocs }): Promise<{replayed, failed, backlogBefore, oldestPendingAgeSeconds}>`; `runReplayAsync(deps): Promise<number>` (exit code).
 - [ ] Tests for every Review Focus item using a fake collection and producer.
 - [ ] Implement; wire `main` (container, flush wait, exit code).

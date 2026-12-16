@@ -2,8 +2,8 @@
 
 const { describe, test, beforeEach, afterEach, expect, jest } = require('@jest/globals');
 
-jest.mock('../../../../operations/common/logging', () => ({
-    ...jest.requireActual('../../../../operations/common/logging'),
+jest.mock('../../../operations/common/logging', () => ({
+    ...jest.requireActual('../../../operations/common/logging'),
     logInfo: jest.fn(),
     logWarn: jest.fn(),
     logError: jest.fn()
@@ -12,11 +12,11 @@ const {
     buildReplayFilter,
     replayTypeAsync,
     runReplayAsync
-} = require('../../../../admin/scripts/replayHistoryFallback');
-const { HistoryKafkaProducer } = require('../../../../dataLayer/historyKafkaProducer');
-const { ConfigManager } = require('../../../../utils/configManager');
-const { KafkaClientV2 } = require('../../../../utils/kafkaClientV2');
-const metrics = require('../../../../utils/metrics');
+} = require('../../../cronJob/replayHistoryFallback');
+const { HistoryKafkaProducer } = require('../../../dataLayer/historyKafkaProducer');
+const { ConfigManager } = require('../../../utils/configManager');
+const { KafkaClientV2 } = require('../../../utils/kafkaClientV2');
+const metrics = require('../../../utils/metrics');
 const { ObjectId } = require('mongodb');
 
 const DAY_MS = 24 * 60 * 60 * 1000;

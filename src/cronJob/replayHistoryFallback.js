@@ -1,10 +1,10 @@
 const { ObjectId } = require('mongodb');
-const metrics = require('../../utils/metrics');
-const { logInfo, logWarn, logError } = require('../../operations/common/logging');
+const metrics = require('../utils/metrics');
+const { logInfo, logWarn, logError } = require('../operations/common/logging');
 const {
     historyCloudStoragePrefix, isCloudStorageStubType
-} = require('../../operations/history/historyCloudStorageStubs');
-const { processDocsAsync } = require('./migrateHistoryToKafka');
+} = require('../operations/history/historyCloudStorageStubs');
+const { processDocsAsync } = require('../admin/scripts/migrateHistoryToKafka');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Explicit server-side time limit for each MongoDB read of the job. */
@@ -16,7 +16,7 @@ const MONGO_READ_TIMEOUT_MS = 60 * 1000;
  * acknowledged it. Meant to be run by a scheduler, one process per run; it does nothing unless
  * RESOURCE_HISTORY_REPLAY_CONFIG has enabled=true. See docs/specs/history-fallback-replay.md.
  *
- *   node --require=./src/otel_instrumentation.js src/admin/scripts/replayHistoryFallback.js
+ *   node --require=./src/otel_instrumentation.js src/cronJob/replayHistoryFallback.js
  *
  * The --require flag starts the OpenTelemetry SDK; without it the replay metrics are not exported.
  */
@@ -79,7 +79,7 @@ async function tryMeasureBacklogAsync (collection, filter, runStart, resourceTyp
  * @param {Object} params
  * @param {string} params.resourceType
  * @param {import('mongodb').Collection} params.collection the type's MongoDB history collection
- * @param {import('../../dataLayer/historyKafkaProducer').HistoryKafkaProducer} params.historyKafkaProducer
+ * @param {import('../dataLayer/historyKafkaProducer').HistoryKafkaProducer} params.historyKafkaProducer
  * @param {{batchSize: number, lookbackDays: number}} params.config
  * @param {Date} params.runStart
  * @param {Date} params.deadline no batch starts at or after this time
@@ -153,7 +153,7 @@ async function replayTypeAsync ({
  * @param {Object} params.config parsed RESOURCE_HISTORY_REPLAY_CONFIG
  * @param {string[]} params.resourceTypes types listed in RESOURCE_HISTORY_KAFKA_RESOURCES
  * @param {(resourceType: string) => Promise<import('mongodb').Collection>} params.getCollectionAsync
- * @param {import('../../dataLayer/historyKafkaProducer').HistoryKafkaProducer} params.historyKafkaProducer
+ * @param {import('../dataLayer/historyKafkaProducer').HistoryKafkaProducer} params.historyKafkaProducer
  * @param {() => Date} [params.now]
  * @param {(ms: number) => Promise<void>} [params.sleepAsync]
  * @returns {Promise<number>} exit code: 0 when nothing failed, 1 otherwise
@@ -214,7 +214,7 @@ async function runReplayAsync ({
  */
 async function main () {
     // Required here, not at the top, so the helpers can be unit-tested without loading the whole server.
-    const { createContainer } = require('../../createContainer');
+    const { createContainer } = require('../createContainer');
     const container = createContainer();
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer, configManager } = container;
     try {
