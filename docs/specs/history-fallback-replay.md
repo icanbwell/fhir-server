@@ -9,11 +9,13 @@ available again and deletes each from MongoDB only after the broker acknowledged
 
 ## Behavior
 
-- The job is `src/cronJob/replayHistoryFallback.js`, started by the existing cron entry point
-  `src/cronJob/cronJob.js`: after the export runner it runs the replay when `RESOURCE_HISTORY_REPLAY_CONFIG`
-  has `enabled=true`, and skips it otherwise. No separate schedule or argument; the environment decides.
-  A failing export does not stop the replay, and either failure makes the process exit 1. The script can
-  also be run alone: `node src/cronJob/replayHistoryFallback.js`.
+- The replay logic is `runReplayAsync` in `src/cronJob/replayHistoryFallback.js`. The existing `CronJobRunner`
+  (`src/cronJob/cronJobRunner.js`) calls it as a plain method, `replayHistoryFallbackAsync`, at the end of each
+  `processAsync` run, when `RESOURCE_HISTORY_REPLAY_CONFIG` has `enabled=true`; otherwise it does nothing.
+  No separate schedule, script or argument: the environment decides. The runner's dependencies
+  (`mongoDatabaseManager`, `historyKafkaProducer`) come from the container. The replay runs in its own
+  try/catch, so a failing export step does not stop it and a failing replay is only logged, like the
+  other steps of the runner.
   The cron job's args need `--require=./src/otel_instrumentation.js` for the OpenTelemetry SDK to start;
   without it the replay metrics are not exported. `flushWaitSeconds` also delays the cron job's exit.
   Past `maxDocsPerRun` or `maxRunSeconds`, the remaining types are still measured (backlog and age

@@ -19,6 +19,10 @@ jestGlobal.mock('../../../operations/common/logging', () => ({
     logWarn: jestGlobal.fn()
 }));
 
+jestGlobal.mock('../../../cronJob/replayHistoryFallback', () => ({
+    runReplayAsync: jestGlobal.fn().mockResolvedValue(0)
+}));
+
 jestGlobal.mock('../../../dataLayer/databaseExportManager', () => {
     class DatabaseExportManager {
         async updateExportStatusAsync() { return; }
@@ -98,6 +102,9 @@ const { ConfigManager } = require('../../../utils/configManager');
 const { PostSaveProcessor } = require('../../../dataLayer/postSaveProcessor');
 const { BulkExportEventProducer } = require('../../../utils/bulkExportEventProducer');
 const { K8sClient } = require('../../../utils/k8sClient');
+const { MongoDatabaseManager } = require('../../../utils/mongoDatabaseManager');
+const { HistoryKafkaProducer } = require('../../../dataLayer/historyKafkaProducer');
+const { runReplayAsync } = require('../../../cronJob/replayHistoryFallback');
 const { logInfo, logError } = require('../../../operations/common/logging');
 
 describe('CronJobRunner', () => {
@@ -109,11 +116,18 @@ describe('CronJobRunner', () => {
     let mockPostSaveProcessor;
     let mockBulkExportEventProducer;
     let mockK8sClient;
+    let mockMongoDatabaseManager;
+    let mockHistoryKafkaProducer;
+    let mockHistoryCollection;
+    let replayConfig;
     let mockDatabaseQueryManager;
 
     beforeEach(() => {
         logInfo.mockReset();
         logError.mockReset();
+        runReplayAsync.mockReset();
+        runReplayAsync.mockResolvedValue(0);
+        replayConfig = { enabled: false };
 
         mockDatabaseQueryManager = {
             findAsync: jestGlobal.fn()
@@ -146,6 +160,15 @@ describe('CronJobRunner', () => {
             configurable: true
         });
 
+        Object.defineProperty(mockConfigManager, 'resourceHistoryReplayConfig', {
+            get: () => replayConfig,
+            configurable: true
+        });
+        Object.defineProperty(mockConfigManager, 'resourceHistoryKafkaResources', {
+            get: () => ['Observation', 'Binary'],
+            configurable: true
+        });
+
         mockPostSaveProcessor = Object.create(PostSaveProcessor.prototype);
         mockPostSaveProcessor.afterSaveAsync = jestGlobal.fn().mockResolvedValue(undefined);
 
@@ -155,6 +178,13 @@ describe('CronJobRunner', () => {
         mockK8sClient = Object.create(K8sClient.prototype);
         mockK8sClient.createJob = jestGlobal.fn().mockResolvedValue(true);
 
+        mockHistoryCollection = {};
+        mockMongoDatabaseManager = Object.create(MongoDatabaseManager.prototype);
+        mockMongoDatabaseManager.getResourceHistoryDbAsync = jestGlobal.fn().mockResolvedValue({
+            collection: jestGlobal.fn().mockReturnValue(mockHistoryCollection)
+        });
+        mockHistoryKafkaProducer = Object.create(HistoryKafkaProducer.prototype);
+
         runner = new CronJobRunner({
             databaseQueryFactory: mockDatabaseQueryFactory,
             databaseExportManager: mockDatabaseExportManager,
@@ -162,7 +192,9 @@ describe('CronJobRunner', () => {
             configManager: mockConfigManager,
             postSaveProcessor: mockPostSaveProcessor,
             bulkExportEventProducer: mockBulkExportEventProducer,
-            k8sClient: mockK8sClient
+            k8sClient: mockK8sClient,
+            mongoDatabaseManager: mockMongoDatabaseManager,
+            historyKafkaProducer: mockHistoryKafkaProducer
         });
     });
 
@@ -183,6 +215,8 @@ describe('CronJobRunner', () => {
             expect(runner.postSaveProcessor).toBe(mockPostSaveProcessor);
             expect(runner.bulkExportEventProducer).toBe(mockBulkExportEventProducer);
             expect(runner.k8sClient).toBe(mockK8sClient);
+            expect(runner.mongoDatabaseManager).toBe(mockMongoDatabaseManager);
+            expect(runner.historyKafkaProducer).toBe(mockHistoryKafkaProducer);
         });
     });
 
@@ -232,6 +266,54 @@ describe('CronJobRunner', () => {
             expect(logError).toHaveBeenCalledWith(
                 expect.stringContaining('Error in processAsync'),
                 expect.objectContaining({ error: expect.any(String) })
+            );
+        });
+    });
+
+    describe('replayHistoryFallbackAsync', () => {
+        test('does nothing when RESOURCE_HISTORY_REPLAY_CONFIG is not enabled', async () => {
+            await runner.replayHistoryFallbackAsync();
+
+            expect(runReplayAsync).not.toHaveBeenCalled();
+            expect(mockMongoDatabaseManager.getResourceHistoryDbAsync).not.toHaveBeenCalled();
+        });
+
+        test('replays the listed types from the history database when enabled', async () => {
+            replayConfig = { enabled: true, batchSize: 10 };
+
+            await runner.replayHistoryFallbackAsync();
+
+            expect(runReplayAsync).toHaveBeenCalledWith(expect.objectContaining({
+                config: replayConfig,
+                resourceTypes: ['Observation', 'Binary'],
+                historyKafkaProducer: mockHistoryKafkaProducer
+            }));
+            const { getCollectionAsync } = runReplayAsync.mock.calls[0][0];
+            await expect(getCollectionAsync('Observation')).resolves.toBe(mockHistoryCollection);
+        });
+
+        test('logs an error when the replay reports failures', async () => {
+            replayConfig = { enabled: true };
+            runReplayAsync.mockResolvedValue(1);
+
+            await runner.replayHistoryFallbackAsync();
+
+            expect(logError).toHaveBeenCalledWith(expect.stringContaining('History fallback replay finished with failures'));
+        });
+
+        test('processAsync still runs the replay when the export steps fail, and does not throw when the replay throws', async () => {
+            replayConfig = { enabled: true };
+            mockDatabaseQueryFactory.createQuery.mockImplementation(() => {
+                throw new Error('factory error');
+            });
+            runReplayAsync.mockRejectedValue(new Error('mongo down'));
+
+            await expect(runner.processAsync()).resolves.toBeUndefined();
+
+            expect(runReplayAsync).toHaveBeenCalled();
+            expect(logError).toHaveBeenCalledWith(
+                expect.stringContaining('Error in history fallback replay: mongo down'),
+                expect.any(Object)
             );
         });
     });

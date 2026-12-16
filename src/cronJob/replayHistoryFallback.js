@@ -13,14 +13,8 @@ const MONGO_READ_TIMEOUT_MS = 60 * 1000;
 /**
  * Replays the history documents a failed Kafka produce left in MongoDB (see
  * HistoryKafkaProducer.produceWithMongoFallbackAsync) to Kafka, and deletes each one only after the broker
- * acknowledged it. Meant to be run by a scheduler, one process per run; it does nothing unless
- * RESOURCE_HISTORY_REPLAY_CONFIG has enabled=true. See docs/specs/history-fallback-replay.md.
- *
- *   node --require=./src/otel_instrumentation.js src/cronJob/replayHistoryFallback.js
- *
- * src/cronJob/cronJob.js also runs it after the export runner when enabled=true.
- *
- * The --require flag starts the OpenTelemetry SDK; without it the replay metrics are not exported.
+ * acknowledged it. CronJobRunner calls runReplayAsync on each cron run when RESOURCE_HISTORY_REPLAY_CONFIG has
+ * enabled=true. See docs/specs/history-fallback-replay.md.
  */
 
 /**
@@ -211,43 +205,7 @@ async function runReplayAsync ({
     return code;
 }
 
-/**
- * @param {Object} [params]
- * @param {Object} [params.container] an existing IoC container; one is created when omitted
- * @returns {Promise<number>} exit code
- */
-async function main ({ container } = {}) {
-    // Required here, not at the top, so the helpers can be unit-tested without loading the whole server.
-    const { createContainer } = require('../createContainer');
-    container = container || createContainer();
-    const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer, configManager } = container;
-    try {
-        const config = configManager.resourceHistoryReplayConfig;
-        const historyDb = await mongoDatabaseManager.getResourceHistoryDbAsync();
-        return await runReplayAsync({
-            config,
-            resourceTypes: configManager.resourceHistoryKafkaResources,
-            // the history-bucket prefix of a type equals its MongoDB history collection name
-            getCollectionAsync: async (resourceType) => historyDb.collection(historyCloudStoragePrefix(resourceType)),
-            historyKafkaProducer
-        });
-    } finally {
-        await mongoDatabaseManager.disconnectAsync();
-        await kafkaClientV2.disconnect();
-    }
-}
-
-if (require.main === module) {
-    main()
-        .then((code) => process.exit(code))
-        .catch((error) => {
-            logError('Fatal error', { error: error.message, stack: error.stack });
-            process.exit(1);
-        });
-}
-
 module.exports = {
-    main,
     buildReplayFilter,
     replayTypeAsync,
     runReplayAsync
