@@ -34,6 +34,9 @@ const {
     recordOutboundEverything,
     recordKafkaRetryExhausted,
     recordHistoryMongoFallbackFailed,
+    recordHistoryReplayDocuments,
+    setHistoryReplayBacklog,
+    historyReplayDocumentsCounter,
     historyMongoFallbackFailedCounter,
     recordHistoryStubDownload,
     recordHistoryStubDownloadError,
@@ -849,6 +852,38 @@ describe('metrics.js', () => {
                 [LABEL.RESOURCE_TYPE]: expType,
                 [LABEL.REASON]: expReason
             });
+        });
+    });
+
+    describe('history replay metrics', () => {
+        // registered when metrics.js loads, so read it before beforeEach clears the mock calls
+        const [replayCallback, replayGauges] = require('@opentelemetry/api').__mockMeter.addBatchObservableCallback.mock.calls
+            .find(([, observables]) => observables.some((g) => g.name === 'fhir_history_replay_backlog_documents'));
+
+        beforeEach(() => jest.clearAllMocks());
+
+        test.each([
+            ['Observation', 4, 'replayed', 'Observation'],
+            [undefined, 1, 'failed', 'unknown']
+        ])('recordHistoryReplayDocuments(%s, %s, %s) labels the count by resource type and outcome', (type, count, outcome, expType) => {
+            recordHistoryReplayDocuments(type, count, outcome);
+            expect(historyReplayDocumentsCounter.add).toHaveBeenCalledWith(count, {
+                [LABEL.RESOURCE_TYPE]: expType,
+                [LABEL.OUTCOME]: outcome
+            });
+        });
+
+        test('the gauges report the last backlog set for each resource type', () => {
+            setHistoryReplayBacklog('Observation', 12, 3600);
+            setHistoryReplayBacklog('Observation', 5, 120);
+            const observe = jest.fn();
+
+            replayCallback({ observe });
+
+            const [backlogGauge, ageGauge] = replayGauges;
+            expect(observe).toHaveBeenCalledWith(backlogGauge, 5, { [LABEL.RESOURCE_TYPE]: 'Observation' });
+            expect(observe).toHaveBeenCalledWith(ageGauge, 120, { [LABEL.RESOURCE_TYPE]: 'Observation' });
+            expect(observe).not.toHaveBeenCalledWith(backlogGauge, 12, expect.anything());
         });
     });
 
