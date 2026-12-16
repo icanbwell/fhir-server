@@ -18,6 +18,7 @@ const {
     getTestContainer,
     mockHttpContext
 } = require('../../common');
+const { waitForCollectionsAsync } = require('../../waitForCollections');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
 describe('No invalid collections made through GraphQL Tests', () => {
@@ -45,7 +46,7 @@ describe('No invalid collections made through GraphQL Tests', () => {
              * @type {import('mongodb').Db}
              */
             const db = await mongoDatabaseManager.getClientDbAsync();
-            let collections = await db.listCollections().toArray();
+            const collections = await db.listCollections().toArray();
             // Check that initially there are no collections in db.
             expect(collections.length).toEqual(0);
 
@@ -73,11 +74,12 @@ describe('No invalid collections made through GraphQL Tests', () => {
             await postRequestProcessor.waitTillAllRequestsDoneAsync({});
 
             // Check that after the above requests, only person & person history collection is made in db.
-            collections = await db.listCollections().toArray();
-            const collectionNames = collections.map(collection => collection.name);
-            expect(collectionNames).toEqual(expect.arrayContaining([
-                'Person_4_0_0', 'Person_4_0_0_History'
-            ]));
+            const expectedCollectionNames = ['Person_4_0_0', 'Person_4_0_0_History'];
+            const collectionNames = await waitForCollectionsAsync({
+                db,
+                expectedNames: expectedCollectionNames
+            });
+            expect(collectionNames).toEqual(expect.arrayContaining(expectedCollectionNames));
         });
     });
 });

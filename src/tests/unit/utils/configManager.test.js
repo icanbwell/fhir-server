@@ -563,4 +563,24 @@ describe('ConfigManager', () => {
             }
         );
     });
+
+    // ========== enableBase64FieldCloudStorageForDocumentReference ==========
+    describe('enableBase64FieldCloudStorageForDocumentReference', () => {
+        test.each([
+            [undefined, undefined, false, false],
+            ['1', undefined, false, false],
+            [undefined, '1', false, true],
+            ['1', '1', true, true],
+            ['1', '0', false, false]
+        ])(
+            'global flag %p and DocumentReference flag %p give effective %p (raw %p)',
+            (globalFlag, documentReferenceFlag, effective, raw) => {
+                setEnv('BASE64_FIELD_CLOUD_STORAGE_ENABLED', globalFlag);
+                setEnv('BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED', documentReferenceFlag);
+                const cm = new ConfigManager();
+                expect(cm.enableBase64FieldCloudStorageForDocumentReference).toBe(effective);
+                expect(cm.base64FieldCloudStorageDocumentReferenceFlag).toBe(raw);
+            }
+        );
+    });
 });
