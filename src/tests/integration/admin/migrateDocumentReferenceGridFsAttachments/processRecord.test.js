@@ -178,6 +178,41 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
             expect(runner).toMatchObject({ documentsFailed: 1, orphanCleanups: 1 });
         });
 
+        test('a write that was applied but reported an error keeps the live object and counts the document as migrated', async () => {
+            const doc = await liveDocumentWith({ content: [BIG, SMALL] });
+            const runner = S.buildRunner(clients);
+            const ctx = await S.livePass(runner);
+            const realUpdateOne = ctx.collection.updateOne.bind(ctx.collection);
+            jest.spyOn(ctx.collection, 'updateOne').mockImplementation(async (...args) => {
+                await realUpdateOne(...args);
+                throw new Error('acknowledgement lost');
+            });
+
+            await runner.processRecordAsync(doc, ctx);
+
+            const after = await stored(doc._id);
+            expect(S.formsOf(after).content).toEqual(['cloud', 'inline']);
+            expect(Object.keys(clients.live.uploadedData)).toHaveLength(1);
+            expect(runner).toMatchObject({ documentsMigrated: 1, documentsFailed: 0, orphanCleanups: 0, attachmentsToCloudStorage: 1, attachmentsInlined: 1 });
+        });
+
+        test('a write error with an unreadable document keeps the live object and counts a failure', async () => {
+            const doc = await liveDocumentWith({ content: [BIG] });
+            const runner = S.buildRunner(clients);
+            const ctx = await S.livePass(runner);
+            const realUpdateOne = ctx.collection.updateOne.bind(ctx.collection);
+            jest.spyOn(ctx.collection, 'updateOne').mockImplementation(async (...args) => {
+                await realUpdateOne(...args);
+                throw new Error('acknowledgement lost');
+            });
+            jest.spyOn(ctx.collection, 'findOne').mockRejectedValue(new Error('read failed'));
+
+            await runner.processRecordAsync(doc, ctx);
+
+            expect(Object.keys(clients.live.uploadedData)).toHaveLength(1);
+            expect(runner).toMatchObject({ documentsFailed: 1, documentsMigrated: 0, orphanCleanups: 0 });
+        });
+
         test('does not write a document that would pass 16 MB with its inline attachments', async () => {
             const doc = await liveDocumentWith({ content: ['x'.repeat(6 * 1024 * 1024), 'y'.repeat(6 * 1024 * 1024), 'z'.repeat(6 * 1024 * 1024)] });
             const runner = S.buildRunner(clients, { thresholdKB: 20 * 1024 });

@@ -50,7 +50,9 @@ sorted by `_id`, batches, bounded concurrency, a Mongo session refreshed during 
   hash (a history key is shared by every version with the same bytes, a live key by an interrupted
   earlier run); other bytes are never overwritten and the document is skipped.
 - A version conflict deletes the live object this attempt uploaded, reads the document again and
-  tries again, up to 3 times. A failed write deletes the live object too. A history object is never
+  tries again, up to 3 times. A failed write deletes the live object too, unless the document is found to hold the
+  migrated result already (a write error does not prove the write was lost) or cannot be read to
+  check: then the object is kept. A history object is never
   deleted by a failed attempt: other versions of the same resource may already use it.
 - Before writing, the size of the document with its inline attachments is estimated. A document that
   would pass 16 MB is not written and is counted as `too-large`.

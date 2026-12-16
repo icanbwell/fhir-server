@@ -334,6 +334,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         let toCloud = 0;
         let inlined = 0;
         let bytes = 0;
+        let writeAttempted = false;
         try {
             for (const item of plan) {
                 const data = await this._downloadAsync(ctx, item.fileId);
@@ -361,6 +362,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
             if (ctx.kind === 'live') {
                 filter['meta.versionId'] = { $eq: root.meta.versionId };
             }
+            writeAttempted = true;
             const result = await ctx.collection.updateOne(filter, { $set, $unset });
             if (result.matchedCount > 0) {
                 this.documentsMigrated += 1;
@@ -376,10 +378,56 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
             await this._cleanupLiveKeysAsync(ctx, newLiveKeys, uuid);
             return 'conflict';
         } catch (err) {
-            await this._cleanupLiveKeysAsync(ctx, newLiveKeys, uuid);
+            // a write error does not say whether the server applied it (lost acknowledgement, failover):
+            // look at the document before deleting objects it may now reference
+            const applied = writeAttempted ? await this._countAppliedAsync(current, ctx, plan, $set) : 0;
+            if (applied === plan.length) {
+                this.documentsMigrated += 1;
+                this.attachmentsToCloudStorage += toCloud;
+                this.attachmentsInlined += inlined;
+                this.bytesMoved += bytes;
+                this.adminLogger.logInfo(
+                    `_id ${current._id} _uuid ${uuid} migrated: ${toCloud} to cloud storage, ${inlined} inline, ` +
+                    `_file_id ${pendingFileIds}. The write reported an error (${err.message}) but the document holds the result.`
+                );
+                return 'done';
+            }
             this.documentsFailed += 1;
-            this.adminLogger.logError(`Failed for _id ${current._id} _uuid ${uuid} _file_id ${pendingFileIds}: ${err.message}`);
+            if (applied === 0) {
+                await this._cleanupLiveKeysAsync(ctx, newLiveKeys, uuid);
+                this.adminLogger.logError(`Failed for _id ${current._id} _uuid ${uuid} _file_id ${pendingFileIds}: ${err.message}`);
+            } else {
+                this.adminLogger.logError(
+                    `Failed for _id ${current._id} _uuid ${uuid} _file_id ${pendingFileIds}: ${err.message}. ` +
+                    'It is unknown whether the write was applied, so the uploaded objects were kept. Check the document and run again.'
+                );
+            }
             return 'done';
+        }
+    }
+
+    /**
+     * After a write error: how many planned attachments the stored document already holds in their migrated form.
+     * Returns -1 when the document cannot be read, so the caller keeps the objects.
+     * @returns {Promise<number>}
+     */
+    async _countAppliedAsync (current, ctx, plan, $set) {
+        try {
+            const stored = await ctx.collection.findOne({ _id: { $eq: current._id } });
+            if (!stored) {
+                return 0;
+            }
+            return plan.filter((item) => {
+                const attachment = item.path.split('.').reduce((node, key) => (node === undefined || node === null ? undefined : node[key]), stored);
+                if (!attachment || attachment._file_id !== undefined) {
+                    return false;
+                }
+                const meta = $set[`${item.path}._blobMeta`];
+                return meta ? attachment._blobMeta && attachment._blobMeta.hash === meta.hash : attachment.data === $set[`${item.path}.data`];
+            }).length;
+        } catch (readError) {
+            this.adminLogger.logError(`_id ${current._id}: could not read the document after the write error: ${readError.message}`);
+            return -1;
         }
     }
 
