@@ -35,35 +35,53 @@ async function main() {
      * @type {CronJobRunner}
      */
     const cronJobRunner = container.cronJobRunner;
-    await cronJobRunner.processAsync();
+    let exportError = null;
+    try {
+        await cronJobRunner.processAsync();
+    } catch (error) {
+        exportError = error;
+    }
 
+    // independent of the export result, so a failing export does not hold back the history replay
+    const replayCode = await runHistoryFallbackReplayIfEnabledAsync(container);
+
+    if (exportError) {
+        throw exportError;
+    }
     logInfo('Exiting process');
-    process.exit(0);
+    process.exit(replayCode);
 }
 
-/** Job name (first argument) that runs the history fallback replay instead of the bulk export runner. */
-const REPLAY_HISTORY_FALLBACK_JOB = 'replayHistoryFallback';
-
 /**
- * Runs the history fallback replay and exits with its code.
- * @returns {Promise<void>}
+ * Replays the MongoDB fallback history documents to Kafka when RESOURCE_HISTORY_REPLAY_CONFIG has
+ * enabled=true; does nothing otherwise.
+ * @param {Object} container
+ * @returns {Promise<number>} exit code of the replay, 0 when it is not enabled
  */
-async function runReplayHistoryFallbackAsync() {
-    // Required here so the export job does not load the replay's dependencies.
+async function runHistoryFallbackReplayIfEnabledAsync(container) {
+    if (!container.configManager.resourceHistoryReplayConfig.enabled) {
+        return 0;
+    }
+    // Required here so the export job does not load the replay's dependencies when it is off.
     const { main: replayMain } = require('./replayHistoryFallback');
-    process.exit(await replayMain());
+    try {
+        return await replayMain({ container });
+    } catch (error) {
+        logError('History replay failed', { error: error.message });
+        return 1;
+    }
 }
 
 /**
  * To run this:
  * nvm use
- * node src/cronJob/cronJob.js                          (bulk export runner)
- * node --require=./src/otel_instrumentation.js src/cronJob/cronJob.js replayHistoryFallback
- *                                                      (history fallback replay; the flag exports its metrics)
+ * node src/cronJob/cronJob.js
  * NODE_OPTIONS=--max_old_space_size=8192 node --max-old-space-size=8192 src/cronJob/cronJob.js
+ *
+ * After the export runner it also runs the history fallback replay when RESOURCE_HISTORY_REPLAY_CONFIG has
+ * enabled=true (see docs/specs/history-fallback-replay.md).
  */
-const job = process.argv[2] === REPLAY_HISTORY_FALLBACK_JOB ? runReplayHistoryFallbackAsync : main;
-job().catch((reason) => {
+main().catch((reason) => {
     logError(reason);
     process.exit(1);
 });

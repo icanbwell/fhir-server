@@ -28,7 +28,7 @@ const mockContainer = {
     databaseQueryFactory: 'mockDatabaseQueryFactory',
     databaseExportManager: 'mockDatabaseExportManager',
     exportManager: 'mockExportManager',
-    configManager: 'mockConfigManager',
+    configManager: { resourceHistoryReplayConfig: { enabled: false } },
     postSaveProcessor: 'mockPostSaveProcessor',
     bulkExportEventProducer: 'mockBulkExportEventProducer',
     k8sClient: 'mockK8sClient',
@@ -136,39 +136,57 @@ describe('cronJob main', () => {
         expect(mockProcessExit).toHaveBeenCalledWith(1);
     });
 
-    describe('replayHistoryFallback argument', () => {
-        let originalArgv;
+    describe('history fallback replay', () => {
         beforeEach(() => {
-            originalArgv = process.argv;
             mockReplayMain.mockReset();
+            mockProcessAsync.mockResolvedValue(undefined);
         });
         afterEach(() => {
-            process.argv = originalArgv;
+            mockContainer.configManager.resourceHistoryReplayConfig.enabled = false;
         });
 
-        test.each([[0], [1]])('runs the replay instead of the export runner and exits with its code %i', async (code) => {
-            process.argv = [...originalArgv.slice(0, 2), 'replayHistoryFallback'];
-            mockReplayMain.mockResolvedValue(code);
-
+        const runCronJobAsync = async () => {
             jestObj.isolateModules(() => {
                 require('../../../cronJob/cronJob');
             });
             await new Promise(resolve => setTimeout(resolve, 100));
+        };
 
-            expect(mockReplayMain).toHaveBeenCalled();
-            expect(mockProcessAsync).not.toHaveBeenCalled();
+        test('does not run when RESOURCE_HISTORY_REPLAY_CONFIG is not enabled', async () => {
+            await runCronJobAsync();
+
+            expect(mockReplayMain).not.toHaveBeenCalled();
+            expect(mockProcessExit).toHaveBeenCalledWith(0);
+        });
+
+        test.each([[0], [1]])('runs after the export runner when enabled and exits with its code %i', async (code) => {
+            mockContainer.configManager.resourceHistoryReplayConfig.enabled = true;
+            mockReplayMain.mockResolvedValue(code);
+
+            await runCronJobAsync();
+
+            expect(mockProcessAsync).toHaveBeenCalled();
+            expect(mockReplayMain).toHaveBeenCalledWith({ container: mockContainer });
             expect(mockProcessExit).toHaveBeenCalledWith(code);
         });
 
         test('exits 1 when the replay throws', async () => {
-            process.argv = [...originalArgv.slice(0, 2), 'replayHistoryFallback'];
+            mockContainer.configManager.resourceHistoryReplayConfig.enabled = true;
             mockReplayMain.mockRejectedValue(new Error('boom'));
 
-            jestObj.isolateModules(() => {
-                require('../../../cronJob/cronJob');
-            });
-            await new Promise(resolve => setTimeout(resolve, 100));
+            await runCronJobAsync();
 
+            expect(mockProcessExit).toHaveBeenCalledWith(1);
+        });
+
+        test('still runs the replay when the export runner fails, and exits 1', async () => {
+            mockContainer.configManager.resourceHistoryReplayConfig.enabled = true;
+            mockProcessAsync.mockRejectedValue(new Error('export failed'));
+            mockReplayMain.mockResolvedValue(0);
+
+            await runCronJobAsync();
+
+            expect(mockReplayMain).toHaveBeenCalled();
             expect(mockProcessExit).toHaveBeenCalledWith(1);
         });
     });

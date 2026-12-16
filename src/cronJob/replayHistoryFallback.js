@@ -16,8 +16,9 @@ const MONGO_READ_TIMEOUT_MS = 60 * 1000;
  * acknowledged it. Meant to be run by a scheduler, one process per run; it does nothing unless
  * RESOURCE_HISTORY_REPLAY_CONFIG has enabled=true. See docs/specs/history-fallback-replay.md.
  *
- *   node --require=./src/otel_instrumentation.js src/cronJob/cronJob.js replayHistoryFallback
- *   (or node --require=./src/otel_instrumentation.js src/cronJob/replayHistoryFallback.js)
+ *   node --require=./src/otel_instrumentation.js src/cronJob/replayHistoryFallback.js
+ *
+ * src/cronJob/cronJob.js also runs it after the export runner when enabled=true.
  *
  * The --require flag starts the OpenTelemetry SDK; without it the replay metrics are not exported.
  */
@@ -211,12 +212,14 @@ async function runReplayAsync ({
 }
 
 /**
+ * @param {Object} [params]
+ * @param {Object} [params.container] an existing IoC container; one is created when omitted
  * @returns {Promise<number>} exit code
  */
-async function main () {
+async function main ({ container } = {}) {
     // Required here, not at the top, so the helpers can be unit-tested without loading the whole server.
     const { createContainer } = require('../createContainer');
-    const container = createContainer();
+    container = container || createContainer();
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer, configManager } = container;
     try {
         const config = configManager.resourceHistoryReplayConfig;

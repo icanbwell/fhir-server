@@ -9,10 +9,13 @@ available again and deletes each from MongoDB only after the broker acknowledged
 
 ## Behavior
 
-- A standalone script, `src/cronJob/replayHistoryFallback.js`, run by a scheduler (one process
-  per run, exits when done). It does nothing unless `RESOURCE_HISTORY_REPLAY_CONFIG` has `enabled=true`.
-  Run it as `node --require=./src/otel_instrumentation.js src/cronJob/cronJob.js replayHistoryFallback`;
-  without the flag the OpenTelemetry SDK does not start and the replay metrics are not exported.
+- The job is `src/cronJob/replayHistoryFallback.js`, started by the existing cron entry point
+  `src/cronJob/cronJob.js`: after the export runner it runs the replay when `RESOURCE_HISTORY_REPLAY_CONFIG`
+  has `enabled=true`, and skips it otherwise. No separate schedule or argument; the environment decides.
+  A failing export does not stop the replay, and either failure makes the process exit 1. The script can
+  also be run alone: `node src/cronJob/replayHistoryFallback.js`.
+  The cron job's args need `--require=./src/otel_instrumentation.js` for the OpenTelemetry SDK to start;
+  without it the replay metrics are not exported. `flushWaitSeconds` also delays the cron job's exit.
   Past `maxDocsPerRun` or `maxRunSeconds`, the remaining types are still measured (backlog and age
   gauges) but nothing is replayed for them in that run.
 - Types: every type in `RESOURCE_HISTORY_KAFKA_RESOURCES` (which already excludes `Group`/`GroupMember`).
@@ -27,8 +30,8 @@ available again and deletes each from MongoDB only after the broker acknowledged
   `ReplacingMergeTree` on `(resource_type, _uuid, _recorded, version_id)` collapses the duplicate.
 - Bounded: `batchSize` documents per read and produce, `maxDocsPerRun` documents and `maxRunSeconds`
   seconds per run (checked between batches).
-- Overlapping runs: the scheduler should not overlap them (for example a Kubernetes CronJob with
-  `concurrencyPolicy: Forbid`). An overlap is still safe: delivery is at-least-once and idempotent, and
+- Overlapping runs: the scheduler should not overlap them (the existing cron job uses
+  `concurrencyPolicy: Replace`, which kills a running replay when the next hour starts). An overlap is still safe: delivery is at-least-once and idempotent, and
   deleting an already-deleted document is a no-op. No lock or lease is kept.
 - Observability: logs (resource type, counts, request id; no ids or payloads), and OpenTelemetry metrics by
   resource type: `fhir_history_replay_documents_total{resource_type,outcome=replayed|failed}`,
