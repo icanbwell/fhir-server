@@ -413,8 +413,8 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
             const queryDef = QueryBuilder.buildCountGroupsByMemberQuery({
                 memberReferenceUuid: validation.entityReferenceUuid,
                 memberReferenceSourceId: validation.entityReferenceSourceId,
-                accessTags: securityTags.accessTags,
-                ownerTags: securityTags.ownerTags,
+                accessTagClauses: securityTags.accessTagClauses,
+                ownerTagClauses: securityTags.ownerTagClauses,
                 requestedIds
             });
 
@@ -532,8 +532,8 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
             const queryDef = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: validation.entityReferenceUuid,
                 memberReferenceSourceId: validation.entityReferenceSourceId,
-                accessTags: securityTags.accessTags,
-                ownerTags: securityTags.ownerTags,
+                accessTagClauses: securityTags.accessTagClauses,
+                ownerTagClauses: securityTags.ownerTagClauses,
                 limit,
                 afterGroupId,
                 skip,
@@ -545,6 +545,7 @@ class MongoWithClickHouseStorageProvider extends StorageProvider {
                 clickHouseManager: this.clickHouseClientManager,
                 mongoProvider: this.mongoStorageProvider,
                 queryDef,
+                securityTagClauses: securityTags,
                 limit,
                 options,
                 extraInfo

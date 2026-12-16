@@ -20,8 +20,8 @@ class QueryBuilder {
      * @param {Object} params
      * @param {string} [params.memberReferenceUuid] - UUID reference (e.g., "Patient/<uuidv5>")
      * @param {string} [params.memberReferenceSourceId] - Source ID reference (e.g., "Patient/123")
-     * @param {string[]} params.accessTags - Access security tags for filtering
-     * @param {string[]} params.ownerTags - Owner security tags for filtering
+     * @param {string[][]} params.accessTagClauses - AND-ed access tag clauses (QueryParser.extractSecurityTags)
+     * @param {string[][]} params.ownerTagClauses - AND-ed owner tag clauses (QueryParser.extractSecurityTags)
      * @param {number} params.limit - Page size
      * @param {string|null} params.afterGroupId - Seek cursor (group_id to start after)
      * @param {number} params.skip - Offset for numeric pagination (fallback)
@@ -31,16 +31,18 @@ class QueryBuilder {
     static buildFindGroupsByMemberQuery({
         memberReferenceUuid,
         memberReferenceSourceId,
-        accessTags = [],
-        ownerTags = [],
+        accessTagClauses = [],
+        ownerTagClauses = [],
         limit,
         afterGroupId = null,
         skip = 0,
         requestedIds = null
     }) {
-        const havingClause = this._buildActiveMemberHavingClause(
-            accessTags, ownerTags, memberReferenceUuid, memberReferenceSourceId
-        );
+        const tagFilter = this._buildTagClauseFilter(accessTagClauses, ownerTagClauses);
+        const havingClause = [
+            this._buildActiveMemberHavingClause([], [], memberReferenceUuid, memberReferenceSourceId),
+            ...tagFilter.clauses
+        ].join(' AND ');
 
         // Push any requested `_id` constraint into the SQL so LIMIT and ordering
         // apply to the id-filtered set, not before it. group_id is a plain column,
@@ -53,8 +55,7 @@ class QueryBuilder {
             memberReferenceUuid: memberReferenceUuid || '',
             memberReferenceSourceId: memberReferenceSourceId || '',
             limit,
-            ...(accessTags.length > 0 && { accessTags }),
-            ...(ownerTags.length > 0 && { ownerTags }),
+            ...tagFilter.params,
             ...(hasRequestedIds && { requestedIds })
         };
 
@@ -108,21 +109,23 @@ class QueryBuilder {
      * @param {Object} params
      * @param {string} [params.memberReferenceUuid] - UUID reference
      * @param {string} [params.memberReferenceSourceId] - Source ID reference
-     * @param {string[]} params.accessTags - Access security tags for filtering
-     * @param {string[]} params.ownerTags - Owner security tags for filtering
+     * @param {string[][]} params.accessTagClauses - AND-ed access tag clauses (QueryParser.extractSecurityTags)
+     * @param {string[][]} params.ownerTagClauses - AND-ed owner tag clauses (QueryParser.extractSecurityTags)
      * @param {string[]|null} [params.requestedIds] - Requested `_id` constraint; when present, restricts the count to these group ids so total matches the id-filtered result set
      * @returns {{query: string, query_params: Object}}
      */
     static buildCountGroupsByMemberQuery({
         memberReferenceUuid,
         memberReferenceSourceId,
-        accessTags = [],
-        ownerTags = [],
+        accessTagClauses = [],
+        ownerTagClauses = [],
         requestedIds = null
     }) {
-        const havingClause = this._buildActiveMemberHavingClause(
-            accessTags, ownerTags, memberReferenceUuid, memberReferenceSourceId
-        );
+        const tagFilter = this._buildTagClauseFilter(accessTagClauses, ownerTagClauses);
+        const havingClause = [
+            this._buildActiveMemberHavingClause([], [], memberReferenceUuid, memberReferenceSourceId),
+            ...tagFilter.clauses
+        ].join(' AND ');
 
         // Mirror the find query: when an `_id` constraint is present, restrict the
         // counted set to those group ids so Bundle.total matches Bundle.entry.
@@ -143,8 +146,7 @@ class QueryBuilder {
         const query_params = {
             memberReferenceUuid: memberReferenceUuid || '',
             memberReferenceSourceId: memberReferenceSourceId || '',
-            ...(accessTags.length > 0 && { accessTags }),
-            ...(ownerTags.length > 0 && { ownerTags }),
+            ...tagFilter.params,
             ...(hasRequestedIds && { requestedIds })
         };
 
@@ -295,6 +297,30 @@ class QueryBuilder {
         return clauses.join(' AND ');
     }
 
+    /**
+     * Builds one HAVING `hasAny` per tag clause, so each AND-ed security condition of the
+     * query is applied on its own instead of being merged into one list
+     *
+     * @param {string[][]} accessTagClauses - AND-ed access tag clauses
+     * @param {string[][]} ownerTagClauses - AND-ed owner tag clauses
+     * @returns {{clauses: string[], params: Object}} HAVING conditions and their parameters
+     * @private
+     */
+    static _buildTagClauseFilter(accessTagClauses, ownerTagClauses) {
+        const clauses = [];
+        const params = {};
+        for (const [column, prefix, tagClauses] of [
+            ['access_tags', 'accessTags', accessTagClauses],
+            ['owner_tags', 'ownerTags', ownerTagClauses]
+        ]) {
+            tagClauses.forEach((codes, index) => {
+                const name = `${prefix}${index}`;
+                clauses.push(`hasAny(argMaxMerge(${column}), {${name}:Array(String)})`);
+                params[name] = codes;
+            });
+        }
+        return { clauses, params };
+    }
 }
 
 module.exports = { QueryBuilder };
