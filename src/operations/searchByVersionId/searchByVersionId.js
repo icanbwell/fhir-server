@@ -147,7 +147,7 @@ class SearchByVersionIdOperation {
 
     /**
      * Reads one version from ClickHouse (resource types listed in
-     * RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES). The URL id must be the resource `_uuid` or `id|owner`.
+     * RESOURCE_HISTORY_KAFKA_RESOURCES). The URL id must be the resource `_uuid` or `id|owner`.
      * @param {Object} params
      * @param {string} params.resourceType
      * @param {ParsedArgs} params.parsedArgs
