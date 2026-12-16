@@ -9,6 +9,8 @@ const { processDocsAsync } = require('./migrateHistoryToKafka');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LEASE_COLLECTION = 'HistoryReplayLease';
+/** Explicit server-side time limit for each MongoDB read of the job. */
+const MONGO_READ_TIMEOUT_MS = 60 * 1000;
 
 /**
  * Replays the history documents a failed Kafka produce left in MongoDB (see
@@ -43,11 +45,11 @@ function buildReplayFilter (runStart, lookbackDays) {
  * @returns {Promise<{backlog: number, oldestPendingAgeSeconds: number}>}
  */
 async function measureBacklogAsync (collection, filter, runStart) {
-    const backlog = await collection.countDocuments(filter);
+    const backlog = await collection.countDocuments(filter, { maxTimeMS: MONGO_READ_TIMEOUT_MS });
     if (backlog === 0) {
         return { backlog, oldestPendingAgeSeconds: 0 };
     }
-    const [oldest] = await collection.find(filter).sort({ _id: 1 }).limit(1).toArray();
+    const [oldest] = await collection.find(filter).sort({ _id: 1 }).limit(1).maxTimeMS(MONGO_READ_TIMEOUT_MS).toArray();
     const ageMs = oldest ? runStart.getTime() - oldest._id.getTimestamp().getTime() : 0;
     return { backlog, oldestPendingAgeSeconds: Math.max(0, Math.round(ageMs / 1000)) };
 }
@@ -89,7 +91,8 @@ async function replayTypeAsync ({
         const batchFilter = lastId
             ? { _id: { $gt: lastId, $lt: filter._id.$lt } }
             : filter;
-        const docs = await collection.find(batchFilter).sort({ _id: 1 }).limit(Math.min(config.batchSize, budget)).toArray();
+        const docs = await collection.find(batchFilter).sort({ _id: 1 })
+            .limit(Math.min(config.batchSize, budget)).maxTimeMS(MONGO_READ_TIMEOUT_MS).toArray();
         if (docs.length === 0) {
             break;
         }

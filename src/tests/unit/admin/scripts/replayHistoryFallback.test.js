@@ -66,6 +66,7 @@ const makeCollection = (docs) => {
             const cursor = {
                 sort: () => { rows = [...rows].sort((x, y) => x._id.toHexString().localeCompare(y._id.toHexString())); return cursor; },
                 limit: (n) => { rows = rows.slice(0, n); return cursor; },
+                maxTimeMS: () => cursor,
                 toArray: async () => rows
             };
             return cursor;
@@ -326,13 +327,37 @@ describe('replayHistoryFallback', () => {
             expect(lease.releaseAsync).toHaveBeenCalledTimes(1);
         });
 
-        test('only touches the types it is given, and skips a type whose produce is not enabled', async () => {
+        test('skips a type whose produce is not enabled without reading its collection', async () => {
             process.env.ENABLE_EVENTS_KAFKA_V2 = '0';
             const getCollectionAsync = jest.fn();
 
             const code = await run({}, { getCollectionAsync, resourceTypes: ['Composition'] });
 
             expect(code).toBe(0);
+            expect(getCollectionAsync).not.toHaveBeenCalled();
+        });
+
+        test('shares maxDocsPerRun across types: the second type only gets what the first left', async () => {
+            process.env.RESOURCE_HISTORY_KAFKA_RESOURCES = 'Composition,Observation';
+            const composition = makeCollection(['a', 'b'].map((u, i) => historyDoc(u, '2026-12-15T09:00:00.000Z', i)));
+            const observation = makeCollection(['c', 'd'].map((u, i) => historyDoc(u, '2026-12-15T09:00:00.000Z', i)));
+
+            const code = await run(
+                { Composition: composition, Observation: observation },
+                { config: { ...CONFIG, maxDocsPerRun: 3 }, resourceTypes: ['Composition', 'Observation'] }
+            );
+
+            expect(code).toBe(0);
+            expect(composition.docs).toHaveLength(0);
+            expect(observation.docs).toHaveLength(1);
+        });
+
+        test('stops starting types once the deadline has passed', async () => {
+            const times = [RUN_START, new Date(RUN_START.getTime() + 601 * 1000)];
+            const getCollectionAsync = jest.fn(async () => makeCollection([]));
+
+            await run({}, { getCollectionAsync, now: () => times.shift() ?? times[0] ?? new Date(RUN_START.getTime() + 601 * 1000) });
+
             expect(getCollectionAsync).not.toHaveBeenCalled();
         });
 

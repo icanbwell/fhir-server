@@ -11,6 +11,15 @@ const DEFAULTS = Object.freeze({
 /** keys whose value is a positive integer; `flushWaitSeconds` may also be 0 */
 const POSITIVE_INTEGER_KEYS = ['lookbackDays', 'batchSize', 'maxDocsPerRun', 'maxRunSeconds', 'lockTtlSeconds'];
 const NON_NEGATIVE_INTEGER_KEYS = ['flushWaitSeconds'];
+/** Upper bounds, so a typo cannot turn into an enormous window or an invalid date. */
+const MAX_VALUES = Object.freeze({
+    lookbackDays: 365,
+    batchSize: 10000,
+    maxDocsPerRun: 10000000,
+    maxRunSeconds: 86400,
+    lockTtlSeconds: 86400,
+    flushWaitSeconds: 600
+});
 
 /**
  * @param {string} key
@@ -25,6 +34,9 @@ function parseInteger (key, value, allowZero) {
     const number = Number(value);
     if (!allowZero && number === 0) {
         throw new Error(`RESOURCE_HISTORY_REPLAY_CONFIG: ${key} must be greater than 0`);
+    }
+    if (number > MAX_VALUES[key]) {
+        throw new Error(`RESOURCE_HISTORY_REPLAY_CONFIG: ${key} must be at most ${MAX_VALUES[key]}, got ${number}`);
     }
     return number;
 }
@@ -69,4 +81,4 @@ function parseHistoryReplayConfig (raw) {
     return config;
 }
 
-module.exports = { parseHistoryReplayConfig, HISTORY_REPLAY_CONFIG_DEFAULTS: DEFAULTS };
+module.exports = { parseHistoryReplayConfig };

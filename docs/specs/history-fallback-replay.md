@@ -46,6 +46,9 @@ keys and invalid values fail fast at startup.
 | `lockTtlSeconds` | `900` | Lease expiry; must exceed the time of one batch |
 | `flushWaitSeconds` | `65` | Wait before exit so the periodic metric exporter sends the last values |
 
+Upper bounds: `lookbackDays` 365, `batchSize` 10000, `maxDocsPerRun` 10000000, `maxRunSeconds` and
+`lockTtlSeconds` 86400, `flushWaitSeconds` 600. MongoDB reads of the job carry a 60 second server time limit.
+
 Example: `enabled=true,lookbackDays=7,batchSize=200,maxRunSeconds=300`.
 
 ## Goals / non-goals / anti-goals
