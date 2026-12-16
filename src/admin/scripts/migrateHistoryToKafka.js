@@ -440,7 +440,7 @@ function findRefusalReason ({
     }
     if (!historyKafkaProducer.isEnabledFor(resourceType)) {
         return 'history Kafka produce is not enabled for this resource type; set ENABLE_EVENTS_KAFKA_V2 and add ' +
-            'it to RESOURCE_HISTORY_KAFKA_RESOURCES';
+            'it to RESOURCE_HISTORY_KAFKA_RESOURCES (Group and GroupMember are never enabled)';
     }
     if (historyTableHasTtl) {
         return `${TABLES.RESOURCE_HISTORY} still has a TTL, so records older than it would be lost; remove it first ` +
