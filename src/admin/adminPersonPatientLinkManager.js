@@ -1,13 +1,20 @@
 const { DatabaseQueryFactory } = require('../dataLayer/databaseQueryFactory');
 const { FhirOperationsManager } = require('../operations/fhirOperationsManager');
 const { PostSaveProcessor } = require('../dataLayer/postSaveProcessor');
-const { assertTypeEquals } = require('../utils/assertType');
-const { isUuid } = require('../utils/uid.util');
+const { assertTypeEquals, assertIsValid } = require('../utils/assertType');
 const { SecurityTagSystem } = require('../utils/securityTagSystem');
 const { VERSIONS } = require('../middleware/fhir/utils/constants');
+const { R4ArgsParser } = require('../operations/query/r4ArgsParser');
 const { RemoveHelper } = require('../operations/remove/removeHelper');
 const { CompositionGenerationEventProducer } = require('../utils/compositionGenerationEventProducer');
 const { AdminWriteRunner } = require('./adminWriteRunner');
+const { assertLiteralAdminId } = require('../operations/writePipeline/operations/admin/responder');
+const {
+    ADMIN_OPERATION_NAME,
+    LOOKUP_LIMIT,
+    adminLookupIdOf,
+    adminMultipleFoundError
+} = require('../operations/writePipeline/steps/load/adminTargetLoader');
 
 const maximumRecursionDepth = 5;
 const patientReferencePrefix = 'Patient/';
@@ -24,6 +31,9 @@ class AdminPersonPatientLinkManager {
      * @param {RemoveHelper} removeHelper
      * @param {CompositionGenerationEventProducer} compositionGenerationEventProducer
      * @param {AdminWriteRunner} adminWriteRunner
+     * @param {{findAsync: function(Object): Promise<Object[]>}} accessFilteredFinder finds the
+     *   Persons the caller can access, with the same call as `AccessFilteredFinder.findAsync`
+     * @param {R4ArgsParser} r4ArgsParser
      */
     constructor (
         {
@@ -32,7 +42,9 @@ class AdminPersonPatientLinkManager {
             postSaveProcessor,
             removeHelper,
             compositionGenerationEventProducer,
-            adminWriteRunner
+            adminWriteRunner,
+            accessFilteredFinder,
+            r4ArgsParser
         }
     ) {
         /**
@@ -70,6 +82,21 @@ class AdminPersonPatientLinkManager {
          */
         this.adminWriteRunner = adminWriteRunner;
         assertTypeEquals(adminWriteRunner, AdminWriteRunner);
+
+        /**
+         * @type {{findAsync: function(Object): Promise<Object[]>}}
+         */
+        this.accessFilteredFinder = accessFilteredFinder;
+        assertIsValid(
+            typeof accessFilteredFinder?.findAsync === 'function',
+            'AdminPersonPatientLinkManager needs an access-filtered finder'
+        );
+
+        /**
+         * @type {R4ArgsParser}
+         */
+        this.r4ArgsParser = r4ArgsParser;
+        assertTypeEquals(r4ArgsParser, R4ArgsParser);
     }
 
     /**
@@ -294,7 +321,9 @@ class AdminPersonPatientLinkManager {
     /**
      * deletes a Person and remove any links to it. Each Person that links to it, in any tenant,
      * has the link removed through the admin write runner's cleanup operation, and is answered
-     * with the id it is stored with.
+     * with the id it is stored with. The Person is named and found as the admin writes find their
+     * target, before any link is removed: an id that is not one literal is a 400, and a plain id
+     * that matches more than one Person the caller can delete is a 400 that asks for the `_uuid`.
      * @param {import('http').IncomingMessage} req
      * @param {string} requestId
      * @param {string} personId
@@ -302,7 +331,33 @@ class AdminPersonPatientLinkManager {
      */
     async deletePersonAsync ({ req, requestId, personId }) {
         personId = personId.replace('Person/', '');
+        // the admin writes' id rules: a `_uuid`, an id or `id|authority`, read as one literal
+        assertLiteralAdminId({ name: 'personId', id: personId });
         const requestInfo = this.fhirOperationsManager.getRequestInfo(req);
+        const lookupId = adminLookupIdOf({ id: personId });
+
+        // `id` is not unique across tenants: find the Person through the caller's access filter,
+        // before any link is removed, so a refused or ambiguous request changes nothing
+        const personsFound = await this.accessFilteredFinder.findAsync({
+            requestInfo,
+            base_version,
+            resourceType: 'Person',
+            parsedArgs: this.r4ArgsParser.parseArgs({
+                resourceType: 'Person',
+                args: { base_version, id: lookupId }
+            }),
+            accessRequested: 'd',
+            currentOperationName: ADMIN_OPERATION_NAME,
+            limit: LOOKUP_LIMIT
+        });
+        if (personsFound.length > 1) {
+            throw adminMultipleFoundError({ resourceType: 'Person', id: personId });
+        }
+        const [personToDelete] = personsFound;
+
+        // an `id|authority` names one Person by its `_uuid`: remove only the links to that `_uuid`
+        const namesUuid = lookupId !== personId;
+        const deletedPersonId = namesUuid ? lookupId : personId;
 
         /**
          * @type {DatabaseQueryManager}
@@ -317,9 +372,9 @@ class AdminPersonPatientLinkManager {
          */
         const personsLinkingToThisPersonId = await databaseQueryManager.findAsync(
             {
-                query: {
-                    'link.target.reference': `Person/${personId}`
-                }
+                query: namesUuid
+                    ? { 'link.target._uuid': `Person/${lookupId}` }
+                    : { 'link.target.reference': `Person/${personId}` }
             }
         );
         const parentPersonResponses = [];
@@ -329,7 +384,7 @@ class AdminPersonPatientLinkManager {
             await this.adminWriteRunner.runAsync({
                 operation: 'removeLinkToDeletedPerson',
                 req,
-                input: { personId: parentPerson._uuid, deletedPersonId: personId }
+                input: { personId: parentPerson._uuid, deletedPersonId }
             });
             parentPersonResponses.push({
                 message: `Removed link from Person/${parentPerson.id} to Person/${personId}`,
@@ -337,10 +392,6 @@ class AdminPersonPatientLinkManager {
                 externalPersonId: personId
             });
         }
-
-        const personToDelete = await databaseQueryManager.fastFindOneAsync({
-            query: { [isUuid(personId) ? '_uuid' : 'id']: personId }
-        });
 
         if (!personToDelete) {
             return {

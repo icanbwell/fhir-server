@@ -11,12 +11,23 @@
  *
  * POST, PUT and $merge never promote: when the Group's member[] (for $merge, the merged result)
  * exceeds that same configManager.groupMemberPromotionLimit, the write is rejected with too-costly,
- * pointing to PATCH. So an embedded Group never holds more than the promotion limit.
- * $merge reports that as the Group's own failed entry; the rest of the batch is unaffected.
+ * pointing to PATCH. $merge reports that as the Group's own failed entry; the rest of the batch is
+ * unaffected.
+ *
+ * Promotion needs an entity.reference on every member. A Group over the limit with a member
+ * that has none is neither promoted nor rejected: every write stores it embedded and logs the
+ * skip.
  *
  * ENABLE_EXTENDED_GROUP is turned on for the suite's tests (off by default in jest).
  */
 const { describe, test, beforeAll, afterAll, beforeEach, afterEach, expect, jest } = require('@jest/globals');
+
+const mockLogInfo = jest.fn();
+jest.mock('../../../operations/common/logging', () => ({
+    ...jest.requireActual('../../../operations/common/logging'),
+    logInfo: (...args) => mockLogInfo(...args)
+}));
+
 const { Collection } = require('mongodb');
 const { commonBeforeEach, commonAfterEach, createTestRequest, getTestContainer, getHeaders, getHeadersJsonPatch } = require('../common');
 const { GROUP_MEMBER_COLLECTION_NAME, GROUP_MEMBER_HISTORY_COLLECTION_NAME } = require('../../../constants');
@@ -45,6 +56,25 @@ function groupBody(groupId, members) {
     return { resourceType: 'Group', id: groupId, type: 'person', actual: true, meta: defaultMeta(), member: members };
 }
 
+const SKIP_LOG_MESSAGE = 'Group kept embedded past the promotion limit';
+const REJECT_LOG_MESSAGE = 'Group rejected over the non-promotable member limit';
+
+/**
+ * Members identified only by entity.identifier, so they have no entity.reference.
+ */
+function buildMembersWithoutReference(count, prefix) {
+    return Array.from({ length: count }, (_, i) => ({
+        entity: { identifier: { system: 'http://test-system.com/member', value: `${prefix}-${i}` } }
+    }));
+}
+
+/**
+ * A PATCH op that appends one member without an entity.reference.
+ */
+function addNoRefOp(prefix) {
+    return { op: 'add', path: '/member/-', value: buildMembersWithoutReference(1, prefix)[0] };
+}
+
 function addMemberOps(references) {
     return references.map((reference) => ({ op: 'add', path: '/member/-', value: { entity: { reference } } }));
 }
@@ -69,6 +99,7 @@ describe('Group promotion to extended member storage', () => {
     });
 
     beforeEach(() => {
+        mockLogInfo.mockClear();
         savedLimit = process.env.MAX_GROUP_MEMBERS_PER_PUT;
         savedPromotionLimit = process.env.GROUP_MEMBER_PROMOTION_LIMIT;
         // Deliberately high: POST, PUT and $merge reject on GROUP_MEMBER_PROMOTION_LIMIT, not this.
@@ -313,6 +344,377 @@ describe('Group promotion to extended member storage', () => {
         });
     });
 
+    /**
+     * The fields of each skip log the writes so far emitted, in order.
+     */
+    function skipLogs() {
+        return mockLogInfo.mock.calls
+            .filter(([message]) => message === SKIP_LOG_MESSAGE)
+            .map(([, fields]) => fields);
+    }
+
+    /**
+     * The fields of each log for a Group rejected over GROUP_NON_PROMOTABLE_MEMBER_LIMIT, in order.
+     */
+    function rejectLogs() {
+        return mockLogInfo.mock.calls
+            .filter(([message]) => message === REJECT_LOG_MESSAGE)
+            .map(([, fields]) => fields);
+    }
+
+    describe('a Group with a member missing entity.reference stays embedded past the limit', () => {
+        test('PATCH: keeps member[] inline, writes no roster and logs the skip once', async () => {
+            const created = await createGroup({ member: buildMembers(3, 'patch-no-ref') });
+            expect(created.status).toBe(201);
+            const groupId = created.body.id;
+
+            const patchResp = await patchGroup(groupId, [addNoRefOp('patch-no-ref')]);
+
+            expect(patchResp.status).toBe(200);
+            expect((await getGroupDoc(groupId)).meta.versionId).toBe('2');
+            await expectNotPromoted(groupId, 4);
+            expect(skipLogs()).toEqual([
+                { groupId, operation: 'patch', memberCount: 4, membersWithoutReference: 1 }
+            ]);
+            expect(JSON.stringify(skipLogs())).not.toContain('patch-no-ref-0');
+        });
+
+        test('POST: is stored embedded and logs the skip once', async () => {
+            const createResp = await createGroup({
+                member: [
+                    ...buildMembers(3, 'post-no-ref'),
+                    ...buildMembersWithoutReference(1, 'post-no-ref')
+                ]
+            });
+
+            expect(createResp.status).toBe(201);
+            const groupId = createResp.body.id;
+            await expectNotPromoted(groupId, 4);
+            expect(skipLogs()).toEqual([
+                { groupId, operation: 'create', memberCount: 4, membersWithoutReference: 1 }
+            ]);
+        });
+
+        test('PUT-update: is stored embedded and logs the skip once', async () => {
+            const created = await createGroup({ member: buildMembers(2, 'put-update-no-ref') });
+            expect(created.status).toBe(201);
+            const groupId = created.body.id;
+
+            const putResp = await putGroup(groupId, [
+                ...buildMembers(3, 'put-update-no-ref'),
+                ...buildMembersWithoutReference(1, 'put-update-no-ref')
+            ]);
+
+            expect(putResp.status).toBe(200);
+            expect((await getGroupDoc(groupId)).meta.versionId).toBe('2');
+            await expectNotPromoted(groupId, 4);
+            expect(skipLogs()).toEqual([
+                { groupId, operation: 'update', memberCount: 4, membersWithoutReference: 1 }
+            ]);
+        });
+
+        test('PUT-insert (new id): is stored embedded and logs the skip once', async () => {
+            const groupId = 'put-insert-no-ref';
+
+            const putResp = await putGroup(groupId, [
+                ...buildMembers(3, 'put-insert-no-ref'),
+                ...buildMembersWithoutReference(1, 'put-insert-no-ref')
+            ]);
+
+            expect(putResp.status).toBe(201);
+            await expectNotPromoted(groupId, 4);
+            expect(skipLogs()).toEqual([
+                { groupId, operation: 'update', memberCount: 4, membersWithoutReference: 1 }
+            ]);
+        });
+
+        test('$merge-insert: stored embedded, one skip log, rest of batch written', async () => {
+            const groupId = 'merge-insert-no-ref';
+            const patientId = 'merge-insert-no-ref-patient';
+
+            const mergeResp = await mergeResources([
+                {
+                    resourceType: 'Patient',
+                    id: patientId,
+                    meta: defaultMeta('http://test-system.com/Patient')
+                },
+                groupBody(groupId, [
+                    ...buildMembers(3, 'merge-insert-no-ref'),
+                    ...buildMembersWithoutReference(1, 'merge-insert-no-ref')
+                ])
+            ]);
+
+            expect(mergeResp.status).toBe(200);
+            expect(mergeResp.body).toHaveLength(2);
+            const entryFor = (resourceType) =>
+                mergeResp.body.find((entry) => entry.resourceType === resourceType);
+            expect(entryFor('Patient')).toEqual(
+                expect.objectContaining({ id: patientId, created: true })
+            );
+            expect(entryFor('Group')).toEqual(
+                expect.objectContaining({ id: groupId, created: true })
+            );
+            await expectNotPromoted(groupId, 4);
+            expect(skipLogs()).toEqual([
+                { groupId, operation: 'merge', memberCount: 4, membersWithoutReference: 1 }
+            ]);
+        });
+
+        // The stored member without a reference survives the merge, so the merged result (not the
+        // incoming resource) is what keeps the Group embedded.
+        test('$merge-update: counted on the merged result', async () => {
+            const created = await createGroup({
+                member: [
+                    ...buildMembers(1, 'merge-update-no-ref'),
+                    ...buildMembersWithoutReference(1, 'merge-update-no-ref')
+                ]
+            });
+            expect(created.status).toBe(201);
+            const groupId = created.body.id;
+
+            const mergeResp = await mergeResources(
+                groupBody(groupId, buildMembers(2, 'merge-update-new'))
+            );
+
+            expect(mergeResp.status).toBe(200);
+            expect(mergeResp.body).toEqual(expect.objectContaining({ id: groupId, updated: true }));
+            await expectNotPromoted(groupId, 4);
+            expect(skipLogs()).toEqual([
+                { groupId, operation: 'merge', memberCount: 4, membersWithoutReference: 1 }
+            ]);
+        });
+
+        test('a further PATCH adding referenced members: still embedded, logs again', async () => {
+            const created = await createGroup({ member: buildMembers(3, 'further-patch') });
+            const groupId = created.body.id;
+            const addWithoutReference = await patchGroup(groupId, [addNoRefOp('further-patch')]);
+            expect(addWithoutReference.status).toBe(200);
+
+            const patchResp = await patchGroup(groupId, addMemberOps(['Patient/further-patch-3']));
+
+            expect(patchResp.status).toBe(200);
+            await expectNotPromoted(groupId, 5);
+            expect(skipLogs()).toEqual([
+                { groupId, operation: 'patch', memberCount: 4, membersWithoutReference: 1 },
+                { groupId, operation: 'patch', memberCount: 5, membersWithoutReference: 1 }
+            ]);
+        });
+
+        test('removing the last member without a reference promotes the Group', async () => {
+            const created = await createGroup({ member: buildMembers(3, 'then-promoted') });
+            const groupId = created.body.id;
+            // 3 referenced members, the one without a reference at index 3, a referenced one at 4
+            const addWithoutReference = await patchGroup(groupId, [addNoRefOp('then-promoted')]);
+            expect(addWithoutReference.status).toBe(200);
+            const addReferenced = await patchGroup(
+                groupId,
+                addMemberOps(['Patient/then-promoted-3'])
+            );
+            expect(addReferenced.status).toBe(200);
+            await expectNotPromoted(groupId, 5);
+            expect(skipLogs()).toHaveLength(2);
+
+            const removeResp = await patchGroup(groupId, [{ op: 'remove', path: '/member/3' }]);
+
+            expect(removeResp.status).toBe(200);
+            await expectPromoted(groupId, 4);
+            expect(skipLogs()).toHaveLength(2);
+        });
+
+        test('$validate: is not reported too-costly and logs nothing', async () => {
+            const body = groupBody('validate-no-ref', [
+                ...buildMembers(3, 'validate-no-ref'),
+                ...buildMembersWithoutReference(1, 'validate-no-ref')
+            ]);
+
+            const validateResp = await request
+                .post('/4_0_0/Group/$validate')
+                .send(body)
+                .set(getHeaders());
+
+            expect(validateResp.body.resourceType).toBe('OperationOutcome');
+            expect(JSON.stringify(validateResp.body)).not.toContain('too-costly');
+            expect(skipLogs()).toEqual([]);
+        });
+
+        test('$validate: still reports too-costly when every member has a reference', async () => {
+            const body = groupBody('validate-all-ref', buildMembers(4, 'validate-all-ref'));
+
+            const validateResp = await request
+                .post('/4_0_0/Group/$validate')
+                .send(body)
+                .set(getHeaders());
+
+            expect(JSON.stringify(validateResp.body)).toContain('too-costly');
+            expect(skipLogs()).toEqual([]);
+        });
+    });
+
+    // A Group kept embedded past the promotion limit by a member without entity.reference is
+    // capped by GROUP_NON_PROMOTABLE_MEMBER_LIMIT (5 here, over a promotion limit of 3).
+    describe('a Group with a member missing entity.reference is capped by GROUP_NON_PROMOTABLE_MEMBER_LIMIT', () => {
+        let savedCap;
+
+        beforeEach(() => {
+            savedCap = process.env.GROUP_NON_PROMOTABLE_MEMBER_LIMIT;
+            process.env.GROUP_NON_PROMOTABLE_MEMBER_LIMIT = '5';
+        });
+
+        afterEach(() => {
+            if (savedCap === undefined) {
+                delete process.env.GROUP_NON_PROMOTABLE_MEMBER_LIMIT;
+            } else {
+                process.env.GROUP_NON_PROMOTABLE_MEMBER_LIMIT = savedCap;
+            }
+        });
+
+        test('POST at the cap: stored embedded and logs the skip once', async () => {
+            const createResp = await createGroup({
+                member: [
+                    ...buildMembers(4, 'post-at-cap'),
+                    ...buildMembersWithoutReference(1, 'post-at-cap')
+                ]
+            });
+
+            expect(createResp.status).toBe(201);
+            const groupId = createResp.body.id;
+            await expectNotPromoted(groupId, 5);
+            expect(skipLogs()).toEqual([
+                { groupId, operation: 'create', memberCount: 5, membersWithoutReference: 1 }
+            ]);
+        });
+
+        test('POST over the cap: rejected with too-costly, nothing is written, the rejection is logged', async () => {
+            const createResp = await createGroup({
+                member: [
+                    ...buildMembers(5, 'post-over-cap'),
+                    ...buildMembersWithoutReference(1, 'post-over-cap')
+                ]
+            });
+
+            assertTooCostlyOperationOutcome(createResp, 6, 5);
+            const groupCollection = await getCollection(GROUP_COLLECTION_NAME);
+            expect(await groupCollection.countDocuments({
+                'member.entity.identifier.value': 'post-over-cap-0'
+            })).toBe(0);
+            expect(skipLogs()).toEqual([]);
+            expect(rejectLogs()).toEqual([
+                {
+                    groupId: expect.any(String),
+                    operation: 'create',
+                    memberCount: 6,
+                    membersWithoutReference: 1,
+                    limit: 5
+                }
+            ]);
+        });
+
+        test('PUT-update over the cap: rejected, the existing Group is unchanged', async () => {
+            const created = await createGroup({ member: buildMembers(2, 'put-over-cap') });
+            expect(created.status).toBe(201);
+            const groupId = created.body.id;
+
+            const putResp = await putGroup(groupId, [
+                ...buildMembers(5, 'put-over-cap'),
+                ...buildMembersWithoutReference(1, 'put-over-cap')
+            ]);
+
+            assertTooCostlyOperationOutcome(putResp, 6, 5);
+            expect((await getGroupDoc(groupId)).meta.versionId).toBe('1');
+            await expectNotPromoted(groupId, 2);
+            expect(skipLogs()).toEqual([]);
+            expect(rejectLogs()).toEqual([
+                { groupId, operation: 'update', memberCount: 6, membersWithoutReference: 1, limit: 5 }
+            ]);
+        });
+
+        test('$merge-update over the cap: counted on the merged result, the Group is unchanged', async () => {
+            const created = await createGroup({
+                member: [
+                    ...buildMembers(3, 'merge-over-cap'),
+                    ...buildMembersWithoutReference(1, 'merge-over-cap')
+                ]
+            });
+            expect(created.status).toBe(201);
+            const groupId = created.body.id;
+
+            const mergeResp = await mergeResources(
+                groupBody(groupId, buildMembers(2, 'merge-over-cap-new'))
+            );
+
+            expect(mergeResp.status).toBe(200);
+            expect(mergeResp.body).toEqual(expect.objectContaining({
+                id: groupId, created: false, updated: false
+            }));
+            expect(mergeResp.body.issue.code).toBe('too-costly');
+            expect(mergeResp.body.issue.diagnostics).toContain('6 > 5');
+            expect((await getGroupDoc(groupId)).meta.versionId).toBe('1');
+            await expectNotPromoted(groupId, 4);
+            expect(rejectLogs()).toEqual([
+                { groupId, operation: 'merge', memberCount: 6, membersWithoutReference: 1, limit: 5 }
+            ]);
+        });
+
+        test('PATCH over the cap: rejected, the Group keeps its members and version', async () => {
+            const created = await createGroup({ member: buildMembers(3, 'patch-over-cap') });
+            const groupId = created.body.id;
+            expect((await patchGroup(groupId, [addNoRefOp('patch-over-cap')])).status).toBe(200);
+            const atCap = await patchGroup(groupId, addMemberOps(['Patient/patch-over-cap-3']));
+            expect(atCap.status).toBe(200);
+            await expectNotPromoted(groupId, 5);
+
+            const patchResp = await patchGroup(groupId, addMemberOps(['Patient/patch-over-cap-4']));
+
+            assertTooCostlyOperationOutcome(patchResp, 6, 5);
+            expect((await getGroupDoc(groupId)).meta.versionId).toBe('3');
+            await expectNotPromoted(groupId, 5);
+            expect(skipLogs()).toHaveLength(2);
+            expect(rejectLogs()).toEqual([
+                { groupId, operation: 'patch', memberCount: 6, membersWithoutReference: 1, limit: 5 }
+            ]);
+        });
+
+        test('PATCH that brings the Group back to the cap is accepted', async () => {
+            const created = await createGroup({
+                member: [
+                    ...buildMembers(3, 'back-to-cap'),
+                    ...buildMembersWithoutReference(2, 'back-to-cap')
+                ]
+            });
+            expect(created.status).toBe(201);
+            const groupId = created.body.id;
+            process.env.GROUP_NON_PROMOTABLE_MEMBER_LIMIT = '4';
+
+            const patchResp = await patchGroup(groupId, [{ op: 'remove', path: '/member/0' }]);
+
+            expect(patchResp.status).toBe(200);
+            await expectNotPromoted(groupId, 4);
+        });
+
+        test('does not apply when every member has a reference: rejected at the promotion limit', async () => {
+            const createResp = await createGroup({ member: buildMembers(6, 'all-ref-over-cap') });
+
+            assertTooCostlyOperationOutcome(createResp, 6, 3);
+            expect(createResp.body.issue[0].diagnostics).toContain('(6 > 3)');
+        });
+
+        test('$validate over the cap: reports too-costly and logs neither a skip nor a rejection', async () => {
+            const body = groupBody('validate-over-cap', [
+                ...buildMembers(5, 'validate-over-cap'),
+                ...buildMembersWithoutReference(1, 'validate-over-cap')
+            ]);
+
+            const validateResp = await request
+                .post('/4_0_0/Group/$validate')
+                .send(body)
+                .set(getHeaders());
+
+            expect(JSON.stringify(validateResp.body)).toContain('too-costly');
+            expect(skipLogs()).toEqual([]);
+            expect(rejectLogs()).toEqual([]);
+        });
+    });
+
     describe('PATCH promotes', () => {
         test('standard PATCH add ops on an embedded Group crossing the limit succeed and promote', async () => {
             const created = await createGroup({ member: buildMembers(2, 'patch-cross') });
@@ -359,22 +761,6 @@ describe('Group promotion to extended member storage', () => {
             expect(groupDoc.member).toBeUndefined();
             expect(parseInt(groupDoc.meta.versionId, 10)).toBeGreaterThan(parseInt(firstVersionId, 10));
             expect(await getMemberRows(groupDoc._uuid)).toHaveLength(5);
-        });
-
-        test('a member missing entity.reference rejects the whole PATCH instead of silently dropping the member', async () => {
-            const created = await createGroup({ member: buildMembers(3, 'missing-ref') });
-            expect(created.status).toBe(201);
-            const groupId = created.body.id;
-
-            const patchResp = await patchGroup(groupId, [
-                { op: 'add', path: '/member/-', value: { entity: { display: 'no reference on this one' } } }
-            ]);
-            expect(patchResp.status).toBeGreaterThanOrEqual(400);
-
-            // Validation runs before any roster write is attempted, so rejection is all-or-nothing
-            // -- not a partial promotion that writes the other 3 and drops the bad entry.
-            expect((await getGroupDoc(groupId)).meta.versionId).toBe('1');
-            await expectNotPromoted(groupId, 3);
         });
     });
 

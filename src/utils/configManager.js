@@ -1547,12 +1547,29 @@ class ConfigManager {
      * Maximum number of members an embedded Group's member[] may hold when ENABLE_EXTENDED_GROUP
      * is on. Above it, a PATCH promotes the Group to MongoDB-native extended member storage
      * (promoteExistingGroupIfNeeded), and a POST, PUT or $merge is rejected with too-costly,
-     * pointing to PATCH (getGroupMemberLimitError) -- see src/utils/groupPromotion.js.
+     * pointing to PATCH (getGroupMemberLimitError) -- see src/utils/groupPromotion.js. A Group with
+     * a member that has no entity.reference is exempt: it stays embedded past the limit, and the
+     * write is logged, up to groupNonPromotableMemberLimit.
      * Default: 50000.
      * @returns {number}
      */
     get groupMemberPromotionLimit() {
         return parseInt(env.GROUP_MEMBER_PROMOTION_LIMIT || '50000', 10);
+    }
+
+    /**
+     * Maximum number of members a Group may hold while it stays embedded past
+     * groupMemberPromotionLimit because a member has no entity.reference, so it cannot be promoted.
+     * Above it, a POST, PUT, $merge or PATCH is rejected with too-costly
+     * (getGroupMemberLimitError). It does not apply to a Group whose members all have an
+     * entity.reference, which is promoted or rejected at groupMemberPromotionLimit, nor when
+     * ENABLE_EXTENDED_GROUP is off. A value at or below groupMemberPromotionLimit leaves such a
+     * Group no room past that limit.
+     * Default: 50000.
+     * @returns {number}
+     */
+    get groupNonPromotableMemberLimit() {
+        return parseInt(env.GROUP_NON_PROMOTABLE_MEMBER_LIMIT || '50000', 10);
     }
 
     /**
@@ -1593,7 +1610,7 @@ class ConfigManager {
      * GroupMemberPatchStrategy.determineGroupMemberType, and the checks in
      * src/utils/groupPromotion.js: once member[] is over groupMemberPromotionLimit,
      * getGroupMemberLimitError rejects a POST/PUT/$merge and promoteExistingGroupIfNeeded promotes
-     * the Group to this storage on a PATCH.
+     * the Group to this storage on a PATCH, unless a member has no entity.reference.
      * Default: false -- when disabled, a Group already marked
      * `_extended: true` still has its member changes rejected on PUT/$merge (see
      * getExtendedGroupMemberWriteError) rather than silently falling back to the embedded regime

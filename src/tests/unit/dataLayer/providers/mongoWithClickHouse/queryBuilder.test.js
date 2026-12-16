@@ -78,40 +78,51 @@ describe('QueryBuilder', () => {
             expect(result.query).toContain('LIMIT {limit:UInt32}');
         });
 
-        test('includes accessTags in HAVING clause and query_params', () => {
+        test('includes an access tag clause in HAVING clause and query_params', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-123',
-                accessTags: ['tag1', 'tag2'],
-                ownerTags: [],
+                accessTagClauses: [['tag1', 'tag2']],
                 limit: 10
             });
 
-            expect(result.query).toContain('hasAny(argMaxMerge(access_tags), {accessTags:Array(String)})');
-            expect(result.query_params.accessTags).toEqual(['tag1', 'tag2']);
+            expect(result.query).toContain('hasAny(argMaxMerge(access_tags), {accessTags0:Array(String)})');
+            expect(result.query_params.accessTags0).toEqual(['tag1', 'tag2']);
         });
 
-        test('includes ownerTags in HAVING clause and query_params', () => {
+        test('includes an owner tag clause in HAVING clause and query_params', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-123',
-                accessTags: [],
-                ownerTags: ['owner1'],
+                ownerTagClauses: [['owner1']],
                 limit: 10
             });
 
-            expect(result.query).toContain('hasAny(argMaxMerge(owner_tags), {ownerTags:Array(String)})');
-            expect(result.query_params.ownerTags).toEqual(['owner1']);
+            expect(result.query).toContain('hasAny(argMaxMerge(owner_tags), {ownerTags0:Array(String)})');
+            expect(result.query_params.ownerTags0).toEqual(['owner1']);
         });
 
-        test('does not include accessTags/ownerTags in params when arrays are empty', () => {
+        test('applies each AND-ed tag clause as its own hasAny', () => {
             const result = QueryBuilder.buildFindGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-123',
-                accessTags: [],
-                ownerTags: [],
+                accessTagClauses: [['scope-a'], ['caller-b']],
                 limit: 10
             });
 
-            expect(result.query_params.accessTags).toBeUndefined();
-            expect(result.query_params.ownerTags).toBeUndefined();
+            expect(result.query).toContain(
+                'hasAny(argMaxMerge(access_tags), {accessTags0:Array(String)}) AND ' +
+                'hasAny(argMaxMerge(access_tags), {accessTags1:Array(String)})'
+            );
+            expect(result.query_params.accessTags0).toEqual(['scope-a']);
+            expect(result.query_params.accessTags1).toEqual(['caller-b']);
+        });
+
+        test('does not include tag params when there are no tag clauses', () => {
+            const result = QueryBuilder.buildFindGroupsByMemberQuery({
+                memberReferenceUuid: 'Patient/uuid-123',
+                limit: 10
+            });
+
+            expect(Object.keys(result.query_params).filter((key) => /Tags/.test(key))).toEqual([]);
+            expect(result.query).not.toContain('hasAny');
         });
 
         test('sets memberReferenceUuid to empty string when not provided', () => {
@@ -201,14 +212,14 @@ describe('QueryBuilder', () => {
         test('includes security tags when provided', () => {
             const result = QueryBuilder.buildCountGroupsByMemberQuery({
                 memberReferenceUuid: 'Patient/uuid-1',
-                accessTags: ['access1'],
-                ownerTags: ['owner1']
+                accessTagClauses: [['access1']],
+                ownerTagClauses: [['owner1']]
             });
 
-            expect(result.query).toContain('hasAny(argMaxMerge(access_tags), {accessTags:Array(String)})');
-            expect(result.query).toContain('hasAny(argMaxMerge(owner_tags), {ownerTags:Array(String)})');
-            expect(result.query_params.accessTags).toEqual(['access1']);
-            expect(result.query_params.ownerTags).toEqual(['owner1']);
+            expect(result.query).toContain('hasAny(argMaxMerge(access_tags), {accessTags0:Array(String)})');
+            expect(result.query).toContain('hasAny(argMaxMerge(owner_tags), {ownerTags0:Array(String)})');
+            expect(result.query_params.accessTags0).toEqual(['access1']);
+            expect(result.query_params.ownerTags0).toEqual(['owner1']);
         });
 
         test('does not include limit or offset', () => {
