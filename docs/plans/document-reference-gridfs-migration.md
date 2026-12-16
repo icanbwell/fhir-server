@@ -31,7 +31,9 @@ GridFS any more, GridFS can be retired.
 sorted by `_id`, batches, bounded concurrency, a Mongo session refreshed during long runs.
 
 - Two separate passes, live first and then history (`--collection live|history|both`). A pass
-  selects the documents that have a `_file_id` on any of the three paths.
+  selects the documents that have a `_file_id` on any of the three paths. The history pass uses the
+  history connection when `RESOURCE_HISTORY_MONGO_URL` is set and the main connection otherwise, as the
+  server does.
 - For each attachment the size is read from `fs.files.length`, which equals the byte length of the
   base64 string `Base64DataManager` measures, so the threshold is decided before anything is
   downloaded. The file is read whatever `metadata.active` says (older versions' files are already
@@ -66,6 +68,9 @@ through the real manager, so a difference between the copy and the manager fails
 - A `_file_id` whose GridFS file is missing: the attachment is left as it is, counted as
   `gridfs-missing`; the other attachments of the document are migrated.
 - A `meta.lastUpdated` that cannot be parsed: skipped and logged.
+- A document that would pass 16 MB with its inline attachments: not written, counted as `too-large`.
+- A key that already holds other bytes: the document is not written and is counted as `key-collision`;
+  the object is never overwritten.
 
 ## Parameters
 
@@ -73,11 +78,11 @@ through the real manager, so a difference between the copy and the manager fails
 | --- | --- |
 | `--collection` | `live`, `history` or `both` (default, live first) |
 | `--thresholdKB` | a number of 0 or more; default is the server setting `BASE64_FIELD_DATA_THRESHOLD_KB`; pass the value of the environment that is migrated |
-| `--dryRun` | counts attachments above and below the threshold and the bytes (from `fs.files.length`), writes nothing, downloads nothing |
+| `--dryRun` | counts attachments above and below the threshold and the bytes (from `fs.files.length`), reports documents that would pass 16 MB, writes nothing, downloads nothing; the closing line reads `Would migrate ...` |
 | `--batchSize`, `--concurrency` | whole numbers of 1 or more, defaults 1000 and 10 |
 | `--startId`, `--endId` | `_id` range of the collection that is walked; `startId` is exclusive, `endId` inclusive; need `--collection live` or `history` |
 | `--fromDate`, `--toDate` | range by the time encoded in `_id` |
-| `--count` | stop after that many documents of each collection that is walked |
+| `--count` | a whole number of 0 or more; stop after that many documents of each collection that is walked |
 | `--ids` | only these resource `_uuid`s; ids that matched nothing are reported |
 
 Typed parsing is declared in the script, so the forms of the admin-job workflow and of a plain command both work:
@@ -87,7 +92,10 @@ stays a string. Binary's script does not read them this way; that is a separate 
 ## Running
 
 1. Turn the DocumentReference cloud storage flag on in the environment first, so no new GridFS files
-   appear during the run, and make sure `DocumentReference` is not in the history cloud-storage
+   appear during the run. Every deployment of the server that reads or writes DocumentReference needs
+   it (the API, GraphQL, merge, the pipeline and the others that run this code), not only the one that
+   runs the script: a reader without the flag returns an attachment that moved to the bucket without
+   its data. Make sure `DocumentReference` is not in the history cloud-storage
    resource list. A real run refuses to start while `BASE64_FIELD_CLOUD_STORAGE_ENABLED` or
    `BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED` is off in the process that runs it; a dry run
    does not need them.
@@ -159,11 +167,12 @@ could remove the object of a write that is in flight.
 - Unit: parsing of the Action argument forms (`test.each`).
 - Integration, `migrateDocumentReferenceGridFsAttachments/`:
   - `processRecord`: big and small attachments on every path, the threshold boundary, already
-    migrated and mixed documents, missing GridFS file, key collision with other and with the same
-    bytes, version conflict, failed write (live object removed, history object kept), 16 MB, dry
-    run, two history versions sharing one object, an attachment that changed meanwhile.
+    migrated documents and mixed attachments (the others of the document are migrated), missing GridFS file, key collision with other and with the same
+    bytes, version conflict, failed write (live object removed, history object kept), 16 MB (also in a
+    dry run), dry run, two history versions sharing one object, an attachment that changed meanwhile.
   - `processAsync`: batches, `collection`, `count`, `startId` and `endId`, `ids`, a second run, dry
-    run, invalid parameters, the resume line.
+    run, invalid parameters (`thresholdKB`, `batchSize`, `concurrency`), a real run refused while a
+    flag is off, the resume line, the advice to run again without `--startId` after a failure.
   - `endToEnd`: documents written through the server with GridFS, migrated, then read by id, vread
     and `_history`, and written again with `$merge`.
 - Extra checks run outside the suite: all read paths (read, search, `_history`, vread, GraphQL v1

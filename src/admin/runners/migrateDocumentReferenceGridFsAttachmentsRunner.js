@@ -67,6 +67,10 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         }
         this.startId = startId;
         this.endId = endId;
+        // a count that is not a number must stop the run: NaN or a negative value would remove the limit
+        if (count !== undefined && count !== null && (!Number.isInteger(count) || count < 0)) {
+            throw new Error(`Invalid count: ${count}. Use a whole number of 0 or more`);
+        }
         this.count = count;
 
         if (uuids && uuids.length) {
@@ -539,8 +543,12 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                     await this._runPassAsync('live', mainClient, clientConfig, mainDb);
                 } else {
                     const historyConfig = await this.mongoDatabaseManager.getResourceHistoryConfigAsync();
-                    const historyClient = await this.mongoDatabaseManager.createClientAsync(historyConfig);
-                    clients.push(historyClient);
+                    // without a connection of its own the history lives in the main database, as the server reads it
+                    let historyClient = mainClient;
+                    if (historyConfig.connection) {
+                        historyClient = await this.mongoDatabaseManager.createClientAsync(historyConfig);
+                        clients.push(historyClient);
+                    }
                     await this._runPassAsync('history', historyClient, historyConfig, mainDb);
                 }
             }

@@ -44,8 +44,8 @@ async function main () {
         (c) => new MigrateDocumentReferenceGridFsAttachmentsRunner({
             mongoDatabaseManager: c.mongoDatabaseManager,
             adminLogger,
-            batchSize: parameters.batchSize || 1000,
-            concurrency: parameters.concurrency || 10,
+            batchSize: parameters.batchSize ?? 1000,
+            concurrency: parameters.concurrency ?? 10,
             thresholdKB,
             startId: parameters.startId,
             endId: parameters.endId,

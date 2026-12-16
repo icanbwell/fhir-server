@@ -159,13 +159,34 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processAsync', () => {
         ['batchSize', { batchSize: 0 }],
         ['batchSize', { batchSize: 2.5 }],
         ['concurrency', { concurrency: -3 }],
-        ['concurrency', { concurrency: NaN }]
+        ['concurrency', { concurrency: NaN }],
+        ['count', { count: NaN }],
+        ['count', { count: -1 }],
+        ['count', { count: 1.5 }]
     ])('rejects a %s that is not a usable number', (name, overrides) => {
         expect(() => S.buildRunner(clients, overrides)).toThrow(`Invalid ${name}`);
     });
 
     test('accepts a thresholdKB of 0, which sends every attachment to the bucket', () => {
         expect(() => S.buildRunner(clients, { thresholdKB: 0 })).not.toThrow();
+    });
+
+    test('accepts a count of 0, which migrates nothing', () => {
+        expect(() => S.buildRunner(clients, { count: 0 })).not.toThrow();
+    });
+
+    test('walks the history on the main client when the history config has no connection of its own', async () => {
+        await seed(2);
+        const runner = S.buildRunner(clients);
+        const manager = runner.mongoDatabaseManager;
+        const historyConfig = await manager.getResourceHistoryConfigAsync();
+        jest.spyOn(manager, 'getResourceHistoryConfigAsync').mockResolvedValue({ db_name: historyConfig.db_name });
+        const createClient = jest.spyOn(manager, 'createClientAsync');
+
+        await runner.processAsync();
+
+        expect(await pending('history')).toBe(0);
+        expect(createClient).toHaveBeenCalledTimes(1);
     });
 
     test.each([
