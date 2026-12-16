@@ -11,6 +11,10 @@ available again and deletes each from MongoDB only after the broker acknowledged
 
 - A standalone script, `src/admin/scripts/replayHistoryFallback.js`, run by a scheduler (one process
   per run, exits when done). It does nothing unless `RESOURCE_HISTORY_REPLAY_CONFIG` has `enabled=true`.
+  Run it as `node --require=./src/otel_instrumentation.js src/admin/scripts/replayHistoryFallback.js`;
+  without the flag the OpenTelemetry SDK does not start and the replay metrics are not exported.
+  Past `maxDocsPerRun` or `maxRunSeconds`, the remaining types are still measured (backlog and age
+  gauges) but nothing is replayed for them in that run.
 - Types: every type in `RESOURCE_HISTORY_KAFKA_RESOURCES` (which already excludes `Group`/`GroupMember`).
   Types not listed are never read or touched.
 - Window per run: documents inserted in `[runStart - lookbackDays, runStart)`, selected by the creation

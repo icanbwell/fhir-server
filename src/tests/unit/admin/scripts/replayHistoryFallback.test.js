@@ -330,13 +330,17 @@ describe('replayHistoryFallback', () => {
             expect(observation.docs).toHaveLength(1);
         });
 
-        test('stops starting types once the deadline has passed', async () => {
-            const times = [RUN_START, new Date(RUN_START.getTime() + 601 * 1000)];
-            const getCollectionAsync = jest.fn(async () => makeCollection([]));
+        test('past the deadline a type is only measured: nothing is replayed, its backlog is still reported', async () => {
+            const collection = makeCollection([historyDoc('a', '2026-12-15T09:00:00.000Z')]);
+            const late = new Date(RUN_START.getTime() + 601 * 1000);
+            const times = [RUN_START];
 
-            await run({}, { getCollectionAsync, now: () => times.shift() ?? times[0] ?? new Date(RUN_START.getTime() + 601 * 1000) });
+            const code = await run({ Composition: collection }, { now: () => times.shift() ?? late });
 
-            expect(getCollectionAsync).not.toHaveBeenCalled();
+            expect(code).toBe(0);
+            expect(sentUuids()).toEqual([]);
+            expect(uuidsLeft(collection)).toEqual(['a']);
+            expect(collection.countDocuments).toHaveBeenCalled();
         });
 
         test('waits flushWaitSeconds before returning so the last metrics are exported', async () => {
