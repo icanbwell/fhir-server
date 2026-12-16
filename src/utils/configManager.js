@@ -10,6 +10,12 @@ const { DEFAULT_ASSURANCE_MINIMUM_LEVEL } = require('./personLinkAssuranceLevel'
 
 const env = process.env;
 
+/**
+ * Resource types never routed Kafka-first: a Group roster at a version is rebuilt from MongoDB
+ * GroupMember history, so neither type can lose its MongoDB history write or read from ClickHouse yet.
+ */
+const HISTORY_KAFKA_UNSUPPORTED_RESOURCES = ['Group', 'GroupMember'];
+
 class ConfigManager {
     /**
      * Helper method to parse comma-separated environment variables
@@ -1472,11 +1478,15 @@ class ConfigManager {
      * MongoDB), and `_history`, vread and search by version id are served from ClickHouse. Add a type
      * only after ClickHouse holds its complete history, because reads switch as soon as it is listed.
      * Empty (default) leaves every type on MongoDB. Requires the V2 Kafka cluster (ENABLE_EVENTS_KAFKA_V2).
+     * Group and GroupMember are ignored here: a Group roster at a version is rebuilt from MongoDB
+     * GroupMember history, so both stay on MongoDB.
      * Configuration: RESOURCE_HISTORY_KAFKA_RESOURCES=Observation,Condition
      * @return {string[]}
      */
     get resourceHistoryKafkaResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_KAFKA_RESOURCES, []).filter(Boolean);
+        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_KAFKA_RESOURCES, [])
+            .filter(Boolean)
+            .filter((resourceType) => !HISTORY_KAFKA_UNSUPPORTED_RESOURCES.includes(resourceType));
     }
 
     /**

@@ -177,13 +177,7 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
      */
     const migrateBinaryHistoryAsync = async (container, { keepMongoHistory = false } = {}) => {
         container.kafkaClientV2.clear();
-        const realCollection = await historyCollectionAsync(container);
-        // The job deletes what it delivers. Tests that read MongoDB afterwards keep the documents.
-        const collection = keepMongoHistory
-            ? Object.create(realCollection, {
-                deleteMany: { value: async (filter) => ({ deletedCount: await realCollection.countDocuments(filter) }) }
-            })
-            : realCollection;
+        const collection = await historyCollectionAsync(container);
         const docs = await collection.find({}).toArray();
         process.env[ROUTING_LIST] = 'Binary';
         let result;
@@ -194,7 +188,8 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
                 collection,
                 historyKafkaProducer: container.historyKafkaProducer,
                 requestId: 'synthetic-migration',
-                acceptsCloudStorageStubs: true
+                acceptsCloudStorageStubs: true,
+                keepMongo: keepMongoHistory
             });
         } finally {
             delete process.env[ROUTING_LIST];

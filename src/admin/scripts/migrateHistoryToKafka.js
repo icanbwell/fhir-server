@@ -66,6 +66,9 @@ Options:
   --workers <n>           Windows processed in parallel (default: 4)
   --read-batch-size <n>   Documents read from MongoDB per batch (default: 100)
   --kafka-batch-size <n>  Messages per Kafka produce call (default: RESOURCE_HISTORY_KAFKA_BATCH_SIZE, 50)
+  --keep-mongo            Produce to Kafka but do not delete from MongoDB. Use it to backfill a type before it
+                          is listed on the server, while the server still reads that type from MongoDB. A
+                          re-run produces the same records again, which ClickHouse collapses
   --dry-run               Count the records per window without producing or deleting
   --help, -h              Show this help
 `;
@@ -110,7 +113,7 @@ function parsePositiveInt (flag, raw) {
  * @param {string[]} argv
  * @returns {{start: Date, end: Date, resourceType: string, windowMinutes: number, workers: number,
  *     readBatchSize: number,
- *     dryRun: boolean, help: boolean}}
+ *     dryRun: boolean, keepMongo: boolean, help: boolean}}
  * @throws {Error} on invalid arguments
  */
 function parseArgs (argv) {
@@ -123,6 +126,7 @@ function parseArgs (argv) {
         readBatchSize: 100,
         kafkaBatchSize: null,
         dryRun: false,
+        keepMongo: false,
         help: false
     };
     for (let i = 0; i < argv.length; i++) {
@@ -150,6 +154,9 @@ function parseArgs (argv) {
                 break;
             case '--dry-run':
                 options.dryRun = true;
+                break;
+            case '--keep-mongo':
+                options.keepMongo = true;
                 break;
             case '--help':
             case '-h':
@@ -277,14 +284,16 @@ function deliveredFilter (ids, uuids) {
  * @param {string} params.requestId
  * @param {number|null} [params.kafkaBatchSize] messages per produce call; null uses the producer's setting
  * @param {boolean} [params.acceptsCloudStorageStubs] whether cloud-storage stubs are moved as they are
+ * @param {boolean} [params.keepMongo] produce only; leave the delivered records in MongoDB
  * @returns {Promise<{produced: number, deleted: number, failed: number}>}
  */
 async function processDocsAsync ({
     docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize = null,
-    acceptsCloudStorageStubs = false
+    acceptsCloudStorageStubs = false, keepMongo = false
 }) {
     const result = await produceAndDeleteAsync({
-        docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs
+        docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs,
+        keepMongo
     });
     logInfo('Batch done', {
         resourceType,
@@ -302,7 +311,8 @@ async function processDocsAsync ({
  * @returns {Promise<{produced: number, deleted: number, failed: number}>}
  */
 async function produceAndDeleteAsync ({
-    docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs
+    docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs,
+    keepMongo = false
 }) {
     // produceAsync treats a type it is not enabled for as "nothing to send" and reports no failures,
     // which here would delete records that never reached Kafka.
@@ -344,7 +354,7 @@ async function produceAndDeleteAsync ({
     }
 
     let deleted = 0;
-    if (deliveredIds.length > 0) {
+    if (deliveredIds.length > 0 && !keepMongo) {
         const result = await collection.deleteMany(deliveredFilter(deliveredIds, deliveredUuids));
         deleted = result.deletedCount;
         if (deleted !== deliveredIds.length) {
@@ -475,13 +485,14 @@ async function checkRefusalAsync ({
  * @param {boolean} params.dryRun
  * @param {number|null} [params.kafkaBatchSize] messages per produce call; null uses the producer's setting
  * @param {boolean} [params.acceptsCloudStorageStubs] whether cloud-storage stubs are moved as they are
+ * @param {boolean} [params.keepMongo] produce only; leave the delivered records in MongoDB
  * @param {{aborted: boolean}|null} [params.abortFlag] when it is set the window stops reading after the batch
  *     in flight, so a stop does not wait for a long window to drain; records not read stay in MongoDB
  * @returns {Promise<{read: number, produced: number, deleted: number, failed: number}>}
  */
 async function migrateWindowAsync ({
     window, resourceType, collection, historyKafkaProducer, readBatchSize, dryRun, kafkaBatchSize = null,
-    acceptsCloudStorageStubs = false, abortFlag = null
+    acceptsCloudStorageStubs = false, keepMongo = false, abortFlag = null
 }) {
     const totals = { read: 0, produced: 0, deleted: 0, failed: 0 };
     if (dryRun) {
@@ -492,7 +503,8 @@ async function migrateWindowAsync ({
     const cursor = collection.find(windowFilter(window)).batchSize(readBatchSize);
     const flushAsync = async (docs) => {
         const result = await processDocsAsync({
-            docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs
+            docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs,
+            keepMongo
         });
         totals.produced += result.produced;
         totals.deleted += result.deleted;
@@ -602,7 +614,8 @@ async function main () {
         workers: options.workers,
         readBatchSize: options.readBatchSize,
         kafkaBatchSize: options.kafkaBatchSize ?? container.configManager.resourceHistoryKafkaBatchSize,
-        dryRun: options.dryRun
+        dryRun: options.dryRun,
+        keepMongo: options.keepMongo
     });
 
     const abortFlag = { aborted: false };
@@ -635,6 +648,7 @@ async function main () {
                     dryRun: options.dryRun,
                     kafkaBatchSize: options.kafkaBatchSize,
                     acceptsCloudStorageStubs,
+                    keepMongo: options.keepMongo,
                     abortFlag
                 });
                 totals.windows++;

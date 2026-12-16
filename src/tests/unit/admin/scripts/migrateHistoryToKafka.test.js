@@ -84,17 +84,17 @@ describe('migrateHistoryToKafka script', () => {
         test('reads every option', () => {
             const options = parseArgs([
                 '--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00', '--resource-type', 'Observation',
-                '--window-minutes', '5', '--workers', '8', '--read-batch-size', '100', '--kafka-batch-size', '25', '--dry-run'
+                '--window-minutes', '5', '--workers', '8', '--read-batch-size', '100', '--kafka-batch-size', '25', '--dry-run', '--keep-mongo'
             ]);
             expect(options).toMatchObject({
-                resourceType: 'Observation', windowMinutes: 5, workers: 8, readBatchSize: 100, kafkaBatchSize: 25, dryRun: true
+                resourceType: 'Observation', windowMinutes: 5, workers: 8, readBatchSize: 100, kafkaBatchSize: 25, dryRun: true, keepMongo: true
             });
             expect(options.end.toISOString()).toBe('2026-11-01T01:00:00.000Z');
         });
 
         test('defaults to Composition, 4 workers and 100 documents per read batch', () => {
             expect(parseArgs(['--start', '01-11-2026T00:00', '--end', '01-11-2026T01:00'])).toMatchObject({
-                resourceType: 'Composition', windowMinutes: 1, workers: 4, readBatchSize: 100, kafkaBatchSize: null, dryRun: false
+                resourceType: 'Composition', windowMinutes: 1, workers: 4, readBatchSize: 100, kafkaBatchSize: null, dryRun: false, keepMongo: false
             });
         });
 
@@ -314,6 +314,20 @@ describe('migrateHistoryToKafka script', () => {
             expect(logInfo).toHaveBeenCalledWith('Batch done', expect.objectContaining({
                 records: 2, firstUuid: 'u1', lastUuid: 'u2', produced: 2, deleted: 2, failed: 0
             }));
+        });
+
+        test('--keep-mongo produces the records and deletes nothing', async () => {
+            const collection = fakeCollection();
+            const docs = [historyDoc({ mongoId: 'm1', uuid: 'u1', recorded: '2026-11-01T10:00:31.123Z' })];
+
+            const result = await processDocsAsync({
+                docs, resourceType: 'Composition', collection, historyKafkaProducer: producer, requestId: 'r1',
+                keepMongo: true
+            });
+
+            expect(result).toEqual({ produced: 1, deleted: 0, failed: 0 });
+            expect(kafkaClientV2.sendCloudEventMessageAsync).toHaveBeenCalledTimes(1);
+            expect(collection.deleteMany).not.toHaveBeenCalled();
         });
 
         test.each([

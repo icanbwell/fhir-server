@@ -261,6 +261,8 @@ describe('HistoryKafkaProducer', () => {
             ['listed type', {}, 'Observation', true],
             ['another listed type', {}, 'Condition', true],
             ['unlisted type', {}, 'Patient', false],
+            ['GroupMember is never Kafka-first', { RESOURCE_HISTORY_KAFKA_RESOURCES: 'GroupMember,Group,Observation' }, 'GroupMember', false],
+            ['Group is never Kafka-first', { RESOURCE_HISTORY_KAFKA_RESOURCES: 'GroupMember,Group,Observation' }, 'Group', false],
             ['list empty (default)', { RESOURCE_HISTORY_KAFKA_RESOURCES: '' }, 'Observation', false],
             ['removed variable is ignored', { RESOURCE_HISTORY_KAFKA_RESOURCES: 'Condition', RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES: 'Observation' }, 'Observation', false],
             ['Kafka V2 disabled', { ENABLE_EVENTS_KAFKA_V2: '0' }, 'Observation', false]

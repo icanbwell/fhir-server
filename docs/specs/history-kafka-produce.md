@@ -49,7 +49,7 @@ the executor returns a document-size error), the history is lost: the documents 
 `fhir_history_mongo_fallback_failed_total{resource_type,reason}` (`reason=mongo_write_failed`) and logged
 (resource type, count, request id, reason; no ids or payloads), and the error is rethrown unchanged. Other types, and a type in only the produce
 list, keep the parallel write above. Enable a type only after its `_history` reads are served from
-ClickHouse. `GroupMember` must stay out of the list for now: Group vread rebuilds the roster from the
+ClickHouse. `Group` and `GroupMember` are ignored if listed (they stay on MongoDB): Group vread rebuilds the roster from the
 MongoDB `GroupMember_4_0_0_History` collection (`getMemberCursorAtAsync`). No ClickHouse `_history`/vread read path exists in this repo yet (the read path still queries
 only MongoDB), so listing a type before one ships hides its new versions from those reads. Retention
 is unchanged: neither MongoDB history nor `fhir.Resource_4_0_0_History` expires rows. After a broker-level failure (retries used up or timeout) the

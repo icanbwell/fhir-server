@@ -40,6 +40,11 @@ Types not in the list behave exactly as today with all three lists empty. Unset 
 
 ## Constraints
 
+- `Group` and `GroupMember` are never treated as listed, even when set: a Group roster at a version is
+  rebuilt from MongoDB GroupMember history, so both keep their MongoDB history write and read from MongoDB.
+- To backfill a type before listing it on the server, run the migrate script with `--keep-mongo`: it
+  produces the records and leaves them in MongoDB, which the server still reads until the type is listed.
+  A real run still needs the type in the script's own `RESOURCE_HISTORY_KAFKA_RESOURCES`.
 - Removed variables, if still set in a deployment, are ignored. The change notes that deployments must
   unset them and that a type must be backfilled before it is added to the list.
 - No ticket or incident IDs in code, comments, tests or docs.
