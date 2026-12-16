@@ -8,6 +8,7 @@ jest.mock('../../../operations/common/logging', () => ({
     logWarn: jest.fn(),
     logError: jest.fn()
 }));
+const { logInfo } = require('../../../operations/common/logging');
 const {
     buildReplayFilter,
     replayTypeAsync,
@@ -341,6 +342,14 @@ describe('replayHistoryFallback', () => {
             expect(sentUuids()).toEqual([]);
             expect(uuidsLeft(collection)).toEqual(['a']);
             expect(collection.countDocuments).toHaveBeenCalled();
+        });
+
+        test('logs a start message with the run settings when enabled', async () => {
+            await run({ Composition: makeCollection([]) });
+
+            expect(logInfo).toHaveBeenCalledWith('History replay started', expect.objectContaining({
+                resourceTypes: ['Composition'], lookbackDays: 7, batchSize: 2
+            }));
         });
 
         test('waits flushWaitSeconds before returning so the last metrics are exported', async () => {

@@ -165,6 +165,14 @@ async function runReplayAsync ({
     const runStart = now();
     const deadline = new Date(runStart.getTime() + config.maxRunSeconds * 1000);
     const totals = { replayed: 0, failed: 0 };
+    logInfo('History replay started', {
+        resourceTypes,
+        runStart: runStart.toISOString(),
+        lookbackDays: config.lookbackDays,
+        batchSize: config.batchSize,
+        maxDocsPerRun: config.maxDocsPerRun,
+        maxRunSeconds: config.maxRunSeconds
+    });
     let code = 0;
     try {
         for (const resourceType of resourceTypes) {
