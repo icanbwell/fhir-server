@@ -375,11 +375,12 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 );
                 return 'done';
             }
-            await this._cleanupLiveKeysAsync(ctx, newLiveKeys, uuid);
+            await this._cleanupUnreferencedLiveKeysAsync(current, ctx, newLiveKeys, uuid);
             return 'conflict';
         } catch (err) {
-            // a write error does not say whether the server applied it (lost acknowledgement, failover):
-            // look at the document before deleting objects it may now reference
+            // a write error does not say whether the server applied it (lost acknowledgement, failover), and a read
+            // after it can be stale: once the write was sent the uploaded objects are never deleted. An unused object
+            // is harmless, a rerun reuses it; a deleted object that the document now references loses the data.
             const applied = writeAttempted ? await this._countAppliedAsync(current, ctx, plan, $set) : 0;
             if (applied === plan.length) {
                 this.documentsMigrated += 1;
@@ -393,7 +394,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 return 'done';
             }
             this.documentsFailed += 1;
-            if (applied === 0) {
+            if (!writeAttempted) {
                 await this._cleanupLiveKeysAsync(ctx, newLiveKeys, uuid);
                 this.adminLogger.logError(`Failed for _id ${current._id} _uuid ${uuid} _file_id ${pendingFileIds}: ${err.message}`);
             } else {
@@ -404,6 +405,32 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
             }
             return 'done';
         }
+    }
+
+    /**
+     * After a lost version conflict: deletes this attempt's live objects, except those the stored document
+     * references (another run may have reused the same key and written a document that points at it).
+     * If the document cannot be read nothing is deleted.
+     */
+    async _cleanupUnreferencedLiveKeysAsync (current, ctx, newLiveKeys, uuid) {
+        try {
+            const stored = await ctx.collection.findOne({ _id: { $eq: current._id } });
+            if (stored) {
+                const root = ctx.kind === 'history' ? stored.resource : stored;
+                const referenced = new Set(this._attachmentsOf(root || {}, ctx.prefix)
+                    .filter((a) => a.attachment._blobMeta && a.attachment._blobMeta.hash)
+                    .map((a) => this._buildLiveKey(uuid, this._toEpochMs(a.attachment._blobMeta.lastUpdated), a.attachment._blobMeta.hash)));
+                for (let i = newLiveKeys.length - 1; i >= 0; i--) {
+                    if (referenced.has(newLiveKeys[i])) {
+                        newLiveKeys.splice(i, 1);
+                    }
+                }
+            }
+        } catch (readError) {
+            this.adminLogger.logError(`_id ${current._id}: could not read the document after the version conflict, the uploaded objects were kept: ${readError.message}`);
+            return;
+        }
+        await this._cleanupLiveKeysAsync(ctx, newLiveKeys, uuid);
     }
 
     /**

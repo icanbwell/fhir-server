@@ -165,7 +165,7 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
             expect(Object.keys(clients.live.uploadedData)).toHaveLength(1);
         });
 
-        test('a failed write removes the live object it uploaded', async () => {
+        test('a failed write keeps the live object it uploaded, because the write may have been applied', async () => {
             const doc = await liveDocumentWith({ content: [BIG] });
             const runner = S.buildRunner(clients);
             const ctx = await S.livePass(runner);
@@ -173,9 +173,52 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
 
             await runner.processRecordAsync(doc, ctx);
 
-            expect(clients.live.uploadedData).toEqual({});
+            expect(Object.keys(clients.live.uploadedData)).toHaveLength(1);
             expect(await stored(doc._id)).toEqual(doc);
-            expect(runner).toMatchObject({ documentsFailed: 1, orphanCleanups: 1 });
+            expect(runner).toMatchObject({ documentsFailed: 1, documentsMigrated: 0, orphanCleanups: 0 });
+        });
+
+        test('a stale read after a write error does not lead to deleting the object', async () => {
+            const doc = await liveDocumentWith({ content: [BIG] });
+            const runner = S.buildRunner(clients);
+            const ctx = await S.livePass(runner);
+            const realUpdateOne = ctx.collection.updateOne.bind(ctx.collection);
+            jest.spyOn(ctx.collection, 'updateOne').mockImplementation(async (...args) => {
+                await realUpdateOne(...args);
+                throw new Error('acknowledgement lost');
+            });
+            jest.spyOn(ctx.collection, 'findOne').mockResolvedValue(doc);
+
+            await runner.processRecordAsync(doc, ctx);
+
+            expect(Object.keys(clients.live.uploadedData)).toHaveLength(1);
+            expect(S.formsOf(await stored(doc._id)).content).toEqual(['cloud']);
+            expect(runner).toMatchObject({ documentsFailed: 1, orphanCleanups: 0 });
+        });
+
+        test('after losing the write to another run that uses the same object, keeps that object', async () => {
+            const doc = await liveDocumentWith({ content: [BIG] });
+            const runner = S.buildRunner(clients);
+            const ctx = await S.livePass(runner);
+            const hash = await computeContentHashAsync(BIG);
+            const realUpdateOne = ctx.collection.updateOne.bind(ctx.collection);
+            let first = true;
+            jest.spyOn(ctx.collection, 'updateOne').mockImplementation(async (...args) => {
+                if (first) {
+                    first = false;
+                    // the other run: same bytes, same key, its write lands first
+                    await realUpdateOne({ _id: doc._id }, {
+                        $set: { 'content.0.attachment._blobMeta': { hash, rawSize: Math.ceil(BIG.length / 1024), lastUpdated: doc.meta.lastUpdated } },
+                        $unset: { 'content.0.attachment._file_id': '' }
+                    });
+                }
+                return realUpdateOne(...args);
+            });
+
+            await runner.processRecordAsync(doc, ctx);
+
+            expect(Object.keys(clients.live.uploadedData)).toHaveLength(1);
+            expect(runner).toMatchObject({ orphanCleanups: 0, documentsFailed: 0 });
         });
 
         test('a write that was applied but reported an error keeps the live object and counts the document as migrated', async () => {
