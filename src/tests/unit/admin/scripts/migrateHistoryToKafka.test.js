@@ -216,20 +216,17 @@ describe('migrateHistoryToKafka script', () => {
             resourceType: 'Composition',
             dryRun: false,
             historyKafkaProducer: { isEnabledFor: () => true },
-            historyReadRouter: { readsFromClickHouse: () => true },
             historyTableHasTtl: false
         };
 
         test.each([
             ['every condition holds', {}, null],
             ['Kafka produce is off for the type', { historyKafkaProducer: { isEnabledFor: () => false } }, 'RESOURCE_HISTORY_KAFKA_RESOURCES'],
-            ['history is still read from MongoDB', { historyReadRouter: { readsFromClickHouse: () => false } }, 'RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES'],
             ['history is kept in cloud storage', { resourceType: 'Binary' }, null],
             ['the ClickHouse history table still has a TTL', { historyTableHasTtl: true }, 'REMOVE TTL'],
             ['a dry run, even when nothing else holds', {
                 dryRun: true,
                 historyKafkaProducer: { isEnabledFor: () => false },
-                historyReadRouter: { readsFromClickHouse: () => false },
                 historyTableHasTtl: true
             }, null]
         ])('when %s', (_name, overrides, expected) => {
@@ -246,7 +243,6 @@ describe('migrateHistoryToKafka script', () => {
         const ddlRow = (ddl) => [{ create_table_query: ddl }];
         const dependenciesWith = (queryAsync) => ({
             historyKafkaProducer: { isEnabledFor: () => true },
-            historyReadRouter: { readsFromClickHouse: () => true },
             clickHouseClientManager: queryAsync && { queryAsync, closeAsync: jest.fn().mockResolvedValue(undefined) }
         });
 

@@ -53,9 +53,9 @@ Usage: node src/admin/scripts/migrateHistoryToKafka.js --start <DD-MM-YYYYTHH:MM
 Times are UTC; --start is inclusive and --end exclusive. Records are selected by
 resource.meta.lastUpdated in windows of --window-minutes (default 1). MongoDB and Kafka connections come from the
 standard FHIR server environment. The resource type must be listed in
-RESOURCE_HISTORY_KAFKA_RESOURCES and RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES, and
-ENABLE_EVENTS_KAFKA_V2 must be on. Any run is refused while the ClickHouse history table still has a
-TTL (ENABLE_CLICKHOUSE must be on so it can be checked). Binary cloud-storage stubs (_ref) are moved
+RESOURCE_HISTORY_KAFKA_RESOURCES, and ENABLE_EVENTS_KAFKA_V2 must be on. Listing a type also switches its
+history reads to ClickHouse, so check the range with --dry-run first. Any run is refused while the
+ClickHouse history table still has a TTL (ENABLE_CLICKHOUSE must be on so it can be checked). Binary cloud-storage stubs (_ref) are moved
 as they are (their S3 content stays in the history bucket); _ref stubs of other types stay in MongoDB.
 
 Options:
@@ -419,12 +419,11 @@ async function resolveHistoryTableHasTtlAsync ({ dryRun, clickHouseClientManager
  * @param {string} params.resourceType
  * @param {boolean} params.dryRun
  * @param {{isEnabledFor: (resourceType: string) => boolean}} params.historyKafkaProducer
- * @param {{readsFromClickHouse: (resourceType: string) => boolean}} params.historyReadRouter
  * @param {boolean} params.historyTableHasTtl whether the ClickHouse history table still has a TTL
  * @returns {string|null}
  */
 function findRefusalReason ({
-    resourceType, dryRun, historyKafkaProducer, historyReadRouter, historyTableHasTtl
+    resourceType, dryRun, historyKafkaProducer, historyTableHasTtl
 }) {
     if (dryRun) {
         return null;
@@ -432,11 +431,6 @@ function findRefusalReason ({
     if (!historyKafkaProducer.isEnabledFor(resourceType)) {
         return 'history Kafka produce is not enabled for this resource type; set ENABLE_EVENTS_KAFKA_V2 and add ' +
             'it to RESOURCE_HISTORY_KAFKA_RESOURCES';
-    }
-    // Deleted records are gone from MongoDB, so _history and vread must already be served from ClickHouse.
-    if (!historyReadRouter.readsFromClickHouse(resourceType)) {
-        return 'history reads for this resource type still come from MongoDB; add it to ' +
-            'RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES first';
     }
     if (historyTableHasTtl) {
         return `${TABLES.RESOURCE_HISTORY} still has a TTL, so records older than it would be lost; remove it first ` +
@@ -452,13 +446,12 @@ function findRefusalReason ({
  * @param {string} params.resourceType
  * @param {boolean} params.dryRun
  * @param {{isEnabledFor: (resourceType: string) => boolean}} params.historyKafkaProducer
- * @param {{readsFromClickHouse: (resourceType: string) => boolean}} params.historyReadRouter
  * @param {{queryAsync: Function, closeAsync: Function}|null} params.clickHouseClientManager null when
  *     ENABLE_CLICKHOUSE is off
  * @returns {Promise<string|null>}
  */
 async function checkRefusalAsync ({
-    resourceType, dryRun, historyKafkaProducer, historyReadRouter, clickHouseClientManager
+    resourceType, dryRun, historyKafkaProducer, clickHouseClientManager
 }) {
     let historyTableHasTtl;
     try {
@@ -467,7 +460,7 @@ async function checkRefusalAsync ({
         return error.message;
     }
     return findRefusalReason({
-        resourceType, dryRun, historyKafkaProducer, historyReadRouter, historyTableHasTtl
+        resourceType, dryRun, historyKafkaProducer, historyTableHasTtl
     });
 }
 
@@ -589,7 +582,6 @@ async function main () {
         resourceType,
         dryRun: options.dryRun,
         historyKafkaProducer,
-        historyReadRouter: container.historyReadRouter,
         clickHouseClientManager: container.clickHouseClientManager
     });
     if (refusal) {
