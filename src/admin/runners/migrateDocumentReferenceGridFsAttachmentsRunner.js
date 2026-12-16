@@ -160,7 +160,8 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
      * @param {'live'|'history'} kind
      */
     _buildQuery (kind) {
-        const prefix = kind === 'history' ? 'resource.' : '';
+        // history versions saved in the old format keep the resource at the top level (no `resource` field)
+        const prefixes = kind === 'history' ? ['resource.', ''] : [''];
         const idFilter = {};
         if (this.startId) {
             idFilter.$gt = new ObjectId(this.startId);
@@ -177,13 +178,17 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
             idFilter.$lt = toId;
         }
         return {
-            $or: [
-                { [`${prefix}content.attachment._file_id`]: { $exists: true } },
-                { [`${prefix}extension.valueAttachment._file_id`]: { $exists: true } },
-                { [`${prefix}modifierExtension.valueAttachment._file_id`]: { $exists: true } }
+            $and: [
+                {
+                    $or: prefixes.flatMap((p) => [
+                        { [`${p}content.attachment._file_id`]: { $exists: true } },
+                        { [`${p}extension.valueAttachment._file_id`]: { $exists: true } },
+                        { [`${p}modifierExtension.valueAttachment._file_id`]: { $exists: true } }
+                    ])
+                },
+                ...(this.uuids ? [{ $or: prefixes.map((p) => ({ [`${p}_uuid`]: { $in: this.uuids } })) }] : [])
             ],
-            ...(Object.keys(idFilter).length ? { _id: idFilter } : {}),
-            ...(this.uuids ? { [`${prefix}_uuid`]: { $in: this.uuids } } : {})
+            ...(Object.keys(idFilter).length ? { _id: idFilter } : {})
         };
     }
 
@@ -217,7 +222,6 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
             collection,
             filesCollection: mainDb.collection('fs.files'),
             gridFsBucket: new GridFSBucket(mainDb),
-            prefix: kind === 'history' ? 'resource.' : '',
             cloudStorageClient: kind === 'history'
                 ? this.historyResourceCloudStorageClient
                 : this.base64FieldCloudStorageClient
@@ -235,7 +239,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
 
     /**
      * @param {Object} doc
-     * @param {{kind: string, collection: Object, filesCollection: Object, gridFsBucket: Object, prefix: string, cloudStorageClient: Object}} ctx
+     * @param {{kind: string, collection: Object, filesCollection: Object, gridFsBucket: Object, cloudStorageClient: Object}} ctx
      */
     async processRecordAsync (doc, ctx) {
         let current = doc;
@@ -256,12 +260,20 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
     }
 
     /**
+     * Where the resource is inside the stored document: under `resource` for history, except for old-format
+     * history versions, which hold the resource at the top level, like a live document.
+     */
+    _layoutOf (doc, ctx) {
+        return ctx.kind === 'history' && doc.resource ? { root: doc.resource, prefix: 'resource.' } : { root: doc, prefix: '' };
+    }
+
+    /**
      * @returns {Promise<'done'|'conflict'>}
      */
     async _attemptAsync (current, ctx) {
-        const root = ctx.kind === 'history' ? current.resource : current;
+        const { root, prefix } = this._layoutOf(current, ctx);
         const uuid = root._uuid;
-        const pending = this._attachmentsOf(root, ctx.prefix).filter((a) => a.attachment._file_id !== undefined);
+        const pending = this._attachmentsOf(root, prefix).filter((a) => a.attachment._file_id !== undefined);
         if (pending.length === 0) {
             this.documentsSkippedNothingToDo += 1;
             return 'done';
@@ -416,8 +428,8 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         try {
             const stored = await ctx.collection.findOne({ _id: { $eq: current._id } });
             if (stored) {
-                const root = ctx.kind === 'history' ? stored.resource : stored;
-                const referenced = new Set(this._attachmentsOf(root || {}, ctx.prefix)
+                const { root, prefix } = this._layoutOf(stored, ctx);
+                const referenced = new Set(this._attachmentsOf(root, prefix)
                     .filter((a) => a.attachment._blobMeta && a.attachment._blobMeta.hash)
                     .map((a) => this._buildLiveKey(uuid, this._toEpochMs(a.attachment._blobMeta.lastUpdated), a.attachment._blobMeta.hash)));
                 for (let i = newLiveKeys.length - 1; i >= 0; i--) {

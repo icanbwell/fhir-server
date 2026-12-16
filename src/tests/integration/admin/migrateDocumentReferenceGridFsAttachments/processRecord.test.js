@@ -323,6 +323,25 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
             expect(clients.live.uploadedData).toEqual({});
         });
 
+        test('migrates a version in the old format, where the resource is the document itself', async () => {
+            const fileId = await S.putGridFsFile(BIG);
+            const small = await S.putGridFsFile(SMALL);
+            const version = await S.insertHistoryOldFormat(S.buildDocument({ uuid: UUID, fileIds: { content: [fileId, small] } }));
+            const runner = S.buildRunner(clients);
+
+            await runner.processRecordAsync(version, await S.historyPass(runner));
+
+            const after = await storedHistory(version._id);
+            const hash = await computeContentHashAsync(BIG);
+            expect(after.resource).toBeUndefined();
+            expect(S.formsOf(after).content).toEqual(['cloud', 'inline']);
+            expect(after.content[0].attachment._blobMeta).toEqual({
+                hash, rawSize: Math.ceil(BIG.length / 1024), lastUpdated: version.meta.lastUpdated
+            });
+            expect(Object.keys(clients.history.uploadedData)).toEqual([`DocumentReference_4_0_0_History/${UUID}/${hash}`]);
+            expect(runner).toMatchObject({ documentsMigrated: 1, documentsFailed: 0 });
+        });
+
         test('a failed write leaves the history object, which other versions may use', async () => {
             const [version] = await twoVersionsOfOneFile();
             const runner = S.buildRunner(clients);

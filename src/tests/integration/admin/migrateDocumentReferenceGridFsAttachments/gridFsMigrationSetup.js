@@ -59,6 +59,13 @@ const insertHistory = async (document) => {
     return db.collection(HISTORY).findOne({ _id: insertedId });
 };
 
+/** A history version in the old format: the resource is the document itself, without the `resource` wrapper. */
+const insertHistoryOldFormat = async (document) => {
+    const db = await historyDb();
+    const { insertedId } = await db.collection(HISTORY).insertOne({ ...document });
+    return db.collection(HISTORY).findOne({ _id: insertedId });
+};
+
 const newClients = () => ({
     live: new MockS3Client({ bucketName: 'test-live-bucket', region: 'us-east-1' }),
     history: new MockS3Client({ bucketName: 'test-history-bucket', region: 'us-east-1' })
@@ -115,6 +122,6 @@ const gridFsFileCount = async () => (await mainDb()).collection('fs.files').coun
 
 module.exports = {
     GROUPS, LIVE, HISTORY,
-    buildDocument, buildRunner, enableDocumentReferenceFlags, formsOf, gridFsFileCount, historyDb, historyPass, insertHistory, insertLive, livePass,
+    buildDocument, buildRunner, enableDocumentReferenceFlags, formsOf, gridFsFileCount, historyDb, historyPass, insertHistory, insertHistoryOldFormat, insertLive, livePass,
     mainDb, newClients, putGridFsFile
 };

@@ -31,7 +31,9 @@ GridFS any more, GridFS can be retired.
 sorted by `_id`, batches, bounded concurrency, a Mongo session refreshed during long runs.
 
 - Two separate passes, live first and then history (`--collection live|history|both`). A pass
-  selects the documents that have a `_file_id` on any of the three paths. The history pass uses the
+  selects the documents that have a `_file_id` on any of the three paths. The history pass also
+  selects versions in the old format, where the resource is stored at the top level without the
+  `resource` wrapper. The history pass uses the
   history connection when `RESOURCE_HISTORY_MONGO_URL` is set and the main connection otherwise, as the
   server does.
 - For each attachment the size is read from `fs.files.length`, which equals the byte length of the

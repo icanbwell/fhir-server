@@ -83,6 +83,23 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processAsync', () => {
         expect(left).toEqual([String(ids.live[0]), String(ids.live[4])]);
     });
 
+    test.each([
+        ['without ids', undefined],
+        ['with ids', [uuidOf(1)]]
+    ])('history versions in the old format are found too %s', async (_name, uuids) => {
+        const fileId = await S.putGridFsFile(BIG);
+        const old = await S.insertHistoryOldFormat(S.buildDocument({ uuid: uuidOf(1), fileIds: { content: [fileId] } }));
+        const wrapped = await S.insertHistory(S.buildDocument({ uuid: uuidOf(1), fileIds: { content: [fileId] }, versionId: '2' }));
+        const runner = S.buildRunner(clients, { collection: 'history', ...(uuids ? { uuids } : {}) });
+
+        await runner.processAsync();
+
+        const db = (await S.historyDb()).collection(S.HISTORY);
+        expect(S.formsOf(await db.findOne({ _id: old._id })).content).toEqual(['cloud']);
+        expect(S.formsOf((await db.findOne({ _id: wrapped._id })).resource).content).toEqual(['cloud']);
+        expect(runner).toMatchObject({ documentsMigrated: 2, documentsFailed: 0 });
+    });
+
     test('ids restricts both collections and reports the ones that matched nothing', async () => {
         await seed(3);
         const runner = S.buildRunner(clients, { uuids: [uuidOf(2), uuidOf(9)] });
