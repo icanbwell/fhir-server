@@ -16,7 +16,9 @@ A type in `RESOURCE_HISTORY_KAFKA_RESOURCES`:
 - no longer gets a MongoDB history write unless the produce fails, in which case the document is
   written to MongoDB as the fallback (today's behavior for `RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES`),
 - has its history reads (`_history`, `vread`, search by version id) served from ClickHouse (today's
-  behavior for `RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES`).
+  behavior for `RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES`). Reads only switch while `ENABLE_EVENTS_KAFKA_V2`
+  is on, the same condition as the produce, so a type is never read from ClickHouse while its history is
+  still written to MongoDB.
 
 Types not in the list behave exactly as today with all three lists empty. Unset or empty means off.
 

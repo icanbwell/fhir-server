@@ -21,7 +21,10 @@ class HistoryReadRouter {
      * @return {boolean} true when history for this type is read from ClickHouse, false for MongoDB
      */
     readsFromClickHouse(resourceType) {
-        return this.configManager.resourceHistoryKafkaResources.includes(resourceType);
+        // Same condition as the produce, so a type is never read from ClickHouse while its history is
+        // still being written to MongoDB (Kafka V2 off).
+        return this.configManager.kafkaV2EnableEvents &&
+            this.configManager.resourceHistoryKafkaResources.includes(resourceType);
     }
 }
 

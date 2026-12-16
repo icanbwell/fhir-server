@@ -67,6 +67,7 @@ describe('HistoryOperation reading from ClickHouse', () => {
         configManager = {
             useAccessIndex: false,
             cloudStorageHistoryResources: [],
+            kafkaV2EnableEvents: true,
             resourceHistoryKafkaResources: ['Patient'],
             resourceHistoryClickHouseMaxPageSize: 100
         };

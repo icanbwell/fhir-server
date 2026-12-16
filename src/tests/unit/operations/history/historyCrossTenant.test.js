@@ -108,6 +108,7 @@ describe('History Operation - Cross-Tenant Data Exposure', () => {
             cloudStorageHistoryResources: [],
             cloudStorageBatchDownloadSize: 10,
             enableConsentedProaDataAccess: false,
+            kafkaV2EnableEvents: true,
             resourceHistoryKafkaResources: []
         };
         mockSearchManager = {
