@@ -107,7 +107,9 @@ if (cluster.isPrimary && isClustered) {
             readAvailableWorkerScores: () => loadTable.readAvailableWorkerScores(),
             takeEventLoopDelaySample: () => eventLoopDelaySampler.takeSample()
         });
-        dispatcher.listenAsync().catch((error) => {
+        // Listens once the first worker is ready: before that a connection could not be served, and
+        // closing it would reset the client (the startup probe) and count a drop
+        dispatcher.listenWhenWorkerReadyAsync().catch((error) => {
             console.error(
                 JSON.stringify({
                     message: 'Connection dispatcher failed to listen',
