@@ -81,6 +81,11 @@ const parentPerson = parentPersonOf('admin-delete-parent', 'tenant-a', `Person/$
 const ADMIN_SCOPE = 'user/*.* access/tenant-a.* admin/*.*';
 
 /**
+ * An admin token with write access to both `tenant-a` and `tenant-b`.
+ */
+const TWO_TENANT_ADMIN_SCOPE = 'user/*.* access/tenant-a.* access/tenant-b.* admin/*.*';
+
+/**
  * Reads the stored Person with the `_uuid` straight from MongoDB, or null.
  */
 const readStoredPersonAsync = async (uuid) => {
@@ -113,12 +118,13 @@ const createPersonsAsync = async (request, persons) => {
  * Calls `deletePerson` with the admin token and waits for its post-request work.
  * @param {import('supertest').SuperTest} request
  * @param {string} personId
+ * @param {string} [scope] the admin token's scope
  * @returns {Promise<import('supertest').Response>}
  */
-const deletePersonAsync = async (request, personId) => {
+const deletePersonAsync = async (request, personId, scope = ADMIN_SCOPE) => {
     const result = await request
-        .delete(`/admin/deletePerson?personId=${personId}`)
-        .set(getHeadersWithScopeAndGroups({ scope: ADMIN_SCOPE }));
+        .delete(`/admin/deletePerson?personId=${encodeURIComponent(personId)}`)
+        .set(getHeadersWithScopeAndGroups({ scope }));
     await getTestContainer().postRequestProcessor.waitTillAllRequestsDoneAsync({
         timeoutInSeconds: 20
     });
@@ -259,5 +265,63 @@ describe('deletePerson', () => {
         expect(result.status).toBe(200);
         expect(result.body).toEqual({ deletedCount: 0 });
         expect(await readStoredPersonAsync(generateUUIDv5(`${SHARED_PERSON_ID}|tenant-b`))).not.toBeNull();
+    });
+
+    test('given an id two tenants share and an admin token with access to both, refuses with a 400 that asks for the _uuid and changes nothing', async () => {
+        const request = await createTestRequest();
+        const parentB = parentPersonOf('admin-delete-shared-parent-b', 'tenant-b', `Person/${SHARED_PERSON_ID}`);
+        await createPersonsAsync(request, [
+            personOf(SHARED_PERSON_ID, 'tenant-b'),
+            personOf(SHARED_PERSON_ID, 'tenant-a'),
+            parentB
+        ]);
+
+        const result = await deletePersonAsync(request, SHARED_PERSON_ID, TWO_TENANT_ADMIN_SCOPE);
+
+        expect(result.status).toBe(400);
+        expect(result.body.issue[0].diagnostics).toBe('The id matches more than one Person; pass the _uuid');
+        expect(await readStoredPersonAsync(generateUUIDv5(`${SHARED_PERSON_ID}|tenant-a`))).not.toBeNull();
+        expect(await readStoredPersonAsync(generateUUIDv5(`${SHARED_PERSON_ID}|tenant-b`))).not.toBeNull();
+        const storedParentB = await readStoredPersonAsync(generateUUIDv5(`${parentB.id}|tenant-b`));
+        expect(storedParentB.meta.versionId).toBe('1');
+    });
+
+    test('given id|authority, deletes only that tenant\'s Person and removes only the links to it', async () => {
+        const request = await createTestRequest();
+        const parentA = parentPersonOf('admin-delete-shared-parent-a', 'tenant-a', `Person/${SHARED_PERSON_ID}|tenant-a`);
+        const parentB = parentPersonOf('admin-delete-shared-parent-b', 'tenant-b', `Person/${SHARED_PERSON_ID}|tenant-b`);
+        await createPersonsAsync(request, [
+            personOf(SHARED_PERSON_ID, 'tenant-b'),
+            personOf(SHARED_PERSON_ID, 'tenant-a'),
+            parentA,
+            parentB
+        ]);
+
+        const result = await deletePersonAsync(request, `${SHARED_PERSON_ID}|tenant-b`, TWO_TENANT_ADMIN_SCOPE);
+
+        expect(result.status).toBe(200);
+        expect(result.body).toMatchObject({ deletedCount: 1, error: null, linksRemoved: [{ bwellPersonId: parentB.id }] });
+        expect(await readStoredPersonAsync(generateUUIDv5(`${SHARED_PERSON_ID}|tenant-b`))).toBeNull();
+        expect(await readStoredPersonAsync(generateUUIDv5(`${SHARED_PERSON_ID}|tenant-a`))).not.toBeNull();
+        await expectLinkRemovedAsync(generateUUIDv5(`${parentB.id}|tenant-b`), 'tenant-b');
+        const storedParentA = await readStoredPersonAsync(generateUUIDv5(`${parentA.id}|tenant-a`));
+        expect(storedParentA.meta.versionId).toBe('1');
+    });
+
+    test('given an id with a comma, refuses with a 400 and changes nothing', async () => {
+        const request = await createTestRequest();
+        await createPersonsAsync(request, [
+            personOf('admin-delete-comma-1', 'tenant-a'),
+            personOf('admin-delete-comma-2', 'tenant-a')
+        ]);
+
+        const result = await deletePersonAsync(request, 'admin-delete-comma-1,admin-delete-comma-2');
+
+        expect(result.status).toBe(400);
+        expect(result.body.issue[0].diagnostics).toBe(
+            'Invalid personId: must not contain a comma, a backslash or a control character'
+        );
+        expect(await readStoredPersonAsync(generateUUIDv5('admin-delete-comma-1|tenant-a'))).not.toBeNull();
+        expect(await readStoredPersonAsync(generateUUIDv5('admin-delete-comma-2|tenant-a'))).not.toBeNull();
     });
 });
