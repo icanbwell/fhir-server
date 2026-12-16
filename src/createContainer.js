@@ -1562,7 +1562,9 @@ const createContainer = function () {
         postSaveProcessor: c.postSaveProcessor,
         removeHelper: c.removeHelper,
         compositionGenerationEventProducer: c.compositionGenerationEventProducer,
-        adminWriteRunner: c.adminWriteRunner
+        adminWriteRunner: c.adminWriteRunner,
+        accessFilteredFinder: c.accessFilteredFinder,
+        r4ArgsParser: c.r4ArgsParser
     }));
 
     container.register('bwellPersonFinder', (c) => new BwellPersonFinder({

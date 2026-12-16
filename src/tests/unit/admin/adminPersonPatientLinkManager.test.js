@@ -40,6 +40,7 @@ const { PostSaveProcessor } = require('../../../dataLayer/postSaveProcessor');
 const { RemoveHelper } = require('../../../operations/remove/removeHelper');
 const { CompositionGenerationEventProducer } = require('../../../utils/compositionGenerationEventProducer');
 const { AdminWriteRunner } = require('../../../admin/adminWriteRunner');
+const { generateUUIDv5 } = require('../../../utils/uid.util');
 
 function createMockInstance (ClassType) {
     const instance = Object.create(ClassType.prototype);
@@ -54,6 +55,8 @@ describe('AdminPersonPatientLinkManager', () => {
     let mockRemoveHelper;
     let mockCompositionGenerationEventProducer;
     let mockAdminWriteRunner;
+    let mockAccessFilteredFinder;
+    let mockR4ArgsParser;
 
     beforeEach(() => {
         mockDatabaseQueryFactory = createMockInstance(DatabaseQueryFactory);
@@ -67,6 +70,8 @@ describe('AdminPersonPatientLinkManager', () => {
         mockCompositionGenerationEventProducer.produceEventAsync = jestGlobal.fn().mockResolvedValue(undefined);
         mockAdminWriteRunner = createMockInstance(AdminWriteRunner);
         mockAdminWriteRunner.runAsync = jestGlobal.fn();
+        mockAccessFilteredFinder = { findAsync: jestGlobal.fn().mockResolvedValue([]) };
+        mockR4ArgsParser = { parseArgs: jestGlobal.fn(({ args }) => args) };
 
         manager = new AdminPersonPatientLinkManager({
             databaseQueryFactory: mockDatabaseQueryFactory,
@@ -74,7 +79,9 @@ describe('AdminPersonPatientLinkManager', () => {
             postSaveProcessor: mockPostSaveProcessor,
             removeHelper: mockRemoveHelper,
             compositionGenerationEventProducer: mockCompositionGenerationEventProducer,
-            adminWriteRunner: mockAdminWriteRunner
+            adminWriteRunner: mockAdminWriteRunner,
+            accessFilteredFinder: mockAccessFilteredFinder,
+            r4ArgsParser: mockR4ArgsParser
         });
     });
 
@@ -187,9 +194,7 @@ describe('AdminPersonPatientLinkManager', () => {
         /**
          * Sets up a stored Person to delete, `person-1` with `PERSON_UUID`, and two parent Persons
          * that link to it, each with an `id` that differs from its `_uuid`. The runner answers
-         * each removal with the message the admin operation gives. Returns the query manager's
-         * `fastFindOneAsync` mock.
-         * @returns {Function}
+         * each removal with the message the admin operation gives.
          */
         function setUpPersonWithParents () {
             const parents = [
@@ -200,11 +205,10 @@ describe('AdminPersonPatientLinkManager', () => {
                 hasNext: jestGlobal.fn(async () => parents.length > 0),
                 next: jestGlobal.fn(async () => parents.shift())
             };
-            const fastFindOneAsync = jestGlobal.fn(async () => (
+            mockAccessFilteredFinder.findAsync.mockResolvedValue([
                 { id: 'person-1', _uuid: PERSON_UUID, link: [] }
-            ));
+            ]);
             mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync,
                 findAsync: jestGlobal.fn().mockResolvedValue(cursor)
             });
             mockRemoveHelper.deleteManyAsync = jestGlobal.fn().mockResolvedValue(1);
@@ -216,19 +220,15 @@ describe('AdminPersonPatientLinkManager', () => {
                 },
                 linkEvent: null
             }));
-            return fastFindOneAsync;
         }
 
         test(
             'deletePersonAsync removes the link of each parent through its cleanup operation, by the parent\'s _uuid, and answers with the parent\'s id',
             async () => {
-                const fastFindOneAsync = setUpPersonWithParents();
+                setUpPersonWithParents();
 
                 const result = await manager.deletePersonAsync({ req, requestId: 'req-1', personId: 'person-1' });
 
-                expect(fastFindOneAsync.mock.calls.map(([args]) => args.query)).toStrictEqual([
-                    { id: 'person-1' }
-                ]);
                 expect(mockAdminWriteRunner.runAsync.mock.calls.map(([args]) => args)).toStrictEqual(
                     [PARENT_UUID, OTHER_PARENT_UUID].map((personId) => ({
                         operation: 'removeLinkToDeletedPerson',
@@ -453,7 +453,6 @@ describe('AdminPersonPatientLinkManager', () => {
                 next: jestGlobal.fn()
             };
             mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValue(null),
                 findAsync: jestGlobal.fn().mockResolvedValue(mockCursor)
             });
 
@@ -477,9 +476,9 @@ describe('AdminPersonPatientLinkManager', () => {
                 next: jestGlobal.fn()
             };
             mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValue(personToDelete),
                 findAsync: jestGlobal.fn().mockResolvedValue(mockCursor)
             });
+            mockAccessFilteredFinder.findAsync.mockResolvedValue([personToDelete]);
             mockRemoveHelper.deleteManyAsync = jestGlobal.fn().mockResolvedValue(1);
 
             const result = await manager.deletePersonAsync({
@@ -512,9 +511,9 @@ describe('AdminPersonPatientLinkManager', () => {
                     .mockResolvedValueOnce(parentPerson)
             };
             mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValueOnce(personToDelete),
                 findAsync: jestGlobal.fn().mockResolvedValue(mockCursor)
             });
+            mockAccessFilteredFinder.findAsync.mockResolvedValue([personToDelete]);
             mockRemoveHelper.deleteManyAsync = jestGlobal.fn().mockResolvedValue(1);
             mockAdminWriteRunner.runAsync.mockResolvedValue({
                 json: {
@@ -546,7 +545,6 @@ describe('AdminPersonPatientLinkManager', () => {
                 next: jestGlobal.fn().mockResolvedValueOnce({ id: 'parent-1', _uuid: 'parent-uuid-1' })
             };
             mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn(),
                 findAsync: jestGlobal.fn().mockResolvedValue(mockCursor)
             });
             mockRemoveHelper.deleteManyAsync = jestGlobal.fn();
@@ -560,13 +558,140 @@ describe('AdminPersonPatientLinkManager', () => {
             expect(mockRemoveHelper.deleteManyAsync).not.toHaveBeenCalled();
         });
 
+        test('looks up the Person to delete through the caller\'s access filter for delete', async () => {
+            const mockCursor = {
+                hasNext: jestGlobal.fn().mockResolvedValue(false),
+                next: jestGlobal.fn()
+            };
+            mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
+                findAsync: jestGlobal.fn().mockResolvedValue(mockCursor)
+            });
+            mockRemoveHelper.deleteManyAsync = jestGlobal.fn();
+
+            const result = await manager.deletePersonAsync({
+                req: {},
+                requestId: 'req-1',
+                personId: 'Person/person-1'
+            });
+
+            expect(mockAccessFilteredFinder.findAsync).toHaveBeenCalledWith(expect.objectContaining({
+                requestInfo: { requestId: 'req-1' },
+                resourceType: 'Person',
+                parsedArgs: expect.objectContaining({ id: 'person-1' }),
+                accessRequested: 'd',
+                limit: 2
+            }));
+            expect(result.deletedCount).toBe(0);
+            expect(mockRemoveHelper.deleteManyAsync).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            ['a comma, which the search reads as two ids', 'person-1,person-2'],
+            ['a backslash, the search escape character', 'person-1\\,x'],
+            ['more than one |', 'person-1|tenant-a|x'],
+            ['nothing before its |', '|tenant-a'],
+            ['nothing after its |', 'person-1|']
+        ])('rejects an id with %s with a 400 before any lookup or link removal', async (_, personId) => {
+            mockDatabaseQueryFactory.createQuery = jestGlobal.fn();
+            mockRemoveHelper.deleteManyAsync = jestGlobal.fn();
+
+            const error = await manager.deletePersonAsync({ req: {}, requestId: 'req-1', personId })
+                .catch((e) => e);
+
+            expect(error.statusCode).toBe(400);
+
+            expect(mockAccessFilteredFinder.findAsync).not.toHaveBeenCalled();
+            expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
+            expect(mockAdminWriteRunner.runAsync).not.toHaveBeenCalled();
+            expect(mockRemoveHelper.deleteManyAsync).not.toHaveBeenCalled();
+        });
+
+        test('rejects a plain id that matches more than one Person with a 400 that asks for the _uuid, and changes nothing', async () => {
+            mockDatabaseQueryFactory.createQuery = jestGlobal.fn();
+            mockRemoveHelper.deleteManyAsync = jestGlobal.fn();
+            mockAccessFilteredFinder.findAsync.mockResolvedValue([
+                { id: 'person-1', _uuid: 'person-uuid-a' },
+                { id: 'person-1', _uuid: 'person-uuid-b' }
+            ]);
+
+            const error = await manager.deletePersonAsync({ req: {}, requestId: 'req-1', personId: 'person-1' })
+                .catch((e) => e);
+
+            expect(error.statusCode).toBe(400);
+            expect(error.message).toBe('The id matches more than one Person; pass the _uuid');
+
+            expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
+            expect(mockAdminWriteRunner.runAsync).not.toHaveBeenCalled();
+            expect(mockRemoveHelper.deleteManyAsync).not.toHaveBeenCalled();
+        });
+
+        test('rejects a _uuid that matches more than one Person with a server error', async () => {
+            const uuid = generateUUIDv5('person-1|tenant-a');
+            mockDatabaseQueryFactory.createQuery = jestGlobal.fn();
+            mockAccessFilteredFinder.findAsync.mockResolvedValue([{ _uuid: uuid }, { _uuid: uuid }]);
+
+            const error = await manager.deletePersonAsync({ req: {}, requestId: 'req-1', personId: uuid })
+                .catch((e) => e);
+
+            expect(error.message).toBe(`Multiple resources found with _uuid Person/${uuid}`);
+            expect(error.statusCode).toBeUndefined();
+            expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
+        });
+
+        test('removes no link when the lookup is refused', async () => {
+            mockDatabaseQueryFactory.createQuery = jestGlobal.fn();
+            const refusal = Object.assign(new Error('synthetic refusal'), { statusCode: 403 });
+            mockAccessFilteredFinder.findAsync.mockRejectedValue(refusal);
+
+            await expect(
+                manager.deletePersonAsync({ req: {}, requestId: 'req-1', personId: 'person-1' })
+            ).rejects.toBe(refusal);
+
+            expect(mockDatabaseQueryFactory.createQuery).not.toHaveBeenCalled();
+            expect(mockAdminWriteRunner.runAsync).not.toHaveBeenCalled();
+        });
+
+        test('finds an id|authority by its _uuid and removes only the links to that _uuid', async () => {
+            const uuid = generateUUIDv5('person-1|tenant-a');
+            const personToDelete = { id: 'person-1', _uuid: uuid };
+            const parentPerson = { id: 'parent-1', _uuid: 'parent-uuid-1' };
+            const linkQueryFindAsync = jestGlobal.fn().mockResolvedValue({
+                hasNext: jestGlobal.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false),
+                next: jestGlobal.fn().mockResolvedValueOnce(parentPerson)
+            });
+            mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({ findAsync: linkQueryFindAsync });
+            mockAccessFilteredFinder.findAsync.mockResolvedValue([personToDelete]);
+            mockAdminWriteRunner.runAsync.mockResolvedValue({ json: {}, linkEvent: null });
+            mockRemoveHelper.deleteManyAsync = jestGlobal.fn().mockResolvedValue(1);
+
+            const result = await manager.deletePersonAsync({
+                req: {},
+                requestId: 'req-1',
+                personId: 'person-1|tenant-a'
+            });
+
+            expect(mockAccessFilteredFinder.findAsync).toHaveBeenCalledWith(expect.objectContaining({
+                parsedArgs: expect.objectContaining({ id: uuid })
+            }));
+            expect(linkQueryFindAsync).toHaveBeenCalledWith({
+                query: { 'link.target._uuid': `Person/${uuid}` }
+            });
+            expect(mockAdminWriteRunner.runAsync).toHaveBeenCalledWith(expect.objectContaining({
+                operation: 'removeLinkToDeletedPerson',
+                input: { personId: 'parent-uuid-1', deletedPersonId: uuid }
+            }));
+            expect(result.deletedCount).toBe(1);
+            expect(mockRemoveHelper.deleteManyAsync).toHaveBeenCalledWith(expect.objectContaining({
+                resources: [personToDelete]
+            }));
+        });
+
         test('strips Person/ prefix from personId', async () => {
             const mockCursor = {
                 hasNext: jestGlobal.fn().mockResolvedValue(false),
                 next: jestGlobal.fn()
             };
             mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValue(null),
                 findAsync: jestGlobal.fn().mockResolvedValue(mockCursor)
             });
 
@@ -590,9 +715,9 @@ describe('AdminPersonPatientLinkManager', () => {
                 next: jestGlobal.fn()
             };
             mockDatabaseQueryFactory.createQuery = jestGlobal.fn().mockReturnValue({
-                fastFindOneAsync: jestGlobal.fn().mockResolvedValue(personToDelete),
                 findAsync: jestGlobal.fn().mockResolvedValue(mockCursor)
             });
+            mockAccessFilteredFinder.findAsync.mockResolvedValue([personToDelete]);
             mockRemoveHelper.deleteManyAsync = jestGlobal.fn().mockResolvedValue(1);
 
             await manager.deletePersonAsync({

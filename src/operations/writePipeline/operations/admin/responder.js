@@ -70,6 +70,36 @@ function invalidIdError (name, reason) {
 }
 
 /**
+ * Throws a `BadRequestError` that names the parameter, without the value, when the id can't be
+ * searched for as a literal: it is empty, longer than `MAX_ID_LENGTH`, holds a comma, a
+ * backslash or a control character, or has more than one `|` or nothing on a side of its `|`.
+ * @param {string} name
+ * @param {string} id
+ * @returns {void}
+ */
+function assertLiteralAdminId ({ name, id }) {
+    if (id.length === 0) {
+        throw invalidIdError(name, 'must not be empty');
+    }
+    if (id.length > MAX_ID_LENGTH) {
+        throw invalidIdError(name, `must be at most ${MAX_ID_LENGTH} characters`);
+    }
+    if (FORBIDDEN_ID_CHARACTERS.test(id)) {
+        throw invalidIdError(
+            name,
+            'must not contain a comma, a backslash or a control character'
+        );
+    }
+    const parts = id.split(SOURCE_ASSIGNING_AUTHORITY_SEPARATOR);
+    if (parts.length > 2 || parts.some((part) => part.length === 0)) {
+        throw invalidIdError(
+            name,
+            'must be a _uuid, an id or id|authority with one | and text on both sides'
+        );
+    }
+}
+
+/**
  * Returns the message template with each `{name}` replaced by the value of that name.
  * @param {string} template
  * @param {Object<string, string>} values
@@ -243,33 +273,14 @@ class AdminResponder extends WriteResponder {
     }
 
     /**
-     * Throws a `BadRequestError` that names the parameter, without the value, when the id can't be
-     * searched for as a literal: it is empty, longer than `MAX_ID_LENGTH`, holds a comma, a
-     * backslash or a control character, or has more than one `|` or nothing on a side of its `|`.
+     * Throws a `BadRequestError` when the id can't be searched for as a literal (see
+     * `assertLiteralAdminId`).
      * @param {string} name
      * @param {string} id
      * @returns {void}
      */
     _assertLiteralId ({ name, id }) {
-        if (id.length === 0) {
-            throw invalidIdError(name, 'must not be empty');
-        }
-        if (id.length > MAX_ID_LENGTH) {
-            throw invalidIdError(name, `must be at most ${MAX_ID_LENGTH} characters`);
-        }
-        if (FORBIDDEN_ID_CHARACTERS.test(id)) {
-            throw invalidIdError(
-                name,
-                'must not contain a comma, a backslash or a control character'
-            );
-        }
-        const parts = id.split(SOURCE_ASSIGNING_AUTHORITY_SEPARATOR);
-        if (parts.length > 2 || parts.some((part) => part.length === 0)) {
-            throw invalidIdError(
-                name,
-                'must be a _uuid, an id or id|authority with one | and text on both sides'
-            );
-        }
+        assertLiteralAdminId({ name, id });
     }
 
     /**
@@ -404,5 +415,6 @@ class AdminResponder extends WriteResponder {
 }
 
 module.exports = {
-    AdminResponder
+    AdminResponder,
+    assertLiteralAdminId
 };
