@@ -1,0 +1,201 @@
+const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
+const { AdminLogger } = require('../../../../admin/adminLogger');
+const { commonBeforeEach, commonAfterEach, createTestRequest } = require('../../common');
+const S = require('./gridFsMigrationSetup');
+
+const BIG = 'A'.repeat(2000);
+const uuidOf = (i) => `f2a3c1de-0000-4000-8000-00000000000${i}`;
+
+describe('MigrateDocumentReferenceGridFsAttachmentsRunner processAsync', () => {
+    let clients;
+    let restoreFlags;
+    beforeEach(async () => {
+        await commonBeforeEach();
+        await createTestRequest();
+        clients = S.newClients();
+        restoreFlags = S.enableDocumentReferenceFlags();
+    });
+    afterEach(async () => {
+        jest.restoreAllMocks();
+        restoreFlags();
+        await commonAfterEach();
+    });
+
+    // n live documents and one history version of each, all with one GridFS attachment
+    const seed = async (n) => {
+        const ids = { live: [], history: [] };
+        for (let i = 1; i <= n; i++) {
+            const fileIds = { content: [await S.putGridFsFile(BIG)] };
+            ids.live.push((await S.insertLive(S.buildDocument({ uuid: uuidOf(i), fileIds })))._id);
+            ids.history.push((await S.insertHistory(S.buildDocument({ uuid: uuidOf(i), fileIds })))._id);
+        }
+        return ids;
+    };
+    const pending = async (kind) => {
+        const db = kind === 'live' ? await S.mainDb() : await S.historyDb();
+        const prefix = kind === 'live' ? '' : 'resource.';
+        return db.collection(kind === 'live' ? S.LIVE : S.HISTORY)
+            .countDocuments({ [`${prefix}content.attachment._file_id`]: { $exists: true } });
+    };
+
+    test.each([
+        ['both (the default)', undefined, 0, 0],
+        ['live', 'live', 0, 5],
+        ['history', 'history', 5, 0]
+    ])('collection %s migrates across several batches', async (_name, collection, liveLeft, historyLeft) => {
+        await seed(5);
+        const runner = S.buildRunner(clients, { collection });
+
+        await runner.processAsync();
+
+        expect(await pending('live')).toBe(liveLeft);
+        expect(await pending('history')).toBe(historyLeft);
+        expect(runner.documentsFailed).toBe(0);
+    });
+
+    test('count limits the documents of each collection that is walked', async () => {
+        await seed(5);
+        const runner = S.buildRunner(clients, { count: 2 });
+
+        await runner.processAsync();
+
+        expect(await pending('live')).toBe(3);
+        expect(await pending('history')).toBe(3);
+    });
+
+    test('count 0 walks nothing', async () => {
+        await seed(2);
+        const runner = S.buildRunner(clients, { count: 0 });
+
+        await runner.processAsync();
+
+        expect(await pending('live')).toBe(2);
+    });
+
+    test('startId is exclusive and endId inclusive', async () => {
+        const ids = await seed(5);
+        const runner = S.buildRunner(clients, { collection: 'live', startId: String(ids.live[0]), endId: String(ids.live[3]) });
+
+        await runner.processAsync();
+
+        const left = (await (await S.mainDb()).collection(S.LIVE)
+            .find({ 'content.attachment._file_id': { $exists: true } }).sort({ _id: 1 }).toArray()).map((d) => String(d._id));
+        expect(left).toEqual([String(ids.live[0]), String(ids.live[4])]);
+    });
+
+    test('ids restricts both collections and reports the ones that matched nothing', async () => {
+        await seed(3);
+        const runner = S.buildRunner(clients, { uuids: [uuidOf(2), uuidOf(9)] });
+        const errors = [];
+        runner.adminLogger.logError = (message) => errors.push(message);
+
+        await runner.processAsync();
+
+        expect(await pending('live')).toBe(2);
+        expect(await pending('history')).toBe(2);
+        expect(errors.some((m) => m.includes(uuidOf(9)))).toBe(true);
+    });
+
+    test('a second run finds nothing to do', async () => {
+        await seed(3);
+        await S.buildRunner(clients).processAsync();
+        const again = S.buildRunner(clients);
+
+        await again.processAsync();
+
+        expect(again.documentsMigrated).toBe(0);
+        expect(Object.keys(clients.live.uploadedData)).toHaveLength(3);
+    });
+
+    test('a dry run writes nothing and counts what a real run would move', async () => {
+        await seed(3);
+        const runner = S.buildRunner(clients, { dryRun: true });
+
+        await runner.processAsync();
+
+        expect(await pending('live')).toBe(3);
+        expect(clients.live.uploadedData).toEqual({});
+        expect(runner).toMatchObject({ attachmentsAboveThreshold: 6, attachmentsBelowThreshold: 0, bytesMoved: 6 * BIG.length });
+    });
+
+    test.each([
+        ['a document failed', true],
+        ['every document migrated', false]
+    ])('the closing lines %s: advice to run again without --startId is given only after a failure', async (_name, fails) => {
+        await seed(2);
+        if (fails) {
+            jest.spyOn(clients.live, 'uploadAsync').mockRejectedValue(new Error('storage down'));
+        }
+        const errors = jest.spyOn(AdminLogger.prototype, 'logError');
+        const infos = jest.spyOn(AdminLogger.prototype, 'logInfo');
+        const runner = S.buildRunner(clients);
+
+        await runner.processAsync();
+
+        expect(errors.mock.calls.map((c) => c[0]).some((m) => m.includes('without --startId'))).toBe(fails);
+        expect(infos.mock.calls.map((c) => c[0]).some((m) => m.includes('skipped: nothing to do 0, key collision 0'))).toBe(true);
+    });
+
+    test.each([
+        ['the global flag', 'BASE64_FIELD_CLOUD_STORAGE_ENABLED'],
+        ['the DocumentReference flag', 'BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED']
+    ])('refuses a real run when %s is off, but allows a dry run', async (_name, flag) => {
+        await seed(2);
+        process.env[flag] = '0';
+
+        await expect(S.buildRunner(clients).processAsync()).rejects.toThrow('flags are off');
+        expect(await pending('live')).toBe(2);
+        expect(clients.live.uploadedData).toEqual({});
+
+        const dry = S.buildRunner(clients, { dryRun: true });
+        await dry.processAsync();
+        expect(dry.documentsMigrated).toBe(4); // 2 live and 2 history documents
+    });
+
+    test.each([
+        ['thresholdKB', { thresholdKB: NaN }],
+        ['thresholdKB', { thresholdKB: -1 }],
+        ['thresholdKB', { thresholdKB: undefined }],
+        ['batchSize', { batchSize: 0 }],
+        ['batchSize', { batchSize: 2.5 }],
+        ['concurrency', { concurrency: -3 }],
+        ['concurrency', { concurrency: NaN }]
+    ])('rejects a %s that is not a usable number', (name, overrides) => {
+        expect(() => S.buildRunner(clients, overrides)).toThrow(`Invalid ${name}`);
+    });
+
+    test('accepts a thresholdKB of 0, which sends every attachment to the bucket', () => {
+        expect(() => S.buildRunner(clients, { thresholdKB: 0 })).not.toThrow();
+    });
+
+    test.each([
+        ['startId', { startId: '65f1a2b3c4d5e6f708192a3b' }],
+        ['endId', { endId: '65f1a2b3c4d5e6f708192a3b' }],
+        ['startId', { startId: '65f1a2b3c4d5e6f708192a3b', collection: 'both' }]
+    ])('rejects %s without a single collection', (_name, overrides) => {
+        expect(() => S.buildRunner(clients, overrides)).toThrow('--collection live or --collection history');
+    });
+
+    test('every batch line says how to resume after it', async () => {
+        const ids = await seed(2);
+        const runner = S.buildRunner(clients, { collection: 'live', batchSize: 2 });
+        const lines = [];
+        runner.adminLogger.logInfo = (message) => lines.push(message);
+
+        await runner.processAsync();
+
+        const batchLine = lines.find((m) => m.startsWith('Processed live batch'));
+        expect(batchLine).toContain(`To resume after this batch: --collection live --startId ${ids.live[1]}`);
+        expect(batchLine).toContain(`--collection,live,--startId,${ids.live[1]}`);
+    });
+
+    test.each([
+        ['collection', { collection: 'both-ish' }],
+        ['startId', { startId: 'not-an-id' }],
+        ['endId', { endId: 'not-an-id' }],
+        ['ids', { uuids: ['not-a-uuid'] }],
+        ['fromDate', { fromDate: 'yesterday-ish' }]
+    ])('rejects an invalid %s', (_name, overrides) => {
+        expect(() => S.buildRunner(clients, overrides)).toThrow();
+    });
+});

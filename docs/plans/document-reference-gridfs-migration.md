@@ -1,0 +1,177 @@
+# Plan: Migrating DocumentReference attachments from GridFS
+
+## Goal
+
+Move every DocumentReference attachment that still lives in GridFS (`_file_id`) to the shape the
+write path of `Base64DataManager` produces: inline `data` at or below
+`BASE64_FIELD_DATA_THRESHOLD_KB`, an object in the bucket with a `_blobMeta` sidecar above it. It
+covers live documents and history, on all three attachment paths (`content[].attachment`,
+`extension[].valueAttachment`, `modifierExtension[].valueAttachment`). Once nothing points at
+GridFS any more, GridFS can be retired.
+
+## Constraints
+
+- GridFS is not touched: no file or chunk is deleted. Removing them is a later step, after the
+  migration is verified in every environment.
+- `versionId` is not changed. The storage of the data changes, not the resource, so there is no
+  new version and no new history entry.
+- No new dependency or datastore: the live and history buckets already serve Binary and the new
+  DocumentReference write path.
+- Minimal diff: only new files (runner, script, tests); `Base64DataManager` and the shared
+  command-line parser are unchanged.
+- Admin script: it walks all tenants, so there is no access filter. No key is built from anything
+  but the document's own `_uuid`, so one tenant's attachment never lands under another's key.
+- Logs carry `_id`, `_uuid`, `_file_id`, sizes and hashes only, never attachment data or resource
+  fields.
+
+## How it works
+
+`migrateDocumentReferenceGridFsAttachments.js` and
+`MigrateDocumentReferenceGridFsAttachmentsRunner` follow `migrateBinaryDataToCloudStorage.js`:
+sorted by `_id`, batches, bounded concurrency, a Mongo session refreshed during long runs.
+
+- Two separate passes, live first and then history (`--collection live|history|both`). A pass
+  selects the documents that have a `_file_id` on any of the three paths.
+- For each attachment the size is read from `fs.files.length`, which equals the byte length of the
+  base64 string `Base64DataManager` measures, so the threshold is decided before anything is
+  downloaded. The file is read whatever `metadata.active` says (older versions' files are already
+  inactive). The downloaded size must equal `fs.files.length`, otherwise the document is reported as
+  failed.
+- Above the threshold: the object goes to the bucket and the attachment gets
+  `_blobMeta { hash, rawSize, lastUpdated }`. Live key `DocumentReference_4_0_0/{uuid}/{hash}/{ms}`
+  with `ms` from `meta.lastUpdated`; history key `DocumentReference_4_0_0_History/{uuid}/{hash}`.
+  At or below: `data` is written inline. In both cases `_file_id` is removed.
+- One `updateOne` per document covers all its attachments, so a document is migrated completely or
+  not at all. A live document is updated only if `meta.versionId` is still the one that was read; a
+  history document only if each migrated path still holds the `_file_id` that was read.
+- Upload uses `If-None-Match`. An object already at the key is accepted when its bytes have the same
+  hash (a history key is shared by every version with the same bytes, a live key by an interrupted
+  earlier run); other bytes are never overwritten and the document is skipped.
+- A version conflict deletes the live object this attempt uploaded, reads the document again and
+  tries again, up to 3 times. A failed write deletes the live object too. A history object is never
+  deleted by a failed attempt: other versions of the same resource may already use it.
+- Before writing, the size of the document with its inline attachments is estimated. A document that
+  would pass 16 MB is not written and is counted as `too-large`.
+
+The key functions are a copy of the rules of `Base64DataManager` (the key is stored data: a read
+finds an object only under exactly this string). `endToEnd.test.js` reads the migrated documents
+through the real manager, so a difference between the copy and the manager fails the test.
+
+## What is skipped
+
+- An attachment without `_file_id`: nothing to do. This is what makes a second run safe.
+- An attachment with `_file_id` next to `_blobMeta` or `data` (a mix that only an interrupted
+  concurrent write can leave): that attachment is left as it is and logged for a look; the other
+  attachments of the document are still migrated.
+- A `_file_id` whose GridFS file is missing: the attachment is left as it is, counted as
+  `gridfs-missing`; the other attachments of the document are migrated.
+- A `meta.lastUpdated` that cannot be parsed: skipped and logged.
+
+## Parameters
+
+| Parameter | Meaning |
+| --- | --- |
+| `--collection` | `live`, `history` or `both` (default, live first) |
+| `--thresholdKB` | a number of 0 or more; default is the server setting `BASE64_FIELD_DATA_THRESHOLD_KB`; pass the value of the environment that is migrated |
+| `--dryRun` | counts attachments above and below the threshold and the bytes (from `fs.files.length`), writes nothing, downloads nothing |
+| `--batchSize`, `--concurrency` | whole numbers of 1 or more, defaults 1000 and 10 |
+| `--startId`, `--endId` | `_id` range of the collection that is walked; `startId` is exclusive, `endId` inclusive; need `--collection live` or `history` |
+| `--fromDate`, `--toDate` | range by the time encoded in `_id` |
+| `--count` | stop after that many documents of each collection that is walked |
+| `--ids` | only these resource `_uuid`s; ids that matched nothing are reported |
+
+Typed parsing is declared in the script, so the forms of the admin-job workflow and of a plain command both work:
+`--ids,a,b` and a repeated `--ids` both give a list, `--dryRun,false` is `false`, a hex `--startId`
+stays a string. Binary's script does not read them this way; that is a separate change.
+
+## Running
+
+1. Turn the DocumentReference cloud storage flag on in the environment first, so no new GridFS files
+   appear during the run, and make sure `DocumentReference` is not in the history cloud-storage
+   resource list. A real run refuses to start while `BASE64_FIELD_CLOUD_STORAGE_ENABLED` or
+   `BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED` is off in the process that runs it; a dry run
+   does not need them.
+2. Dry run: `node src/admin/scripts/migrateDocumentReferenceGridFsAttachments.js --dryRun`. It
+   reports the number of attachments above and below the threshold and the bytes that would go to
+   the bucket.
+3. Real run in chunks, one collection at a time, for example
+   `--collection live --startId <id> --endId <id>`, then the same for `history`. How the command
+   reaches the environment differs (workflows of the deploy repository):
+   - dev and staging: the admin-job workflow of the environment. The arguments are comma separated,
+     script path first, without `=`:
+     `src/admin/scripts/migrateDocumentReferenceGridFsAttachments.js,--collection,live,--thresholdKB,64,--endId,<id>`.
+   - client sandbox and production: the script-job workflow (`fhir-server.script-job-ue1.yml`,
+     `env` is `client-sandbox` or `prod`). The command is a normal shell command, so `--flag=value`
+     works as well:
+     `node src/admin/scripts/migrateDocumentReferenceGridFsAttachments.js --collection=live --thresholdKB=64`.
+     For a long chunk set `wait-for-completion` to false and follow the job in the logs.
+4. Check that no `_file_id` is left on the three paths in either collection, except on attachments the
+   summary counts as `skipped attachments(mixed)`, and that a sample of attachments reads back with the
+   hash taken before the run.
+5. **Do not turn the flag off after the migration.** With the flag off the server serves GridFS
+   only: an attachment above the threshold comes back without its data (the object is in the bucket,
+   but nothing reads it), while the inline ones are still returned.
+
+## Memory
+
+An attachment is held in memory whole while it moves: the string read from GridFS and a Buffer copy for
+the upload, so a file needs several times its own size, times `--concurrency`. The largest attachment the
+API accepts is 100 MB (the HTTP payload limit); measured locally, a 100 MB attachment took roughly 0.4 GB
+of process memory on the upload path. On dev the largest GridFS file is about 17 MB. Choose
+`--concurrency` so that the number of files in flight times about 0.4 GB fits the memory of the pod
+(for example `--concurrency 3` on environments that may hold files near 100 MB). A pod killed for memory
+loses nothing: run the same command again.
+
+## Restarting after a stop
+
+The query selects only documents that still have a `_file_id`, so running the same command again
+continues with what is left. Each document is written by one `updateOne`, and an object left in the
+bucket by the interrupted run is recognised by its hash and used again. `--startId` only saves the
+scan of the part that is done (there is no index on `_file_id`): every batch line ends with
+`To resume after this batch: --collection <kind> --startId <id>`, and the same in the Action form.
+`--startId` and `--endId` are refused with `--collection both`, because the `_id` of a live and of a
+history document are not comparable.
+
+A document that failed, and one the run skipped (key collision, unparseable `lastUpdated`, too large,
+GridFS file missing, mixed attachment), keeps its `_file_id` and stays behind the resume point. After a
+run with `failed` above zero, finish with one run without `--startId`: the closing lines of the run say
+so. The skipped ones are counted in the summary and are reported again by every run; a rerun does not
+change them.
+
+## Concurrent writes
+
+The migration does not raise `versionId`. If the server writes a document between its own read and
+its own write while the runner migrates that document:
+
+- the server's write still matches and stores its own copy of the document, which brings `_file_id`
+  back; the data read is right at all times because the GridFS file is never deleted;
+- the object the runner uploaded stays in the bucket without a reference, one per document that lost
+  the race; neither a second run nor a later write of the document removes it. The migration of
+  Binary behaves the same way;
+- a second run migrates that document again and converges.
+
+So a write to a document during the run can cost one repeat run and one unreferenced object.
+Removing unreferenced objects is part of the later clean-up, not of this script: deleting by prefix
+could remove the object of a write that is in flight.
+
+## Tests
+
+- Unit: parsing of the Action argument forms (`test.each`).
+- Integration, `migrateDocumentReferenceGridFsAttachments/`:
+  - `processRecord`: big and small attachments on every path, the threshold boundary, already
+    migrated and mixed documents, missing GridFS file, key collision with other and with the same
+    bytes, version conflict, failed write (live object removed, history object kept), 16 MB, dry
+    run, two history versions sharing one object, an attachment that changed meanwhile.
+  - `processAsync`: batches, `collection`, `count`, `startId` and `endId`, `ids`, a second run, dry
+    run, invalid parameters, the resume line.
+  - `endToEnd`: documents written through the server with GridFS, migrated, then read by id, vread
+    and `_history`, and written again with `$merge`.
+- Extra checks run outside the suite: all read paths (read, search, `_history`, vread, GraphQL v1
+  and v2, MCP, `$export`) on hand-migrated documents, also with only some paths or only one
+  collection migrated; writes after the migration keep references and attachments; the race above.
+
+## Out of scope
+
+- Deleting GridFS files and chunks, and removing unreferenced bucket objects.
+- Enabling the flag in any environment (the flag is not set in the Helm values of any environment
+  yet; it has to be set and deployed before that environment is migrated).
