@@ -383,31 +383,6 @@ const historyMongoFallbackCounter = meter.createCounter('fhir_history_mongo_fall
     description: 'History documents written to MongoDB because the Kafka produce failed while the MongoDB history write is disabled, by resource_type and reason.'
 });
 
-const historyReplayDocumentsCounter = meter.createCounter('fhir_history_replay_documents_total', {
-    description: 'MongoDB fallback history documents handled by the replay job, by resource_type and outcome (replayed: acknowledged by Kafka and deleted from MongoDB | failed: left in MongoDB for the next run).'
-});
-
-const historyReplayBacklogGauge = meter.createObservableGauge('fhir_history_replay_backlog_documents', {
-    description: 'MongoDB fallback history documents waiting to be replayed to Kafka (inside the replay lookback), by resource_type, as of the last replay run. Not zero after a run means the replay is behind or Kafka is failing.',
-    unit: '1'
-});
-
-const historyReplayOldestPendingAgeGauge = meter.createObservableGauge('fhir_history_replay_oldest_pending_age_seconds', {
-    description: 'Age of the oldest fallback history document still waiting to be replayed, by resource_type, as of the last replay run (0 when none). Alert when it stays above the threshold.',
-    unit: 's'
-});
-
-/** last replay run's reading by resource type: {backlog, oldestPendingAgeSeconds} */
-const historyReplayState = new Map();
-
-meter.addBatchObservableCallback((result) => {
-    for (const [resourceType, { backlog, oldestPendingAgeSeconds }] of historyReplayState) {
-        const attributes = { [LABEL.RESOURCE_TYPE]: resourceType };
-        result.observe(historyReplayBacklogGauge, backlog, attributes);
-        result.observe(historyReplayOldestPendingAgeGauge, oldestPendingAgeSeconds, attributes);
-    }
-}, [historyReplayBacklogGauge, historyReplayOldestPendingAgeGauge]);
-
 const historyMongoFallbackFailedCounter = meter.createCounter('fhir_history_mongo_fallback_failed_total', {
     description: 'History documents that could not be written to Kafka or to the MongoDB fallback, so history is lost, by resource_type and reason.'
 });
@@ -745,29 +720,6 @@ function recordHistoryMongoFallback (resourceType, count, reason) {
         [LABEL.RESOURCE_TYPE]: resourceType || UNKNOWN,
         [LABEL.REASON]: reason || UNKNOWN
     });
-}
-
-/**
- * Count fallback history documents handled by one replay batch.
- * @param {string} resourceType
- * @param {number} count
- * @param {'replayed'|'failed'} outcome
- */
-function recordHistoryReplayDocuments (resourceType, count, outcome) {
-    historyReplayDocumentsCounter.add(count, {
-        [LABEL.RESOURCE_TYPE]: resourceType || UNKNOWN,
-        [LABEL.OUTCOME]: outcome
-    });
-}
-
-/**
- * Set what the replay gauges report for a resource type, from the last replay run.
- * @param {string} resourceType
- * @param {number} backlog documents still waiting
- * @param {number} oldestPendingAgeSeconds age of the oldest one, 0 when none
- */
-function setHistoryReplayBacklog (resourceType, backlog, oldestPendingAgeSeconds) {
-    historyReplayState.set(resourceType || UNKNOWN, { backlog, oldestPendingAgeSeconds });
 }
 
 /**
@@ -1270,9 +1222,6 @@ module.exports = {
     recordEverythingClientDisconnect,
     recordKafkaRetryExhausted,
     recordHistoryKafkaProduce,
-    recordHistoryReplayDocuments,
-    setHistoryReplayBacklog,
-    historyReplayDocumentsCounter,
     recordHistoryClickHouseRead,
     recordHistoryStubDownload,
     recordHistoryStubDownloadError,

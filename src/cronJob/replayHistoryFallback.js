@@ -1,5 +1,4 @@
 const { ObjectId } = require('mongodb');
-const metrics = require('../utils/metrics');
 const { logInfo, logWarn, logError } = require('../operations/common/logging');
 const {
     historyCloudStoragePrefix, isCloudStorageStubType
@@ -81,7 +80,7 @@ async function tryMeasureBacklogAsync (collection, filter, runStart, resourceTyp
  * @param {Date} params.deadline no batch starts at or after this time
  * @param {number} params.remainingDocs documents this run may still process
  * @param {() => Date} [params.now]
- * @returns {Promise<{replayed: number, failed: number, backlogBefore: (number|null), oldestPendingAgeSeconds: (number|null)}>}
+ * @returns {Promise<{replayed: number, failed: number, backlogBefore: (number|null), backlogAfter: (number|null)}>}
  * @throws {Error} when MongoDB fails
  */
 async function replayTypeAsync ({
@@ -90,9 +89,12 @@ async function replayTypeAsync ({
 }) {
     const filter = buildReplayFilter(runStart, config.lookbackDays);
     const before = await tryMeasureBacklogAsync(collection, filter, runStart, resourceType);
-    if (before) {
-        metrics.setHistoryReplayBacklog(resourceType, before.backlog, before.oldestPendingAgeSeconds);
-    }
+    logInfo('History replay: type started', {
+        resourceType,
+        backlog: before ? before.backlog : 'unknown',
+        oldestPendingAgeSeconds: before ? before.oldestPendingAgeSeconds : 'unknown',
+        maxDocs: remainingDocs
+    });
     const acceptsCloudStorageStubs = isCloudStorageStubType(resourceType);
     const requestId = `history-replay-${runStart.toISOString()}`;
 
@@ -116,12 +118,9 @@ async function replayTypeAsync ({
         });
         replayed += result.produced;
         failed += result.failed;
-        if (result.produced > 0) {
-            metrics.recordHistoryReplayDocuments(resourceType, result.produced, 'replayed');
-        }
-        if (result.failed > 0) {
-            metrics.recordHistoryReplayDocuments(resourceType, result.failed, 'failed');
-        }
+        logInfo('History replay: batch done', {
+            resourceType, produced: result.produced, failed: result.failed, replayedSoFar: replayed, failedSoFar: failed
+        });
         if (result.produced === 0 && result.failed > 0) {
             logWarn('History replay: Kafka accepted none of a batch; stopping this type until the next run', {
                 resourceType, failed: result.failed
@@ -131,15 +130,17 @@ async function replayTypeAsync ({
     }
 
     const after = await tryMeasureBacklogAsync(collection, filter, runStart, resourceType);
-    if (after) {
-        metrics.setHistoryReplayBacklog(resourceType, after.backlog, after.oldestPendingAgeSeconds);
-    }
-    return {
+    const backlogBefore = before ? before.backlog : null;
+    const backlogAfter = after ? after.backlog : null;
+    logInfo('History replay: type done', {
+        resourceType,
         replayed,
         failed,
-        backlogBefore: before ? before.backlog : null,
-        oldestPendingAgeSeconds: before ? before.oldestPendingAgeSeconds : null
-    };
+        backlogBefore,
+        backlogAfter,
+        oldestPendingAgeSecondsAfter: after ? after.oldestPendingAgeSeconds : null
+    });
+    return { replayed, failed, backlogBefore, backlogAfter };
 }
 
 /**
@@ -151,12 +152,10 @@ async function replayTypeAsync ({
  * @param {(resourceType: string) => Promise<import('mongodb').Collection>} params.getCollectionAsync
  * @param {import('../dataLayer/historyKafkaProducer').HistoryKafkaProducer} params.historyKafkaProducer
  * @param {() => Date} [params.now]
- * @param {(ms: number) => Promise<void>} [params.sleepAsync]
  * @returns {Promise<number>} exit code: 0 when nothing failed, 1 otherwise
  */
 async function runReplayAsync ({
-    config, resourceTypes, getCollectionAsync, historyKafkaProducer, now = () => new Date(),
-    sleepAsync = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    config, resourceTypes, getCollectionAsync, historyKafkaProducer, now = () => new Date()
 }) {
     if (!config.enabled) {
         logInfo('History replay is not enabled (RESOURCE_HISTORY_REPLAY_CONFIG enabled=true); nothing to do');
@@ -191,13 +190,6 @@ async function runReplayAsync ({
             });
             totals.replayed += result.replayed;
             totals.failed += result.failed;
-            logInfo('History replay: type done', {
-                resourceType,
-                replayed: result.replayed,
-                failed: result.failed,
-                backlogBefore: result.backlogBefore,
-                oldestPendingAgeSeconds: result.oldestPendingAgeSeconds
-            });
         }
         if (totals.failed > 0) {
             code = 1;
@@ -207,9 +199,6 @@ async function runReplayAsync ({
         code = 1;
     }
     logInfo('History replay finished', { ...totals, exitCode: code });
-    if (config.flushWaitSeconds > 0) {
-        await sleepAsync(config.flushWaitSeconds * 1000);
-    }
     return code;
 }
 

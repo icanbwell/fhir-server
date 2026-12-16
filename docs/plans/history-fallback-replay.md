@@ -4,9 +4,9 @@
 
 **Goal:** A bounded, single-instance script that replays MongoDB fallback history documents to Kafka and deletes them after the ack.
 
-**Architecture:** Pure config parser, metrics, and a script that reuses `processDocsAsync` from `migrateHistoryToKafka.js`.
+**Architecture:** Pure config parser and a script that reuses `processDocsAsync` from `migrateHistoryToKafka.js`.
 
-**Tech Stack:** Node.js (CommonJS), MongoDB driver, OpenTelemetry metrics, Jest.
+**Tech Stack:** Node.js (CommonJS), MongoDB driver, Jest.
 
 **Spec:** `docs/specs/history-fallback-replay.md`
 
@@ -14,7 +14,7 @@
 
 - No ticket IDs in code, comments, tests or docs. camelCase new files; the job in `src/cronJob/`.
 - Jest: `--runInBand --forceExit`; unit tests use `--config jest.unit.config.js`.
-- No PHI in logs, metrics or fixtures.
+- No PHI in logs or fixtures.
 
 ## Review Focus
 
@@ -25,7 +25,7 @@
 
 ### Task 1: Config parser and getter
 **Files:** Create `src/utils/historyReplayConfig.js`; modify `src/utils/configManager.js` (getter `resourceHistoryReplayConfig`); test `src/tests/unit/utils/historyReplayConfig.test.js`.
-**Interfaces:** Produces `parseHistoryReplayConfig(raw: string|undefined): {enabled, lookbackDays, batchSize, maxDocsPerRun, maxRunSeconds, flushWaitSeconds}`; throws `Error` naming the key on unknown key or non-positive-integer value.
+**Interfaces:** Produces `parseHistoryReplayConfig(raw: string|undefined): {enabled, lookbackDays, batchSize, maxDocsPerRun, maxRunSeconds}`; throws `Error` naming the key on unknown key or non-positive-integer value.
 - [ ] Write a `test.each` over defaults, full override, whitespace, unknown key, bad value, `enabled` not boolean.
 - [ ] Implement; run the test.
 - [ ] Commit.
@@ -33,16 +33,14 @@
 ### Task 2 (removed)
 A Mongo lease was built and removed; overlap is left to the scheduler.
 
-### Task 3: Metrics
-**Files:** Modify `src/utils/metrics.js`; test `src/tests/unit/utils/metrics.test.js`.
-**Interfaces:** `recordHistoryReplayDocuments(resourceType, count, outcome)`, `setHistoryReplayBacklog(resourceType, count, oldestAgeSeconds)`.
-- [ ] Tests, implement (counter plus observable gauges reading module state), commit.
+### Task 3 (removed)
+Metrics were left out: the cron job does not start the OpenTelemetry SDK, so they would not be exported. The replay logs per type instead.
 
 ### Task 4: Replay script
 **Files:** Create `src/cronJob/replayHistoryFallback.js`; modify `src/admin/scripts/migrateHistoryToKafka.js` only to export what is reused; test `src/tests/unit/cronJob/replayHistoryFallback.test.js`.
 **Interfaces:** `buildReplayFilter(runStart: Date, lookbackDays: number): {_id: {$gte: ObjectId, $lt: ObjectId}}`; `replayTypeAsync({ resourceType, collection, historyKafkaProducer, config, runStart, deadline, remainingDocs }): Promise<{replayed, failed, backlogBefore, oldestPendingAgeSeconds}>`; `runReplayAsync(deps): Promise<number>` (exit code).
 - [ ] Tests for every Review Focus item using a fake collection and producer.
-- [ ] Implement; call it from `CronJobRunner.replayHistoryFallbackAsync` (flush wait, exit code).
+- [ ] Implement; call it from `CronJobRunner.replayHistoryFallbackAsync` (exit code).
 - [ ] Commit.
 
 ### Task 5: Docs, verify, review

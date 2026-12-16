@@ -12,7 +12,7 @@ const base_version = '4_0_0';
 const HISTORY_COLLECTION = 'Observation_4_0_0_History';
 const ENV_KEYS = ['ENABLE_EVENTS_KAFKA_V2', 'RESOURCE_HISTORY_KAFKA_RESOURCES'];
 const CONFIG = {
-    enabled: true, lookbackDays: 7, batchSize: 10, maxDocsPerRun: 100, maxRunSeconds: 600, flushWaitSeconds: 0
+    enabled: true, lookbackDays: 7, batchSize: 10, maxDocsPerRun: 100, maxRunSeconds: 600
 };
 
 describe('History fallback replay against MongoDB', () => {

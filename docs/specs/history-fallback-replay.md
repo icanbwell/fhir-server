@@ -16,10 +16,8 @@ available again and deletes each from MongoDB only after the broker acknowledged
   (`mongoDatabaseManager`, `historyKafkaProducer`) come from the container. The replay runs in its own
   try/catch, so a failing export step does not stop it and a failing replay is only logged, like the
   other steps of the runner.
-  The cron job's args need `--require=./src/otel_instrumentation.js` for the OpenTelemetry SDK to start;
-  without it the replay metrics are not exported. `flushWaitSeconds` also delays the cron job's exit.
-  Past `maxDocsPerRun` or `maxRunSeconds`, the remaining types are still measured (backlog and age
-  gauges) but nothing is replayed for them in that run.
+  Past `maxDocsPerRun` or `maxRunSeconds`, the remaining types are still measured (backlog and age,
+  logged) but nothing is replayed for them in that run.
 - Types: every type in `RESOURCE_HISTORY_KAFKA_RESOURCES` (which already excludes `Group`/`GroupMember`).
   Types not listed are never read or touched.
 - Window per run: documents inserted in `[runStart - lookbackDays, runStart)`, selected by the creation
@@ -35,11 +33,13 @@ available again and deletes each from MongoDB only after the broker acknowledged
 - Overlapping runs: the scheduler should not overlap them (the existing cron job uses
   `concurrencyPolicy: Replace`, which kills a running replay when the next hour starts). An overlap is still safe: delivery is at-least-once and idempotent, and
   deleting an already-deleted document is a no-op. No lock or lease is kept.
-- Observability: logs (resource type, counts, request id; no ids or payloads), and OpenTelemetry metrics by
-  resource type: `fhir_history_replay_documents_total{resource_type,outcome=replayed|failed}`,
-  `fhir_history_replay_backlog_documents`, `fhir_history_replay_oldest_pending_age_seconds`. The backlog and
-  age are measured at the start of the run (before replay) and again at its end. The alert (backlog non-empty
-  for longer than a threshold) is a monitor on the age gauge, configured outside this repo.
+- Observability: logs only, no metrics. Counts, resource type and request id; no ids or payloads. Per run:
+  `History replay started` (types, window and limits), then per type `type started` (backlog and age of
+  the oldest pending document), one `batch done` line per batch (produced, failed, running totals) and
+  `type done` (replayed, failed, backlog before and after, oldest pending age after), then
+  `History replay finished` with the totals. When the replay is off the runner logs that it is disabled.
+  A type whose backlog is not empty after a run, or `failed` above 0, means the replay is behind or Kafka
+  is failing. Metrics were left out because the cron job does not start the OpenTelemetry SDK.
 
 ## Configuration
 
@@ -53,9 +53,8 @@ keys and invalid values fail fast at startup.
 | `batchSize` | `100` | Documents per read and per produce |
 | `maxDocsPerRun` | `50000` | Stop after this many documents |
 | `maxRunSeconds` | `600` | Stop between batches after this long |
-| `flushWaitSeconds` | `65` | Wait before exit so the periodic metric exporter sends the last values |
 
-Upper bounds: `lookbackDays` 365, `batchSize` 10000, `maxDocsPerRun` 10000000, `maxRunSeconds` 86400, `flushWaitSeconds` 600. MongoDB reads of the job carry a 60 second server time limit.
+Upper bounds: `lookbackDays` 365, `batchSize` 10000, `maxDocsPerRun` 10000000, `maxRunSeconds` 86400. MongoDB reads of the job carry a 60 second server time limit.
 
 Example: `enabled=true,lookbackDays=7,batchSize=200,maxRunSeconds=300`.
 
@@ -70,7 +69,7 @@ Example: `enabled=true,lookbackDays=7,batchSize=200,maxRunSeconds=300`.
 
 - Tenancy: documents are replayed as stored, security tags included; the job reads and produces whole documents
   and never filters or rewrites by tenant.
-- PHI: nothing from a document body is logged or put in a metric label.
+- PHI: nothing from a document body is logged.
 - Accepted limit: a type listed less than `lookbackDays` ago also has older unmigrated history inside the window.
   Replay moves it to Kafka and deletes it from MongoDB, which ends in ClickHouse as well.
 - No new datastore use and no change under `src/dataLayer`: the job only reads and deletes in the existing history collections.

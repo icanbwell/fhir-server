@@ -27,7 +27,7 @@ const ENV_KEYS = [
     'RESOURCE_HISTORY_KAFKA_TOPIC', 'KAFKA_PRODUCER_TIMEOUT_MS'
 ];
 const CONFIG = {
-    enabled: true, lookbackDays: 7, batchSize: 2, maxDocsPerRun: 100, maxRunSeconds: 600, flushWaitSeconds: 0
+    enabled: true, lookbackDays: 7, batchSize: 2, maxDocsPerRun: 100, maxRunSeconds: 600
 };
 
 /** ObjectId created at the given time; `n` keeps ids created in the same second distinct and ordered. */
@@ -88,16 +88,13 @@ describe('replayHistoryFallback', () => {
     let savedEnv;
     let kafkaClientV2;
     let producer;
-    let recordSpy;
-    let backlogSpy;
 
     beforeEach(() => {
+        logInfo.mockClear();
         savedEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
         ENV_KEYS.forEach((k) => delete process.env[k]);
         Object.assign(process.env, { ENABLE_EVENTS_KAFKA_V2: '1', RESOURCE_HISTORY_KAFKA_RESOURCES: 'Composition' });
         jest.spyOn(metrics, 'recordHistoryKafkaProduce').mockImplementation(() => {});
-        recordSpy = jest.spyOn(metrics, 'recordHistoryReplayDocuments').mockImplementation(() => {});
-        backlogSpy = jest.spyOn(metrics, 'setHistoryReplayBacklog').mockImplementation(() => {});
         kafkaClientV2 = Object.assign(Object.create(KafkaClientV2.prototype), {
             sendCloudEventMessageAsync: jest.fn().mockResolvedValue(undefined)
         });
@@ -153,7 +150,6 @@ describe('replayHistoryFallback', () => {
             expect(result).toMatchObject({ replayed: 2, failed: 0, backlogBefore: 2 });
             expect(sentUuids()).toEqual(['in-1', 'in-2']);
             expect(uuidsLeft(collection)).toEqual(['too-new', 'too-old']);
-            expect(recordSpy).toHaveBeenCalledWith('Composition', 2, 'replayed');
         });
 
         test('a failing backlog count does not stop the replay', async () => {
@@ -175,7 +171,6 @@ describe('replayHistoryFallback', () => {
             expect(result).toMatchObject({ replayed: 0, failed: 1 });
             expect(collection.deleteMany).not.toHaveBeenCalled();
             expect(uuidsLeft(collection)).toEqual(['a']);
-            expect(recordSpy).toHaveBeenCalledWith('Composition', 1, 'failed');
         });
 
         test('a failed delete after the ack leaves the document, and the next run sends it again', async () => {
@@ -237,7 +232,7 @@ describe('replayHistoryFallback', () => {
             expect(kafkaClientV2.sendCloudEventMessageAsync).not.toHaveBeenCalled();
         });
 
-        test('reports the backlog and the age of the oldest pending document before and after the run', async () => {
+        test('logs the backlog and its oldest age when a type starts, and the outcome when it is done', async () => {
             const collection = makeCollection([
                 historyDoc('a', '2026-12-15T10:00:00.000Z'),
                 historyDoc('b', '2026-12-15T12:00:00.000Z')
@@ -246,16 +241,25 @@ describe('replayHistoryFallback', () => {
 
             await replayType(collection);
 
-            expect(backlogSpy).toHaveBeenNthCalledWith(1, 'Composition', 2, 24 * 3600);
-            expect(backlogSpy).toHaveBeenLastCalledWith('Composition', 2, 24 * 3600);
+            expect(logInfo).toHaveBeenCalledWith('History replay: type started', expect.objectContaining({
+                resourceType: 'Composition', backlog: 2, oldestPendingAgeSeconds: 24 * 3600
+            }));
+            expect(logInfo).toHaveBeenCalledWith('History replay: type done', expect.objectContaining({
+                resourceType: 'Composition', replayed: 0, failed: 2, backlogBefore: 2, backlogAfter: 2,
+                oldestPendingAgeSecondsAfter: 24 * 3600
+            }));
         });
 
-        test('reports an empty backlog with age 0 once everything is replayed', async () => {
-            const collection = makeCollection([historyDoc('a', '2026-12-15T10:00:00.000Z')]);
+        test('logs each batch and ends with an empty backlog once everything is replayed', async () => {
+            const collection = makeCollection(['a', 'b', 'c'].map((u, i) => historyDoc(u, '2026-12-15T10:00:00.000Z', i)));
 
             await replayType(collection);
 
-            expect(backlogSpy).toHaveBeenLastCalledWith('Composition', 0, 0);
+            const batches = logInfo.mock.calls.filter(([message]) => message === 'History replay: batch done');
+            expect(batches.map(([, details]) => details.produced)).toEqual([2, 1]);
+            expect(logInfo).toHaveBeenCalledWith('History replay: type done', expect.objectContaining({
+                replayed: 3, backlogAfter: 0, oldestPendingAgeSecondsAfter: 0
+            }));
         });
     });
 
@@ -266,7 +270,6 @@ describe('replayHistoryFallback', () => {
             getCollectionAsync: jest.fn(async (type) => collections[type]),
             historyKafkaProducer: producer,
             now: () => RUN_START,
-            sleepAsync: jest.fn().mockResolvedValue(undefined),
             ...overrides
         });
 
@@ -350,14 +353,6 @@ describe('replayHistoryFallback', () => {
             expect(logInfo).toHaveBeenCalledWith('History replay started', expect.objectContaining({
                 resourceTypes: ['Composition'], lookbackDays: 7, batchSize: 2
             }));
-        });
-
-        test('waits flushWaitSeconds before returning so the last metrics are exported', async () => {
-            const sleepAsync = jest.fn().mockResolvedValue(undefined);
-
-            await run({ Composition: makeCollection([]) }, { config: { ...CONFIG, flushWaitSeconds: 65 }, sleepAsync });
-
-            expect(sleepAsync).toHaveBeenCalledWith(65000);
         });
     });
 });

@@ -3,34 +3,30 @@ const DEFAULTS = Object.freeze({
     lookbackDays: 7,
     batchSize: 100,
     maxDocsPerRun: 50000,
-    maxRunSeconds: 600,
-    flushWaitSeconds: 65
+    maxRunSeconds: 600
 });
 
-/** keys whose value is a positive integer; `flushWaitSeconds` may also be 0 */
+/** keys whose value is a positive integer */
 const POSITIVE_INTEGER_KEYS = ['lookbackDays', 'batchSize', 'maxDocsPerRun', 'maxRunSeconds'];
-const NON_NEGATIVE_INTEGER_KEYS = ['flushWaitSeconds'];
 /** Upper bounds, so a typo cannot turn into an enormous window or an invalid date. */
 const MAX_VALUES = Object.freeze({
     lookbackDays: 365,
     batchSize: 10000,
     maxDocsPerRun: 10000000,
-    maxRunSeconds: 86400,
-    flushWaitSeconds: 600
+    maxRunSeconds: 86400
 });
 
 /**
  * @param {string} key
  * @param {string} value
- * @param {boolean} allowZero
  * @returns {number}
  */
-function parseInteger (key, value, allowZero) {
+function parseInteger (key, value) {
     if (!/^\d+$/.test(value)) {
         throw new Error(`RESOURCE_HISTORY_REPLAY_CONFIG: ${key} must be a whole number, got "${value}"`);
     }
     const number = Number(value);
-    if (!allowZero && number === 0) {
+    if (number === 0) {
         throw new Error(`RESOURCE_HISTORY_REPLAY_CONFIG: ${key} must be greater than 0`);
     }
     if (number > MAX_VALUES[key]) {
@@ -44,7 +40,7 @@ function parseInteger (key, value, allowZero) {
  * defaults (disabled). Fails fast on an unknown or repeated key and on an invalid value.
  * @param {string|undefined} raw
  * @returns {{enabled: boolean, lookbackDays: number, batchSize: number, maxDocsPerRun: number,
- *     maxRunSeconds: number, flushWaitSeconds: number}}
+ *     maxRunSeconds: number}}
  * @throws {Error} naming the offending key
  */
 function parseHistoryReplayConfig (raw) {
@@ -72,8 +68,8 @@ function parseHistoryReplayConfig (raw) {
                 throw new Error(`RESOURCE_HISTORY_REPLAY_CONFIG: enabled must be true or false, got "${value}"`);
             }
             config.enabled = value === 'true';
-        } else if (POSITIVE_INTEGER_KEYS.includes(key) || NON_NEGATIVE_INTEGER_KEYS.includes(key)) {
-            config[key] = parseInteger(key, value, NON_NEGATIVE_INTEGER_KEYS.includes(key));
+        } else if (POSITIVE_INTEGER_KEYS.includes(key)) {
+            config[key] = parseInteger(key, value);
         }
     }
     return config;
