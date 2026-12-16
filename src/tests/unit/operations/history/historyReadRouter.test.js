@@ -6,7 +6,7 @@ const { ConfigManager } = require('../../../../utils/configManager');
 
 const makeConfigManager = (resources) => {
     const configManager = Object.create(ConfigManager.prototype);
-    Object.defineProperty(configManager, 'resourceHistoryClickHouseReadResources', {
+    Object.defineProperty(configManager, 'resourceHistoryKafkaResources', {
         get: () => resources.current
     });
     return configManager;
@@ -17,7 +17,7 @@ describe('HistoryReadRouter', () => {
         ['an empty list', [], 'Patient', false],
         ['a listed type', ['Patient', 'Observation'], 'Observation', true],
         ['an unlisted type', ['Patient'], 'Condition', false]
-    ])('with %s, readsFromClickHouse(%s) is decided by the flag list', (_name, list, type, expected) => {
+    ])('with %s, readsFromClickHouse(%s) is decided by the Kafka resource list', (_name, list, type, expected) => {
         const router = new HistoryReadRouter({ configManager: makeConfigManager({ current: list }) });
 
         expect(router.readsFromClickHouse(type)).toBe(expected);

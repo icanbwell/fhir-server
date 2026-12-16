@@ -1467,24 +1467,16 @@ class ConfigManager {
     }
 
     /**
-     * Resource types whose history records are also produced to Kafka (parallel write).
-     * Empty (default) turns the feature off. It never replaces the MongoDB history write,
-     * and requires the V2 Kafka cluster (ENABLE_EVENTS_KAFKA_V2).
+     * Resource types whose history is Kafka-first. For a listed type the history record is produced to
+     * Kafka instead of being written to MongoDB (a record whose produce fails is still written to
+     * MongoDB), and `_history`, vread and search by version id are served from ClickHouse. Add a type
+     * only after ClickHouse holds its complete history, because reads switch as soon as it is listed.
+     * Empty (default) leaves every type on MongoDB. Requires the V2 Kafka cluster (ENABLE_EVENTS_KAFKA_V2).
      * Configuration: RESOURCE_HISTORY_KAFKA_RESOURCES=Observation,Condition
      * @return {string[]}
      */
     get resourceHistoryKafkaResources() {
         return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_KAFKA_RESOURCES, []).filter(Boolean);
-    }
-
-    /**
-     * Resource types whose `_history` reads are served from ClickHouse instead of MongoDB.
-     * Empty (default) leaves every type on MongoDB.
-     * Configuration: RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES=Observation,Condition
-     * @return {string[]}
-     */
-    get resourceHistoryClickHouseReadResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES, []).filter(Boolean);
     }
 
     /**
@@ -1496,19 +1488,6 @@ class ConfigManager {
     get resourceHistoryClickHouseMaxPageSize() {
         const value = parseInt(env.RESOURCE_HISTORY_CLICKHOUSE_MAX_PAGE_SIZE, 10);
         return Number.isInteger(value) && value > 0 ? value : 100;
-    }
-
-    /**
-     * Resource types whose MongoDB history write is replaced by the Kafka produce. Only takes effect
-     * for types also listed in RESOURCE_HISTORY_KAFKA_RESOURCES. A history document whose produce
-     * fails is still written to MongoDB. Enable a type only once its history reads are served
-     * from ClickHouse. Neither MongoDB history nor the ClickHouse history table expires rows.
-     * Empty (default) keeps writing MongoDB history.
-     * Configuration: RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES=Observation,Condition
-     * @return {string[]}
-     */
-    get resourceHistoryMongoDisabledResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES, []).filter(Boolean);
     }
 
     /**

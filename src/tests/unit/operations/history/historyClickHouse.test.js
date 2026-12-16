@@ -67,7 +67,7 @@ describe('HistoryOperation reading from ClickHouse', () => {
         configManager = {
             useAccessIndex: false,
             cloudStorageHistoryResources: [],
-            resourceHistoryClickHouseReadResources: ['Patient'],
+            resourceHistoryKafkaResources: ['Patient'],
             resourceHistoryClickHouseMaxPageSize: 100
         };
         bundleManager = { createRawBundleFromEntries: jest.fn().mockReturnValue({ resourceType: 'Bundle', entry: [] }) };
@@ -168,7 +168,7 @@ describe('HistoryOperation reading from ClickHouse', () => {
         ['ClickHouse', ['Patient']],
         ['MongoDB', ['Observation']]
     ])('refuses a delegated user with 403 on the %s path', async (_store, flagged) => {
-        configManager.resourceHistoryClickHouseReadResources = flagged;
+        configManager.resourceHistoryKafkaResources = flagged;
         const delegated = { ...requestInfo, userType: 'delegatedUser', actor: { sub: 'a' } };
 
         await expect(op.fetchHistoryAsync({
@@ -376,7 +376,7 @@ describe('HistoryOperation reading from ClickHouse', () => {
     });
 
     test('a type that is not in the flag list still reads from MongoDB', async () => {
-        configManager.resourceHistoryClickHouseReadResources = ['Observation'];
+        configManager.resourceHistoryKafkaResources = ['Observation'];
 
         await run(makeArgs({ id: UUID })).catch(() => {});
 

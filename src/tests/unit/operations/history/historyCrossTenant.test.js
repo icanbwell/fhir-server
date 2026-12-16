@@ -108,7 +108,7 @@ describe('History Operation - Cross-Tenant Data Exposure', () => {
             cloudStorageHistoryResources: [],
             cloudStorageBatchDownloadSize: 10,
             enableConsentedProaDataAccess: false,
-            resourceHistoryClickHouseReadResources: []
+            resourceHistoryKafkaResources: []
         };
         mockSearchManager = {
             constructQueryAsync: jest.fn().mockResolvedValue({ query: {}, columns: new Set() })
