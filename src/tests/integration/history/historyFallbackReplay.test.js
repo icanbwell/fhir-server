@@ -56,6 +56,11 @@ describe('History fallback replay against MongoDB', () => {
         await container.fastDatabaseBulkInserter.executeAsync({ requestInfo, base_version });
         await container.postRequestProcessor.executeAsync({ requestId });
         await container.postRequestProcessor.waitTillAllRequestsDoneAsync({ timeoutInSeconds: 20 });
+        // the wait can return before the last queued history flush finishes, so poll for the document
+        const collection = historyDb.collection(HISTORY_COLLECTION);
+        for (let i = 0; i < 100 && await collection.countDocuments({}) === 0; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
         sendSpy.mockReset();
         sendSpy.mockResolvedValue(undefined);
     };

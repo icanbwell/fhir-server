@@ -155,6 +155,16 @@ describe('replayHistoryFallback', () => {
             expect(recordSpy).toHaveBeenCalledWith('Composition', 2, 'replayed');
         });
 
+        test('a failing backlog count does not stop the replay', async () => {
+            const collection = makeCollection([historyDoc('a', '2026-12-15T09:00:00.000Z')]);
+            collection.countDocuments.mockRejectedValue(new Error('exceeded time limit'));
+
+            const result = await replayType(collection);
+
+            expect(result).toMatchObject({ replayed: 1, failed: 0, backlogBefore: null });
+            expect(uuidsLeft(collection)).toEqual([]);
+        });
+
         test('a failed produce leaves the document in MongoDB and counts it as failed', async () => {
             kafkaClientV2.sendCloudEventMessageAsync.mockRejectedValue(new Error('broker unavailable'));
             const collection = makeCollection([historyDoc('a', '2026-12-15T09:00:00.000Z')]);

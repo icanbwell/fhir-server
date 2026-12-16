@@ -53,6 +53,25 @@ async function measureBacklogAsync (collection, filter, runStart) {
 }
 
 /**
+ * Best-effort measurement: a slow or failing count must not stop the replay it reports on.
+ * @param {import('mongodb').Collection} collection
+ * @param {Object} filter
+ * @param {Date} runStart
+ * @param {string} resourceType
+ * @returns {Promise<{backlog: number, oldestPendingAgeSeconds: number}|null>} null when the measurement failed
+ */
+async function tryMeasureBacklogAsync (collection, filter, runStart, resourceType) {
+    try {
+        return await measureBacklogAsync(collection, filter, runStart);
+    } catch (error) {
+        logWarn('History replay: could not measure the backlog; continuing without it', {
+            resourceType, error: error.message
+        });
+        return null;
+    }
+}
+
+/**
  * Replays the fallback documents of one resource type, a batch at a time, until none are left in the window,
  * a limit is reached, or a batch is entirely refused by Kafka.
  * @param {Object} params
@@ -64,7 +83,7 @@ async function measureBacklogAsync (collection, filter, runStart) {
  * @param {Date} params.deadline no batch starts at or after this time
  * @param {number} params.remainingDocs documents this run may still process
  * @param {() => Date} [params.now]
- * @returns {Promise<{replayed: number, failed: number, backlogBefore: number, oldestPendingAgeSeconds: number}>}
+ * @returns {Promise<{replayed: number, failed: number, backlogBefore: (number|null), oldestPendingAgeSeconds: (number|null)}>}
  * @throws {Error} when MongoDB fails
  */
 async function replayTypeAsync ({
@@ -72,8 +91,10 @@ async function replayTypeAsync ({
     now = () => new Date()
 }) {
     const filter = buildReplayFilter(runStart, config.lookbackDays);
-    const before = await measureBacklogAsync(collection, filter, runStart);
-    metrics.setHistoryReplayBacklog(resourceType, before.backlog, before.oldestPendingAgeSeconds);
+    const before = await tryMeasureBacklogAsync(collection, filter, runStart, resourceType);
+    if (before) {
+        metrics.setHistoryReplayBacklog(resourceType, before.backlog, before.oldestPendingAgeSeconds);
+    }
     const acceptsCloudStorageStubs = isCloudStorageStubType(resourceType);
     const requestId = `history-replay-${runStart.toISOString()}`;
 
@@ -111,13 +132,15 @@ async function replayTypeAsync ({
         }
     }
 
-    const after = await measureBacklogAsync(collection, filter, runStart);
-    metrics.setHistoryReplayBacklog(resourceType, after.backlog, after.oldestPendingAgeSeconds);
+    const after = await tryMeasureBacklogAsync(collection, filter, runStart, resourceType);
+    if (after) {
+        metrics.setHistoryReplayBacklog(resourceType, after.backlog, after.oldestPendingAgeSeconds);
+    }
     return {
         replayed,
         failed,
-        backlogBefore: before.backlog,
-        oldestPendingAgeSeconds: before.oldestPendingAgeSeconds
+        backlogBefore: before ? before.backlog : null,
+        oldestPendingAgeSeconds: before ? before.oldestPendingAgeSeconds : null
     };
 }
 
