@@ -112,6 +112,6 @@ S3 during migration:
 1. Done: the TTL has been removed from the history table (the script still
    checks this before each run).
 2. `RESOURCE_HISTORY_KAFKA_RESOURCES` includes Binary; this code is deployed.
-3. Binary is added to `RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES`; then the migration runs for the
-   full range (at most 5 jobs at once).
-4. After a soak, Binary is added to `RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES`.
+3. The migration runs for the full range (at most 5 jobs at once), checked with `--dry-run` first.
+   Listing Binary in `RESOURCE_HISTORY_KAFKA_RESOURCES` also switches its history reads to ClickHouse and
+   replaces its MongoDB history write, so ClickHouse must hold the complete history before it is listed.

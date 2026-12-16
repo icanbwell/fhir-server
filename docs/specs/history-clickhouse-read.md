@@ -8,10 +8,10 @@ Default is off; behaviour is unchanged until a type is listed.
 
 ## Switch
 
-`RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES` (comma-separated resource types). Empty (default) is
-off; a listed type reads from ClickHouse; unlisted types read from MongoDB as today. Read from the
-environment per call, so changing it is a config rollout. Enable a type only once its history is
-complete in ClickHouse (backfill done, ClickPipe running).
+`RESOURCE_HISTORY_KAFKA_RESOURCES` (comma-separated resource types, the same list that makes a type's history
+Kafka-first). Empty (default) is off; a listed type reads from ClickHouse; unlisted types read from MongoDB as
+today. Read from the environment per call, so changing it is a config rollout. List a type only once its
+history is complete in ClickHouse (backfill done, ClickPipe running).
 
 The loader must also disable date inference when it writes `raw`:
 `input_format_try_infer_datetimes=0` and `input_format_try_infer_dates=0`. With the defaults, the JSON
@@ -124,7 +124,7 @@ Entries get the same attachment/base64 transforms, `response` fill-in and enrich
 - `Group` and `GroupMember` are not supported yet. A Group's roster at a version is rebuilt from
   GroupMember history, so incomplete GroupMember history would return incomplete rosters. GroupMember is not
   covered by this change and neither is backfilled in full. Do not add
-  either to `RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES` until ClickHouse holds their complete history (or the roster
+  either to `RESOURCE_HISTORY_KAFKA_RESOURCES` until ClickHouse holds their complete history (or the roster
   is served another way); support is planned for later.
 
 ## Observability
