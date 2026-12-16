@@ -90,6 +90,9 @@ through the real manager, so a difference between the copy and the manager fails
 | `--count` | a whole number of 0 or more; stop after that many documents of each collection that is walked |
 | `--ids` | only these resource `_uuid`s; ids that matched nothing are reported |
 
+An option that is given without a value (`--ids`, `--startId=`) is refused: read as "no filter" it would turn
+a targeted run into one over the whole collection.
+
 Typed parsing is declared in the script, so the forms of the admin-job workflow and of a plain command both work:
 `--ids,a,b` and a repeated `--ids` both give a list, `--dryRun,false` is `false`, a hex `--startId`
 stays a string. The kebab-case spellings of the other admin scripts also work (`--dry-run`,
@@ -104,7 +107,9 @@ separate change.
    it (the API, GraphQL, merge, the pipeline and the others that run this code), not only the one that
    runs the script: a reader without the flag returns an attachment that moved to the bucket without
    its data. Make sure `DocumentReference` is not in the history cloud-storage
-   resource list. A real run refuses to start while `BASE64_FIELD_CLOUD_STORAGE_ENABLED` or
+   resource list (`RESOURCE_HISTORY_KAFKA_RESOURCES`): where it is, with `ENABLE_EVENTS_KAFKA_V2` on, the
+   server reads the history from ClickHouse, which this script does not touch. A real run with the history
+   pass is then refused, and a dry run warns. A real run refuses to start while `BASE64_FIELD_CLOUD_STORAGE_ENABLED` or
    `BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED` is off in the process that runs it; a dry run
    does not need them.
 2. Dry run: `node src/admin/scripts/migrateDocumentReferenceGridFsAttachments.js --dryRun`. It
@@ -144,7 +149,10 @@ The query selects only documents that still have a `_file_id`, so running the sa
 continues with what is left. Each document is written by one `updateOne`, and an object left in the
 bucket by the interrupted run is recognised by its hash and used again. `--startId` only saves the
 scan of the part that is done (there is no index on `_file_id`): every batch line ends with
-`To resume after this batch: --collection <kind> --startId <id>`, and the same in the Action form.
+`To resume after this batch: --collection <kind> --startId <id> ...`, and the same in the Action form. The
+line carries every option of the run (`--endId`, `--fromDate`, `--toDate`, `--ids`, `--dryRun`,
+`--thresholdKB`, `--batchSize`, `--concurrency`) with only `--startId` moved forward; `--count` is not
+carried, it limits one run.
 `--startId` and `--endId` are refused with `--collection both`, because the `_id` of a live and of a
 history document are not comparable.
 

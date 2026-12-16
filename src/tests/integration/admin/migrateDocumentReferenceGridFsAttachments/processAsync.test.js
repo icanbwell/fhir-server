@@ -1,4 +1,5 @@
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
+const { Admin } = require('mongodb');
 const { AdminLogger } = require('../../../../admin/adminLogger');
 const { commonBeforeEach, commonAfterEach, createTestRequest } = require('../../common');
 const S = require('./gridFsMigrationSetup');
@@ -225,6 +226,121 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processAsync', () => {
         const batchLine = lines.find((m) => m.startsWith('Processed live batch'));
         expect(batchLine).toContain(`To resume after this batch: --collection live --startId ${ids.live[1]}`);
         expect(batchLine).toContain(`--collection,live,--startId,${ids.live[1]}`);
+    });
+
+    test.each([
+        ['startId', { startId: '' }],
+        ['startId', { startId: '  ' }],
+        ['endId', { endId: '' }],
+        ['fromDate', { fromDate: '' }],
+        ['toDate', { toDate: '' }],
+        ['collection', { collection: '' }],
+        ['ids', { uuids: [] }]
+    ])('rejects an empty %s instead of reading it as no filter', (name, overrides) => {
+        expect(() => S.buildRunner(clients, overrides)).toThrow(/^Empty /);
+    });
+
+    test('the resume line of a dry run keeps the dry run, the range, the ids and the threshold', async () => {
+        const ids = await seed(2);
+        const runner = S.buildRunner(clients, {
+            collection: 'live', batchSize: 2, concurrency: 1, thresholdKB: 7, dryRun: true,
+            endId: String(ids.live[1]), uuids: [uuidOf(1), uuidOf(2)], count: 5
+        });
+        const lines = [];
+        runner.adminLogger.logInfo = (message) => lines.push(message);
+
+        await runner.processAsync();
+
+        const batchLine = lines.find((m) => m.startsWith('Processed live batch'));
+        const tail = [
+            '--collection', 'live', '--startId', String(ids.live[1]), '--endId', String(ids.live[1]),
+            '--ids', `${uuidOf(1)},${uuidOf(2)}`, '--dryRun', '--thresholdKB', '7', '--batchSize', '2', '--concurrency', '1'
+        ];
+        expect(batchLine).toContain(`To resume after this batch: ${tail.join(' ')} `);
+        expect(batchLine).toContain(`(Action form: ${tail.join(',')})`);
+        expect(batchLine).not.toContain('--count');
+    });
+
+    test('the resume line of a real run does not carry --dryRun', async () => {
+        await seed(2);
+        const runner = S.buildRunner(clients, { collection: 'live', batchSize: 2 });
+        const lines = [];
+        runner.adminLogger.logInfo = (message) => lines.push(message);
+
+        await runner.processAsync();
+
+        expect(lines.find((m) => m.startsWith('Processed live batch'))).not.toContain('--dryRun');
+    });
+
+    test('keeps the Mongo session alive while a batch is processed', async () => {
+        await seed(2);
+        const runner = S.buildRunner(clients, { collection: 'live', batchSize: 2 });
+        runner.SESSION_REFRESH_INTERVAL_MS = 20;
+        const realProcessRecord = runner.processRecordAsync.bind(runner);
+        jest.spyOn(runner, 'processRecordAsync').mockImplementation(async (...args) => {
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            return realProcessRecord(...args);
+        });
+        const command = jest.spyOn(Admin.prototype, 'command');
+
+        await runner.processAsync();
+
+        expect(command.mock.calls.filter(([c]) => c && c.refreshSessions).length).toBeGreaterThan(0);
+        expect(await pending('live')).toBe(0);
+    });
+
+    describe('history that is read from ClickHouse', () => {
+        const readFromClickHouse = (runner, listed) => {
+            jest.spyOn(runner.configManager, 'kafkaV2EnableEvents', 'get').mockReturnValue(true);
+            jest.spyOn(runner.configManager, 'resourceHistoryKafkaResources', 'get').mockReturnValue(listed);
+        };
+
+        test.each([
+            ['a real history run', { collection: 'history' }],
+            ['a real run of both', { collection: 'both' }]
+        ])('refuses %s', async (_name, overrides) => {
+            await seed(1);
+            const runner = S.buildRunner(clients, overrides);
+            readFromClickHouse(runner, ['Observation', 'DocumentReference']);
+
+            await expect(runner.processAsync()).rejects.toThrow('read from ClickHouse');
+
+            expect(await pending('live')).toBe(1);
+            expect(await pending('history')).toBe(1);
+        });
+
+        test('still migrates the live collection', async () => {
+            await seed(1);
+            const runner = S.buildRunner(clients, { collection: 'live' });
+            readFromClickHouse(runner, ['DocumentReference']);
+
+            await runner.processAsync();
+
+            expect(await pending('live')).toBe(0);
+        });
+
+        test('a dry run warns and goes on', async () => {
+            await seed(1);
+            const runner = S.buildRunner(clients, { collection: 'history', dryRun: true });
+            readFromClickHouse(runner, ['DocumentReference']);
+            const errors = [];
+            runner.adminLogger.logError = (message) => errors.push(message);
+
+            await runner.processAsync();
+
+            expect(errors.some((m) => m.includes('read from ClickHouse'))).toBe(true);
+            expect(runner.documentsMigrated).toBe(1);
+        });
+
+        test('does not refuse when DocumentReference is not in the list', async () => {
+            await seed(1);
+            const runner = S.buildRunner(clients, { collection: 'history' });
+            readFromClickHouse(runner, ['Observation']);
+
+            await runner.processAsync();
+
+            expect(await pending('history')).toBe(0);
+        });
     });
 
     test.each([

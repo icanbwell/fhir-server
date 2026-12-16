@@ -47,6 +47,17 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
     }) {
         super({ adminLogger, mongoDatabaseManager });
 
+        // an option that is given but empty (`--ids`, `--startId=`) must stop the run: it would read as "no filter"
+        // and turn a targeted run into one over the whole collection
+        for (const [name, value] of [['startId', startId], ['endId', endId], ['fromDate', fromDate], ['toDate', toDate], ['collection', collection]]) {
+            if (value !== undefined && value !== null && String(value).trim() === '') {
+                throw new Error(`Empty ${name}. Give a value or leave the option out`);
+            }
+        }
+        if (Array.isArray(uuids) && uuids.length === 0) {
+            throw new Error('Empty ids. Give at least one _uuid or leave the option out');
+        }
+
         this.batchSize = batchSize;
         this.concurrency = concurrency;
         this.thresholdKB = thresholdKB;
@@ -109,6 +120,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         assertTypeEquals(configManager, ConfigManager);
 
         this.MAX_VERSION_CONFLICT_RETRIES = 3;
+        this.SESSION_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
         this.currentBatch = [];
         this.batchCount = 1;
         this.lastProcessedId = null;
@@ -515,6 +527,50 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
 
     // ---- batches and passes ----
 
+    /**
+     * The arguments that continue this run after the last processed document: every option of the current run,
+     * with `--startId` moved forward. `--count` is left out, it limits one run, not the rest of the collection.
+     * @param {'live'|'history'} kind
+     * @returns {string[]}
+     */
+    _resumeArguments (kind) {
+        const args = ['--collection', kind, '--startId', String(this.lastProcessedId)];
+        if (this.endId) {
+            args.push('--endId', this.endId);
+        }
+        if (this.fromDate) {
+            args.push('--fromDate', this.fromDate);
+        }
+        if (this.toDate) {
+            args.push('--toDate', this.toDate);
+        }
+        if (this.uuids) {
+            args.push('--ids', this.uuids.join(','));
+        }
+        if (this.dryRun) {
+            args.push('--dryRun');
+        }
+        args.push('--thresholdKB', String(this.thresholdKB), '--batchSize', String(this.batchSize), '--concurrency', String(this.concurrency));
+        return args;
+    }
+
+    /**
+     * Runs `work` and keeps the Mongo session alive meanwhile: a batch of large files can take longer than the
+     * server's session timeout, and an expired session kills the cursor.
+     */
+    async _keepSessionAliveAsync (db, sessionId, work) {
+        const timer = setInterval(() => {
+            db.admin().command({ refreshSessions: [sessionId] }).catch((err) => {
+                this.adminLogger.logError(`Failed to refresh the Mongo session: ${err.message}`);
+            });
+        }, this.SESSION_REFRESH_INTERVAL_MS);
+        try {
+            return await work();
+        } finally {
+            clearInterval(timer);
+        }
+    }
+
     async processBatch (ctx) {
         this.adminLogger.logInfo(`Processing ${ctx.kind} batch ${this.batchCount}`);
         await async.mapLimit(this.currentBatch, this.concurrency, async (doc) => {
@@ -536,8 +592,8 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
             `version-conflict-retries: ${this.documentsVersionConflictRetries}, orphan-cleanups: ${this.orphanCleanups}, ` +
             `failed: ${this.documentsFailed}, bytes moved: ${this.bytesMoved}, ` +
             `last processed _id: ${this.lastProcessedId}, last processed _uuid: ${this.lastProcessedUuid}. ` +
-            `To resume after this batch: --collection ${ctx.kind} --startId ${this.lastProcessedId} ` +
-            `(Action form: --collection,${ctx.kind},--startId,${this.lastProcessedId})`
+            `To resume after this batch: ${this._resumeArguments(ctx.kind).join(' ')} ` +
+            `(Action form: ${this._resumeArguments(ctx.kind).join(',')})`
         );
         this.batchCount += 1;
     }
@@ -581,11 +637,11 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                     foundUuids.add(uuid);
                 }
                 if (this.currentBatch.length >= this.batchSize) {
-                    await this.processBatch(ctx);
+                    await this._keepSessionAliveAsync(db, sessionId, () => this.processBatch(ctx));
                 }
             }
             if (this.currentBatch.length > 0) {
-                await this.processBatch(ctx);
+                await this._keepSessionAliveAsync(db, sessionId, () => this.processBatch(ctx));
             }
             if (foundUuids) {
                 const notFound = this.uuids.filter((u) => !foundUuids.has(u));
@@ -605,6 +661,12 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         }
     }
 
+    /** Same condition as HistoryReadRouter.readsFromClickHouse('DocumentReference'). */
+    _historyIsReadFromClickHouse () {
+        return Boolean(this.configManager.kafkaV2EnableEvents) &&
+            this.configManager.resourceHistoryKafkaResources.includes('DocumentReference');
+    }
+
     async processAsync () {
         const clients = [];
         try {
@@ -619,6 +681,16 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                     'BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED). Turn both on before a real run: with them off ' +
                     'the server does not read the attachments this script moves to cloud storage. A dry run does not need them.'
                 );
+            }
+            if (PASSES[this.collection].includes('history') && this._historyIsReadFromClickHouse()) {
+                const message =
+                    'DocumentReference history is read from ClickHouse (ENABLE_EVENTS_KAFKA_V2 is on and DocumentReference is in ' +
+                    'RESOURCE_HISTORY_KAFKA_RESOURCES). This script rewrites only the MongoDB history, so the versions the server ' +
+                    'reads would keep pointing at GridFS.';
+                if (!this.dryRun) {
+                    throw new Error(`${message} Use --collection live, or migrate the ClickHouse rows first.`);
+                }
+                this.adminLogger.logError(`WARNING: ${message} A real run of the history pass is refused in this environment.`);
             }
             const clientConfig = await this.mongoDatabaseManager.getClientConfigAsync();
             const mainClient = await this.mongoDatabaseManager.createClientAsync(clientConfig);
