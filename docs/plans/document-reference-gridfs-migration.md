@@ -92,7 +92,10 @@ through the real manager, so a difference between the copy and the manager fails
 
 Typed parsing is declared in the script, so the forms of the admin-job workflow and of a plain command both work:
 `--ids,a,b` and a repeated `--ids` both give a list, `--dryRun,false` is `false`, a hex `--startId`
-stays a string. Binary's script does not read them this way; that is a separate change.
+stays a string. The kebab-case spellings of the other admin scripts also work (`--dry-run`,
+`--start-id`). An option that is not declared stops the script before anything is written, so a mistyped
+`--dryrun` cannot turn a dry run into a real one. Binary's script does not read them this way; that is a
+separate change.
 
 ## Running
 

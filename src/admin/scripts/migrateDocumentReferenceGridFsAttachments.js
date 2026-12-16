@@ -9,7 +9,8 @@ const {
 /**
  * Parses the command line with the types declared, so the forms the admin-job Action produces (`--flag,value`, no `=`)
  * come out right: `--ids,a,b` and a repeated `--ids` both give a list, `--dryRun,false` is the boolean false and a hex
- * `--startId` stays a string. The shared CommandLineParser is not used because it declares no types.
+ * `--startId` stays a string. The kebab-case spellings of the other admin scripts work too (`--dry-run`, `--start-id`).
+ * The shared CommandLineParser is not used because it declares no types.
  * @param {string[]} args
  * @returns {Object}
  */
@@ -19,7 +20,9 @@ function parseParameters (args) {
         .array('ids')
         .string(['ids', 'startId', 'endId', 'fromDate', 'toDate', 'collection'])
         .number(['batchSize', 'concurrency', 'thresholdKB', 'count'])
-        .parserConfiguration({ 'camel-case-expansion': false })
+        // an option that is not declared stops the script before anything is written: a mistyped `--dryrun` or
+        // `--startid` must not turn a dry run or a range into a run over everything
+        .strictOptions()
         .parse();
     return {
         ...parameters,
