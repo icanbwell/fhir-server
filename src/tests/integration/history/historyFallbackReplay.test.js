@@ -3,7 +3,6 @@ const deepcopy = require('deepcopy');
 const { commonBeforeEach, commonAfterEach, getTestRequestInfo } = require('../common');
 const { createTestContainer } = require('../createTestContainer');
 const { HistoryKafkaProducer } = require('../../../dataLayer/historyKafkaProducer');
-const { HistoryReplayLease } = require('../../../dataLayer/historyReplayLease');
 const { MockKafkaClientV2 } = require('../mocks/mockKafkaClientV2');
 const { runReplayAsync } = require('../../../admin/scripts/replayHistoryFallback');
 
@@ -13,8 +12,7 @@ const base_version = '4_0_0';
 const HISTORY_COLLECTION = 'Observation_4_0_0_History';
 const ENV_KEYS = ['ENABLE_EVENTS_KAFKA_V2', 'RESOURCE_HISTORY_KAFKA_RESOURCES'];
 const CONFIG = {
-    enabled: true, lookbackDays: 7, batchSize: 10, maxDocsPerRun: 100, maxRunSeconds: 600,
-    lockTtlSeconds: 900, flushWaitSeconds: 0
+    enabled: true, lookbackDays: 7, batchSize: 10, maxDocsPerRun: 100, maxRunSeconds: 600, flushWaitSeconds: 0
 };
 
 describe('History fallback replay against MongoDB', () => {
@@ -62,16 +60,11 @@ describe('History fallback replay against MongoDB', () => {
         sendSpy.mockResolvedValue(undefined);
     };
 
-    const leaseFor = (holderId) => new HistoryReplayLease({
-        collection: historyDb.collection('HistoryReplayLease'), holderId, ttlSeconds: 60
-    });
-
-    const replayAsync = (lease, nowOffsetMs = 5000) => runReplayAsync({
+    const replayAsync = (nowOffsetMs = 5000) => runReplayAsync({
         config: CONFIG,
         resourceTypes: ['Observation'],
         getCollectionAsync: async () => historyDb.collection(HISTORY_COLLECTION),
         historyKafkaProducer: container.historyKafkaProducer,
-        lease,
         // the document was just written, so the run starts a few seconds later
         now: () => new Date(Date.now() + nowOffsetMs)
     });
@@ -82,20 +75,19 @@ describe('History fallback replay against MongoDB', () => {
         expect(await collection.countDocuments({})).toStrictEqual(1);
         const [stored] = await collection.find({}).toArray();
 
-        const code = await replayAsync(leaseFor('run-1'));
+        const code = await replayAsync();
 
         expect(code).toBe(0);
         expect(await collection.countDocuments({})).toStrictEqual(0);
         const messages = sendSpy.mock.calls.flatMap(([{ messages: batch }]) => batch);
         expect(messages.map((m) => m.key)).toStrictEqual([`Observation:${stored.resource._uuid}`]);
-        expect(await historyDb.collection('HistoryReplayLease').countDocuments({})).toStrictEqual(0);
     });
 
     test('leaves the document in MongoDB while Kafka is still down', async () => {
         await writeFallbackHistoryAsync();
         sendSpy.mockRejectedValue(new Error('broker down'));
 
-        const code = await replayAsync(leaseFor('run-1'));
+        const code = await replayAsync();
 
         expect(code).toBe(1);
         expect(await historyDb.collection(HISTORY_COLLECTION).countDocuments({})).toStrictEqual(1);
@@ -104,24 +96,10 @@ describe('History fallback replay against MongoDB', () => {
     test('does not replay a document created after the run started', async () => {
         await writeFallbackHistoryAsync();
 
-        const code = await replayAsync(leaseFor('run-1'), -60 * 1000);
+        const code = await replayAsync(-60 * 1000);
 
         expect(code).toBe(0);
         expect(sendSpy).not.toHaveBeenCalled();
         expect(await historyDb.collection(HISTORY_COLLECTION).countDocuments({})).toStrictEqual(1);
-    });
-
-    test('a second run cannot replay while the first holds the lease, and can after it releases it', async () => {
-        await writeFallbackHistoryAsync();
-        const first = leaseFor('run-1');
-        expect(await first.acquireAsync()).toBe(true);
-
-        expect(await replayAsync(leaseFor('run-2'))).toBe(0);
-        expect(sendSpy).not.toHaveBeenCalled();
-        expect(await historyDb.collection(HISTORY_COLLECTION).countDocuments({})).toStrictEqual(1);
-
-        await first.releaseAsync();
-        expect(await replayAsync(leaseFor('run-2'))).toBe(0);
-        expect(await historyDb.collection(HISTORY_COLLECTION).countDocuments({})).toStrictEqual(0);
     });
 });

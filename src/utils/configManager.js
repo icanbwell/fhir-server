@@ -1506,7 +1506,7 @@ class ConfigManager {
      * comma-separated key=value pairs. Unset (default) means the job does nothing. Invalid input throws.
      * Configuration: RESOURCE_HISTORY_REPLAY_CONFIG=enabled=true,lookbackDays=7,batchSize=100
      * @return {{enabled: boolean, lookbackDays: number, batchSize: number, maxDocsPerRun: number,
-     *     maxRunSeconds: number, lockTtlSeconds: number, flushWaitSeconds: number}}
+     *     maxRunSeconds: number, flushWaitSeconds: number}}
      */
     get resourceHistoryReplayConfig() {
         return parseHistoryReplayConfig(env.RESOURCE_HISTORY_REPLAY_CONFIG);

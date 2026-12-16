@@ -1,4 +1,3 @@
-const os = require('os');
 const { ObjectId } = require('mongodb');
 const metrics = require('../../utils/metrics');
 const { logInfo, logWarn, logError } = require('../../operations/common/logging');
@@ -8,7 +7,6 @@ const {
 const { processDocsAsync } = require('./migrateHistoryToKafka');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const LEASE_COLLECTION = 'HistoryReplayLease';
 /** Explicit server-side time limit for each MongoDB read of the job. */
 const MONGO_READ_TIMEOUT_MS = 60 * 1000;
 
@@ -65,13 +63,12 @@ async function measureBacklogAsync (collection, filter, runStart) {
  * @param {Date} params.runStart
  * @param {Date} params.deadline no batch starts at or after this time
  * @param {number} params.remainingDocs documents this run may still process
- * @param {{renewAsync: () => Promise<boolean>}} params.lease
  * @param {() => Date} [params.now]
  * @returns {Promise<{replayed: number, failed: number, backlogBefore: number, oldestPendingAgeSeconds: number}>}
- * @throws {Error} when the lease is lost or MongoDB fails
+ * @throws {Error} when MongoDB fails
  */
 async function replayTypeAsync ({
-    resourceType, collection, historyKafkaProducer, config, runStart, deadline, remainingDocs, lease,
+    resourceType, collection, historyKafkaProducer, config, runStart, deadline, remainingDocs,
     now = () => new Date()
 }) {
     const filter = buildReplayFilter(runStart, config.lookbackDays);
@@ -85,9 +82,6 @@ async function replayTypeAsync ({
     let lastId = null;
     let budget = remainingDocs;
     while (budget > 0 && now() < deadline) {
-        if (!(await lease.renewAsync())) {
-            throw new Error('The history replay lease was taken over by another run');
-        }
         const batchFilter = lastId
             ? { _id: { $gt: lastId, $lt: filter._id.$lt } }
             : filter;
@@ -128,27 +122,23 @@ async function replayTypeAsync ({
 }
 
 /**
- * One replay run over the given types, under the lease.
+ * One replay run over the given types. Runs are idempotent (a document is deleted only after Kafka
+ * acknowledged it, and a repeat collapses in ClickHouse), so the scheduler should simply not overlap them.
  * @param {Object} params
  * @param {Object} params.config parsed RESOURCE_HISTORY_REPLAY_CONFIG
  * @param {string[]} params.resourceTypes types listed in RESOURCE_HISTORY_KAFKA_RESOURCES
  * @param {(resourceType: string) => Promise<import('mongodb').Collection>} params.getCollectionAsync
  * @param {import('../../dataLayer/historyKafkaProducer').HistoryKafkaProducer} params.historyKafkaProducer
- * @param {{acquireAsync: Function, renewAsync: Function, releaseAsync: Function}} params.lease
  * @param {() => Date} [params.now]
  * @param {(ms: number) => Promise<void>} [params.sleepAsync]
  * @returns {Promise<number>} exit code: 0 when nothing failed, 1 otherwise
  */
 async function runReplayAsync ({
-    config, resourceTypes, getCollectionAsync, historyKafkaProducer, lease, now = () => new Date(),
+    config, resourceTypes, getCollectionAsync, historyKafkaProducer, now = () => new Date(),
     sleepAsync = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 }) {
     if (!config.enabled) {
         logInfo('History replay is not enabled (RESOURCE_HISTORY_REPLAY_CONFIG enabled=true); nothing to do');
-        return 0;
-    }
-    if (!(await lease.acquireAsync())) {
-        logInfo('History replay: another run holds the lease; exiting');
         return 0;
     }
     const runStart = now();
@@ -168,7 +158,7 @@ async function runReplayAsync ({
             }
             const collection = await getCollectionAsync(resourceType);
             const result = await replayTypeAsync({
-                resourceType, collection, historyKafkaProducer, config, runStart, deadline, remainingDocs, lease, now
+                resourceType, collection, historyKafkaProducer, config, runStart, deadline, remainingDocs, now
             });
             totals.replayed += result.replayed;
             totals.failed += result.failed;
@@ -186,8 +176,6 @@ async function runReplayAsync ({
     } catch (error) {
         logError('History replay stopped', { ...totals, error: error.message });
         code = 1;
-    } finally {
-        await lease.releaseAsync();
     }
     logInfo('History replay finished', { ...totals, exitCode: code });
     if (config.flushWaitSeconds > 0) {
@@ -202,24 +190,17 @@ async function runReplayAsync ({
 async function main () {
     // Required here, not at the top, so the helpers can be unit-tested without loading the whole server.
     const { createContainer } = require('../../createContainer');
-    const { HistoryReplayLease } = require('../../dataLayer/historyReplayLease');
     const container = createContainer();
     const { mongoDatabaseManager, kafkaClientV2, historyKafkaProducer, configManager } = container;
     try {
         const config = configManager.resourceHistoryReplayConfig;
         const historyDb = await mongoDatabaseManager.getResourceHistoryDbAsync();
-        const lease = new HistoryReplayLease({
-            collection: historyDb.collection(LEASE_COLLECTION),
-            holderId: `${os.hostname()}-${process.pid}-${Date.now()}`,
-            ttlSeconds: config.lockTtlSeconds
-        });
         return await runReplayAsync({
             config,
             resourceTypes: configManager.resourceHistoryKafkaResources,
             // the history-bucket prefix of a type equals its MongoDB history collection name
             getCollectionAsync: async (resourceType) => historyDb.collection(historyCloudStoragePrefix(resourceType)),
-            historyKafkaProducer,
-            lease
+            historyKafkaProducer
         });
     } finally {
         await mongoDatabaseManager.disconnectAsync();

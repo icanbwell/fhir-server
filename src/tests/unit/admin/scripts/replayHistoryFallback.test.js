@@ -26,8 +26,7 @@ const ENV_KEYS = [
     'RESOURCE_HISTORY_KAFKA_TOPIC', 'KAFKA_PRODUCER_TIMEOUT_MS'
 ];
 const CONFIG = {
-    enabled: true, lookbackDays: 7, batchSize: 2, maxDocsPerRun: 100, maxRunSeconds: 600,
-    lockTtlSeconds: 900, flushWaitSeconds: 0
+    enabled: true, lookbackDays: 7, batchSize: 2, maxDocsPerRun: 100, maxRunSeconds: 600, flushWaitSeconds: 0
 };
 
 /** ObjectId created at the given time; `n` keeps ids created in the same second distinct and ordered. */
@@ -88,7 +87,6 @@ describe('replayHistoryFallback', () => {
     let savedEnv;
     let kafkaClientV2;
     let producer;
-    let lease;
     let recordSpy;
     let backlogSpy;
 
@@ -105,11 +103,6 @@ describe('replayHistoryFallback', () => {
         producer = new HistoryKafkaProducer({
             configManager: new ConfigManager(), kafkaClientV2, maxRetries: 1, initialRetryDelayMs: 1
         });
-        lease = {
-            acquireAsync: jest.fn().mockResolvedValue(true),
-            renewAsync: jest.fn().mockResolvedValue(true),
-            releaseAsync: jest.fn().mockResolvedValue(undefined)
-        };
     });
 
     afterEach(() => {
@@ -125,7 +118,6 @@ describe('replayHistoryFallback', () => {
         runStart: RUN_START,
         deadline: new Date(RUN_START.getTime() + CONFIG.maxRunSeconds * 1000),
         remainingDocs: CONFIG.maxDocsPerRun,
-        lease,
         now: () => RUN_START,
         ...overrides
     });
@@ -234,14 +226,6 @@ describe('replayHistoryFallback', () => {
             expect(kafkaClientV2.sendCloudEventMessageAsync).not.toHaveBeenCalled();
         });
 
-        test('stops with an error when the lease was lost, before touching more documents', async () => {
-            lease.renewAsync.mockResolvedValue(false);
-            const collection = makeCollection([historyDoc('a', '2026-12-15T09:00:00.000Z')]);
-
-            await expect(replayType(collection)).rejects.toThrow('lease');
-            expect(kafkaClientV2.sendCloudEventMessageAsync).not.toHaveBeenCalled();
-        });
-
         test('reports the backlog and the age of the oldest pending document before and after the run', async () => {
             const collection = makeCollection([
                 historyDoc('a', '2026-12-15T10:00:00.000Z'),
@@ -270,7 +254,6 @@ describe('replayHistoryFallback', () => {
             resourceTypes: ['Composition'],
             getCollectionAsync: jest.fn(async (type) => collections[type]),
             historyKafkaProducer: producer,
-            lease,
             now: () => RUN_START,
             sleepAsync: jest.fn().mockResolvedValue(undefined),
             ...overrides
@@ -282,49 +265,34 @@ describe('replayHistoryFallback', () => {
             const code = await run({}, { config: { ...CONFIG, enabled: false }, getCollectionAsync });
 
             expect(code).toBe(0);
-            expect(lease.acquireAsync).not.toHaveBeenCalled();
             expect(getCollectionAsync).not.toHaveBeenCalled();
         });
 
-        test('exits 0 without reading anything when another run holds the lease', async () => {
-            lease.acquireAsync.mockResolvedValue(false);
-            const getCollectionAsync = jest.fn();
-
-            const code = await run({}, { getCollectionAsync });
-
-            expect(code).toBe(0);
-            expect(getCollectionAsync).not.toHaveBeenCalled();
-            expect(lease.releaseAsync).not.toHaveBeenCalled();
-        });
-
-        test('replays, releases the lease and exits 0 when everything was replayed', async () => {
+        test('replays and exits 0 when everything was replayed', async () => {
             const collection = makeCollection([historyDoc('a', '2026-12-15T09:00:00.000Z')]);
 
             const code = await run({ Composition: collection });
 
             expect(code).toBe(0);
             expect(uuidsLeft(collection)).toEqual([]);
-            expect(lease.releaseAsync).toHaveBeenCalledTimes(1);
         });
 
-        test('exits 1 when documents failed, and still releases the lease', async () => {
+        test('exits 1 when documents failed', async () => {
             kafkaClientV2.sendCloudEventMessageAsync.mockRejectedValue(new Error('broker unavailable'));
             const collection = makeCollection([historyDoc('a', '2026-12-15T09:00:00.000Z')]);
 
             const code = await run({ Composition: collection });
 
             expect(code).toBe(1);
-            expect(lease.releaseAsync).toHaveBeenCalledTimes(1);
         });
 
-        test('exits 1 and releases the lease when a type throws', async () => {
+        test('exits 1 when a type throws', async () => {
             const collection = makeCollection([historyDoc('a', '2026-12-15T09:00:00.000Z')]);
             collection.deleteMany.mockRejectedValue(new Error('mongo unavailable'));
 
             const code = await run({ Composition: collection });
 
             expect(code).toBe(1);
-            expect(lease.releaseAsync).toHaveBeenCalledTimes(1);
         });
 
         test('skips a type whose produce is not enabled without reading its collection', async () => {

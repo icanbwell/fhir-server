@@ -23,8 +23,9 @@ available again and deletes each from MongoDB only after the broker acknowledged
   `ReplacingMergeTree` on `(resource_type, _uuid, _recorded, version_id)` collapses the duplicate.
 - Bounded: `batchSize` documents per read and produce, `maxDocsPerRun` documents and `maxRunSeconds`
   seconds per run (checked between batches).
-- One run at a time: a lease document in the history database (`HistoryReplayLease`, one row, holder id
-  and expiry, renewed per batch). A run that cannot take the lease logs and exits 0.
+- Overlapping runs: the scheduler should not overlap them (for example a Kubernetes CronJob with
+  `concurrencyPolicy: Forbid`). An overlap is still safe: delivery is at-least-once and idempotent, and
+  deleting an already-deleted document is a no-op. No lock or lease is kept.
 - Observability: logs (resource type, counts, request id; no ids or payloads), and OpenTelemetry metrics by
   resource type: `fhir_history_replay_documents_total{resource_type,outcome=replayed|failed}`,
   `fhir_history_replay_backlog_documents`, `fhir_history_replay_oldest_pending_age_seconds`. The backlog and
@@ -43,11 +44,9 @@ keys and invalid values fail fast at startup.
 | `batchSize` | `100` | Documents per read and per produce |
 | `maxDocsPerRun` | `50000` | Stop after this many documents |
 | `maxRunSeconds` | `600` | Stop between batches after this long |
-| `lockTtlSeconds` | `900` | Lease expiry; must exceed the time of one batch |
 | `flushWaitSeconds` | `65` | Wait before exit so the periodic metric exporter sends the last values |
 
-Upper bounds: `lookbackDays` 365, `batchSize` 10000, `maxDocsPerRun` 10000000, `maxRunSeconds` and
-`lockTtlSeconds` 86400, `flushWaitSeconds` 600. MongoDB reads of the job carry a 60 second server time limit.
+Upper bounds: `lookbackDays` 365, `batchSize` 10000, `maxDocsPerRun` 10000000, `maxRunSeconds` 86400, `flushWaitSeconds` 600. MongoDB reads of the job carry a 60 second server time limit.
 
 Example: `enabled=true,lookbackDays=7,batchSize=200,maxRunSeconds=300`.
 
@@ -61,16 +60,17 @@ Example: `enabled=true,lookbackDays=7,batchSize=200,maxRunSeconds=300`.
 ## Constraints
 
 - Tenancy: documents are replayed as stored, security tags included; the job reads and produces whole documents
-  and never filters or rewrites by tenant. The lease holds no tenant data.
+  and never filters or rewrites by tenant.
 - PHI: nothing from a document body is logged or put in a metric label.
 - Accepted limit: a type listed less than `lookbackDays` ago also has older unmigrated history inside the window.
   Replay moves it to Kafka and deletes it from MongoDB, which ends in ClickHouse as well.
-- New datastore use: one small collection (`HistoryReplayLease`) in the existing MongoDB history database.
+- No new datastore use and no change under `src/dataLayer`: the job only reads and deletes in the existing history collections.
 
 ## Approaches
 
-1. **Reuse the migrate script's produce-then-delete core with an `_id` window, a lease and limits (chosen).**
+1. **Reuse the migrate script's produce-then-delete core with an `_id` window and limits, as a plain run-once script (chosen).**
    Least new code, same behavior already used for backfills.
 2. In-process cron on every worker: needs a distributed lock and runs inside request-serving pods. Rejected.
+   A Mongo lease collection was built and removed: the scheduler handles overlap and runs are idempotent.
 3. A marker field on fallback documents: reliable, but changes the fallback write and leaves old documents
    unmarked. Rejected earlier by the owner in favor of the time window.
