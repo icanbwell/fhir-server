@@ -53,9 +53,9 @@ Usage: node src/admin/scripts/migrateHistoryToKafka.js --start <DD-MM-YYYYTHH:MM
 Times are UTC; --start is inclusive and --end exclusive. Records are selected by
 resource.meta.lastUpdated in windows of --window-minutes (default 1). MongoDB and Kafka connections come from the
 standard FHIR server environment. The resource type must be listed in
-RESOURCE_HISTORY_KAFKA_RESOURCES and RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES, and
-ENABLE_EVENTS_KAFKA_V2 must be on. Any run is refused while the ClickHouse history table still has a
-TTL (ENABLE_CLICKHOUSE must be on so it can be checked). Binary cloud-storage stubs (_ref) are moved
+RESOURCE_HISTORY_KAFKA_RESOURCES, and ENABLE_EVENTS_KAFKA_V2 must be on. Listing a type also switches its
+history reads to ClickHouse, so check the range with --dry-run first. Any run is refused while the
+ClickHouse history table still has a TTL (ENABLE_CLICKHOUSE must be on so it can be checked). Binary cloud-storage stubs (_ref) are moved
 as they are (their S3 content stays in the history bucket); _ref stubs of other types stay in MongoDB.
 
 Options:
@@ -66,6 +66,9 @@ Options:
   --workers <n>           Windows processed in parallel (default: 4)
   --read-batch-size <n>   Documents read from MongoDB per batch (default: 100)
   --kafka-batch-size <n>  Messages per Kafka produce call (default: RESOURCE_HISTORY_KAFKA_BATCH_SIZE, 50)
+  --keep-mongo            Produce to Kafka but do not delete from MongoDB. Use it to backfill a type before it
+                          is listed on the server, while the server still reads that type from MongoDB. A
+                          re-run produces the same records again, which ClickHouse collapses
   --dry-run               Count the records per window without producing or deleting
   --help, -h              Show this help
 `;
@@ -110,7 +113,7 @@ function parsePositiveInt (flag, raw) {
  * @param {string[]} argv
  * @returns {{start: Date, end: Date, resourceType: string, windowMinutes: number, workers: number,
  *     readBatchSize: number,
- *     dryRun: boolean, help: boolean}}
+ *     dryRun: boolean, keepMongo: boolean, help: boolean}}
  * @throws {Error} on invalid arguments
  */
 function parseArgs (argv) {
@@ -123,6 +126,7 @@ function parseArgs (argv) {
         readBatchSize: 100,
         kafkaBatchSize: null,
         dryRun: false,
+        keepMongo: false,
         help: false
     };
     for (let i = 0; i < argv.length; i++) {
@@ -150,6 +154,9 @@ function parseArgs (argv) {
                 break;
             case '--dry-run':
                 options.dryRun = true;
+                break;
+            case '--keep-mongo':
+                options.keepMongo = true;
                 break;
             case '--help':
             case '-h':
@@ -277,14 +284,16 @@ function deliveredFilter (ids, uuids) {
  * @param {string} params.requestId
  * @param {number|null} [params.kafkaBatchSize] messages per produce call; null uses the producer's setting
  * @param {boolean} [params.acceptsCloudStorageStubs] whether cloud-storage stubs are moved as they are
+ * @param {boolean} [params.keepMongo] produce only; leave the delivered records in MongoDB
  * @returns {Promise<{produced: number, deleted: number, failed: number}>}
  */
 async function processDocsAsync ({
     docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize = null,
-    acceptsCloudStorageStubs = false
+    acceptsCloudStorageStubs = false, keepMongo = false
 }) {
     const result = await produceAndDeleteAsync({
-        docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs
+        docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs,
+        keepMongo
     });
     logInfo('Batch done', {
         resourceType,
@@ -302,7 +311,8 @@ async function processDocsAsync ({
  * @returns {Promise<{produced: number, deleted: number, failed: number}>}
  */
 async function produceAndDeleteAsync ({
-    docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs
+    docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs,
+    keepMongo = false
 }) {
     // produceAsync treats a type it is not enabled for as "nothing to send" and reports no failures,
     // which here would delete records that never reached Kafka.
@@ -344,7 +354,7 @@ async function produceAndDeleteAsync ({
     }
 
     let deleted = 0;
-    if (deliveredIds.length > 0) {
+    if (deliveredIds.length > 0 && !keepMongo) {
         const result = await collection.deleteMany(deliveredFilter(deliveredIds, deliveredUuids));
         deleted = result.deletedCount;
         if (deleted !== deliveredIds.length) {
@@ -419,24 +429,18 @@ async function resolveHistoryTableHasTtlAsync ({ dryRun, clickHouseClientManager
  * @param {string} params.resourceType
  * @param {boolean} params.dryRun
  * @param {{isEnabledFor: (resourceType: string) => boolean}} params.historyKafkaProducer
- * @param {{readsFromClickHouse: (resourceType: string) => boolean}} params.historyReadRouter
  * @param {boolean} params.historyTableHasTtl whether the ClickHouse history table still has a TTL
  * @returns {string|null}
  */
 function findRefusalReason ({
-    resourceType, dryRun, historyKafkaProducer, historyReadRouter, historyTableHasTtl
+    resourceType, dryRun, historyKafkaProducer, historyTableHasTtl
 }) {
     if (dryRun) {
         return null;
     }
     if (!historyKafkaProducer.isEnabledFor(resourceType)) {
         return 'history Kafka produce is not enabled for this resource type; set ENABLE_EVENTS_KAFKA_V2 and add ' +
-            'it to RESOURCE_HISTORY_KAFKA_RESOURCES';
-    }
-    // Deleted records are gone from MongoDB, so _history and vread must already be served from ClickHouse.
-    if (!historyReadRouter.readsFromClickHouse(resourceType)) {
-        return 'history reads for this resource type still come from MongoDB; add it to ' +
-            'RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES first';
+            'it to RESOURCE_HISTORY_KAFKA_RESOURCES (Group and GroupMember are never enabled)';
     }
     if (historyTableHasTtl) {
         return `${TABLES.RESOURCE_HISTORY} still has a TTL, so records older than it would be lost; remove it first ` +
@@ -452,13 +456,12 @@ function findRefusalReason ({
  * @param {string} params.resourceType
  * @param {boolean} params.dryRun
  * @param {{isEnabledFor: (resourceType: string) => boolean}} params.historyKafkaProducer
- * @param {{readsFromClickHouse: (resourceType: string) => boolean}} params.historyReadRouter
  * @param {{queryAsync: Function, closeAsync: Function}|null} params.clickHouseClientManager null when
  *     ENABLE_CLICKHOUSE is off
  * @returns {Promise<string|null>}
  */
 async function checkRefusalAsync ({
-    resourceType, dryRun, historyKafkaProducer, historyReadRouter, clickHouseClientManager
+    resourceType, dryRun, historyKafkaProducer, clickHouseClientManager
 }) {
     let historyTableHasTtl;
     try {
@@ -467,7 +470,7 @@ async function checkRefusalAsync ({
         return error.message;
     }
     return findRefusalReason({
-        resourceType, dryRun, historyKafkaProducer, historyReadRouter, historyTableHasTtl
+        resourceType, dryRun, historyKafkaProducer, historyTableHasTtl
     });
 }
 
@@ -482,13 +485,14 @@ async function checkRefusalAsync ({
  * @param {boolean} params.dryRun
  * @param {number|null} [params.kafkaBatchSize] messages per produce call; null uses the producer's setting
  * @param {boolean} [params.acceptsCloudStorageStubs] whether cloud-storage stubs are moved as they are
+ * @param {boolean} [params.keepMongo] produce only; leave the delivered records in MongoDB
  * @param {{aborted: boolean}|null} [params.abortFlag] when it is set the window stops reading after the batch
  *     in flight, so a stop does not wait for a long window to drain; records not read stay in MongoDB
  * @returns {Promise<{read: number, produced: number, deleted: number, failed: number}>}
  */
 async function migrateWindowAsync ({
     window, resourceType, collection, historyKafkaProducer, readBatchSize, dryRun, kafkaBatchSize = null,
-    acceptsCloudStorageStubs = false, abortFlag = null
+    acceptsCloudStorageStubs = false, keepMongo = false, abortFlag = null
 }) {
     const totals = { read: 0, produced: 0, deleted: 0, failed: 0 };
     if (dryRun) {
@@ -499,7 +503,8 @@ async function migrateWindowAsync ({
     const cursor = collection.find(windowFilter(window)).batchSize(readBatchSize);
     const flushAsync = async (docs) => {
         const result = await processDocsAsync({
-            docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs
+            docs, resourceType, collection, historyKafkaProducer, requestId, kafkaBatchSize, acceptsCloudStorageStubs,
+            keepMongo
         });
         totals.produced += result.produced;
         totals.deleted += result.deleted;
@@ -589,7 +594,6 @@ async function main () {
         resourceType,
         dryRun: options.dryRun,
         historyKafkaProducer,
-        historyReadRouter: container.historyReadRouter,
         clickHouseClientManager: container.clickHouseClientManager
     });
     if (refusal) {
@@ -610,7 +614,8 @@ async function main () {
         workers: options.workers,
         readBatchSize: options.readBatchSize,
         kafkaBatchSize: options.kafkaBatchSize ?? container.configManager.resourceHistoryKafkaBatchSize,
-        dryRun: options.dryRun
+        dryRun: options.dryRun,
+        keepMongo: options.keepMongo
     });
 
     const abortFlag = { aborted: false };
@@ -643,6 +648,7 @@ async function main () {
                     dryRun: options.dryRun,
                     kafkaBatchSize: options.kafkaBatchSize,
                     acceptsCloudStorageStubs,
+                    keepMongo: options.keepMongo,
                     abortFlag
                 });
                 totals.windows++;
