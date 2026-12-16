@@ -4,8 +4,8 @@
 
 Produce each history record to Kafka topic `fhir_server.resource-history.events`, one resource type
 at a time. For a listed type Kafka is the primary history store with a MongoDB fallback (see "Kafka-only
-history"); unlisted types keep the MongoDB history write. What consumes the topic is an independent workflow. Out of scope: the
-MongoDB fallback replay job.
+history"); unlisted types keep the MongoDB history write. What consumes the topic is an independent workflow. The MongoDB
+fallback replay job is specified in `docs/specs/history-fallback-replay.md`.
 
 ## Consumer table
 
