@@ -19,6 +19,10 @@ jestObj.mock('../../../cronJob/cronJobRunner', () => ({
     CronJobRunner: jestObj.fn().mockImplementation(() => MockCronJobRunnerInstance)
 }));
 
+// Mock the replay job
+const mockReplayMain = jestObj.fn();
+jestObj.mock('../../../cronJob/replayHistoryFallback', () => ({ main: mockReplayMain }));
+
 // Mock createContainer - make register store the factory result in the container
 const mockContainer = {
     databaseQueryFactory: 'mockDatabaseQueryFactory',
@@ -130,5 +134,42 @@ describe('cronJob main', () => {
 
         expect(mockLogError).toHaveBeenCalledWith(testError);
         expect(mockProcessExit).toHaveBeenCalledWith(1);
+    });
+
+    describe('replayHistoryFallback argument', () => {
+        let originalArgv;
+        beforeEach(() => {
+            originalArgv = process.argv;
+            mockReplayMain.mockReset();
+        });
+        afterEach(() => {
+            process.argv = originalArgv;
+        });
+
+        test.each([[0], [1]])('runs the replay instead of the export runner and exits with its code %i', async (code) => {
+            process.argv = [...originalArgv.slice(0, 2), 'replayHistoryFallback'];
+            mockReplayMain.mockResolvedValue(code);
+
+            jestObj.isolateModules(() => {
+                require('../../../cronJob/cronJob');
+            });
+            await new Promise(resolve => setTimeout(resolve, 100));
+
+            expect(mockReplayMain).toHaveBeenCalled();
+            expect(mockProcessAsync).not.toHaveBeenCalled();
+            expect(mockProcessExit).toHaveBeenCalledWith(code);
+        });
+
+        test('exits 1 when the replay throws', async () => {
+            process.argv = [...originalArgv.slice(0, 2), 'replayHistoryFallback'];
+            mockReplayMain.mockRejectedValue(new Error('boom'));
+
+            jestObj.isolateModules(() => {
+                require('../../../cronJob/cronJob');
+            });
+            await new Promise(resolve => setTimeout(resolve, 100));
+
+            expect(mockProcessExit).toHaveBeenCalledWith(1);
+        });
     });
 });
