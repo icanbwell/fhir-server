@@ -209,6 +209,35 @@ describe('SearchByIdOperation', () => {
         });
 
 
+        test('rehydrates externalized fields before enrichment so the section filters see the real data', async () => {
+            const callOrder = [];
+            mocks.base64DataManager.transformAsync = jest.fn((doc) => {
+                callOrder.push('base64');
+                return Promise.resolve(doc);
+            });
+            mocks.enrichmentManager.enrichAsync = jest.fn(({ resources }) => {
+                callOrder.push('enrich');
+                return Promise.resolve(resources);
+            });
+            mocks.databaseQueryFactory.createQuery.mockReturnValue({
+                findAsync: jest.fn().mockResolvedValue({
+                    toArrayAsync: jest.fn().mockResolvedValue([
+                        { id: 'test-id', _uuid: 'uuid-1', resourceType: 'Patient', meta: { versionId: '1', security: [] } }
+                    ])
+                })
+            });
+            const requestInfo = {
+                user: 'admin', scope: 'user/*.read', requestId: 'r1', isUser: false,
+                personIdFromJwtToken: null, headers: {}, actor: null, userType: 'user'
+            };
+
+            await searchByIdOp.searchByIdAsync({
+                requestInfo, parsedArgs: mockParsedArgs, resourceType: 'Patient'
+            });
+
+            expect(callOrder).toStrictEqual(['base64', 'enrich']);
+        });
+
         test('does not add audit log for AuditEvent resourceType', async () => {
             const foundResource = {
                 id: 'test-id',
