@@ -111,9 +111,13 @@ class SmartMergeBuilder {
      * more than once (every stored entry is an older entry, so none counts toward the per-member
      * entry limit), then merges the body into it with `ResourceMerger.fastMergeResourceAsync`.
      * Merging the stored entries first keeps a body that changes nothing else equal to the stored
-     * Group, so it writes nothing. Sets `candidate` to the merged document, or null when nothing
-     * changed, and sets `writeMode` to 'update'. Returns a `BUILD` failure, without merging, when
-     * the body sends members for a Group whose members are kept outside the document.
+     * Group, so it writes nothing. When the caller's sensitivity labels are replaced on save (see
+     * `sensitivityLabelsReplacedOnSave`), the body is compared with its labels as sent, so a body
+     * whose document and labels match the stored ones writes nothing and keeps the stored labels;
+     * a body that differs is saved with only `unclassified`. Sets `candidate` to the merged
+     * document, or null when nothing changed, and sets `writeMode` to 'update'. Returns a `BUILD`
+     * failure, without merging, when the body sends members for a Group whose members are kept
+     * outside the document.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @returns {Promise<WriteFailure|null>}
@@ -153,11 +157,31 @@ class SmartMergeBuilder {
             smartMerge,
             databaseAttachmentManager: this.databaseAttachmentManager,
             base64DataManager: this.base64DataManager,
-            ignoreDateOnlyChange: true
+            ignoreDateOnlyChange: true,
+            compareSentSensitivityLabels: this.sensitivityLabelsReplacedOnSave({
+                resourceType: incoming.resourceType,
+                requestInfo
+            })
         });
         item.candidate = updatedResource || null;
         item.writeMode = 'update';
         return null;
+    }
+
+    /**
+     * Returns whether the document saved for this caller always has `unclassified` as its only
+     * sensitivity label: the type is tagged `unclassified` on write and the suppress header is not
+     * honoured for the request.
+     * @param {Object} params
+     * @param {string} params.resourceType
+     * @param {import('../../../../utils/fhirRequestInfo').FhirRequestInfo} params.requestInfo
+     * @returns {boolean}
+     */
+    sensitivityLabelsReplacedOnSave ({ resourceType, requestInfo }) {
+        return (
+            this.configManager.resourceTypesForUnclassifiedTagging.has(resourceType) &&
+            PreSaveOptions.fromRequestInfo(requestInfo).suppressUnclassifiedTag !== true
+        );
     }
 
     /**

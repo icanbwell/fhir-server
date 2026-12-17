@@ -246,6 +246,8 @@ describe('ResourceMerger', () => {
         const defaultOptions = new PreSaveOptions();
         const suppressOptions = new PreSaveOptions({ suppressUnclassifiedTag: true });
         const delegatedOptions = new PreSaveOptions({ replaceSensitivityTags: true });
+        const leaveOptions = PreSaveOptions.forStoredCopy();
+        const leaveDelegatedOptions = new PreSaveOptions({ replaceSensitivityTags: true, leaveSensitivityTags: true });
 
         const stored = (security) => ({
             id: 'r1',
@@ -484,6 +486,85 @@ describe('ResourceMerger', () => {
 
             expect(result.meta.security).toEqual([noSystem, mammo]);
         });
+
+        it.each([
+            ['default', leaveOptions],
+            ['delegated', leaveDelegatedOptions]
+        ])('leaves the sent labels as they are with leaveSensitivityTags for a %s caller', (_label, preSaveOptions) => {
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored([OWNER, mammo, unclassified]),
+                resourceToMerge: incoming([OWNER, sti]),
+                preSaveOptions
+            });
+
+            expect(result.meta.security).toEqual([OWNER, sti]);
+        });
+
+        const callers = [
+            ['a default caller', undefined],
+            ['a delegated caller', AUTH_USER_TYPES.delegatedUser]
+        ];
+
+        /**
+         * Merges the body into a resource stored with no sensitivity label, comparing the labels as
+         * sent, for a request from a caller of the given type.
+         * @param {string|undefined} userType
+         * @param {function(Object): void} changeBody
+         * @returns {Promise<{updatedResource: Object|null}>}
+         */
+        const mergeComparingSentLabelsAsync = async (userType, changeBody) => {
+            const currentResource = { ...stored([OWNER, AUTHORITY, ACCESS]), status: 'final' };
+            const resourceToMerge = deepcopy(currentResource);
+            changeBody(resourceToMerge);
+            const requestInfo = new FhirRequestInfo({
+                user: 'synthetic-user',
+                scope: 'user/*.* access/*.*',
+                requestId: 'request-1',
+                method: 'POST',
+                headers: {},
+                userType
+            });
+            return await resourceMerger.fastMergeResourceAsync({
+                requestInfo,
+                currentResource,
+                resourceToMerge,
+                smartMerge: true,
+                compareSentSensitivityLabels: true
+            });
+        };
+
+        // Without comparing labels as sent, `updateSensitivityTags` would remove an `unclassified`
+        // the stored resource lacks (and a delegate's every label), so the body would match.
+        it.each(callers)(
+            'returns an update from fastMergeResourceAsync, comparing labels as sent, for a body that only adds unclassified from %s',
+            async (_label, userType) => {
+                const result = await mergeComparingSentLabelsAsync(userType, (body) =>
+                    body.meta.security.push({ ...unclassified })
+                );
+
+                expect(result.updatedResource).not.toBeNull();
+            }
+        );
+
+        it.each(callers)(
+            'runs preSave with leaveSensitivityTags from fastMergeResourceAsync, comparing labels as sent, from %s',
+            async (_label, userType) => {
+                await mergeComparingSentLabelsAsync(userType, () => {});
+
+                const options = mockPreSaveManager.preSaveAsync.mock.calls.map(([args]) => args.options);
+                expect(options.length).toBeGreaterThan(0);
+                expect(options.every((o) => o.leaveSensitivityTags === true)).toBe(true);
+            }
+        );
+
+        it.each(callers)(
+            'returns no update from fastMergeResourceAsync, comparing labels as sent, for an identical body from %s',
+            async (_label, userType) => {
+                const result = await mergeComparingSentLabelsAsync(userType, () => {});
+
+                expect(result.updatedResource).toBeNull();
+            }
+        );
     });
 
     describe('compareObjects', () => {

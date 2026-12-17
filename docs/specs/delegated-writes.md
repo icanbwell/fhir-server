@@ -231,11 +231,20 @@ untouched. When the header is honoured the labels are saved as sent and nothing 
 document whose only label is already `unclassified` keeps its `meta.security` as it is, so an
 unchanged write stays a no-op. `UnclassifiedSensitivityTagHandler` is the one place that decides
 this. A preSave on an already stored document that is not the one to save (the access check
-`ScopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes`, the base of a smart merge in
-`SmartMergeBuilder` and `MergeManager.mergeExistingAsync`) uses `PreSaveOptions.forStoredCopy`,
-which runs every other handler but leaves the labels as stored. So an update is compared with the
-labels really stored (an update that changes only the labels writes a new version), and the
-history copy of a deleted version keeps its labels.
+`ScopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes` and the base of a smart merge
+in `SmartMergeBuilder`) uses `PreSaveOptions.forStoredCopy`, which runs every other handler but
+leaves the labels as stored, so the history copy of a deleted version keeps its labels. When the
+header is not honoured, `SmartMergeBuilder` passes `compareSentSensitivityLabels` to
+`ResourceMerger.fastMergeResourceAsync`, which compares the body with its labels as sent: its
+preSave runs and `overWriteNonWritableFields` get `PreSaveOptions.forStoredCopy`, so neither
+`UnclassifiedSensitivityTagHandler` nor `updateSensitivityTags` changes the body's labels, for any
+caller, a delegate included. Sent labels are matched with stored ones as any array item is, by
+equal content or by `id`, so a label sent without the stored `id` is a difference. A
+`$merge` or `$import` whose document, labels included, matches the stored one writes no version
+and keeps the stored labels, and one that differs in any field or label is saved with only
+`unclassified`. Under smart merge a stored label the body leaves out is kept, so it is not a
+difference; with `smartMerge=false` it is. A body that differs only in its labels from a resource
+stored with only `unclassified` writes no version, because the save would put `unclassified` back.
 
 Other types. An update by any caller cannot add or remove the stored resource's `unclassified`
 tag unless the header is honoured: `ResourceMerger.overWriteNonWritableFields` removes an

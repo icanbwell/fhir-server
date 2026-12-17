@@ -72,6 +72,47 @@ const sameTagKeys = (left, right) => {
 };
 
 /**
+ * Returns copies of the sensitivity-category entries of a `meta.security`, or an empty list when
+ * it is not an array.
+ * @param {Object[]|undefined|null} security
+ * @returns {Object[]}
+ */
+const sensitivityTagsOf = (security) =>
+    Array.isArray(security) ? security.filter(isSensitivityTag).map((s) => ({ ...s })) : [];
+
+/**
+ * Returns a shallow copy of the resource without its sensitivity-category entries.
+ * @param {Object} resource
+ * @returns {Object}
+ */
+const withoutSensitivityTags = (resource) => ({
+    ...resource,
+    meta: {
+        ...resource.meta,
+        security: Array.isArray(resource.meta?.security)
+            ? resource.meta.security.filter((s) => !isSensitivityTag(s))
+            : resource.meta?.security
+    }
+});
+
+/**
+ * Returns whether saving the merged resource gives the stored one back for a caller whose labels
+ * are replaced by only `unclassified` on save: the stored labels are exactly `unclassified` and
+ * nothing but the sensitivity labels differs.
+ * @param {Object} currentResource
+ * @param {Object} mergedResource
+ * @returns {boolean}
+ */
+const savesAsStored = (currentResource, mergedResource) => {
+    const storedTags = sensitivityTagsOf(currentResource.meta?.security);
+    return (
+        storedTags.length === 1 &&
+        isUnclassifiedTag(storedTags[0]) &&
+        deepEqual(withoutSensitivityTags(currentResource), withoutSensitivityTags(mergedResource))
+    );
+};
+
+/**
  * @typedef {Object} CompareObjectsProp
  * @property {Object} currentObject
  * @property {Object} mergedObject
@@ -174,7 +215,8 @@ class ResourceMerger {
 
     /**
      * Keeps the stored resource's sensitivity-category tags on an update. When the suppress header
-     * is sent and honoured the update's tags are kept as sent. For a delegated caller every
+     * is sent and honoured, or the options say to leave the labels (an update compared with its
+     * labels as sent), the update's tags are kept as sent. For a delegated caller every
      * sensitivity-category tag of the update is governed, for any other caller, or when no options
      * are given, only the `unclassified` tag is. When the governed tags of the update already match
      * the stored ones (same system and code, as a set) `meta.security` is left as sent, so an
@@ -185,7 +227,10 @@ class ResourceMerger {
      * @param {UpdateSensitivityTagsProp}
      */
     updateSensitivityTags ({ currentResource, resourceToMerge, preSaveOptions }) {
-        if (preSaveOptions?.suppressUnclassifiedTag === true) {
+        if (
+            preSaveOptions?.suppressUnclassifiedTag === true ||
+            preSaveOptions?.leaveSensitivityTags === true
+        ) {
             return;
         }
         const isCarried = preSaveOptions?.replaceSensitivityTags === true
@@ -468,6 +513,10 @@ class ResourceMerger {
      * @param {boolean|undefined} [ignoreDateOnlyChange] treat a change to only the top-level date as no change (merge only)
      * @param {boolean|undefined} [keepMergedObject] also return `mergedObject`: the merge before the internal fields are
      *        removed, so each array element still has its own `_blobMeta`
+     * @param {boolean|undefined} [compareSentSensitivityLabels] compare the update with its sensitivity labels as
+     *        sent, for a caller whose labels are replaced on save: the preSave runs and `overWriteNonWritableFields`
+     *        get `PreSaveOptions.forStoredCopy`, whose `leaveSensitivityTags` leaves the labels alone. The document
+     *        that is saved still gets its labels from the preSave the write runs on it
      * @returns {Promise<{updatedResource:Resource|null, mergedObject?: Object}>} the merged resource, or null if there were no changes
      */
     async fastMergeResourceAsync (
@@ -480,11 +529,14 @@ class ResourceMerger {
             databaseAttachmentManager = null,
             base64DataManager = null,
             ignoreDateOnlyChange = false,
-            keepMergedObject = false
+            keepMergedObject = false,
+            compareSentSensitivityLabels = false
         }
     ) {
         assertTypeEquals(requestInfo, FhirRequestInfo);
-        const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
+        const preSaveOptions = compareSentSensitivityLabels
+            ? PreSaveOptions.forStoredCopy(requestInfo)
+            : PreSaveOptions.fromRequestInfo(requestInfo);
         // confirm the resource has been run through preSave
         if (!resourceToMerge._uuid) {
             resourceToMerge = await this.preSaveManager.preSaveAsync({ resource: resourceToMerge, options: preSaveOptions });
@@ -603,8 +655,15 @@ class ResourceMerger {
             );
         }
 
-        // see if there are any changes (generic diff, or the base64 leaf reconciled above)
-        if (patchContent.length === 0 && base64Patches.length === 0) {
+        // see if there are any changes (generic diff, or the base64 leaf reconciled above). A change of
+        // only the sent labels onto a resource stored with only `unclassified` is no change: the save
+        // replaces them with `unclassified` again.
+        const noChange = patchContent.length === 0 && base64Patches.length === 0;
+        const savesStoredBack =
+            compareSentSensitivityLabels &&
+            base64Patches.length === 0 &&
+            savesAsStored(currentResource, patched_resource_incoming);
+        if (noChange || savesStoredBack) {
             return { updatedResource: null, mergedObject: keepMergedObject ? mergedForLeaves : undefined };
         }
 
