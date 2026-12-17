@@ -73,10 +73,15 @@ class AttachmentScanManager {
         this.config = mode === ScanMode.OFF ? null : configManager.attachmentScanConfig;
         this.mode = this.config ? this.config.mode : ScanMode.OFF;
         const scope = this.config ? this.config.scope : configManager.attachmentScanScope;
-        // Reading stored attachments back from GridFS (to skip unchanged bytes) holds a whole resource's
-        // bytes; bound how many of those reads run at once, like the scans themselves.
+        // Reading stored attachments back from GridFS (to skip unchanged bytes) holds their bytes in memory;
+        // bound how many of those reads run at once, in total and per caller, like the scans themselves.
         this.hydrationLimiter = this.config
-            ? new ConcurrencyLimiter({ max: this.config.maxConcurrent, maxQueued: this.config.maxQueued })
+            ? new ConcurrencyLimiter({
+                max: this.config.maxConcurrent,
+                maxPerKey: Math.min(this.config.maxConcurrentPerUser, this.config.maxConcurrent),
+                maxQueued: this.config.maxQueued,
+                maxQueuedPerKey: Math.min(this.config.maxQueuedPerUser, this.config.maxQueued)
+            })
             : null;
         metrics.setAttachmentScanMode({ mode: this.mode, scope });
         logInfo('Attachment scanning configured', {
@@ -145,7 +150,9 @@ class AttachmentScanManager {
      */
     async _collectOrFailClosedAsync ({ resource, storedResource, requestInfo }) {
         try {
-            return await this._collectAsync({ resource, storedResource });
+            return await this._collectAsync({
+                resource, storedResource, fairnessKey: this._fairnessKey(requestInfo)
+            });
         } catch (e) {
             logError('Attachment scan could not collect the attachments', {
                 requestId: requestInfo?.requestId, error: `${e.name}: ${e.message}`
@@ -176,11 +183,13 @@ class AttachmentScanManager {
     }
 
     /**
-     * @param {{resource: Object, storedResource: (Object|undefined), candidates: (Array<{path: string, base64: string}>|undefined)}} params
+     * @param {{resource: Object, storedResource: (Object|undefined), candidates: (Array<{path: string, base64: string}>|undefined), fairnessKey: string}} params
      * @returns {Promise<Array<{path: string, base64: string}>>}
      */
-    async _collectAsync ({ resource, storedResource, candidates }) {
+    async _collectAsync ({ resource, storedResource, candidates, fairnessKey }) {
         const started = Date.now();
+        // stored bytes read back for this one write, so many changed attachments cannot add up past the cap
+        let storedBytesRead = 0;
         const leaves = await collectLeavesAsync({
             resource,
             storedResource,
@@ -188,20 +197,26 @@ class AttachmentScanManager {
             maxBytes: this.config.maxBytes,
             maxLeaves: this.config.maxLeaves,
             hydrateStoredAsync: this.databaseAttachmentManager
-                ? async (stored) => {
-                    // the stored files' sizes come from GridFS metadata: bound the read before any download
-                    const storedBytes = await this.databaseAttachmentManager.getStoredAttachmentBytesAsync(stored);
-                    if (storedBytes > this.config.maxResourceBytes) {
+                ? async (storedAttachment, stored) => {
+                    // the stored file's size comes from GridFS metadata: bound the read before any download
+                    const attachmentBytes = await this.databaseAttachmentManager.getStoredAttachmentBytesAsync(storedAttachment);
+                    if (storedBytesRead + attachmentBytes > this.config.maxResourceBytes) {
                         logWarn('Stored attachments are too large to read back for comparison; scanning the incoming bytes', {
-                            storedBytes, maxResourceBytes: this.config.maxResourceBytes
+                            attachmentBytes, storedBytesRead, maxResourceBytes: this.config.maxResourceBytes
                         });
                         return null;
                     }
-                    return await this.hydrationLimiter.run(
-                        async () => await this.databaseAttachmentManager.transformAttachments(deepcopy(stored), RETRIEVE),
-                        undefined,
+                    storedBytesRead += attachmentBytes;
+                    // only this attachment is read, wrapped so the reader sees a resource of the stored type
+                    const probe = await this.hydrationLimiter.run(
+                        async () => (await this.databaseAttachmentManager.transformAttachments(
+                            { resourceType: stored.resourceType, id: stored.id, probe: deepcopy(storedAttachment) },
+                            RETRIEVE
+                        )).probe,
+                        fairnessKey,
                         this.config.timeoutMs
                     );
+                    return probe;
                 }
                 : undefined
         });
@@ -213,6 +228,16 @@ class AttachmentScanManager {
     }
 
     /**
+     * Whose share of the scan slots a write counts against: the user, else the alternate user id, else
+     * the one key every caller with no identity shares.
+     * @param {Object} requestInfo
+     * @returns {string}
+     */
+    _fairnessKey (requestInfo) {
+        return requestInfo?.user ?? requestInfo?.alternateUserId ?? UNIDENTIFIED_CALLER_KEY;
+    }
+
+    /**
      * @param {{resource: Object, requestInfo: Object}} params
      * @returns {{requestId: string, resourceType: string, fairnessKey: string, isUser: boolean,
      *            authorization: (string|undefined), traceparent: (string|undefined)}}
@@ -221,7 +246,7 @@ class AttachmentScanManager {
         return {
             requestId: requestInfo.requestId,
             resourceType: resource.resourceType,
-            fairnessKey: requestInfo.user ?? requestInfo.alternateUserId ?? UNIDENTIFIED_CALLER_KEY,
+            fairnessKey: this._fairnessKey(requestInfo),
             isUser: requestInfo?.isUser === true,
             authorization: this._authorization(requestInfo),
             traceparent: this._header(requestInfo, 'traceparent')
@@ -269,7 +294,9 @@ class AttachmentScanManager {
     }
 
     async _runShadowScanAsync ({ resource, storedResource, requestInfo, candidates }) {
-        const leaves = await this._collectAsync({ resource, storedResource, candidates });
+        const leaves = await this._collectAsync({
+            resource, storedResource, candidates, fairnessKey: this._fairnessKey(requestInfo)
+        });
         if (leaves.length === 0) {
             return;
         }

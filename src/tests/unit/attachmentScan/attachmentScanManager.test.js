@@ -311,7 +311,7 @@ describe('AttachmentScanManager', () => {
         ['within the resource cap', 1024, true]
     ])('stored attachments %s: the read-back %s', async (_name, storedBytes, reads) => {
         const { manager, scanner } = build();
-        const transformAttachments = jest.fn(async () => ({ resourceType: 'Binary', data: 'other' }));
+        const transformAttachments = jest.fn(async (wrapper) => ({ ...wrapper, probe: { ...wrapper.probe, data: 'other' } }));
         manager.databaseAttachmentManager = { getStoredAttachmentBytesAsync: async () => storedBytes, transformAttachments };
         const stored = { resourceType: 'Binary', _file_id: 'f1' };
 
@@ -320,6 +320,52 @@ describe('AttachmentScanManager', () => {
         // either way the incoming bytes are scanned; only a read within the cap downloads the stored bytes
         expect(transformAttachments).toHaveBeenCalledTimes(reads ? 1 : 0);
         expect(scanner.requests).toHaveLength(1);
+    });
+
+    test('only the stored attachment at the changed path is read, and by the caller\'s own share of the read slots', async () => {
+        const { manager } = build();
+        const reads = [];
+        const run = jest.spyOn(manager.hydrationLimiter, 'run');
+        manager.databaseAttachmentManager = {
+            getStoredAttachmentBytesAsync: async () => 1,
+            transformAttachments: async (wrapper) => {
+                reads.push(wrapper.probe._file_id);
+                return { ...wrapper, probe: { ...wrapper.probe, data: 'other' } };
+            }
+        };
+        const stored = {
+            resourceType: 'DocumentReference',
+            id: 'd1',
+            content: [{ attachment: { _file_id: 'f0' } }, { attachment: { _file_id: 'f1' } }]
+        };
+        const resource = { resourceType: 'DocumentReference', id: 'd1', content: [{ attachment: { data: 'AAAA' } }] };
+
+        await manager.scanAsync({ resource, storedResource: stored, requestInfo: requestInfo({ user: 'user-a' }) });
+
+        expect(reads).toEqual(['f0']);
+        expect(run).toHaveBeenCalledWith(expect.any(Function), 'user-a', expect.any(Number));
+    });
+
+    test('the stored bytes read back for one write are capped in total, and past the cap the incoming bytes are scanned', async () => {
+        const { manager, scanner } = build({ env: { ATTACHMENT_SCAN_MAX_RESOURCE_BYTES: '100' } });
+        const transformAttachments = jest.fn(async (wrapper) => ({ ...wrapper, probe: { ...wrapper.probe, data: 'other' } }));
+        manager.databaseAttachmentManager = { getStoredAttachmentBytesAsync: async () => 60, transformAttachments };
+        const stored = {
+            resourceType: 'DocumentReference',
+            id: 'd1',
+            content: [{ attachment: { _file_id: 'f0' } }, { attachment: { _file_id: 'f1' } }]
+        };
+        const resource = {
+            resourceType: 'DocumentReference',
+            id: 'd1',
+            content: [{ attachment: { data: 'AAAA' } }, { attachment: { data: 'BBBB' } }]
+        };
+
+        await manager.scanAsync({ resource, storedResource: stored, requestInfo: requestInfo() });
+
+        // the first read fits (60 of 100); the second would make 120, so it is not made
+        expect(transformAttachments).toHaveBeenCalledTimes(1);
+        expect(scanner.requests).toHaveLength(2);
     });
 
     test('a failure reading the stored version in enforce mode fails closed with 503 and keeps the body out of the access log', async () => {
@@ -380,8 +426,8 @@ describe('AttachmentScanManager', () => {
         let release;
         manager.databaseAttachmentManager = {
             getStoredAttachmentBytesAsync: async () => 1,
-            transformAttachments: () => new Promise((resolve) => {
-                release = () => resolve({ resourceType: 'Binary', data: 'other' });
+            transformAttachments: (wrapper) => new Promise((resolve) => {
+                release = () => resolve({ ...wrapper, probe: { ...wrapper.probe, data: 'other' } });
             })
         };
         const stored = { resourceType: 'Binary', _file_id: 'f1' };

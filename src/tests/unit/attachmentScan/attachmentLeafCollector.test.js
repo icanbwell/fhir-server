@@ -211,35 +211,32 @@ describe('collectLeavesAsync', () => {
         expect(different).toHaveLength(1);
     });
 
-    test('a stored attachment that only has a file id is read back once and compared', async () => {
+    test('only the stored attachment at a leaf\'s path is read back, and compared', async () => {
         const resource = {
             resourceType: 'DocumentReference',
             content: [{ attachment: { data: B64 } }, { attachment: { data: B64_OTHER } }]
         };
         const storedResource = {
             resourceType: 'DocumentReference',
-            content: [{ attachment: { _file_id: 'a' } }, { attachment: { _file_id: 'b' } }]
-        };
-        const hydrated = {
-            resourceType: 'DocumentReference',
-            content: [{ attachment: { data: B64 } }, { attachment: { data: B64 } }]
+            content: [{ attachment: { _file_id: 'a' } }, { attachment: { _file_id: 'b' } }, { attachment: { _file_id: 'c' } }]
         };
         const calls = [];
 
         const leaves = await collectLeavesAsync({
             resource,
             storedResource,
-            hydrateStoredAsync: async (stored) => {
-                calls.push(stored);
-                return hydrated;
+            hydrateStoredAsync: async (node) => {
+                calls.push(node._file_id);
+                return { ...node, data: B64 };
             }
         });
 
-        expect(calls).toHaveLength(1);
+        // the third stored attachment has no incoming leaf at its path and is never read
+        expect(calls).toEqual(['a', 'b']);
         expect(leaves.map((leaf) => leaf.path)).toEqual(['/content/1/attachment/data']);
     });
 
-    test('a stored version that is too large to read back (null) makes every leaf scanned, with one attempt', async () => {
+    test('a stored attachment that is too large to read back (null) makes it and the later leaves scanned, with one attempt', async () => {
         const resource = {
             resourceType: 'DocumentReference',
             content: [{ attachment: { data: B64 } }, { attachment: { data: B64 } }]

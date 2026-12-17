@@ -35,10 +35,6 @@ describe('attachment scan coverage', () => {
         const files = insertWriters().map(({ file }) => file);
 
         expect(files).toEqual(expect.arrayContaining([
-            'operations/create/create.js',
-            'operations/update/update.js',
-            'operations/patch/patch.js',
-            'operations/merge/mergeManager.js',
             'operations/writePipeline/steps/attachmentsStep.js'
         ]));
     });

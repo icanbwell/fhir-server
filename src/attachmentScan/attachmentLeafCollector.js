@@ -134,10 +134,11 @@ function listLeaves (resource) {
  *        (so a resource that is changed afterwards is not read again); by default read from `resource` now
  * @param {number} [params.maxBytes] a leaf whose decoded size is over this is never compared with a stored read
  * @param {number} [params.maxLeaves] once this many leaves are kept, no stored read is made
- * @param {function(Object): Promise<Object|null>} [params.hydrateStoredAsync] returns a copy of the stored
- *        resource with its attachment bytes read back in; called at most once, and only when an
- *        incoming leaf could not otherwise be compared (the stored attachment keeps only a file id). It resolves
- *        to null when the stored bytes are too large to read back: those leaves are then scanned, not skipped
+ * @param {function(Object, Object): Promise<Object|null>} [params.hydrateStoredAsync] given the stored attachment at a
+ *        leaf's path (and the stored resource it is in), returns a copy of that one attachment with its bytes read
+ *        back in as `data`. Called only for a leaf that could not otherwise be compared (the stored attachment keeps
+ *        only a file id), never for another attachment of the resource. It resolves to null when the stored bytes
+ *        are too large to read back: this and the later leaves are then scanned, not skipped
  * @returns {Promise<Array<{path: string, base64: string}>>}
  */
 async function collectLeavesAsync ({
@@ -147,43 +148,38 @@ async function collectLeavesAsync ({
         return [];
     }
     const leaves = [];
-    let comparedWith = storedResource;
-    // set when the stored version could not be read back (too large): its leaves are scanned, not skipped
+    // set when a stored attachment could not be read back (too large): later leaves are scanned, not compared
     let storedNotComparable = false;
-    {
-        for (const { path, base64 } of candidates ?? listLeaves(resource)) {
-            if (typeof base64 !== 'string' || base64.length === 0) {
-                continue;
-            }
-            if (comparedWith && await isUnchangedAsync({ base64, path, resource, storedResource: comparedWith })) {
-                continue;
-            }
-            if (
-                hydrateStoredAsync && !storedNotComparable && comparedWith === storedResource &&
-                // a leaf or resource over the limits is rejected anyway: do not read GridFS for it
-                leaves.length < maxLeaves && Math.floor((base64.length * 3) / 4) <= maxBytes &&
-                hasStoredFileAt({ storedResource, path })
-            ) {
-                // the stored bytes are in GridFS: read them once and compare with those
-                const hydrated = await hydrateStoredAsync(storedResource);
-                if (hydrated === null || hydrated === undefined) {
-                    storedNotComparable = true;
-                } else {
-                    comparedWith = hydrated;
-                    if (await isUnchangedAsync({ base64, path, resource, storedResource: comparedWith })) {
-                        continue;
-                    }
-                }
-            }
-            leaves.push({ path, base64 });
+    for (const { path, base64 } of candidates ?? listLeaves(resource)) {
+        if (typeof base64 !== 'string' || base64.length === 0) {
+            continue;
         }
+        if (storedResource && await isUnchangedAsync({ base64, path, resource, storedResource })) {
+            continue;
+        }
+        // a leaf or resource over the limits is rejected anyway: do not read GridFS for it
+        const storedNode = hydrateStoredAsync && !storedNotComparable && leaves.length < maxLeaves &&
+            Math.floor((base64.length * 3) / 4) <= maxBytes
+            ? storedFileNodeAt({ storedResource, path })
+            : undefined;
+        if (storedNode) {
+            // the stored bytes are in GridFS: read only the attachment at this path and compare with that
+            const hydrated = await hydrateStoredAsync(storedNode, storedResource);
+            if (hydrated === null || hydrated === undefined) {
+                storedNotComparable = true;
+            } else if (hydrated.data === base64) {
+                continue;
+            }
+        }
+        leaves.push({ path, base64 });
     }
     return leaves;
 }
 
-function hasStoredFileAt ({ storedResource, path }) {
-    const dataParent = valueAt(storedResource, path.replace(/\/data$/, ''));
-    return !!dataParent && typeof dataParent === 'object' && dataParent._file_id !== undefined;
+/** @returns {Object|undefined} the stored attachment at the leaf's path when its bytes are in GridFS */
+function storedFileNodeAt ({ storedResource, path }) {
+    const node = valueAt(storedResource, path.replace(/\/data$/, ''));
+    return node && typeof node === 'object' && node._file_id !== undefined ? node : undefined;
 }
 
 async function isUnchangedAsync ({ base64, path, resource, storedResource }) {
