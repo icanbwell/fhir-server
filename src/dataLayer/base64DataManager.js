@@ -663,27 +663,10 @@ class Base64DataManager {
                 }
                 const incomingValue = incomingParent ? incomingParent[leafKey] : undefined;
                 const resolvedPath = `/${this._substituteIndices(dataSegments, indices)}`;
-                if (jsonCodec) {
-                    if (incomingValue !== undefined && incomingValue !== null) {
-                        const finalParent = this._parentAt(finalResource, dataSegments, indices);
-                        if (finalParent) {
-                            finalParent[leafKey] = incomingValue;
-                        }
-                        const hash = await computeContentHashAsync(jsonCodec.serialize(incomingValue));
-                        if (hash !== blobMeta.hash) {
-                            patches.push({ op: 'replace', path: resolvedPath, value: BINARY_DATA_VALUE_PLACEHOLDER });
-                        }
-                        return;
-                    }
-                } else if (typeof incomingValue === 'string') {
-                    const finalParent = this._parentAt(finalResource, dataSegments, indices);
-                    if (finalParent) {
-                        finalParent[leafKey] = incomingValue;
-                    }
-                    const hash = await computeContentHashAsync(incomingValue);
-                    if (hash !== blobMeta.hash) {
-                        patches.push({ op: 'replace', path: resolvedPath, value: incomingValue });
-                    }
+                if (await this._reconcileIncomingLeafAsync({
+                    jsonCodec, incomingValue, blobMeta, finalResource, dataSegments, indices, leafKey,
+                    resolvedPath, patches
+                })) {
                     return;
                 }
                 // Omitted: no literal value anywhere to hand _processEntry. For a type that is not
@@ -704,6 +687,46 @@ class Base64DataManager {
             });
         }
         return patches;
+    }
+
+    /**
+     * Reconciles a leaf the incoming resource brought a value for against the stored pointer: puts the
+     * value on the final resource and appends a replace patch when its hash differs from the stored one.
+     * A JSON leaf (`jsonCodec`) takes any non-null value and patches in the offload placeholder; a string
+     * leaf takes a string and patches in the string itself.
+     * @param {Object} params
+     * @param {{serialize: function(*): string}|null} params.jsonCodec - null for a string leaf.
+     * @param {*} params.incomingValue
+     * @param {{hash: string}} params.blobMeta - the stored pointer.
+     * @param {Object} params.finalResource - mutated in place.
+     * @param {string[]} params.dataSegments
+     * @param {number[]} params.indices
+     * @param {string} params.leafKey
+     * @param {string} params.resolvedPath
+     * @param {Array<{op: string, path: string, value?: *}>} params.patches - appended to.
+     * @returns {Promise<boolean>} true when the incoming resource brought a value and it was handled
+     * @private
+     */
+    async _reconcileIncomingLeafAsync ({
+        jsonCodec, incomingValue, blobMeta, finalResource, dataSegments, indices, leafKey, resolvedPath, patches
+    }) {
+        const brought = jsonCodec
+            ? incomingValue !== undefined && incomingValue !== null
+            : typeof incomingValue === 'string';
+        if (!brought) {
+            return false;
+        }
+        const finalParent = this._parentAt(finalResource, dataSegments, indices);
+        if (finalParent) {
+            finalParent[leafKey] = incomingValue;
+        }
+        const hash = await computeContentHashAsync(jsonCodec ? jsonCodec.serialize(incomingValue) : incomingValue);
+        if (hash !== blobMeta.hash) {
+            patches.push({
+                op: 'replace', path: resolvedPath, value: jsonCodec ? BINARY_DATA_VALUE_PLACEHOLDER : incomingValue
+            });
+        }
+        return true;
     }
 
     /**
