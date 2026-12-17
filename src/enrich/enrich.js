@@ -4,6 +4,7 @@
 const { RethrownError } = require('../utils/rethrownError');
 const { assertTypeEquals, assertIsValid } = require('../utils/assertType');
 const { ParsedArgs } = require('../operations/query/parsedArgs');
+const { recordResourceHydrateDuration } = require('../utils/metrics');
 
 class EnrichmentManager {
     /**
@@ -26,12 +27,19 @@ class EnrichmentManager {
      */
     async enrichAsync ({ resources, parsedArgs, enrichmentContext }) {
         assertTypeEquals(parsedArgs, ParsedArgs);
+        const hasComposition = resources?.some(r => r?.resourceType === 'Composition');
+        const start = hasComposition ? process.hrtime.bigint() : undefined;
         try {
             for (const enrichmentProvider of this.enrichmentProviders) {
                 resources = await enrichmentProvider.enrichAsync(
                     {
                         resources, parsedArgs, enrichmentContext
                     }
+                );
+            }
+            if (hasComposition) {
+                recordResourceHydrateDuration(
+                    'Composition', 'enrich', Number(process.hrtime.bigint() - start) / 1e9
                 );
             }
             return resources;

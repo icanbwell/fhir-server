@@ -17,6 +17,10 @@ const { codecFor } = require('./leafCodec');
 const { HydrateBudget } = require('./hydrateBudget');
 const { ServiceUnavailableError } = require('../utils/httpErrors');
 const { ServerError } = require('../middleware/fhir/utils/server.error');
+const { trace, SpanStatusCode } = require('@opentelemetry/api');
+const {
+    recordResourceOffload, recordResourceHydrateDuration, recordResourceHydrateProblem
+} = require('../utils/metrics');
 
 // Request-scoped stash of the bytes uploaded by INSERT, so transformHistoryAsync can mirror them to
 // the history bucket without re-fetching from S3. `changed` marks whether this write uploaded new
@@ -77,6 +81,30 @@ const FIRST_READ_CACHE_NAME = 'base64DataManager.firstRead';
  *            Every entry point is a no-op when the feature is disabled or the resource type has no
  *            configured paths, so callers may invoke it unconditionally.
  */
+const tracer = trace.getTracer('fhir-server.base64DataManager');
+
+/**
+ * Runs `fn` in a span. Attributes are the resource type, the size in KB and the key prefix
+ * (`{ResourceType}_4_0_0/`) only, never the uuid or any content.
+ * @template T
+ * @param {string} name
+ * @param {Object<string, string|number>} attributes
+ * @param {function(): Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+async function withSpanAsync (name, attributes, fn) {
+    return await tracer.startActiveSpan(name, { attributes }, async (span) => {
+        try {
+            return await fn();
+        } catch (err) {
+            span.setStatus({ code: SpanStatusCode.ERROR });
+            throw err;
+        } finally {
+            span.end();
+        }
+    });
+}
+
 class Base64DataManager {
     /**
      * @param {Object} deps
@@ -898,15 +926,17 @@ class Base64DataManager {
             let value;
             let byteLength = 0;
             let exceedsThreshold = false;
+            let bsonBytes;
             if (codec.sticky) {
                 if (leafValue !== undefined && leafValue !== null) {
                     const priorPointer = parent[blobMetaLeaf];
                     const alreadyExternalized = Boolean(priorPointer && priorPointer.hash);
                     // A leaf already in cloud storage stays there whatever its size. Otherwise only a
                     // new offload is subject to the flag and the BSON size gate (what MongoDB counts).
+                    bsonBytes = BSON.calculateObjectSize({ [key]: leafValue });
                     exceedsThreshold = alreadyExternalized || (
                         this.enableCompositionSectionOffload &&
-                        BSON.calculateObjectSize({ [key]: leafValue }) >= this.compositionSectionOffloadThresholdBytes
+                        bsonBytes >= this.compositionSectionOffloadThresholdBytes
                     );
                     if (exceedsThreshold) {
                         value = codec.serialize(leafValue);
@@ -919,6 +949,9 @@ class Base64DataManager {
                 exceedsThreshold = byteLength > thresholdBytes;
             }
             if (!exceedsThreshold) {
+                if (codec.sticky) {
+                    recordResourceOffload(resource.resourceType, 'inline', { bsonBytes });
+                }
                 // Below threshold: keep inline, clear any stale sidecar. If a prior version was
                 // externalized, its live object is now orphaned — stash the prior key for the
                 // post-commit cleanup (deleting here would strand it if the Mongo write then failed).
@@ -957,6 +990,7 @@ class Base64DataManager {
                     });
                     const stillExists = await this.base64FieldCloudStorageClient.existsAsync(priorKey);
                     if (stillExists) {
+                        recordResourceOffload(resource.resourceType, 'unchanged', { bsonBytes });
                         // True no-op: strip the inline `data` (Mongo keeps only the sidecar) and stash
                         // our key info so a later conflict reconciliation can reuse it.
                         this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, {
@@ -970,6 +1004,7 @@ class Base64DataManager {
                     selfHeal = true;
                 } else if (unchanged) {
                     // Unchanged with no sidecar to self-heal against — true no-op.
+                    recordResourceOffload(resource.resourceType, 'unchanged', { bsonBytes });
                     this._stashOriginalData(requestInfo, resource._uuid, dataSegments, indices, { hash, changed: false });
                     return;
                 }
@@ -981,6 +1016,7 @@ class Base64DataManager {
                 resource, value, entry.dataPath, this._liveKeyHash(dataSegments, hash)
             );
             const rawSize = Math.ceil(byteLength / 1024);
+            recordResourceOffload(resource.resourceType, 'offloaded', { bsonBytes, storedBytes: byteLength });
 
             // Stash our key info + bytes so conflict reconciliation can reuse or re-upload without
             // copying the whole incoming resource. `previousLastUpdated` records the superseded live
@@ -1022,9 +1058,13 @@ class Base64DataManager {
                 uuid: resource._uuid, key: liveKey
             });
             try {
-                uploadResponse = await this.base64FieldCloudStorageClient.uploadAsync({
+                uploadResponse = await withSpanAsync('base64Data.upload', {
+                    'resource.type': resource.resourceType,
+                    'blob.size_kb': Math.ceil(Buffer.byteLength(value, 'utf8') / 1024),
+                    'blob.key_prefix': `${resource.resourceType}_4_0_0/`
+                }, async () => await this.base64FieldCloudStorageClient.uploadAsync({
                     filePath: liveKey, data: Buffer.from(value, 'utf8'), ifNoneMatch: true
-                });
+                }));
             } catch (err) {
                 throw new RethrownError({
                     message: `Failed to upload base64 payload for ${resource.resourceType}/${resource.id} at ${dataPath}: ${err.message}`,
@@ -1875,6 +1915,7 @@ class Base64DataManager {
                         // hydration for this leaf. On a WRITE that carries `data`, the diff then sees
                         // `data` as changed and the INSERT re-uploads it (self-heal); on a read, the
                         // response simply omits the unrecoverable payload rather than surfacing a 5xx.
+                        recordResourceHydrateProblem('missing', resource.resourceType);
                         logError(`Base64 payload missing in cloud storage for ${resource.resourceType}/${resource.id} at ${entry.dataPath}`, {
                             source: 'Base64DataManager',
                             args: {
@@ -1937,12 +1978,18 @@ class Base64DataManager {
             if (!content) {
                 if (Array.isArray(parent[key]) && parent[key].length > 0) {
                     // the state "inline value beside a sidecar" is not supposed to exist
+                    recordResourceHydrateProblem('inline_shadow', resource.resourceType);
                     logError('Inline value found beside an externalized pointer; the cloud storage copy wins', {
                         source: 'Base64DataManager', resourceType: resource.resourceType,
                         uuid: resource._uuid, dataPath: entry.dataPath
                     });
                 }
-                (hydrateBudget || this.requestHydrateBudget(requestInfo)).charge((blobMeta.rawSize || 0) * 1024);
+                try {
+                    (hydrateBudget || this.requestHydrateBudget(requestInfo)).charge((blobMeta.rawSize || 0) * 1024);
+                } catch (budgetError) {
+                    recordResourceHydrateProblem('budget_exceeded', resource.resourceType);
+                    throw budgetError;
+                }
                 const s3Key = historyRead
                     ? this._buildHistoryKey(resource.resourceType, resource._uuid, blobMeta.hash)
                     : this._buildLiveKey(
@@ -1957,9 +2004,15 @@ class Base64DataManager {
                     uuid: resource._uuid, key: s3Key
                 });
                 let downloaded;
+                const fetchStart = process.hrtime.bigint();
                 try {
-                    downloaded = await client.downloadAsync(s3Key);
+                    downloaded = await withSpanAsync('base64Data.download', {
+                        'resource.type': resource.resourceType,
+                        'blob.size_kb': blobMeta.rawSize || 0,
+                        'blob.key_prefix': `${resource.resourceType}_4_0_0/`
+                    }, async () => await client.downloadAsync(s3Key));
                 } catch (err) {
+                    recordResourceHydrateProblem('failed', resource.resourceType);
                     logError(`Failed to download externalized ${entry.dataPath} for ${resource.resourceType}/${resource.id}`, {
                         source: 'Base64DataManager', error: err.message, args: { key: s3Key }
                     });
@@ -1967,7 +2020,11 @@ class Base64DataManager {
                         'The resource could not be read right now. Please retry.', { cause: err }
                     );
                 }
+                recordResourceHydrateDuration(
+                    resource.resourceType, 's3_fetch', Number(process.hrtime.bigint() - fetchStart) / 1e9
+                );
                 if (downloaded === null || downloaded === undefined) {
+                    recordResourceHydrateProblem('missing', resource.resourceType);
                     logError(`Externalized ${entry.dataPath} is missing in cloud storage for ${resource.resourceType}/${resource.id}`, {
                         source: 'Base64DataManager', args: { key: s3Key, dataPath: entry.dataPath }
                     });
@@ -1978,7 +2035,11 @@ class Base64DataManager {
                 }
                 content = downloaded;
             }
+            const parseStart = process.hrtime.bigint();
             parent[key] = codec.deserialize(content);
+            recordResourceHydrateDuration(
+                resource.resourceType, 'parse', Number(process.hrtime.bigint() - parseStart) / 1e9
+            );
             if (!historyRead) {
                 this._stashCurrentData(requestInfo, resource._uuid, dataSegments, indices, {
                     content, hash: blobMeta.hash

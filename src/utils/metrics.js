@@ -77,6 +77,7 @@ const LABEL = Object.freeze({
     PATH: 'path',
     POOL: 'pool',
     REASON: 'reason',
+    STAGE: 'stage',
     WORKER_SLOT: 'worker_slot',
     STATISTIC: 'statistic',
     STATUS: 'status',
@@ -381,6 +382,47 @@ const historyStubDownloadDurationHistogram = meter.createHistogram('fhir_history
 
 const compositionSectionSearchWarningCounter = meter.createCounter('composition_section_search_warning_total', {
     description: 'Composition searches on section or entry that returned the offload warning entry (offloaded sections cannot match).'
+});
+
+const resourceOffloadCounter = meter.createCounter('resource_offload_total', {
+    description: 'Offload decisions for a resource leaf stored outside MongoDB, by resource_type and outcome (offloaded, unchanged, inline).'
+});
+
+const resourceOffloadBytesHistogram = meter.createHistogram('resource_offload_bytes', {
+    description: 'Bytes uploaded to cloud storage for one offloaded leaf, by resource_type.',
+    unit: 'By',
+    advice: {
+        explicitBucketBoundaries: [1000, 10000, 100000, 1000000, 5000000, 10000000, 50000000, 100000000]
+    }
+});
+
+const resourceOffloadBsonBytesHistogram = meter.createHistogram('resource_offload_bson_bytes', {
+    description: 'BSON size of a leaf at the offload gate, by resource_type and outcome.',
+    unit: 'By',
+    advice: {
+        explicitBucketBoundaries: [1000, 10000, 100000, 1000000, 4000000, 8000000, 16000000, 50000000]
+    }
+});
+
+const resourceHydrateDurationHistogram = meter.createHistogram('resource_hydrate_duration_seconds', {
+    description: 'Duration of one hydrate stage (s3_fetch, parse, enrich), by resource_type and stage.',
+    unit: 's'
+});
+
+const resourceHydrateMissingCounter = meter.createCounter('resource_hydrate_missing_total', {
+    description: 'Externalized leaves whose cloud storage object was missing on read, by resource_type. Any value is data loss.'
+});
+
+const resourceHydrateFailedCounter = meter.createCounter('resource_hydrate_failed_total', {
+    description: 'Externalized leaves that could not be downloaded from cloud storage, by resource_type.'
+});
+
+const resourceHydrateBudgetExceededCounter = meter.createCounter('resource_hydrate_budget_exceeded_total', {
+    description: 'Reads rejected because hydrating would exceed the per-request memory budget, by resource_type.'
+});
+
+const resourceOffloadInlineShadowCounter = meter.createCounter('resource_offload_inline_shadow_total', {
+    description: 'Documents holding an inline value beside an externalized pointer, by resource_type.'
 });
 
 const historyMongoFallbackCounter = meter.createCounter('fhir_history_mongo_fallback_total', {
@@ -718,6 +760,50 @@ function recordKafkaRetryExhausted (topic, errorCode) {
  */
 function recordCompositionSectionSearchWarning () {
     compositionSectionSearchWarningCounter.add(1);
+}
+
+/**
+ * Count one offload decision and record the leaf sizes. Labels carry the resource type and outcome only.
+ * @param {string} resourceType
+ * @param {'offloaded'|'unchanged'|'inline'} outcome
+ * @param {{bsonBytes?: number, storedBytes?: number}} [sizes]
+ */
+function recordResourceOffload (resourceType, outcome, { bsonBytes, storedBytes } = {}) {
+    const attrs = { [LABEL.RESOURCE_TYPE]: resourceType };
+    resourceOffloadCounter.add(1, { ...attrs, [LABEL.OUTCOME]: outcome });
+    if (bsonBytes !== undefined) {
+        resourceOffloadBsonBytesHistogram.record(bsonBytes, { ...attrs, [LABEL.OUTCOME]: outcome });
+    }
+    if (storedBytes !== undefined) {
+        resourceOffloadBytesHistogram.record(storedBytes, attrs);
+    }
+}
+
+/**
+ * Record the duration of one hydrate stage.
+ * @param {string} resourceType
+ * @param {'s3_fetch'|'parse'|'enrich'} stage
+ * @param {number} seconds
+ */
+function recordResourceHydrateDuration (resourceType, stage, seconds) {
+    resourceHydrateDurationHistogram.record(seconds, {
+        [LABEL.RESOURCE_TYPE]: resourceType, [LABEL.STAGE]: stage
+    });
+}
+
+/**
+ * Count a hydrate problem.
+ * @param {'missing'|'failed'|'budget_exceeded'|'inline_shadow'} kind
+ * @param {string} resourceType
+ */
+function recordResourceHydrateProblem (kind, resourceType) {
+    const counters = {
+        missing: resourceHydrateMissingCounter,
+        failed: resourceHydrateFailedCounter,
+        budget_exceeded: resourceHydrateBudgetExceededCounter,
+        inline_shadow: resourceOffloadInlineShadowCounter
+    };
+    counters[kind].add(1, { [LABEL.RESOURCE_TYPE]: resourceType });
 }
 
 /**
@@ -1241,6 +1327,17 @@ module.exports = {
     recordHistoryMongoFallback,
     recordCompositionSectionSearchWarning,
     compositionSectionSearchWarningCounter,
+    resourceOffloadCounter,
+    resourceOffloadBytesHistogram,
+    resourceOffloadBsonBytesHistogram,
+    resourceHydrateDurationHistogram,
+    resourceHydrateMissingCounter,
+    resourceHydrateFailedCounter,
+    resourceHydrateBudgetExceededCounter,
+    resourceOffloadInlineShadowCounter,
+    recordResourceOffload,
+    recordResourceHydrateDuration,
+    recordResourceHydrateProblem,
     recordHistoryMongoFallbackFailed,
     recordImportOperationTriggered,
     recordImportResourceOutcomes,
