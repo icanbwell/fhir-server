@@ -339,9 +339,10 @@ class SearchStreamingOperation {
                  * bundle
                  * @param {string|null} last_id
                  * @param {number} stopTime1
+                 * @param {number} resourceCount rows streamed in the page
                  * @return {Bundle}
                  */
-                const fnBundle = (last_id, stopTime1) => this.bundleManager.createRawBundle(
+                const fnBundle = (last_id, stopTime1, resourceCount) => this.bundleManager.createRawBundle(
                     {
                         type: 'searchset',
                         requestId: requestInfo.userRequestId,
@@ -371,7 +372,10 @@ class SearchStreamingOperation {
                         allCollectionsToSearch,
                         additionalRewriteQueries,
                         parsedArgs,
-                        externalReqUrlPrefix
+                        externalReqUrlPrefix,
+                        omitNextOnShortPage: true,
+                        resourceCount,
+                        storageHasMore: cursor.hasMore() === true
                     }
                 );
                 resourceIds = await this.searchManager.streamResourcesFromCursorAsync(
