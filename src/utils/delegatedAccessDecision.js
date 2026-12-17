@@ -16,7 +16,8 @@ const DELEGATED_ACCESS_REASON = Object.freeze({
     SENSITIVE_LABEL_DENIED: 'sensitive_label_denied',
     SENSITIVE_LABEL_NOT_PERMITTED: 'sensitive_label_not_permitted',
     UNCLASSIFIED_STORED: 'unclassified_stored',
-    OWN_CONSENT_WRITE: 'own_consent_write'
+    OWN_CONSENT_WRITE: 'own_consent_write',
+    WRITE_FILTER_NOT_SATISFIED: 'write_filter_not_satisfied'
 });
 
 /**

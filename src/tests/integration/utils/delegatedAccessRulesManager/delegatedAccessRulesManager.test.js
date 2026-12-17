@@ -277,7 +277,7 @@ describe('DelegatedAccessRulesManager Tests', () => {
             expect(filteringRules.resourcePermissions).toEqual(
                 new Map([
                     ['Condition', ['r', 's']],
-                    ['QuestionnaireResponse', ['c', 'r', 'u', 'd', 's']]
+                    ['QuestionnaireResponse', ['c', 'r', 'u', 's']]
                 ])
             );
             expect(filteringRules.permittedSensitiveCategories).toStrictEqual(['SUBSTANCE_USE']);

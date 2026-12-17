@@ -14,16 +14,16 @@ const personA = require('./fixtures/Person/personA.json');
 const personB = require('./fixtures/Person/personB.json');
 const patientA = require('./fixtures/Patient/patientA.json');
 const patientB = require('./fixtures/Patient/patientB.json');
-const observationFixture = require('./fixtures/Observation/observation.json');
+const questionnaireResponseFixture = require('./fixtures/QuestionnaireResponse/questionnaireResponse.json');
 const conditionFixture = require('./fixtures/Condition/condition.json');
 const compositionFixture = require('./fixtures/Composition/composition.json');
-const diagnosticReportFixture = require('./fixtures/DiagnosticReport/diagnosticReport.json');
+const appointmentFixture = require('./fixtures/Appointment/appointment.json');
 
 const CONSENTS = Object.freeze({
     write: require('./fixtures/Consent/consentWrite.json'),
     writeIncludingConsent: require('./fixtures/Consent/consentWriteIncludingConsent.json'),
-    observationNoCreate: require('./fixtures/Consent/consentObservationNoCreate.json'),
-    observationNoUpdate: require('./fixtures/Consent/consentObservationNoUpdate.json'),
+    questionnaireResponseNoCreate: require('./fixtures/Consent/consentQuestionnaireResponseNoCreate.json'),
+    questionnaireResponseNoUpdate: require('./fixtures/Consent/consentQuestionnaireResponseNoUpdate.json'),
     compositionReadOnly: require('./fixtures/Consent/consentCompositionReadOnly.json'),
     inactive: require('./fixtures/Consent/consentInactive.json'),
     expired: require('./fixtures/Consent/consentExpired.json'),
@@ -54,8 +54,8 @@ const LABEL = Object.freeze({
 /**
  * Config for the delegated write suites: delegated access detection, the Consent permission
  * extraction, SMART v2 letter scopes and the v2-only restriction for delegates on, the return
- * bundle on, and Observation, Condition and Composition tagged `unclassified` on write
- * (DiagnosticReport, which the write Consent also grants, is not). Each suite subclasses it to set
+ * bundle on, and QuestionnaireResponse, Condition and Composition tagged `unclassified` on write
+ * (Appointment, which the write Consent also grants, is not). Each suite subclasses it to set
  * the writes flag.
  */
 class DelegatedWritesConfigManager extends ConfigManager {
@@ -80,7 +80,7 @@ class DelegatedWritesConfigManager extends ConfigManager {
     }
 
     get resourceTypesForUnclassifiedTagging() {
-        return new Set(['Observation', 'Condition', 'Composition']);
+        return new Set(['QuestionnaireResponse', 'Condition', 'Composition']);
     }
 }
 
@@ -198,14 +198,14 @@ function withLabels(fixture, { id, labels = [] } = {}) {
 }
 
 /**
- * Returns a synthetic Observation for grantor A carrying the given sensitivity labels.
+ * Returns a synthetic QuestionnaireResponse for grantor A carrying the given sensitivity labels.
  * @param {Object} [params]
  * @param {string} [params.id]
  * @param {string[]} [params.labels]
  * @returns {Object}
  */
-function observation(params) {
-    return withLabels(observationFixture, params);
+function questionnaireResponse(params) {
+    return withLabels(questionnaireResponseFixture, params);
 }
 
 /**
@@ -217,15 +217,16 @@ function composition() {
 }
 
 /**
- * Returns a synthetic DiagnosticReport for grantor A, a type that is not tagged `unclassified` on
- * write, carrying the given sensitivity labels.
+ * Returns a synthetic Appointment for grantor A, a type that is not tagged `unclassified` on
+ * write, carrying the given sensitivity labels. Its patient is an entry of the `participant` array,
+ * so it is also the write type whose patient field holds several references.
  * @param {Object} [params]
  * @param {string} [params.id]
  * @param {string[]} [params.labels]
  * @returns {Object}
  */
-function diagnosticReport(params) {
-    return withLabels(diagnosticReportFixture, params);
+function appointment(params) {
+    return withLabels(appointmentFixture, params);
 }
 
 /**
@@ -344,21 +345,47 @@ function singleMergeEntry(resp) {
  * run over update, patch and `$merge`. Each takes the request and the resource as stored and
  * changes its status.
  */
+/**
+ * The `status` a fixture is stored with and the one a write sets, by resource type. Appointment has
+ * neither `final` nor `amended` among its status codes, so it carries its own pair.
+ */
+const WRITE_STATUS = Object.freeze({
+    Appointment: Object.freeze({ stored: 'booked', written: 'cancelled' }),
+    QuestionnaireResponse: Object.freeze({ stored: 'completed', written: 'amended' }),
+    default: Object.freeze({ stored: 'final', written: 'amended' })
+});
+
+/**
+ * Returns the stored and written `status` values of a resource type, so a test can write one and
+ * assert on it without naming a code the type does not have.
+ * @param {string} resourceType
+ * @returns {{stored: string, written: string}}
+ */
+function writeStatusOf(resourceType) {
+    return WRITE_STATUS[`${resourceType}`] ?? WRITE_STATUS.default;
+}
+
 const UPDATE_WRITES = Object.freeze({
     update: (request, resource, headers = delegatedHeaders()) =>
         request
             .put(`/4_0_0/${resource.resourceType}/${resource.id}`)
-            .send({ ...resource, status: 'amended' })
+            .send({ ...resource, status: writeStatusOf(resource.resourceType).written })
             .set(headers),
     patch: (request, resource, headers = delegatedPatchHeaders()) =>
         request
             .patch(`/4_0_0/${resource.resourceType}/${resource.id}`)
-            .send([{ op: 'replace', path: '/status', value: 'amended' }])
+            .send([
+                {
+                    op: 'replace',
+                    path: '/status',
+                    value: writeStatusOf(resource.resourceType).written
+                }
+            ])
             .set(headers),
     merge: (request, resource, headers = delegatedHeaders()) =>
         request
             .post(`/4_0_0/${resource.resourceType}/$merge`)
-            .send({ ...resource, status: 'amended' })
+            .send({ ...resource, status: writeStatusOf(resource.resourceType).written })
             .set(headers)
 });
 
@@ -414,10 +441,11 @@ module.exports = {
     organizationActorHeaders,
     patientHeaders,
     serviceHeaders,
-    observation,
+    questionnaireResponse,
     composition,
     condition,
-    diagnosticReport,
+    appointment,
+    writeStatusOf,
     withLabels,
     waitForRequestAsync,
     storeAsync,

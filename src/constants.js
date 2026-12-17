@@ -440,11 +440,17 @@ module.exports = {
          * access Consent.
          * - PERMISSION_SYSTEM: the c/r/u/d/s letters on the entry's `action`.
          * - RESOURCE_TYPE_SYSTEM: the resource type on the entry's `class`.
+         * - FILTER_EXTENSION_URL: the extension on an `action` that limits the letters it names
+         *   to the resources a FHIR query expression matches.
+         * - FILTER_EXPRESSION_LANGUAGE: the language the filter's `valueExpression` must declare.
          */
         CONSENT_RESOURCE_ACCESS: {
             PERMISSION_SYSTEM:
                 'https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission',
-            RESOURCE_TYPE_SYSTEM: 'http://hl7.org/fhir/resource-types'
+            RESOURCE_TYPE_SYSTEM: 'http://hl7.org/fhir/resource-types',
+            FILTER_EXTENSION_URL:
+                'https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter',
+            FILTER_EXPRESSION_LANGUAGE: 'application/x-fhir-query'
         }
     }
 };

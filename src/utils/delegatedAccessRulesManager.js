@@ -11,10 +11,16 @@ const {
     DELEGATED_ACCESS
 } = require('../constants');
 const { isUuid, generateUUIDv5 } = require('./uid.util');
-const { logWarn } = require('../operations/common/logging');
+const { logWarn, logError } = require('../operations/common/logging');
 const { SecurityTagSystem } = require('./securityTagSystem');
 const { CRUDS_LETTERS } = require('../operations/security/smartScopeParser');
 const { allowDecision, refuseDecision, DELEGATED_ACCESS_REASON } = require('./delegatedAccessDecision');
+const {
+    parseWriteFilter,
+    mergeWriteFilterParses,
+    DELEGATED_WRITE_FILTER_STATUS,
+    DELEGATED_WRITE_FILTER_INVALID_REASON
+} = require('./delegatedWriteFilterParser');
 
 /**
  * @typedef DelegatedAccessFilteringRules
@@ -28,6 +34,9 @@ const { allowDecision, refuseDecision, DELEGATED_ACCESS_REASON } = require('./de
  * @property {Map<string, string[]>} [resourcePermissions] - CRUDS letters the Consent permits,
  *  by resource type. A resource type without an entry is not permitted. Only set when
  *  enableDelegatedConsentResourcePermissions is on.
+ * @property {Map<string, Map<string, import('./delegatedWriteFilterParser').DelegatedWriteFilter>>} [writeFilters] -
+ *  the usable patient filter of a write letter (c or u), by resource type and letter. A letter
+ *  without an entry is not filtered. Only set when enableDelegatedConsentResourcePermissions is on.
  */
 
 /**
@@ -104,6 +113,21 @@ function sensitiveCategoryCodes({ nestedProvisions, type }) {
  */
 function defineHiddenProperty(target, name, value) {
     Object.defineProperty(target, name, { value, enumerable: false });
+}
+
+const CREATE_LETTER = 'c';
+const UPDATE_LETTER = 'u';
+const DELETE_LETTER = 'd';
+const WRITE_FILTER_LETTERS = Object.freeze([CREATE_LETTER, UPDATE_LETTER]);
+
+/**
+ * Whether a CRUDS letter is one a delegate's write can ask for, and so one a patient filter
+ * applies to. A delegate never deletes, so the delete letter is not one of them.
+ * @param {string} letter
+ * @return {boolean}
+ */
+function isWriteLetter(letter) {
+    return WRITE_FILTER_LETTERS.includes(letter);
 }
 
 /**
@@ -427,11 +451,12 @@ class DelegatedAccessRulesManager {
                 'permittedSensitiveCategories',
                 sensitiveCategoryCodes({ nestedProvisions, type: 'permit' })
             );
-            defineHiddenProperty(
-                rules,
-                'resourcePermissions',
-                this.parseResourcePermissions({ nestedProvisions })
-            );
+            const { resourcePermissions, writeFilters } = this.parseResourceAccess({
+                nestedProvisions,
+                consentId: consent._uuid
+            });
+            defineHiddenProperty(rules, 'resourcePermissions', resourcePermissions);
+            defineHiddenProperty(rules, 'writeFilters', writeFilters);
         }
         return rules;
     }
@@ -528,35 +553,98 @@ class DelegatedAccessRulesManager {
      * Reads the per-resource entries of a Consent: permit provisions whose `class` names a
      * resource type and whose `action` lists CRUDS permission letters. Entries that name the
      * same resource type are combined. Anything that is not a permit entry, a resource type of
-     * the FHIR resource-types system or a letter of the permission system is ignored.
+     * the FHIR resource-types system or a letter of the permission system is ignored, and so is
+     * the delete letter, which a delegate is never granted. A write letter whose filter extension
+     * is unusable is left out, so it is not permitted.
      * @param {Object} params
      * @param {Object[]} params.nestedProvisions - the `provision.provision` entries
-     * @returns {Map<string, string[]>} CRUDS letters in c, r, u, d, s order by resource type
+     * @returns {Map<string, string[]>} CRUDS letters in c, r, u, s order by resource type
      */
     parseResourcePermissions({ nestedProvisions }) {
+        return this.parseResourceAccess({ nestedProvisions }).resourcePermissions;
+    }
+
+    /**
+     * Reads the per-resource entries of a Consent into the letters it permits and the patient
+     * filters of its write letters. A write letter (c or u) named by an `action` that carries a
+     * filter extension is filtered by it. The letter is not permitted, and the reason is logged,
+     * when the resource type is one a delegate cannot write, when the extension is unusable, when
+     * the letter is named by both a filtered and an unfiltered `action`, or when its filters
+     * differ. Filters on the read letters are not read, and the delete letter is read neither as a
+     * permission nor as a filter.
+     * @param {Object} params
+     * @param {Object[]} params.nestedProvisions - the `provision.provision` entries
+     * @param {string} [params.consentId] - the Consent id, for the log line
+     * @returns {{
+     *  resourcePermissions: Map<string, string[]>,
+     *  writeFilters: Map<string, Map<string, import('./delegatedWriteFilterParser').DelegatedWriteFilter>>
+     * }}
+     */
+    parseResourceAccess({ nestedProvisions, consentId }) {
         /**
          * @type {Map<string, Set<string>>}
          */
         const lettersByResourceType = new Map();
+        /**
+         * @type {Map<string, Map<string, import('./delegatedWriteFilterParser').DelegatedWriteFilterParse>>}
+         */
+        const parsesByResourceType = new Map();
         for (const nestedProvision of nestedProvisions) {
             if (nestedProvision?.type !== 'permit') {
                 continue;
             }
-            const letters = codesOfSystem({
-                codings: asArray(nestedProvision.action).flatMap((action) => asArray(action?.coding)),
-                system: DELEGATED_ACCESS.CONSENT_RESOURCE_ACCESS.PERMISSION_SYSTEM
-            });
             const resourceTypes = codesOfSystem({
                 codings: asArray(nestedProvision.class),
                 system: DELEGATED_ACCESS.CONSENT_RESOURCE_ACCESS.RESOURCE_TYPE_SYSTEM
             });
             for (const resourceType of resourceTypes) {
                 const permitted = lettersByResourceType.get(resourceType) ?? new Set();
-                letters.forEach((letter) => permitted.add(letter));
                 lettersByResourceType.set(resourceType, permitted);
+                const parses = parsesByResourceType.get(resourceType) ?? new Map();
+                parsesByResourceType.set(resourceType, parses);
+                for (const action of asArray(nestedProvision.action)) {
+                    const letters = codesOfSystem({
+                        codings: asArray(action?.coding),
+                        system: DELEGATED_ACCESS.CONSENT_RESOURCE_ACCESS.PERMISSION_SYSTEM
+                    }).filter((letter) => letter !== DELETE_LETTER);
+                    letters.forEach((letter) => permitted.add(letter));
+                    const writeLetters = letters.filter(isWriteLetter);
+                    if (writeLetters.length === 0) {
+                        continue;
+                    }
+                    const parse = parseWriteFilter({ resourceType, action });
+                    writeLetters.forEach((letter) => {
+                        parses.set(letter, mergeWriteFilterParses(parses.get(letter), parse));
+                    });
+                }
             }
         }
-        return new Map(
+        /**
+         * @type {Map<string, Map<string, import('./delegatedWriteFilterParser').DelegatedWriteFilter>>}
+         */
+        const writeFilters = new Map();
+        for (const [resourceType, parses] of parsesByResourceType) {
+            for (const [letter, parse] of parses) {
+                if (parse.status === DELEGATED_WRITE_FILTER_STATUS.INVALID) {
+                    lettersByResourceType.get(resourceType).delete(letter);
+                    const log =
+                        parse.reason === DELEGATED_WRITE_FILTER_INVALID_REASON.RESOURCE_TYPE_NOT_SUPPORTED
+                            ? logWarn
+                            : logError;
+                    log('Delegated Consent write letter is not usable, the letter is not permitted', {
+                        consentId,
+                        resourceType,
+                        letter,
+                        reason: parse.reason
+                    });
+                } else if (parse.status === DELEGATED_WRITE_FILTER_STATUS.VALID) {
+                    const filtersByLetter = writeFilters.get(resourceType) ?? new Map();
+                    writeFilters.set(resourceType, filtersByLetter);
+                    filtersByLetter.set(letter, parse.filter);
+                }
+            }
+        }
+        const resourcePermissions = new Map(
             [...lettersByResourceType]
                 .map(([resourceType, permitted]) => [
                     resourceType,
@@ -564,6 +652,53 @@ class DelegatedAccessRulesManager {
                 ])
                 .filter(([, letters]) => letters.length > 0)
         );
+        return { resourcePermissions, writeFilters };
+    }
+
+    /**
+     * Returns the patient filters the Consent puts on a write of a resource type, without repeats.
+     * They are the filters of the write letters (c and u) the operation asked for, and of `c` as
+     * well when the write creates the resource, because a create through an operation that asks
+     * only for `u` (PUT, `$merge`) is still a create. Empty means the write is not filtered.
+     * @param {Object} params
+     * @param {DelegatedAccessFilteringRules|null} params.filteringRules
+     * @param {string} params.resourceType
+     * @param {string} params.accessRequested the access the operation asked for
+     * @param {boolean} params.isCreate whether the write creates the resource
+     * @returns {import('./delegatedWriteFilterParser').DelegatedWriteFilter[]}
+     */
+    getWriteFilters({ filteringRules, resourceType, accessRequested, isCreate }) {
+        const filtersByLetter = filteringRules?.writeFilters?.get(resourceType);
+        if (!filtersByLetter) {
+            return [];
+        }
+        const letters = requestedLetters(accessRequested).filter(isWriteLetter);
+        if (isCreate) {
+            letters.push(CREATE_LETTER);
+        }
+        return [...new Set(letters.map((letter) => filtersByLetter.get(letter)).filter(Boolean))];
+    }
+
+    /**
+     * Decides whether a resource's patient references satisfy the filters. Every reference must be
+     * in each filter's list, and there must be at least one, so a resource that names a patient
+     * the filter does not list, or none, is refused with `write_filter_not_satisfied`. No filter
+     * allows. The comparison is literal, which is what the `exact` modifier the filter must carry
+     * means: a proxy patient is neither expanded into the patients its person links to nor reached
+     * from one of them, and no link is followed on either side.
+     * @param {Object} params
+     * @param {import('./delegatedWriteFilterParser').DelegatedWriteFilter[]} params.filters
+     * @param {string[]} params.patientValues the patients the resource names at the filter's field
+     * @return {{allowed: boolean, reason: string|null}}
+     */
+    decideWriteFilter({ filters, patientValues }) {
+        if (filters.length === 0) {
+            return allowDecision();
+        }
+        const satisfied =
+            patientValues.length > 0 &&
+            filters.every((filter) => patientValues.every((value) => filter.values.has(value)));
+        return satisfied ? allowDecision() : refuseDecision(DELEGATED_ACCESS_REASON.WRITE_FILTER_NOT_SATISFIED);
     }
 
     /**

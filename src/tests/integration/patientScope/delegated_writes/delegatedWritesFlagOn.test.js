@@ -23,7 +23,7 @@ const {
     delegatedHeaders,
     delegatedPatchHeaders,
     organizationActorHeaders,
-    observation,
+    questionnaireResponse,
     composition,
     condition,
     seedAsync,
@@ -50,11 +50,11 @@ const GRAPH_DEFINITION = {
     name: 'synthetic_graph',
     status: 'active',
     start: 'Patient',
-    link: [{ target: [{ type: 'Observation', params: 'subject={ref}' }] }]
+    link: [{ target: [{ type: 'QuestionnaireResponse', params: 'subject={ref}' }] }]
 };
 
 const PATIENT_SCOPE_WRITE_TEXT =
-    'The current patient scope and person id in the JWT token do not allow writing the Observation resource.';
+    'The current patient scope and person id in the JWT token do not allow writing the QuestionnaireResponse resource.';
 
 const COMPOSITION_WRITES = Object.freeze({
     ...UPDATE_WRITES,
@@ -66,11 +66,43 @@ const COMPOSITION_WRITES = Object.freeze({
 });
 
 /**
- * Returns the observation of grantor B, a Patient the delegate for grantor A has no access to.
+ * Returns an QuestionnaireResponse stored with no subject at all, which no patient scope can reach.
  * @returns {Object}
  */
-function grantorBObservation(labels = []) {
-    const resource = observation({ id: 'd1000000-0000-4000-8000-0000000000b1', labels });
+function subjectlessQuestionnaireResponse() {
+    const resource = questionnaireResponse({ id: 'd1000000-0000-4000-8000-0000000000c1' });
+    delete resource.subject;
+    return resource;
+}
+
+/**
+ * The writes that add the given subject to a stored resource that has none. The patch adds the
+ * whole element, since a replace of a path that is not there is not a patch a server applies.
+ */
+const ADD_SUBJECT_WRITES = Object.freeze({
+    update: (request, resource, reference) =>
+        request
+            .put(`/4_0_0/QuestionnaireResponse/${resource.id}`)
+            .send({ ...resource, subject: { reference } })
+            .set(delegatedHeaders()),
+    patch: (request, resource, reference) =>
+        request
+            .patch(`/4_0_0/QuestionnaireResponse/${resource.id}`)
+            .send([{ op: 'add', path: '/subject', value: { reference } }])
+            .set(delegatedPatchHeaders()),
+    merge: (request, resource, reference) =>
+        request
+            .post('/4_0_0/QuestionnaireResponse/$merge')
+            .send({ ...resource, subject: { reference } })
+            .set(delegatedHeaders())
+});
+
+/**
+ * Returns the questionnaireResponse of grantor B, a Patient the delegate for grantor A has no access to.
+ * @returns {Object}
+ */
+function grantorBQuestionnaireResponse(labels = []) {
+    const resource = questionnaireResponse({ id: 'd1000000-0000-4000-8000-0000000000b1', labels });
     resource.subject = { reference: `Patient/${PATIENT_B_ID}` };
     return resource;
 }
@@ -98,7 +130,7 @@ describe('Delegated writes, writes flag on', () => {
             [
                 'DELETE on a resource',
                 (stored) =>
-                    request.delete(`/4_0_0/Observation/${stored.id}`).set(delegatedHeaders()),
+                    request.delete(`/4_0_0/QuestionnaireResponse/${stored.id}`).set(delegatedHeaders()),
                 'User does not have access to REMOVE method'
             ],
             [
@@ -113,12 +145,12 @@ describe('Delegated writes, writes flag on', () => {
             [
                 'history of a resource',
                 (stored) =>
-                    request.get(`/4_0_0/Observation/${stored.id}/_history`).set(delegatedHeaders()),
+                    request.get(`/4_0_0/QuestionnaireResponse/${stored.id}/_history`).set(delegatedHeaders()),
                 'User does not have access to HISTORYBYID method'
             ],
             [
                 'history of a type',
-                () => request.get('/4_0_0/Observation/_history').set(delegatedHeaders()),
+                () => request.get('/4_0_0/QuestionnaireResponse/_history').set(delegatedHeaders()),
                 'User does not have access to HISTORY method'
             ],
             [
@@ -127,13 +159,13 @@ describe('Delegated writes, writes flag on', () => {
                 'User does not have access to IMPORT method'
             ]
         ])('%s returns 403 and leaves the stored resource in place', async (_name, send, text) => {
-            const stored = observation();
+            const stored = questionnaireResponse();
             await seedAsync(request, { resources: [stored] });
 
             const resp = await send(stored);
 
             expectForbidden(resp, text);
-            expect(await readStoredAsync('Observation', stored.id)).not.toBeNull();
+            expect(await readStoredAsync('QuestionnaireResponse', stored.id)).not.toBeNull();
         });
 
         test('a GraphQL mutation is refused', async () => {
@@ -157,7 +189,7 @@ describe('Delegated writes, writes flag on', () => {
         test.each(Object.keys(ALL_WRITES))(
             'an Organization actor token is refused %s with 403',
             async (operation) => {
-                const stored = observation();
+                const stored = questionnaireResponse();
                 await seedAsync(request, { resources: operation === 'create' ? [] : [stored] });
                 const headers =
                     operation === 'patch'
@@ -174,7 +206,7 @@ describe('Delegated writes, writes flag on', () => {
                     `User does not have access to ${operation.toUpperCase()} method`
                 );
                 if (operation !== 'create') {
-                    expect((await readStoredAsync('Observation', stored.id)).status).toBe('final');
+                    expect((await readStoredAsync('QuestionnaireResponse', stored.id)).status).toBe('completed');
                 }
             }
         );
@@ -185,9 +217,9 @@ describe('Delegated writes, writes flag on', () => {
             await seedAsync(request);
 
             const resp = await request
-                .post('/4_0_0/Observation')
-                .send(observation())
-                .set(delegatedHeaders({ scope: 'patient/Observation.rus access/*.cruds' }));
+                .post('/4_0_0/QuestionnaireResponse')
+                .send(questionnaireResponse())
+                .set(delegatedHeaders({ scope: 'patient/QuestionnaireResponse.rus access/*.cruds' }));
 
             expect(resp.status).toBe(403);
             expect(resp.body.issue[0].code).toBe('forbidden');
@@ -196,63 +228,63 @@ describe('Delegated writes, writes flag on', () => {
     });
 
     describe('Consent letters', () => {
-        test('create with the Consent granting c for Observation returns 201', async () => {
+        test('create with the Consent granting c for QuestionnaireResponse returns 201', async () => {
             await seedAsync(request);
-            const resource = observation();
+            const resource = questionnaireResponse();
 
             const resp = await ALL_WRITES.create(request, resource);
 
             expect(resp.status).toBe(201);
-            expect(await readStoredAsync('Observation', resp.body.id)).not.toBeNull();
+            expect(await readStoredAsync('QuestionnaireResponse', resp.body.id)).not.toBeNull();
         });
 
         test.each(Object.keys(UPDATE_WRITES))(
-            '%s with the Consent granting u for Observation succeeds',
+            '%s with the Consent granting u for QuestionnaireResponse succeeds',
             async (operation) => {
-                const stored = observation();
+                const stored = questionnaireResponse();
                 await seedAsync(request, { resources: [stored] });
 
                 const resp = await UPDATE_WRITES[operation](request, stored);
 
                 expect(writeOutcome(operation, resp)).toEqual({ status: 200, text: undefined });
-                expect((await readStoredAsync('Observation', stored.id)).status).toBe('amended');
+                expect((await readStoredAsync('QuestionnaireResponse', stored.id)).status).toBe('amended');
             }
         );
 
-        test('create without c for Observation in the Consent returns 403', async () => {
-            await seedAsync(request, { consent: CONSENTS.observationNoCreate });
-            const resource = observation();
+        test('create without c for QuestionnaireResponse in the Consent returns 403', async () => {
+            await seedAsync(request, { consent: CONSENTS.questionnaireResponseNoCreate });
+            const resource = questionnaireResponse();
 
             const resp = await ALL_WRITES.create(
                 request,
                 resource,
-                consentHeaders(CONSENTS.observationNoCreate, 'create')
+                consentHeaders(CONSENTS.questionnaireResponseNoCreate, 'create')
             );
 
             expectForbidden(resp, CONSENT_FORBIDDEN_TEXT);
-            expect(await countStoredAsync('Observation')).toBe(0);
+            expect(await countStoredAsync('QuestionnaireResponse')).toBe(0);
         });
 
         test.each(Object.keys(UPDATE_WRITES))(
-            '%s without u for Observation in the Consent returns 403',
+            '%s without u for QuestionnaireResponse in the Consent returns 403',
             async (operation) => {
-                const stored = observation();
+                const stored = questionnaireResponse();
                 await seedAsync(request, {
-                    consent: CONSENTS.observationNoUpdate,
+                    consent: CONSENTS.questionnaireResponseNoUpdate,
                     resources: [stored]
                 });
 
                 const resp = await UPDATE_WRITES[operation](
                     request,
                     stored,
-                    consentHeaders(CONSENTS.observationNoUpdate, operation)
+                    consentHeaders(CONSENTS.questionnaireResponseNoUpdate, operation)
                 );
 
                 expect(writeOutcome(operation, resp)).toEqual({
                     status: 403,
                     text: CONSENT_FORBIDDEN_TEXT
                 });
-                expect((await readStoredAsync('Observation', stored.id)).status).toBe('final');
+                expect((await readStoredAsync('QuestionnaireResponse', stored.id)).status).toBe('completed');
             }
         );
 
@@ -281,7 +313,7 @@ describe('Delegated writes, writes flag on', () => {
         );
 
         test.each(Object.keys(COMPOSITION_WRITES))(
-            'Composition %s is allowed with u for Composition in the Consent',
+            'Composition %s is refused even with u for Composition in the Consent',
             async (operation) => {
                 const stored = composition();
                 await seedAsync(request, { resources: [stored] });
@@ -289,10 +321,10 @@ describe('Delegated writes, writes flag on', () => {
                 const resp = await COMPOSITION_WRITES[operation](request, stored);
 
                 expect(writeOutcome(operation.split(' ')[0], resp)).toEqual({
-                    status: 200,
-                    text: undefined
+                    status: 403,
+                    text: CONSENT_FORBIDDEN_TEXT
                 });
-                expect((await readStoredAsync('Composition', stored.id)).status).toBe('amended');
+                expect((await readStoredAsync('Composition', stored.id)).status).toBe('final');
             }
         );
 
@@ -318,6 +350,18 @@ describe('Delegated writes, writes flag on', () => {
                 expect((await readStoredAsync('Composition', stored.id)).status).toBe('final');
             }
         );
+
+        test('a Composition is still read by the delegate', async () => {
+            const stored = composition();
+            await seedAsync(request, { resources: [stored] });
+
+            const resp = await request
+                .get(`/4_0_0/Composition/${stored.id}`)
+                .set(delegatedHeaders());
+
+            expect(resp.status).toBe(200);
+            expect(resp.body.id).toBe(stored.id);
+        });
     });
 
     describe('Consent state', () => {
@@ -333,7 +377,7 @@ describe('Delegated writes, writes flag on', () => {
         );
 
         test.each(cases)('%s with %s returns 403', async (operation, _name, consent) => {
-            const stored = observation();
+            const stored = questionnaireResponse();
             await seedAsync(request, {
                 consent,
                 resources: operation === 'create' ? [] : [stored]
@@ -355,9 +399,9 @@ describe('Delegated writes, writes flag on', () => {
                 text: CONSENT_FORBIDDEN_TEXT
             });
             if (operation === 'create') {
-                expect(await countStoredAsync('Observation')).toBe(0);
+                expect(await countStoredAsync('QuestionnaireResponse')).toBe(0);
             } else {
-                expect((await readStoredAsync('Observation', stored.id)).status).toBe('final');
+                expect((await readStoredAsync('QuestionnaireResponse', stored.id)).status).toBe('completed');
             }
         });
 
@@ -383,7 +427,7 @@ describe('Delegated writes, writes flag on', () => {
 
                     const resp = await ALL_WRITES.create(
                         request,
-                        observation(),
+                        questionnaireResponse(),
                         consentHeaders(consent, 'create')
                     );
 
@@ -394,7 +438,7 @@ describe('Delegated writes, writes flag on', () => {
                             {
                                 decision: 'refuse',
                                 reason: 'no_consent',
-                                resource_type: 'Observation',
+                                resource_type: 'QuestionnaireResponse',
                                 operation: 'write'
                             }
                         ]
@@ -406,7 +450,7 @@ describe('Delegated writes, writes flag on', () => {
                 await seedAsync(request, { consent: null });
                 addSpy.mockClear();
 
-                const resp = await ALL_WRITES.create(request, observation());
+                const resp = await ALL_WRITES.create(request, questionnaireResponse());
 
                 expectForbidden(resp, CONSENT_FORBIDDEN_TEXT);
                 expect(refuseCalls()).toEqual([]);
@@ -429,9 +473,9 @@ describe('Delegated writes, writes flag on', () => {
         ])(
             '%s of a resource of another grantor returns %s (%s) and leaves it unchanged',
             async (operation, expectedStatus, _reason, expectedCode) => {
-                const stored = grantorBObservation();
+                const stored = grantorBQuestionnaireResponse();
                 await seedAsync(request, { resources: [stored] });
-                const before = await readStoredAsync('Observation', stored.id);
+                const before = await readStoredAsync('QuestionnaireResponse', stored.id);
 
                 const resp = await ALL_WRITES[operation](request, stored);
 
@@ -446,8 +490,8 @@ describe('Delegated writes, writes flag on', () => {
                 } else {
                     expect(outcome.text).toBe(PATIENT_SCOPE_WRITE_TEXT);
                 }
-                expect(await countStoredAsync('Observation')).toBe(1);
-                const saved = await readStoredAsync('Observation', stored.id);
+                expect(await countStoredAsync('QuestionnaireResponse')).toBe(1);
+                const saved = await readStoredAsync('QuestionnaireResponse', stored.id);
                 expect(saved.meta.versionId).toBe(before.meta.versionId);
                 expect(saved).toEqual(before);
             }
@@ -461,9 +505,9 @@ describe('Delegated writes, writes flag on', () => {
         ])(
             '%s of a resource of another grantor carrying %s returns the access refusal, not the delegated Consent refusal',
             async (operation, _name, labels) => {
-                const stored = grantorBObservation(labels);
+                const stored = grantorBQuestionnaireResponse(labels);
                 await seedAsync(request, { resources: [stored] });
-                const before = await readStoredAsync('Observation', stored.id);
+                const before = await readStoredAsync('QuestionnaireResponse', stored.id);
 
                 const resp = await UPDATE_WRITES[operation](request, stored);
 
@@ -471,16 +515,16 @@ describe('Delegated writes, writes flag on', () => {
                     status: 403,
                     text: PATIENT_SCOPE_WRITE_TEXT
                 });
-                expect(await readStoredAsync('Observation', stored.id)).toEqual(before);
+                expect(await readStoredAsync('QuestionnaireResponse', stored.id)).toEqual(before);
             }
         );
 
         test.each(['update', 'merge'])(
             '%s of a resource of another grantor re-pointed at grantor A returns 403 and leaves it unchanged',
             async (operation) => {
-                const stored = grantorBObservation();
+                const stored = grantorBQuestionnaireResponse();
                 await seedAsync(request, { resources: [stored] });
-                const before = await readStoredAsync('Observation', stored.id);
+                const before = await readStoredAsync('QuestionnaireResponse', stored.id);
                 const repointed = { ...stored, subject: { reference: `Patient/${PATIENT_A_ID}` } };
 
                 const resp = await UPDATE_WRITES[operation](request, repointed);
@@ -489,7 +533,41 @@ describe('Delegated writes, writes flag on', () => {
                     status: 403,
                     text: PATIENT_SCOPE_WRITE_TEXT
                 });
-                const saved = await readStoredAsync('Observation', stored.id);
+                const saved = await readStoredAsync('QuestionnaireResponse', stored.id);
+                expect(saved.meta.versionId).toBe(before.meta.versionId);
+                expect(saved).toEqual(before);
+            }
+        );
+    });
+
+    describe('A stored resource that names no patient', () => {
+        test.each([
+            ['update', 403, 'forbidden'],
+            ['patch', 404, 'not-found'],
+            ['merge', 403, 'forbidden']
+        ])(
+            '%s that adds a patient to it returns %s and leaves it unchanged',
+            async (operation, expectedStatus, expectedCode) => {
+                const stored = subjectlessQuestionnaireResponse();
+                await seedAsync(request, { resources: [stored] });
+                const before = await readStoredAsync('QuestionnaireResponse', stored.id);
+
+                const resp = await ADD_SUBJECT_WRITES[operation](
+                    request,
+                    stored,
+                    `Patient/${PATIENT_A_ID}`
+                );
+
+                const outcome = writeOutcome(operation, resp);
+                expect(outcome.status).toBe(expectedStatus);
+                if (operation !== 'merge') {
+                    expect(resp.body.issue[0].code).toBe(expectedCode);
+                }
+                if (operation !== 'patch') {
+                    expect(outcome.text).toBe(PATIENT_SCOPE_WRITE_TEXT);
+                }
+                const saved = await readStoredAsync('QuestionnaireResponse', stored.id);
+                expect(saved.subject).toBeUndefined();
                 expect(saved.meta.versionId).toBe(before.meta.versionId);
                 expect(saved).toEqual(before);
             }
@@ -498,15 +576,15 @@ describe('Delegated writes, writes flag on', () => {
 
     describe('Batch', () => {
         test('a $merge with one refused and one allowed entry returns 200 with a per-entry outcome', async () => {
-            const refused = observation({
+            const refused = questionnaireResponse({
                 id: 'd1000000-0000-4000-8000-0000000000a1',
                 labels: [LABEL.HIVST]
             });
-            const allowed = observation({ id: 'd1000000-0000-4000-8000-0000000000a2' });
+            const allowed = questionnaireResponse({ id: 'd1000000-0000-4000-8000-0000000000a2' });
             await seedAsync(request, { resources: [refused] });
 
             const resp = await request
-                .post('/4_0_0/Observation/$merge')
+                .post('/4_0_0/QuestionnaireResponse/$merge')
                 .send([{ ...refused, status: 'amended' }, allowed])
                 .set(delegatedHeaders());
 
@@ -518,8 +596,8 @@ describe('Delegated writes, writes flag on', () => {
             );
             expect(byId[allowed.id].created).toBe(true);
             expect(byId[allowed.id].operationOutcome).toBeUndefined();
-            expect((await readStoredAsync('Observation', refused.id)).status).toBe('final');
-            expect(await readStoredAsync('Observation', allowed.id)).not.toBeNull();
+            expect((await readStoredAsync('QuestionnaireResponse', refused.id)).status).toBe('completed');
+            expect(await readStoredAsync('QuestionnaireResponse', allowed.id)).not.toBeNull();
         });
     });
 
@@ -540,12 +618,12 @@ describe('Delegated writes, writes flag on', () => {
         test.each([
             [
                 'a create the Consent does not grant',
-                CONSENTS.observationNoCreate,
+                CONSENTS.questionnaireResponseNoCreate,
                 () =>
                     ALL_WRITES.create(
                         request,
-                        observation(),
-                        consentHeaders(CONSENTS.observationNoCreate, 'create')
+                        questionnaireResponse(),
+                        consentHeaders(CONSENTS.questionnaireResponseNoCreate, 'create')
                     ),
                 'resource_type_not_permitted'
             ],
@@ -559,19 +637,19 @@ describe('Delegated writes, writes flag on', () => {
                 'a DELETE',
                 CONSENTS.write,
                 (stored) =>
-                    request.delete(`/4_0_0/Observation/${stored.id}`).set(delegatedHeaders()),
+                    request.delete(`/4_0_0/QuestionnaireResponse/${stored.id}`).set(delegatedHeaders()),
                 'operation_not_allowed'
             ],
             [
                 'an Organization actor create',
                 CONSENTS.write,
-                () => ALL_WRITES.create(request, observation(), organizationActorHeaders()),
+                () => ALL_WRITES.create(request, questionnaireResponse(), organizationActorHeaders()),
                 'organization_actor_write'
             ]
         ])(
             '%s is counted once as a refusal with its reason',
             async (_name, consent, send, reason) => {
-                const stored = observation({
+                const stored = questionnaireResponse({
                     id: 'd1000000-0000-4000-8000-0000000000c1',
                     labels: [LABEL.HIVST]
                 });
@@ -587,7 +665,7 @@ describe('Delegated writes, writes flag on', () => {
                         {
                             decision: 'refuse',
                             reason,
-                            resource_type: 'Observation',
+                            resource_type: 'QuestionnaireResponse',
                             operation: 'write'
                         }
                     ]
@@ -596,19 +674,19 @@ describe('Delegated writes, writes flag on', () => {
         );
 
         test('a delegated read is counted as an allowed read', async () => {
-            const stored = observation();
+            const stored = questionnaireResponse();
             await seedAsync(request, { resources: [stored] });
             addSpy.mockClear();
 
             const resp = await request
-                .get(`/4_0_0/Observation/${stored.id}`)
+                .get(`/4_0_0/QuestionnaireResponse/${stored.id}`)
                 .set(delegatedHeaders());
 
             expect(resp.status).toBe(200);
             expect(addSpy).toHaveBeenCalledWith(1, {
                 decision: 'allow',
                 reason: 'none',
-                resource_type: 'Observation',
+                resource_type: 'QuestionnaireResponse',
                 operation: 'read'
             });
             expect(refusals()).toEqual([]);
