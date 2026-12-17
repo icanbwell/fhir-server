@@ -1,6 +1,7 @@
 const noOpMiddleware = require('./noop.middleware.js');
 
 const passport = require('passport');
+const { convertErrorToOperationOutcome } = require('../../utils/convertErrorToOperationOutcome');
 
 /**
  * Sends the standard JSON OperationOutcome 401 body when Passport authentication fails.
@@ -15,6 +16,15 @@ const sendUnauthorizedJson = (res) => {
             diagnostics: 'Authentication failed'
         }]
     });
+};
+
+/**
+ * Sends the 403 OperationOutcome for a login the strategy refused with a 403 error.
+ * @param {import('express').Response} res
+ * @param {Error} err
+ */
+const sendForbiddenJson = (res, err) => {
+    res.status(403).json(convertErrorToOperationOutcome({ error: err }));
 };
 
 /**
@@ -98,6 +108,15 @@ const authenticateWithJsonFailure = (strategy, options = {session: false}) => {
                 // transient-failure path below, not forwarded raw.
                 if (isTransientAuthFailure(err)) {
                     return respondToTransientAuthFailure(req, res, next);
+                }
+                if (err.statusCode === 403) {
+                    // A login refused with 403 (a delegated RelatedPerson whose Consent is not
+                    // found) is answered here like the 401 below, and audited the same way.
+                    req.authFailureDetail = err.reason ? `Forbidden: ${err.reason}` : 'Forbidden';
+                    if (req.isGraphQLRoute) {
+                        return next(err);
+                    }
+                    return sendForbiddenJson(res, err);
                 }
                 return next(err);
             }

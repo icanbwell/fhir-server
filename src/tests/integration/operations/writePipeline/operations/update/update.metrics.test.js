@@ -19,18 +19,9 @@ const { MONGO_GROUP_EXTENDED_FIELD } = require('../../../../../../utils/mongoGro
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
+ * The environment variables a case changes, restored after every test.
  */
-const PATHS = ['old', 'new'];
-
-/**
- * The environment variables a case or a path switch changes, restored after every test.
- */
-const ENVIRONMENT_KEYS = [
-    'WRITE_PIPELINE_OPERATIONS',
-    'ENABLE_EXTENDED_GROUP',
-    'GROUP_MEMBER_PROMOTION_LIMIT'
-];
+const ENVIRONMENT_KEYS = ['ENABLE_EXTENDED_GROUP', 'GROUP_MEMBER_PROMOTION_LIMIT'];
 
 /**
  * The environment of a case whose Group must have at most three members.
@@ -115,31 +106,12 @@ const personLinkedToOtherTenant = () =>
     });
 
 /**
- * Sends PUT to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'update' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((path) => ({ ...testCase, path })));
-
-/**
- * Returns the value a case has on the given path: its `byPath` entry for that path when it has
- * one, else `shared`.
- */
-const valueFor = ({ shared, byPath, path }) => byPath?.[path] ?? shared;
-
-/**
- * Stores a resource that a case needs to exist already, through `$merge` on the old path.
+ * Stores a resource that a case needs to exist already, through `$merge`.
  */
 const storeResource = (request, resource) =>
     request.post(`/4_0_0/${resource.resourceType}/$merge`).send(resource).set(getHeaders());
 
-describe('PUT validation failure metric on the old and the new write path', () => {
+describe('PUT validation failure metric', () => {
     const originalEnvironment = Object.fromEntries(
         ENVIRONMENT_KEYS.map((key) => [key, process.env[key]])
     );
@@ -196,11 +168,8 @@ describe('PUT validation failure metric on the old and the new write path', () =
             previous: [patientResource],
             body: variant(observationResource, { id: patientResource.id }),
             headers: getHeaders('user/Observation.*'),
-            statusByPath: { old: 403, new: 400 },
-            labelsByPath: {
-                old: [],
-                new: [failureLabels('Patient', metrics.VALIDATION_STAGE.SCHEMA)]
-            }
+            status: 400,
+            labels: [failureLabels('Patient', metrics.VALIDATION_STAGE.SCHEMA)]
         },
         {
             name: 'invalidSchemaStoredNotAccessible',
@@ -209,11 +178,8 @@ describe('PUT validation failure metric on the old and the new write path', () =
             previous: [patientResource],
             body: variant(patientResource, { birthDate: 'not-a-date' }),
             headers: getHeaders('user/*.* access/other-client.*'),
-            statusByPath: { old: 403, new: 400 },
-            labelsByPath: {
-                old: [],
-                new: [failureLabels('Patient', metrics.VALIDATION_STAGE.SCHEMA)]
-            }
+            status: 400,
+            labels: [failureLabels('Patient', metrics.VALIDATION_STAGE.SCHEMA)]
         },
         {
             name: 'nonUuidIdWithoutAuthorityTag',
@@ -276,11 +242,8 @@ describe('PUT validation failure metric on the old and the new write path', () =
                 ownerTag('client')
             ]),
             headers: clientOnlyHeaders,
-            statusByPath: { old: 400, new: 403 },
-            labelsByPath: {
-                old: [failureLabels('Person', metrics.VALIDATION_STAGE.REFERENCE)],
-                new: []
-            }
+            status: 403,
+            labels: []
         },
         {
             name: 'ifMatchMismatchPatientReferenceChanged',
@@ -304,11 +267,8 @@ describe('PUT validation failure metric on the old and the new write path', () =
                 managingOrganization: { reference: 'not-a-reference' }
             }),
             headers: clientOnlyHeaders,
-            statusByPath: { old: 400, new: 403 },
-            labelsByPath: {
-                old: [failureLabels('Patient', metrics.VALIDATION_STAGE.SCHEMA)],
-                new: []
-            }
+            status: 403,
+            labels: []
         },
         {
             name: 'extendedGroupWithMembers',
@@ -338,10 +298,7 @@ describe('PUT validation failure metric on the old and the new write path', () =
             env: GROUP_OVER_LIMIT_ENVIRONMENT,
             body: variant(groupResource, { member: groupMembers(4), notAFhirField: 'x' }),
             status: 400,
-            labelsByPath: {
-                old: [],
-                new: [failureLabels('Group', metrics.VALIDATION_STAGE.SCHEMA)]
-            }
+            labels: [failureLabels('Group', metrics.VALIDATION_STAGE.SCHEMA)]
         },
         {
             name: 'noOpGroupOverLoweredLimit',
@@ -375,8 +332,7 @@ describe('PUT validation failure metric on the old and the new write path', () =
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path records exactly its failures', async ({
-        path,
+    test.each(cases)('$name records exactly its failures', async ({
         type,
         id,
         storeEnv = {},
@@ -386,12 +342,9 @@ describe('PUT validation failure metric on the old and the new write path', () =
         body,
         headers = getHeaders(),
         status,
-        statusByPath,
-        labels,
-        labelsByPath
+        labels
     }) => {
         const request = await createTestRequest();
-        useWritePath('old');
         Object.assign(process.env, storeEnv);
         for (const resource of previous) {
             await storeResource(request, resource).expect(200);
@@ -401,14 +354,12 @@ describe('PUT validation failure metric on the old and the new write path', () =
         }
         validationFailureAddSpy.mockClear();
         Object.assign(process.env, env);
-        useWritePath(path);
 
         const resp = await request.put(`/4_0_0/${type}/${id}`).send(body).set(headers);
 
-        expect(resp.status).toBe(valueFor({ shared: status, byPath: statusByPath, path }));
-        const expectedLabels = valueFor({ shared: labels, byPath: labelsByPath, path });
+        expect(resp.status).toBe(status);
         expect(validationFailureAddSpy.mock.calls).toStrictEqual(
-            expectedLabels.map((expected) => [1, expected])
+            labels.map((expected) => [1, expected])
         );
     });
 });

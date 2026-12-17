@@ -6,6 +6,7 @@ const { MockS3Client } = require('../../../integration/export/mocks/s3Client');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { RequestSpecificCache } = require('../../../../utils/requestSpecificCache');
 const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
+const { getLogger } = require('../../../../winstonInit');
 
 // These unit tests deliberately cover ONLY the paths the Binary integration suite
 // (blobStorage*.test.js, putPatchCleanup, danglingReferenceRace, *Reconciliation) can't reach:
@@ -108,19 +109,33 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         ctx.mgr.resourcePaths = { ...ctx.mgr.resourcePaths, DocRefFake: NESTED_CONFIG };
     });
 
-    test('getLiveObjectRefsOrResourceLastUpdated falls back to resource.meta.lastUpdated for a leaf with no _blobMeta, but keeps the sidecar timestamp where one exists', () => {
+    test('getLiveObjectRefsOrResourceLastUpdated (array path) falls back to resource.meta.lastUpdated for a leaf with no _blobMeta, and takes the later of the two where a sidecar exists', () => {
         const metaLu = new Date('2026-07-10T00:00:10.000Z');
-        const blobLu = new Date('2026-07-10T00:00:01.000Z');
+        const olderBlobLu = new Date('2026-07-10T00:00:01.000Z');
+        const newerBlobLu = new Date('2026-07-10T00:00:10.001Z');
         const resource = {
             resourceType: 'DocRefFake', id: 'd1', _uuid: 'uuid-fallback', meta: { lastUpdated: metaLu },
             content: [
-                { attachment: { _blobMeta: { hash: 'h', rawSize: 1, lastUpdated: blobLu } } },
-                { attachment: {} }
+                { attachment: { _blobMeta: { hash: 'h', rawSize: 1, lastUpdated: olderBlobLu } } },
+                { attachment: {} },
+                { attachment: { _blobMeta: { hash: 'h', rawSize: 1, lastUpdated: newerBlobLu } } }
             ]
         };
         const refs = ctx.mgr.getLiveObjectRefsOrResourceLastUpdated(resource);
-        expect(refs.get('content/0/attachment/data').getTime()).toBe(blobLu.getTime());
+        expect(refs.get('content/0/attachment/data').getTime()).toBe(metaLu.getTime());
         expect(refs.get('content/1/attachment/data').getTime()).toBe(metaLu.getTime());
+        expect(refs.get('content/2/attachment/data').getTime()).toBe(newerBlobLu.getTime());
+    });
+
+    test('getLiveObjectRefsOrResourceLastUpdated (Binary) keeps the sidecar timestamp', () => {
+        const metaLu = new Date('2026-07-10T00:00:10.000Z');
+        const blobLu = new Date('2026-07-10T00:00:01.000Z');
+        const resource = {
+            resourceType: 'Binary', id: 'b1', _uuid: 'uuid-binary-fallback', meta: { lastUpdated: metaLu },
+            _blobMeta: { hash: 'h', rawSize: 1, lastUpdated: blobLu }
+        };
+        const refs = ctx.mgr.getLiveObjectRefsOrResourceLastUpdated(resource);
+        expect(refs.get('data').getTime()).toBe(blobLu.getTime());
     });
 
     test('getLiveObjectRefsOrResourceLastUpdated returns nothing for a leaf when both _blobMeta and resource.meta.lastUpdated are missing', () => {
@@ -161,7 +176,7 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         // Leaf 0 diverged → R's data wins: re-uploaded to a fresh key (R's own was gone), sidecar
         // now carries R's hash.
         expect(result.content[0].attachment._blobMeta.hash).toBe('r0');
-        const freshKey = `DocRefFake_4_0_0/${uuid}/${result.content[0].attachment._blobMeta.lastUpdated.getTime()}`;
+        const freshKey = `DocRefFake_4_0_0/${uuid}/r0/${result.content[0].attachment._blobMeta.lastUpdated.getTime()}`;
         expect(ctx.client.uploadedData[freshKey]).toBe('R-bytes-0');
         // Leaf 1 matched the current version → untouched (no re-upload, keeps current's sidecar).
         expect(result.content[1].attachment._blobMeta.hash).toBe('same1');
@@ -178,12 +193,33 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         ctx.client.uploadedData[key0] = 'own0';
         ctx.client.uploadedData[key1] = 'committed-prior1';
         // Leaf 0 uploaded this request; leaf 1 unchanged (sidecar points at a committed prior object).
-        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { changed: true });
-        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [1], { changed: false });
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { changed: true, lastUpdated: lu0 });
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [1], { changed: false, lastUpdated: lu1 });
         const doc = makeDoc(uuid, { lastUpdated: lu0 }, { lastUpdated: lu1 });
         await ctx.mgr.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo);
         expect(ctx.client.uploadedData[key0]).toBeUndefined(); // this request's orphan → deleted
         expect(ctx.client.uploadedData[key1]).toBe('committed-prior1'); // committed prior → kept
+    });
+
+    test('deleteOwnUploadedLiveObjectsAsync deletes the key of the stash, not the pointer at that position', async () => {
+        // a retry moved this request's stash to the positions of the merge result: position 1 now holds the
+        // stash of this request's upload while the document passed in still has a committed attachment there
+        const requestInfo = { requestId: 'r-moved-stash' };
+        const uuid = 'uuid-moved';
+        const dataSegments = ['content', '[]', 'attachment', 'data'];
+        const committedLu = new Date('2026-07-10T00:00:00.000Z');
+        const ownLu = new Date('2026-07-10T00:00:05.000Z');
+        const committedKey = `DocRefFake_4_0_0/${uuid}/committed-hash/${committedLu.getTime()}`;
+        const ownKey = `DocRefFake_4_0_0/${uuid}/own-hash/${ownLu.getTime()}`;
+        ctx.client.uploadedData[committedKey] = 'committed';
+        ctx.client.uploadedData[ownKey] = 'own';
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { hash: 'committed-hash', changed: false, lastUpdated: committedLu });
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [1], { hash: 'own-hash', changed: true, lastUpdated: ownLu });
+        const doc = makeDoc(uuid, { hash: 'own-hash', lastUpdated: ownLu }, { hash: 'committed-hash', lastUpdated: committedLu });
+
+        await ctx.mgr.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo);
+
+        expect(ctx.client.uploadedData).toEqual({ [committedKey]: 'committed' });
     });
 
     test("deleteOwnUploadedLiveObjectsAsync must NOT sweep an older, still-committed live object under the same uuid prefix", async () => {
@@ -202,7 +238,7 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         ctx.client.uploadedData[ownUploadedKey] = 'this-failed-requests-own-upload';
         // Leaf 0 is what this failed request uploaded (changed:true); the doc's CURRENT sidecar
         // (as of the failed write attempt) points at the failed request's own key.
-        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { changed: true });
+        ctx.mgr._stashOriginalData(requestInfo, uuid, dataSegments, [0], { changed: true, lastUpdated: ownUploadedLu });
         const doc = makeDoc(uuid, { lastUpdated: ownUploadedLu }, undefined);
         await ctx.mgr.deleteOwnUploadedLiveObjectsAsync(doc, requestInfo);
         expect(ctx.client.uploadedData[ownUploadedKey]).toBeUndefined(); // this request's own orphan → deleted
@@ -230,6 +266,112 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         expect(ctx.client.uploadedData[ownReusedKey]).toBe('just-committed');
         expect(ctx.client.uploadedData[raceLostKey]).toBe('superseded-by-this-write');
         expect(ctx.client.uploadedData[strayOlderKey]).toBeUndefined();
+    });
+
+    describe('live key', () => {
+        const DATA = 'QQ==';
+        const versionMs = Date.parse('2026-07-10T00:00:00.000Z');
+        const resourceWith = (resourceType, body) => ({
+            resourceType, id: 'k1', _uuid: 'uuid-key', meta: { lastUpdated: new Date(versionMs) }, ...body
+        });
+
+        test.each([
+            ['a path without an array keeps the {uuid}/{ms} key', 'Binary', { data: DATA },
+                () => `Binary_4_0_0/uuid-key/${versionMs}`],
+            ['an array path puts the content hash before the ms', 'DocRefFake', { content: [{ attachment: { data: DATA } }] },
+                (hash) => `DocRefFake_4_0_0/uuid-key/${hash}/${versionMs}`]
+        ])('%s', async (_name, resourceType, body, expectedKey) => {
+            const resource = resourceWith(resourceType, body);
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-key' });
+
+            expect(Object.keys(ctx.client.uploadedData)).toEqual([expectedKey(await computeContentHashAsync(DATA))]);
+        });
+
+        test('six different payloads in one write each get the version ms, with no collision retry', async () => {
+            const datas = ['QQ==', 'Qg==', 'Qw==', 'RA==', 'RQ==', 'Rg=='];
+            const resource = resourceWith('DocRefFake', { content: datas.map((data) => ({ attachment: { data } })) });
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-six' });
+
+            expect(resource.content.map((c) => c.attachment._blobMeta.lastUpdated.getTime()))
+                .toEqual(datas.map(() => versionMs));
+            expect(Object.values(ctx.client.uploadedData).sort()).toEqual([...datas].sort());
+        });
+
+        test('the same payload twice in one write gets two keys, and each leaf reads its own', async () => {
+            const resource = resourceWith('DocRefFake', {
+                content: [{ attachment: { data: DATA } }, { attachment: { data: DATA } }]
+            });
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-same-write' });
+            const hash = await computeContentHashAsync(DATA);
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.RETRIEVE, { requestId: 'r-same-read' });
+
+            expect(Object.keys(ctx.client.uploadedData).sort()).toEqual([
+                `DocRefFake_4_0_0/uuid-key/${hash}/${versionMs}`,
+                `DocRefFake_4_0_0/uuid-key/${hash}/${versionMs + 1}`
+            ]);
+            expect(resource.content.map((c) => c.attachment.data)).toEqual([DATA, DATA]);
+        });
+
+        test('six copies of the same payload in one write each get their own key, and each leaf reads its own', async () => {
+            const resource = resourceWith('DocRefFake', {
+                content: Array.from({ length: 6 }, () => ({ attachment: { data: DATA } }))
+            });
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-six-same-write' });
+            const hash = await computeContentHashAsync(DATA);
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.RETRIEVE, { requestId: 'r-six-same-read' });
+
+            expect(Object.keys(ctx.client.uploadedData).sort()).toEqual(
+                [0, 1, 2, 3, 4, 5].map((i) => `DocRefFake_4_0_0/uuid-key/${hash}/${versionMs + i}`).sort()
+            );
+            expect(resource.content.map((c) => c.attachment.data)).toEqual(Array(6).fill(DATA));
+        });
+
+        test('a list failure after a collision falls back to the next ms', async () => {
+            jest.spyOn(ctx.client, 'listObjectsAsync').mockRejectedValue(new Error('list unavailable'));
+            const resource = resourceWith('DocRefFake', {
+                content: [{ attachment: { data: DATA } }, { attachment: { data: DATA } }]
+            });
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-list-fails' });
+
+            expect(resource.content.map((c) => c.attachment._blobMeta.lastUpdated.getTime()))
+                .toEqual([versionMs, versionMs + 1]);
+        });
+
+        test('an unchanged array leaf finds its object under the hash key and uploads nothing', async () => {
+            const hash = await computeContentHashAsync(DATA);
+            const storedMs = versionMs - 1000;
+            const storedKey = `DocRefFake_4_0_0/uuid-key/${hash}/${storedMs}`;
+            ctx.client.uploadedData[storedKey] = DATA;
+            const resource = resourceWith('DocRefFake', {
+                content: [{ attachment: { data: DATA, _blobMeta: { hash, rawSize: 1, lastUpdated: new Date(storedMs) } } }]
+            });
+
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r-unchanged' });
+
+            expect(resource.content[0].attachment._blobMeta.lastUpdated.getTime()).toBe(storedMs);
+            expect(Object.keys(ctx.client.uploadedData)).toEqual([storedKey]);
+        });
+
+        test('rolling back this request\'s upload deletes the hash key of the array leaf', async () => {
+            const requestInfo = { requestId: 'r-own-hash' };
+            const ownKey = `DocRefFake_4_0_0/uuid-key/own-hash/${versionMs}`;
+            ctx.client.uploadedData[ownKey] = DATA;
+            ctx.mgr._stashOriginalData(requestInfo, 'uuid-key', ['content', '[]', 'attachment', 'data'], [0], {
+                hash: 'own-hash', changed: true, lastUpdated: new Date(versionMs)
+            });
+            const resource = resourceWith('DocRefFake', {
+                content: [{ attachment: { _blobMeta: { hash: 'own-hash', rawSize: 1, lastUpdated: new Date(versionMs) } } }]
+            });
+
+            await ctx.mgr.deleteOwnUploadedLiveObjectsAsync(resource, requestInfo);
+
+            expect(ctx.client.uploadedData).toEqual({});
+        });
     });
 
     describe('superseded-object sweep', () => {
@@ -303,6 +445,70 @@ describe('Base64DataManager — path-aware live-object helpers (nested/array con
         });
 
     });
+
+    describe('cleanup after a write never deletes a key that a leaf references', () => {
+        const uuid = 'uuid-cleanup-refs';
+        const olderMs = Date.parse('2026-07-10T00:00:00.000Z');
+        const readMs = olderMs + 10000;
+        const writeMs = olderMs + 20000;
+        const keyOf = (hash, ms) => `DocRefFake_4_0_0/${uuid}/${hash}/${ms}`;
+
+        test.each([
+            ['another leaf of the resulting document references', 1],
+            ['two leaves of the resulting document share (a copied pointer)', 2]
+        ])('an older object that %s is kept, an unreferenced older one is deleted', async (_name, copies) => {
+            const [hashA, hashB, hashC, hashStray] = await Promise.all(
+                ['QQ==', 'Qg==', 'Qw==', 'RA=='].map(computeContentHashAsync)
+            );
+            ctx.client.uploadedData[keyOf(hashA, readMs)] = 'QQ==';
+            ctx.client.uploadedData[keyOf(hashB, olderMs)] = 'Qg==';
+            ctx.client.uploadedData[keyOf(hashStray, olderMs - 5)] = 'RA==';
+            const olderLeaf = () => ({ attachment: { _blobMeta: { hash: hashB, rawSize: 1, lastUpdated: new Date(olderMs) } } });
+            const resource = {
+                resourceType: 'DocRefFake', id: 'd1', _uuid: uuid, meta: { lastUpdated: new Date(readMs) },
+                content: [
+                    { attachment: { _blobMeta: { hash: hashA, rawSize: 1, lastUpdated: new Date(readMs) } } },
+                    ...Array.from({ length: copies }, olderLeaf)
+                ]
+            };
+            const requestInfo = { requestId: `r-cleanup-refs-${copies}` };
+
+            // This request reads the stored document, changes the first attachment and writes it.
+            await ctx.mgr.transformAsync(resource, BLOB_OP.RETRIEVE, requestInfo);
+            resource.content[0].attachment.data = 'Qw==';
+            resource.meta.lastUpdated = new Date(writeMs);
+            await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, requestInfo);
+            await ctx.mgr.cleanupPreviousLiveObjectAsync(resource, requestInfo);
+
+            expect(Object.keys(ctx.client.uploadedData).sort()).toEqual(
+                [keyOf(hashA, readMs), keyOf(hashB, olderMs), keyOf(hashC, writeMs)].sort()
+            );
+        });
+    });
+});
+
+describe('Base64DataManager — live key timestamp parser', () => {
+    const prefix = 'DocRefFake_4_0_0/uuid-parse/';
+    let ctx;
+    let hash;
+    beforeEach(async () => {
+        ctx = makeManager();
+        hash = await computeContentHashAsync('QQ==');
+    });
+
+    test.each([
+        ['the {ms} form', () => `${prefix}1234`, 1234],
+        ['the {hash}/{ms} form', (h) => `${prefix}${h}/1234`, 1234],
+        ['a non-numeric ms', () => `${prefix}12x`, null],
+        ['a segment after the ms', () => `${prefix}1/nested`, null],
+        ['a {hash}/{ms} key with a non-numeric ms', (h) => `${prefix}${h}/12x`, null],
+        ['a segment after {hash}/{ms}', (h) => `${prefix}${h}/1234/5`, null],
+        ['a segment before the ms with a character outside base64url', () => `${prefix}not.a.hash/1234`, null],
+        ['a key under another prefix', (h) => `DocRefFake_4_0_0/uuid-other/${h}/1234`, null],
+        ['the prefix itself', () => prefix, null]
+    ])('%s', (_name, keyOf, expected) => {
+        expect(ctx.mgr._parseLiveKeyTimestamp(keyOf(hash), prefix)).toBe(expected);
+    });
 });
 
 describe('Base64DataManager — hasExternalizedLeaf', () => {
@@ -334,6 +540,69 @@ describe('Base64DataManager — hasExternalizedLeaf', () => {
             _blobMeta: { hash: 'h', rawSize: 1, lastUpdated: new Date() }
         };
         expect(ctx.mgr.hasExternalizedLeaf(resource)).toBe(false);
+    });
+});
+
+describe('Base64DataManager — hasPointerInArray', () => {
+    const pointer = { hash: 'h', rawSize: 1, lastUpdated: new Date() };
+    const documentReference = (attachment, extensionAttachment) => ({
+        resourceType: 'DocumentReference', id: 'p1', _uuid: 'uuid-p1', meta: {},
+        content: [{ attachment: { contentType: 'application/pdf' } }, { attachment }],
+        ...(extensionAttachment ? { extension: [{ url: 'https://example.com/x', valueAttachment: extensionAttachment }] } : {})
+    });
+
+    test.each([
+        { name: 'a content attachment with a pointer', resource: documentReference({ _blobMeta: pointer }), expected: true },
+        {
+            name: 'a root extension attachment with a pointer',
+            resource: documentReference({ data: 'QQ==' }, { _blobMeta: pointer }),
+            expected: true
+        },
+        { name: 'the same with the global flag off', resource: documentReference({ _blobMeta: pointer }), globalOff: true, expected: true },
+        { name: 'attachments without a pointer (inline or GridFS)', resource: documentReference({ _file_id: 'f1' }, { data: 'QQ==' }), expected: false },
+        {
+            name: 'Binary with a pointer (no array path)',
+            resource: { resourceType: 'Binary', id: 'p2', _uuid: 'uuid-p2', meta: {}, _blobMeta: pointer },
+            expected: false
+        },
+        { name: 'an unconfigured resource type', resource: { resourceType: 'Patient', id: 'p3', _uuid: 'uuid-p3', meta: {} }, expected: false }
+    ])('$name: $expected', ({ resource, globalOff, expected }) => {
+        const ctx = makeManager();
+        if (globalOff) {
+            ctx.mgr.enableBase64FieldCloudStorage = false;
+        }
+        expect(ctx.mgr.hasPointerInArray(resource)).toBe(expected);
+    });
+});
+
+describe('Base64DataManager — useStoredPointersForSameData', () => {
+    const stored = { hash: 'h1', rawSize: 1, lastUpdated: new Date('2026-07-10T00:00:00.000Z') };
+    const reuploaded = { hash: 'h1', rawSize: 1, lastUpdated: new Date('2026-07-10T00:00:05.000Z') };
+    const other = { hash: 'h2', rawSize: 1, lastUpdated: new Date('2026-07-10T00:00:05.000Z') };
+    const documentReference = (attachments) => ({
+        resourceType: 'DocumentReference', id: 'u1', _uuid: 'uuid-u1', meta: {},
+        content: attachments.map((attachment) => ({ attachment: { contentType: 'application/pdf', ...attachment } }))
+    });
+
+    test.each([
+        { name: 'the same hash and metadata take the stored pointer', mine: [{ _blobMeta: reuploaded }], expected: [stored] },
+        { name: 'another hash keeps its own pointer', mine: [{ _blobMeta: other }], expected: [other] },
+        { name: 'other metadata keeps its own pointer', mine: [{ _blobMeta: reuploaded, title: 'changed' }], expected: [reuploaded] },
+        { name: 'inline data is left as it is', mine: [{ data: 'QQ==', _blobMeta: reuploaded }], expected: [reuploaded] },
+        {
+            name: 'each stored element is matched once',
+            mine: [{ _blobMeta: reuploaded }, { _blobMeta: reuploaded }],
+            expected: [stored, reuploaded]
+        }
+    ])('$name', ({ mine, expected }) => {
+        const { mgr } = makeManager();
+        const resourceToMerge = documentReference(mine);
+        const before = JSON.stringify(resourceToMerge);
+
+        const result = mgr.useStoredPointersForSameData(resourceToMerge, documentReference([{ _blobMeta: stored }]));
+
+        expect(result.content.map((content) => content.attachment._blobMeta)).toEqual(expected);
+        expect(JSON.stringify(resourceToMerge)).toBe(before);
     });
 });
 
@@ -371,9 +640,97 @@ describe('Base64DataManager — excludeExternalizedLeaves', () => {
     });
 });
 
+describe('Base64DataManager — fillDataFromIncomingByHashAsync', () => {
+    let ctx;
+    let hashA;
+    beforeEach(async () => {
+        ctx = makeManager();
+        hashA = await computeContentHashAsync('QQ==');
+    });
+    const lastUpdated = new Date('2026-07-10T00:00:00.000Z');
+    const docRef = (attachments) => ({
+        resourceType: 'DocumentReference', id: 'f1', _uuid: 'uuid-f1', meta: {},
+        content: attachments.map((attachment) => ({ attachment }))
+    });
+    const stored = (hash) => ({ contentType: 'application/pdf', _blobMeta: { hash, rawSize: 4, lastUpdated } });
+
+    test.each([
+        {
+            name: 'same hash: the copy gets the incoming data instead of _blobMeta',
+            storedItems: (h) => [stored(h)],
+            incomingItems: [{ contentType: 'application/pdf', data: 'QQ==' }],
+            expected: () => [{ contentType: 'application/pdf', data: 'QQ==' }]
+        },
+        {
+            name: 'same hash at another index: matched by hash, not by position',
+            storedItems: (h) => [stored(h)],
+            incomingItems: [{ data: 'Qg==' }, { data: 'QQ==' }],
+            expected: () => [{ contentType: 'application/pdf', data: 'QQ==' }]
+        },
+        {
+            name: 'different data: the copy stays as stored',
+            storedItems: (h) => [stored(h)],
+            incomingItems: [{ data: 'Qg==' }],
+            expected: (h) => [stored(h)]
+        },
+        {
+            name: 'incoming without data: the copy stays as stored',
+            storedItems: (h) => [stored(h)],
+            incomingItems: [{ contentType: 'application/pdf' }],
+            expected: (h) => [stored(h)]
+        },
+        {
+            name: 'stored inline data: untouched',
+            storedItems: () => [{ data: 'QQ==' }],
+            incomingItems: [{ data: 'QQ==' }],
+            expected: () => [{ data: 'QQ==' }]
+        },
+        {
+            name: 'stored in GridFS: untouched',
+            storedItems: () => [{ _file_id: 'file-1' }],
+            incomingItems: [{ data: 'QQ==' }],
+            expected: () => [{ _file_id: 'file-1' }]
+        }
+    ])('DocumentReference, $name', async ({ storedItems, incomingItems, expected }) => {
+        const currentCopy = docRef(storedItems(hashA));
+        await ctx.mgr.fillDataFromIncomingByHashAsync(currentCopy, docRef(incomingItems));
+        expect(currentCopy.content.map((c) => c.attachment)).toEqual(expected(hashA));
+    });
+
+    test('Binary (path without an array): the copy stays as stored even with the same hash', async () => {
+        const currentCopy = {
+            resourceType: 'Binary', id: 'f2', _uuid: 'uuid-f2', meta: {},
+            _blobMeta: { hash: hashA, rawSize: 4, lastUpdated }
+        };
+        await ctx.mgr.fillDataFromIncomingByHashAsync(currentCopy, { resourceType: 'Binary', data: 'QQ==' });
+        expect(currentCopy.data).toBeUndefined();
+        expect(currentCopy._blobMeta).toEqual({ hash: hashA, rawSize: 4, lastUpdated });
+    });
+});
+
 describe('Base64DataManager — clearExternalizedLeaf', () => {
     let ctx;
     beforeEach(() => { ctx = makeManager(); });
+
+    test('array path: clears only the leaf at the given indices', () => {
+        const lu0 = new Date('2026-07-10T00:00:00.000Z');
+        const lu1 = new Date('2026-07-10T00:00:01.000Z');
+        const finalResource = {
+            resourceType: 'DocumentReference', id: 'c3', _uuid: 'uuid-c3', meta: {},
+            content: [
+                { attachment: { _blobMeta: { hash: 'h0', rawSize: 1, lastUpdated: lu0 } } },
+                { attachment: { _blobMeta: { hash: 'h1', rawSize: 1, lastUpdated: lu1 } } }
+            ]
+        };
+        const requestInfo = { requestId: 'clear-req-3' };
+        const entry = ctx.mgr.resourcePaths.DocumentReference.find((e) => e.dataPath.startsWith('/content/'));
+        const dataSegments = ['content', '[]', 'attachment', 'data'];
+        ctx.mgr.clearExternalizedLeaf(finalResource, entry, requestInfo, [1]);
+        expect(finalResource.content[0].attachment._blobMeta).toEqual({ hash: 'h0', rawSize: 1, lastUpdated: lu0 });
+        expect(finalResource.content[1].attachment._blobMeta).toBeUndefined();
+        expect(ctx.mgr._readStashedOriginalData(requestInfo, 'uuid-c3', dataSegments, [0])).toBeNull();
+        expect(ctx.mgr._readStashedOriginalData(requestInfo, 'uuid-c3', dataSegments, [1]).previousLastUpdated).toEqual(lu1);
+    });
 
     test('clears _blobMeta and stashes previousLastUpdated for cleanup', () => {
         const lastUpdated = new Date('2026-07-10T00:00:00.000Z');
@@ -491,6 +848,72 @@ describe('Base64DataManager — reconcileLeavesAsync', () => {
         const patches = await ctx.mgr.reconcileLeavesAsync(finalResource, currentResource, resourceToMerge, true, requestInfo);
         expect(patches).toEqual([]);
         expect(finalResource.data).toBe('inline-2');
+    });
+
+    test('array path, smartMerge true: reads the merged value at the stored position, so an appended attachment does not replace the stored one', async () => {
+        const hashA = await computeContentHashAsync('QQ==');
+        const blobMetaA = { hash: hashA, rawSize: 4, lastUpdated: new Date('2026-07-10T00:00:00.000Z') };
+        const docRef = (attachments) => ({
+            resourceType: 'DocumentReference', id: 'r6', _uuid: 'uuid-r6', meta: {},
+            content: attachments.map((attachment) => ({ attachment }))
+        });
+        const currentResource = docRef([{ _blobMeta: blobMetaA }]);
+        const mergedResource = docRef([{ _blobMeta: blobMetaA }, { data: 'Qg==' }]);
+        const finalResource = docRef([{ _blobMeta: { ...blobMetaA } }, { data: 'Qg==' }]);
+        const requestInfo = { requestId: 'reconcile-req-6' };
+        const patches = await ctx.mgr.reconcileLeavesAsync(finalResource, currentResource, mergedResource, true, requestInfo);
+        expect(patches).toEqual([]);
+        expect(finalResource.content[0].attachment).toEqual({ _blobMeta: blobMetaA });
+        expect(finalResource.content[1].attachment).toEqual({ data: 'Qg==' });
+    });
+
+    const withDocumentReferenceFlag = (value) => {
+        const key = 'BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED';
+        const saved = process.env[key];
+        process.env[key] = value;
+        const { mgr } = makeManager();
+        if (saved === undefined) {
+            delete process.env[key];
+        } else {
+            process.env[key] = saved;
+        }
+        return mgr;
+    };
+
+    test('array path, smartMerge false: an omitted leaf clears only its own sidecar', async () => {
+        const hashA = await computeContentHashAsync('QQ==');
+        const blobMetaA = { hash: hashA, rawSize: 4, lastUpdated: new Date('2026-07-10T00:00:00.000Z') };
+        const blobMetaB = { hash: 'hash-b', rawSize: 4, lastUpdated: new Date('2026-07-10T00:00:01.000Z') };
+        const docRef = (attachments) => ({
+            resourceType: 'DocumentReference', id: 'r7', _uuid: 'uuid-r7', meta: {},
+            content: attachments.map((attachment) => ({ attachment }))
+        });
+        const currentResource = docRef([{ _blobMeta: blobMetaA }, { _blobMeta: blobMetaB }]);
+        const mergedResource = docRef([{ data: 'QQ==' }]);
+        const finalResource = docRef([{ _blobMeta: { ...blobMetaA } }]);
+        const requestInfo = { requestId: 'reconcile-req-7' };
+        const mgr = withDocumentReferenceFlag('1');
+        const patches = await mgr.reconcileLeavesAsync(finalResource, currentResource, mergedResource, false, requestInfo);
+        expect(patches).toEqual([{ op: 'remove', path: '/content/1/attachment/data' }]);
+        expect(finalResource.content[0].attachment).toEqual({ _blobMeta: blobMetaA, data: 'QQ==' });
+    });
+
+    test('array path, smartMerge false, DocumentReference flag off: an omitted leaf keeps its sidecar', async () => {
+        const blobMetaA = { hash: 'hash-a', rawSize: 4, lastUpdated: new Date('2026-07-10T00:00:00.000Z') };
+        const blobMetaB = { hash: 'hash-b', rawSize: 4, lastUpdated: new Date('2026-07-10T00:00:01.000Z') };
+        const docRef = (attachments) => ({
+            resourceType: 'DocumentReference', id: 'r8', _uuid: 'uuid-r8', meta: {},
+            content: attachments.map((attachment) => ({ attachment }))
+        });
+        const currentResource = docRef([{ _blobMeta: blobMetaA }, { _blobMeta: blobMetaB }]);
+        // the elements as resourceMerger hands them over: recognised, each with its own pointer
+        const mergedResource = docRef([{ title: 'a', _blobMeta: blobMetaA }, { title: 'b', _blobMeta: blobMetaB }]);
+        const finalResource = docRef([{ _blobMeta: { ...blobMetaA }, title: 'a' }, { _blobMeta: { ...blobMetaB }, title: 'b' }]);
+        const requestInfo = { requestId: 'reconcile-req-8' };
+        const mgr = withDocumentReferenceFlag('0');
+        const patches = await mgr.reconcileLeavesAsync(finalResource, currentResource, mergedResource, false, requestInfo);
+        expect(patches).toEqual([]);
+        expect(finalResource.content.map((item) => item.attachment._blobMeta)).toEqual([blobMetaA, blobMetaB]);
     });
 });
 
@@ -692,6 +1115,17 @@ describe('Base64DataManager — deleteLiveObjectAsync (live-folder sweep)', () =
         expect(ctx.client.uploadedData[foreignKey]).toBe('unrelated-object');
     });
 
+    test('also deletes {hash}/{ms} keys at or below the target timestamp and keeps a strictly newer one', async () => {
+        const uuid = 'uuid-sweep-hash';
+        const hash = await computeContentHashAsync('QQ==');
+        const keyAt = (ms) => `DocumentReference_4_0_0/${uuid}/${hash}/${ms}`;
+        [1000, 2000, 3000].forEach((ms) => { ctx.client.uploadedData[keyAt(ms)] = `v${ms}`; });
+
+        await ctx.mgr.deleteLiveObjectAsync('DocumentReference', uuid, new Date(2000));
+
+        expect(Object.keys(ctx.client.uploadedData)).toEqual([keyAt(3000)]);
+    });
+
     test("one key's delete failure doesn't prevent other keys in the same sweep from being deleted", async () => {
         const uuid = 'uuid-sweep-3';
         const staleKey = `Binary_4_0_0/${uuid}/1000`;
@@ -724,5 +1158,170 @@ describe('Base64DataManager — deleteLiveObjectAsync (live-folder sweep)', () =
         await expect(ctx.mgr.deleteLiveObjectAsync('Binary', 'uuid-sweep-4', new Date(2000))).resolves.toBeUndefined();
 
         expect(deleteSpy).not.toHaveBeenCalled();
+    });
+});
+
+describe('Base64DataManager — DocumentReference attachments behind their own flag', () => {
+    const DATA = 'U3ludGhldGljIGF0dGFjaG1lbnQgYnl0ZXM=';
+    const NEW_DATA = 'TmV3IHN5bnRoZXRpYyBieXRlcw==';
+    const FLAG_KEYS = [
+        'BASE64_FIELD_CLOUD_STORAGE_ENABLED',
+        'BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED',
+        'BASE64_FIELD_DATA_THRESHOLD_KB'
+    ];
+
+    function setEnvValue(key, value) {
+        if (value === undefined) {
+            delete process.env[key];
+        } else {
+            process.env[key] = value;
+        }
+    }
+
+    // Builds a manager with the given flags (threshold 0 KB, so any data is externalized) and
+    // restores the env right away: the manager reads its config in the constructor.
+    function makeDocumentReferenceManager({ globalFlag = '1', documentReferenceFlag, client }) {
+        const saved = FLAG_KEYS.map((key) => process.env[key]);
+        setEnvValue(FLAG_KEYS[0], globalFlag);
+        setEnvValue(FLAG_KEYS[1], documentReferenceFlag);
+        setEnvValue(FLAG_KEYS[2], '0');
+        try {
+            const s3Client = client || new MockS3Client({ bucketName: 'b', region: 'us-east-1' });
+            const mgr = new Base64DataManager({
+                base64FieldCloudStorageClient: s3Client,
+                historyResourceCloudStorageClient: s3Client,
+                configManager: new ConfigManager(),
+                requestSpecificCache: new RequestSpecificCache(),
+                preSaveManager: new PreSaveManager({ preSaveHandlers: [] })
+            });
+            return { mgr, client: s3Client };
+        } finally {
+            FLAG_KEYS.forEach((key, i) => setEnvValue(key, saved[i]));
+        }
+    }
+
+    const ATTACHMENT_PATHS = [
+        ['content[].attachment', (attachment) => ({ content: [{ attachment }] }), (doc) => doc.content[0].attachment],
+        ['extension[].valueAttachment', (valueAttachment) => ({ extension: [{ url: 'http://example.org/a', valueAttachment }] }), (doc) => doc.extension[0].valueAttachment],
+        ['modifierExtension[].valueAttachment', (valueAttachment) => ({ modifierExtension: [{ url: 'http://example.org/m', valueAttachment }] }), (doc) => doc.modifierExtension[0].valueAttachment]
+    ];
+
+    function documentReference(uuid, body) {
+        return {
+            resourceType: 'DocumentReference', id: 'doc-1', _uuid: uuid,
+            meta: { lastUpdated: new Date('2026-07-10T00:00:00.000Z') }, ...body
+        };
+    }
+
+    test.each([
+        ['Binary', undefined, true],
+        ['Binary', '1', true],
+        ['DocumentReference', undefined, false],
+        ['DocumentReference', '1', true]
+    ])('isResourceTypeEnabled(%p) with the DocumentReference flag %p is %p', (resourceType, documentReferenceFlag, expected) => {
+        const { mgr } = makeDocumentReferenceManager({ documentReferenceFlag });
+
+        expect(mgr.isResourceTypeEnabled(resourceType)).toBe(expected);
+    });
+
+    test.each(ATTACHMENT_PATHS)('flag on: data at %s is uploaded on write and read back', async (_name, build, leafOf) => {
+        const { mgr, client } = makeDocumentReferenceManager({ documentReferenceFlag: '1' });
+        const doc = documentReference('uuid-on', build({ contentType: 'text/plain', data: DATA }));
+
+        await mgr.transformAsync(doc, BLOB_OP.INSERT, { requestId: 'write' });
+        const written = leafOf(doc);
+        await mgr.transformAsync(doc, BLOB_OP.RETRIEVE, { requestId: 'read' });
+
+        expect(written._blobMeta.hash).toBe(await computeContentHashAsync(DATA));
+        expect(Object.values(client.uploadedData)).toContain(DATA);
+        expect(leafOf(doc).data).toBe(DATA);
+    });
+
+    test.each(ATTACHMENT_PATHS)('flag off: data at %s stays inline and nothing is uploaded', async (_name, build, leafOf) => {
+        const { mgr, client } = makeDocumentReferenceManager({});
+        const doc = documentReference('uuid-off', build({ contentType: 'text/plain', data: DATA }));
+
+        await mgr.transformAsync(doc, BLOB_OP.INSERT, { requestId: 'write' });
+
+        expect(leafOf(doc).data).toBe(DATA);
+        expect(leafOf(doc)._blobMeta).toBeUndefined();
+        expect(client.uploadedData).toEqual({});
+    });
+
+    test('flag off: new data or a new GridFS file drops the pointer, an untouched leaf keeps it, the old object stays', async () => {
+        const { mgr, client } = makeDocumentReferenceManager({});
+        const lastUpdated = new Date('2026-07-01T00:00:00.000Z');
+        const pointer = () => ({ hash: 'stored-hash', rawSize: 1, lastUpdated });
+        const oldKey = mgr._buildLiveKey('DocumentReference', 'uuid-drop', lastUpdated.getTime());
+        client.uploadedData[oldKey] = DATA;
+        const doc = documentReference('uuid-drop', {
+            content: [
+                { attachment: { data: NEW_DATA, _blobMeta: pointer() } },
+                { attachment: { _file_id: '65a000000000000000000001', _blobMeta: pointer() } },
+                { attachment: { _blobMeta: pointer() } }
+            ]
+        });
+        const requestInfo = { requestId: 'write-off' };
+
+        await mgr.transformAsync(doc, BLOB_OP.INSERT, requestInfo);
+        await mgr.cleanupPreviousLiveObjectAsync(doc, requestInfo);
+
+        expect(doc.content.map((c) => c.attachment._blobMeta !== undefined)).toEqual([false, false, true]);
+        expect(doc.content[0].attachment.data).toBe(NEW_DATA);
+        expect(client.uploadedData).toEqual({ [oldKey]: DATA });
+    });
+
+    test('flag off then on again: the stored pointer is read without data and no error, then with the same data', async () => {
+        const { mgr: onManager, client } = makeDocumentReferenceManager({ documentReferenceFlag: '1' });
+        const stored = documentReference('uuid-rollback', { content: [{ attachment: { data: DATA } }] });
+        await onManager.transformAsync(stored, BLOB_OP.INSERT, { requestId: 'write' });
+        const { mgr: offManager } = makeDocumentReferenceManager({ client });
+        const { mgr: onAgainManager } = makeDocumentReferenceManager({ documentReferenceFlag: '1', client });
+        const readWithFlagOff = structuredClone(stored);
+        const readWithFlagOnAgain = structuredClone(stored);
+
+        await offManager.transformAsync(readWithFlagOff, BLOB_OP.RETRIEVE, { requestId: 'read-off' });
+        await onAgainManager.transformAsync(readWithFlagOnAgain, BLOB_OP.RETRIEVE, { requestId: 'read-on' });
+
+        expect(readWithFlagOff.content[0].attachment.data).toBeUndefined();
+        expect(readWithFlagOff.content[0].attachment._blobMeta).toEqual(stored.content[0].attachment._blobMeta);
+        expect(readWithFlagOnAgain.content[0].attachment.data).toBe(DATA);
+    });
+
+    test('flag off: delete keeps the history copy of a stored pointer but does not externalize inline data', async () => {
+        const { mgr, client } = makeDocumentReferenceManager({});
+        const lastUpdated = new Date('2026-07-01T00:00:00.000Z');
+        const hash = await computeContentHashAsync(DATA);
+        client.uploadedData[`DocumentReference_4_0_0/uuid-del/${hash}/${lastUpdated.getTime()}`] = DATA;
+        const doc = documentReference('uuid-del', {
+            content: [
+                { attachment: { _blobMeta: { hash, rawSize: 1, lastUpdated } } },
+                { attachment: { data: NEW_DATA } }
+            ]
+        });
+
+        await mgr.transformAsync(doc, BLOB_OP.DELETE);
+
+        expect(client.uploadedData[mgr._buildHistoryKey('DocumentReference', 'uuid-del', hash)]).toBe(DATA);
+        expect(doc.content[1].attachment).toEqual({ data: NEW_DATA });
+        expect(Object.keys(client.uploadedData)).toHaveLength(2);
+    });
+
+    test.each([
+        ['0', '1', 1],
+        ['1', '1', 0],
+        ['0', undefined, 0]
+    ])('global flag %p and DocumentReference flag %p log %p warning(s)', (globalFlag, documentReferenceFlag, warnings) => {
+        const warnSpy = jest.spyOn(getLogger(), 'warn');
+        try {
+            makeDocumentReferenceManager({ globalFlag, documentReferenceFlag });
+
+            const flagWarnings = warnSpy.mock.calls.filter(
+                ([message]) => String(message).includes('BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED')
+            );
+            expect(flagWarnings).toHaveLength(warnings);
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

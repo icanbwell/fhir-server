@@ -1818,7 +1818,8 @@ class GraphHelper {
                         enrichmentContext: {
                             userType: requestInfo.userType,
                             actor: requestInfo.actor,
-                            viewControlExcludeMap
+                            viewControlExcludeMap,
+                            requestInfo
                         }
                     }
                 );

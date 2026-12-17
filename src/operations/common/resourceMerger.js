@@ -466,7 +466,9 @@ class ResourceMerger {
      * @param {DatabaseAttachmentManager|null} databaseAttachmentManager
      * @param {import('../../dataLayer/base64DataManager').Base64DataManager|null} [base64DataManager]
      * @param {boolean|undefined} [ignoreDateOnlyChange] treat a change to only the top-level date as no change (merge only)
-     * @returns {Promise<{updatedResource:Resource|null}>} the merged resource, or null if there were no changes
+     * @param {boolean|undefined} [keepMergedObject] also return `mergedObject`: the merge before the internal fields are
+     *        removed, so each array element still has its own `_blobMeta`
+     * @returns {Promise<{updatedResource:Resource|null, mergedObject?: Object}>} the merged resource, or null if there were no changes
      */
     async fastMergeResourceAsync (
         {
@@ -477,7 +479,8 @@ class ResourceMerger {
             incrementVersion = true,
             databaseAttachmentManager = null,
             base64DataManager = null,
-            ignoreDateOnlyChange = false
+            ignoreDateOnlyChange = false,
+            keepMergedObject = false
         }
     ) {
         assertTypeEquals(requestInfo, FhirRequestInfo);
@@ -503,13 +506,21 @@ class ResourceMerger {
         // explicit reconciliation below handles both directly regardless.
         const hasExternalizedLeaf = !!base64DataManager && base64DataManager.hasExternalizedLeaf(currentResource);
         if (!hasExternalizedLeaf && deepEqual(currentResource, resourceToMerge) === true) {
-            return { updatedResource: null };
+            return { updatedResource: null, mergedObject: keepMergedObject ? resourceToMerge : undefined };
         }
 
         let currentResourceWithAttachmentData = deepcopy(currentResource);
         if (databaseAttachmentManager) {
             await databaseAttachmentManager.transformAttachments(
                 currentResourceWithAttachmentData, RETRIEVE
+            );
+        }
+        // An attachment stored in the live bucket has only `_blobMeta` here; give the copy the
+        // incoming `data` with the same hash, so the array merge sees the two as equal.
+        if (base64DataManager) {
+            await base64DataManager.fillDataFromIncomingByHashAsync(currentResourceWithAttachmentData, resourceToMerge);
+            resourceToMerge = base64DataManager.addStoredPointersToResentElements(
+                resourceToMerge, currentResourceWithAttachmentData
             );
         }
 
@@ -549,6 +560,13 @@ class ResourceMerger {
         currentResourceWithAttachmentData = await dateColumnHandler.preSaveAsync({ resource: currentResourceWithAttachmentData });
         mergedObject = await dateColumnHandler.preSaveAsync({ resource: mergedObject });
 
+        let mergedForLeaves = resourceToMerge;
+        if (keepMergedObject || (base64DataManager && base64DataManager.hasPointerInArray(currentResource))) {
+            // reconcileLeavesAsync reads each leaf's value from here, and the `_blobMeta` that a
+            // stored element keeps through the merge, so taken before the internal fields are removed
+            mergedForLeaves = deepcopy(mergedObject);
+        }
+
         // serialize to remove internal fields
         FhirResourceWriteNormalizeSerializer.serialize({obj: currentResourceWithAttachmentData});
         FhirResourceWriteNormalizeSerializer.serialize({obj: mergedObject});
@@ -581,13 +599,13 @@ class ResourceMerger {
         let base64Patches = [];
         if (base64DataManager) {
             base64Patches = await base64DataManager.reconcileLeavesAsync(
-                patched_resource_incoming, currentResource, resourceToMerge, smartMerge, requestInfo
+                patched_resource_incoming, currentResource, mergedForLeaves, smartMerge, requestInfo
             );
         }
 
         // see if there are any changes (generic diff, or the base64 leaf reconciled above)
         if (patchContent.length === 0 && base64Patches.length === 0) {
-            return { updatedResource: null };
+            return { updatedResource: null, mergedObject: keepMergedObject ? mergedForLeaves : undefined };
         }
 
         patched_resource_incoming = this.fastUpdateMeta({
@@ -597,7 +615,7 @@ class ResourceMerger {
             incrementVersion
         });
 
-        return { updatedResource: patched_resource_incoming };
+        return { updatedResource: patched_resource_incoming, mergedObject: keepMergedObject ? mergedForLeaves : undefined };
     }
 }
 

@@ -70,6 +70,36 @@ function invalidIdError (name, reason) {
 }
 
 /**
+ * Throws a `BadRequestError` that names the parameter, without the value, when the id can't be
+ * searched for as a literal: it is empty, longer than `MAX_ID_LENGTH`, holds a comma, a
+ * backslash or a control character, or has more than one `|` or nothing on a side of its `|`.
+ * @param {string} name
+ * @param {string} id
+ * @returns {void}
+ */
+function assertLiteralAdminId ({ name, id }) {
+    if (id.length === 0) {
+        throw invalidIdError(name, 'must not be empty');
+    }
+    if (id.length > MAX_ID_LENGTH) {
+        throw invalidIdError(name, `must be at most ${MAX_ID_LENGTH} characters`);
+    }
+    if (FORBIDDEN_ID_CHARACTERS.test(id)) {
+        throw invalidIdError(
+            name,
+            'must not contain a comma, a backslash or a control character'
+        );
+    }
+    const parts = id.split(SOURCE_ASSIGNING_AUTHORITY_SEPARATOR);
+    if (parts.length > 2 || parts.some((part) => part.length === 0)) {
+        throw invalidIdError(
+            name,
+            'must be a _uuid, an id or id|authority with one | and text on both sides'
+        );
+    }
+}
+
+/**
  * Returns the message template with each `{name}` replaced by the value of that name.
  * @param {string} template
  * @param {Object<string, string>} values
@@ -128,7 +158,6 @@ class AdminResponder extends WriteResponder {
         const operation = getAdminOperation(body?.operation);
         this._assertNoMissingParameter({ operation, body });
         const target = this._resourceFor({ definition: operation.target, body });
-        const linkTarget = this._resourceFor({ definition: operation.linkTarget, body });
         const item = new WriteItem({
             index: 0,
             incoming: { resourceType: target.resourceType, id: target.id }
@@ -136,7 +165,7 @@ class AdminResponder extends WriteResponder {
         item.adminChange = {
             kind: operation.kind,
             target,
-            linkTarget,
+            ...this._linkTargetsOf({ operation, body }),
             linkTargetLookup: operation.linkTargetLookup,
             createsMissingTarget: operation.createsMissingTarget
         };
@@ -150,6 +179,40 @@ class AdminResponder extends WriteResponder {
     }
 
     /**
+     * Returns the part of the change that names the linked resources: `{ linkTarget }` for an
+     * operation whose link target is one id, `{ linkTargets }` for one whose link target is a list
+     * of ids of one resource type (see `AdminResourceDefinition.idsParameter`).
+     * @param {import('./adminOperations').AdminOperation} operation
+     * @param {Object} body
+     * @returns {{linkTarget: {resourceType: string, id: string}}|{linkTargets: {resourceType: string, id: string}[]}}
+     */
+    _linkTargetsOf ({ operation, body }) {
+        const definition = operation.linkTarget;
+        if (!definition.idsParameter) {
+            return { linkTarget: this._resourceFor({ definition, body }) };
+        }
+        const resourceType = body[`${definition.resourceTypeParameter}`];
+        if (!SUPPORTED_RESOURCE_TYPES.has(resourceType)) {
+            throw new BadRequestError(new Error(`ResourceType ${resourceType} not supported`));
+        }
+        const ids = body[`${definition.idsParameter}`];
+        const name = definition.idsParameter;
+        if (!Array.isArray(ids)) {
+            throw invalidIdError(name, 'must be a list of ids');
+        }
+        if (ids.length === 0) {
+            throw invalidIdError(name, 'must not be empty');
+        }
+        if (ids.some((id) => typeof id !== 'string' || id.length === 0)) {
+            throw invalidIdError(name, 'must hold only ids');
+        }
+        if (ids.some((id) => id.length > MAX_ID_LENGTH)) {
+            throw invalidIdError(name, `must hold only ids of at most ${MAX_ID_LENGTH} characters`);
+        }
+        return { linkTargets: ids.map((id) => ({ resourceType, id })) };
+    }
+
+    /**
      * Throws a `BadRequestError` that names every parameter of the operation the body leaves out.
      * @param {import('./adminOperations').AdminOperation} operation
      * @param {Object} body
@@ -160,7 +223,8 @@ class AdminResponder extends WriteResponder {
             operation.target.idParameter,
             operation.target.resourceTypeParameter,
             operation.linkTarget.idParameter,
-            operation.linkTarget.resourceTypeParameter
+            operation.linkTarget.resourceTypeParameter,
+            operation.linkTarget.idsParameter
         ].filter(Boolean);
         const missing = parameters.filter((name) => isMissing(body[`${name}`]));
         if (missing.length > 0) {
@@ -209,33 +273,14 @@ class AdminResponder extends WriteResponder {
     }
 
     /**
-     * Throws a `BadRequestError` that names the parameter, without the value, when the id can't be
-     * searched for as a literal: it is empty, longer than `MAX_ID_LENGTH`, holds a comma, a
-     * backslash or a control character, or has more than one `|` or nothing on a side of its `|`.
+     * Throws a `BadRequestError` when the id can't be searched for as a literal (see
+     * `assertLiteralAdminId`).
      * @param {string} name
      * @param {string} id
      * @returns {void}
      */
     _assertLiteralId ({ name, id }) {
-        if (id.length === 0) {
-            throw invalidIdError(name, 'must not be empty');
-        }
-        if (id.length > MAX_ID_LENGTH) {
-            throw invalidIdError(name, `must be at most ${MAX_ID_LENGTH} characters`);
-        }
-        if (FORBIDDEN_ID_CHARACTERS.test(id)) {
-            throw invalidIdError(
-                name,
-                'must not contain a comma, a backslash or a control character'
-            );
-        }
-        const parts = id.split(SOURCE_ASSIGNING_AUTHORITY_SEPARATOR);
-        if (parts.length > 2 || parts.some((part) => part.length === 0)) {
-            throw invalidIdError(
-                name,
-                'must be a _uuid, an id or id|authority with one | and text on both sides'
-            );
-        }
+        assertLiteralAdminId({ name, id });
     }
 
     /**
@@ -319,10 +364,10 @@ class AdminResponder extends WriteResponder {
      */
     _parameterValues ({ operation, item }) {
         const { target, linkTarget } = item.adminChange;
-        const values = {
-            [operation.target.idParameter]: target.id,
-            [operation.linkTarget.idParameter]: linkTarget.id
-        };
+        const values = { [operation.target.idParameter]: target.id };
+        if (linkTarget) {
+            values[operation.linkTarget.idParameter] = linkTarget.id;
+        }
         if (operation.target.resourceTypeParameter) {
             values[operation.target.resourceTypeParameter] = target.resourceType;
         }
@@ -370,5 +415,6 @@ class AdminResponder extends WriteResponder {
 }
 
 module.exports = {
-    AdminResponder
+    AdminResponder,
+    assertLiteralAdminId
 };

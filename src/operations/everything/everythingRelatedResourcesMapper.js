@@ -231,11 +231,6 @@ const patientLinkedResources = [
         indexHintName: "subjectUuid_uuid"
     },
     {
-        type: "Group",
-        params: "member={ref}",
-        indexHintName: "memberEntityUuid_uuid"
-    },
-    {
         type: "GuidanceResponse",
         params: "patient={ref}",
         indexHintName: "subjectUuid_uuid"

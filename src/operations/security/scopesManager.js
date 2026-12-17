@@ -526,6 +526,16 @@ class ScopesManager {
     }
 
     /**
+     * returns whether a resource type can be written with a patient scope. Some patient-filterable
+     * types are read-only for patient scopes (see PatientFilterManager.canWriteResourceWithPatientScope).
+     * @param {string} resourceType
+     * @return {boolean}
+     */
+    canWriteResourceTypeWithPatientScope ({ resourceType }) {
+        return this.patientFilterManager.canWriteResourceWithPatientScope({ resourceType });
+    }
+
+    /**
      * returns whether the scope has a patient scope
      *
      * Uses the same case-insensitive prefix match as authService.js's isUser derivation

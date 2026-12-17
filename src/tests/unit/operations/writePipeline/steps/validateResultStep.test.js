@@ -65,6 +65,22 @@ describe('ValidateResultStep', () => {
         }
     );
 
+    test.each(['update', 'insert'])(
+        'passes the profile name to the validator as the operation for %s',
+        async (writeMode) => {
+            const fullValidations = [];
+            const step = buildStep({ fullValidations });
+            const item = buildItem(writeMode);
+
+            const profile = { accessRequested: 'u', name: 'merge' };
+
+            await step.runAsync({ items: [item], context, profile });
+
+            expect(fullValidations).toHaveLength(1);
+            expect(fullValidations[0].operation).toBe('merge');
+        }
+    );
+
     test('an update still runs the meta check when the patient reference check is off', async () => {
         const metaChecks = [];
         const fullValidations = [];

@@ -6,7 +6,10 @@ jestObj.mock('@icanbwell/fhirpatientsummary', () => ({
 }));
 
 const { createContainer } = require('../../../../../../createContainer');
-const { IMPORT_WRITE_PROFILE } = require('../../../../../../operations/writePipeline/operations/import/profile');
+const {
+    IMPORT_WRITE_PROFILE,
+    IMPORT_TASK_WRITE_PROFILE
+} = require('../../../../../../operations/writePipeline/operations/import/profile');
 const {
     ADMIN_LINK_WRITE_PROFILE,
     ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
@@ -16,7 +19,6 @@ const { MERGE_WRITE_PROFILE } = require('../../../../../../operations/writePipel
 const { PATCH_WRITE_PROFILE } = require('../../../../../../operations/writePipeline/operations/patch/profile');
 const { UPDATE_WRITE_PROFILE } = require('../../../../../../operations/writePipeline/operations/update/profile');
 const { ImportResponder } = require('../../../../../../operations/writePipeline/operations/import/responder');
-const { WritePipelineSwitch } = require('../../../../../../operations/writePipeline/writePipelineSwitch');
 
 describe('IMPORT_WRITE_PROFILE', () => {
     test('asks for the u letter with the merge action, turns off the stored validation and result access checks and fails the item a check error came from', () => {
@@ -49,10 +51,6 @@ describe('IMPORT_WRITE_PROFILE', () => {
         expect(Object.isFrozen(IMPORT_WRITE_PROFILE.off)).toBe(true);
     });
 
-    test('is named as an operation the write pipeline switch knows', () => {
-        expect(WritePipelineSwitch.OPERATIONS).toContain(IMPORT_WRITE_PROFILE.name);
-    });
-
     test('is registered with the write pipeline the container builds', () => {
         const container = createContainer();
 
@@ -64,5 +62,28 @@ describe('IMPORT_WRITE_PROFILE', () => {
 
         expect(container.importResponder).toBeInstanceOf(ImportResponder);
         expect(container.importResponder).toBe(container.importResponder);
+    });
+});
+
+describe('IMPORT_TASK_WRITE_PROFILE', () => {
+    test('is the import profile under its own name, with the stored Task supplied by the caller and an insert that fails when the Task exists', () => {
+        expect(IMPORT_TASK_WRITE_PROFILE).toStrictEqual({
+            ...IMPORT_WRITE_PROFILE,
+            name: 'importTask',
+            variants: { findExisting: 'supplied', write: 'rejectIfExists' }
+        });
+    });
+
+    test('is frozen, with a frozen variants map', () => {
+        expect(Object.isFrozen(IMPORT_TASK_WRITE_PROFILE)).toBe(true);
+        expect(Object.isFrozen(IMPORT_TASK_WRITE_PROFILE.variants)).toBe(true);
+    });
+
+    test('is registered with the write pipeline the container builds, with the primary variant', () => {
+        const container = createContainer();
+
+        expect(container.writePipeline.registeredProfiles.has(IMPORT_TASK_WRITE_PROFILE)).toBe(true);
+        expect(container.writePipeline.stepVariants.findExisting.supplied).toBeDefined();
+        expect(container.writePipeline.stepVariants.write.rejectIfExists).toBeDefined();
     });
 });

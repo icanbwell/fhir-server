@@ -27,7 +27,9 @@ async function main() {
                 configManager: c.configManager,
                 postSaveProcessor: c.postSaveProcessor,
                 bulkExportEventProducer: c.bulkExportEventProducer,
-                k8sClient: c.k8sClient
+                k8sClient: c.k8sClient,
+                mongoDatabaseManager: c.mongoDatabaseManager,
+                historyKafkaProducer: c.historyKafkaProducer
             })
     );
 

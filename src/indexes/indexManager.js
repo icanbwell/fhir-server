@@ -496,52 +496,6 @@ args: {
     }
 
     /**
-     * Gets indexes on all the collections
-     * @return {Promise<{collectionName: string, indexes: IndexConfig[]}[]>}
-     */
-    async getIndexesInAllCollectionsAsync () {
-        /**
-         * @type {import('mongodb').MongoClient}
-         */
-        const client = await this.mongoDatabaseManager.createClientAsync(
-            await this.mongoDatabaseManager.getClientConfigAsync()
-        );
-        try {
-            /**
-             * @type {import('mongodb').Db}
-             */
-            const db = await this.mongoDatabaseManager.getClientDbAsync();
-            const resourceHistoryDb = await this.mongoDatabaseManager.getResourceHistoryDbAsync();
-            const collection_names = new Set();
-
-            for await (const collection of db.listCollections()) {
-                if (isNotSystemCollection(collection.name)) {
-                    collection_names.add(collection.name);
-                }
-            }
-            for await (const collection of resourceHistoryDb.listCollections()) {
-                if (isNotSystemCollection(collection.name)) {
-                    collection_names.add(collection.name);
-                }
-            }
-            // now add indices on id column for every collection
-            /**
-             * @type {{indexes: IndexConfig[], collectionName: string}[]}
-             */
-            const collectionIndexes = await async.map(
-                collection_names,
-                async collectionName => await this.getIndexesInCollectionAsync({ collectionName, db })
-            );
-            return collectionIndexes
-                .sort(
-                    (a, b) =>
-                        a.collectionName.localeCompare(b.collectionName));
-        } finally {
-            await this.mongoDatabaseManager.disconnectClientAsync(client);
-        }
-    }
-
-    /**
      * Gets missingindexes on all the collections
      * @param {boolean} audit
      * @param {boolean} accessLogs

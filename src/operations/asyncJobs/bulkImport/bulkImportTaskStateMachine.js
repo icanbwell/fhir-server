@@ -3,12 +3,12 @@ const deepcopy = require('deepcopy');
 const { ReadPreference } = require('mongodb');
 const { assertTypeEquals } = require('../../../utils/assertType');
 const { DatabaseQueryFactory } = require('../../../dataLayer/databaseQueryFactory');
-const { FastDatabaseBulkInserter } = require('../../../dataLayer/fastDatabaseBulkInserter');
-const { MergeManager } = require('../../merge/mergeManager');
+const { ImportTaskWriter } = require('../../writePipeline/operations/import/importTaskWriter');
 const { FhirRequestInfo } = require('../../../utils/fhirRequestInfo');
 const { generateUUID } = require('../../../utils/uid.util');
 const { BULK_IMPORT_TASK } = require('../../../constants');
 const { getBulkImportTaskUuid } = require('./bulkImportTaskUuid');
+const { getBulkImportTaskScope } = require('./bulkImportTaskScope');
 const { logError, logInfo } = require('../../common/logging');
 const { recordImportTaskFinished, IMPORT_TASK_STATUS } = require('../../../utils/metrics');
 
@@ -40,38 +40,35 @@ function taskDurationSeconds(task) {
  * - every range-progress event can finalize a Task, so no single event has to be the one.
  * Do not remove those on the assumption that there is only ever one writer.
  *
- * Task writes go through mergeManager.mergeResourceAsync (the same path as $merge API writes)
- * for consistent validation, upsert semantics, and pre/post-save handling. After each
- * mergeResourceAsync call, fastDatabaseBulkInserter.executeAsync is called to flush the
- * buffered write to MongoDB immediately (the same pattern $merge uses).
+ * Task writes go through `ImportTaskWriter`, which runs the write pipeline's `import` profile
+ * (scope check, validation, smart merge and the flush to MongoDB) for one Task.
  */
 class BulkImportTaskStateMachine {
     /**
      * @param {Object} params
      * @param {DatabaseQueryFactory} params.databaseQueryFactory
-     * @param {FastDatabaseBulkInserter} params.fastDatabaseBulkInserter
-     * @param {MergeManager} params.mergeManager
+     * @param {ImportTaskWriter} params.importTaskWriter
      */
-    constructor({ databaseQueryFactory, fastDatabaseBulkInserter, mergeManager }) {
+    constructor({ databaseQueryFactory, importTaskWriter }) {
         this.databaseQueryFactory = databaseQueryFactory;
         assertTypeEquals(databaseQueryFactory, DatabaseQueryFactory);
 
-        this.fastDatabaseBulkInserter = fastDatabaseBulkInserter;
-        assertTypeEquals(fastDatabaseBulkInserter, FastDatabaseBulkInserter);
-
-        this.mergeManager = mergeManager;
-        assertTypeEquals(mergeManager, MergeManager);
+        this.importTaskWriter = importTaskWriter;
+        assertTypeEquals(importTaskWriter, ImportTaskWriter);
     }
 
     /**
      * Builds a FhirRequestInfo for orchestrator-initiated Task writes.
-     * The orchestrator runs as a service principal with no user/scope context.
+     * The orchestrator runs as a service principal. Its scope is built from the stored Task's own
+     * tags (see `getBulkImportTaskScope`), never from a message, so the write pipeline's scope and
+     * access checks run for the Task and nothing else.
+     * @param {Object} task the stored Task the write is for
      * @returns {FhirRequestInfo}
      */
-    buildOrchestratorRequestInfo() {
+    buildOrchestratorRequestInfo(task) {
         return new FhirRequestInfo({
-            user: null,
-            scope: null,
+            user: 'bulk-import-orchestrator',
+            scope: getBulkImportTaskScope(task),
             remoteIpAddress: null,
             requestId: generateUUID(),
             userRequestId: null,
@@ -125,46 +122,28 @@ class BulkImportTaskStateMachine {
     }
 
     /**
-     * Writes an updated Task through the merge flow (mergeManager.mergeResourceAsync),
-     * which handles FHIR validation, proper upsert semantics, and pre/post-save processing.
+     * Writes an updated Task through the write pipeline's `import` profile.
      * @param {Object} task - copied Task resource with updated fields already applied
-     * @returns {Promise<boolean>} true when the write reached the database, false when the merge
-     *   rejected it as invalid (deterministic, logged, not worth retrying)
+     * @returns {Promise<boolean>} true when the write reached the database, false when the pipeline
+     *   rejected it (deterministic, logged, not worth retrying)
      * @throws {Error} when the database flush rejected the write (transient; the message retries)
      */
     async writeTaskAsync(task) {
-        const requestInfo = this.buildOrchestratorRequestInfo();
-        // mergeResourceAsync validates against the FHIR JSON schema, which expects date/dateTime
-        // fields as ISO strings, not Date objects. A JSON roundtrip converts all Date values to
-        // strings before the validator sees them.
-        const taskJson = JSON.parse(JSON.stringify(task));
-        const result = await this.mergeManager.mergeResourceAsync({
-            resourceToMerge: taskJson,
-            resourceType: 'Task',
-            base_version: '4_0_0',
-            requestInfo
+        const { written, failure } = await this.importTaskWriter.writeAsync({
+            requestInfo: this.buildOrchestratorRequestInfo(task),
+            task
         });
-        if (result) {
-            logError('Task merge returned a validation failure during orchestrator write', {
+        if (!written) {
+            logError('Task write was rejected by the write pipeline during orchestrator write', {
                 taskId: task.id,
-                error: result.issue?.[0]?.diagnostics
+                stage: failure?.stage,
+                error:
+                    failure?.operationOutcome?.issue?.[0]?.diagnostics ??
+                    failure?.operationOutcome?.issue?.[0]?.details?.text ??
+                    failure?.error?.message
             });
-            return false;
         }
-        // mergeResourceAsync buffers the write in FastDatabaseBulkInserter;
-        // flush it now so the Task is persisted before this call returns.
-        const flushResults = await this.fastDatabaseBulkInserter.executeAsync({
-            requestInfo,
-            base_version: '4_0_0'
-        });
-        // The flush reports a rejected write as a result entry with an issue, not a throw.
-        const rejected = (flushResults || []).find((r) => r && r.issue);
-        if (rejected) {
-            const error = rejected.issue.diagnostics || rejected.issue.code;
-            logError('Task write was rejected during orchestrator flush', { taskId: task.id, error });
-            throw new Error(`Task ${task.id} write was rejected during flush: ${error}`);
-        }
-        return true;
+        return written;
     }
 
     /**

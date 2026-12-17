@@ -1,26 +1,55 @@
 const moment = require('moment-timezone');
 const deepcopy = require('deepcopy');
-const { ReadPreference } = require('mongodb');
-const { FhirResourceWriteSerializer } = require('../../fhir/fhirResourceWriteSerializer');
 const { FhirResourceWriteNormalizeSerializer } = require('../../fhir/fhirResourceWriteNormalizeSerializer');
 const { AuditLogger } = require('../../utils/auditLogger');
 const { BadRequestError, ForbiddenError } = require('../../utils/httpErrors');
 const { ConfigManager } = require('../../utils/configManager');
 const { KafkaClientV2 } = require('../../utils/kafkaClientV2');
 const { DatabaseQueryFactory } = require('../../dataLayer/databaseQueryFactory');
-const { DatabaseUpdateFactory } = require('../../dataLayer/databaseUpdateFactory');
 const { FhirLoggingManager } = require('../common/fhirLoggingManager');
+const { FhirRequestInfo } = require('../../utils/fhirRequestInfo');
 const { PostRequestProcessor } = require('../../utils/postRequestProcessor');
-const { PostSaveProcessor } = require('../../dataLayer/postSaveProcessor');
 const { ScopesManager } = require('../security/scopesManager');
 const { ScopesValidator } = require('../security/scopesValidator');
 const { SecurityTagManager } = require('../common/securityTagManager');
 const { SecurityTagSystem } = require('../../utils/securityTagSystem');
 const { BWELL_PERSON_SOURCE_ASSIGNING_AUTHORITY, CLOUD_EVENT, BULK_IMPORT_TASK } = require('../../constants');
+const { ReadPreference } = require('mongodb');
 const { assertIsValid, assertTypeEquals } = require('../../utils/assertType');
 const { generateUUID } = require('../../utils/uid.util');
 const { getBulkImportTaskUuid } = require('../asyncJobs/bulkImport/bulkImportTaskUuid');
+const { getBulkImportTaskScope } = require('../asyncJobs/bulkImport/bulkImportTaskScope');
+const { BulkImportTaskStateMachine } = require('../asyncJobs/bulkImport/bulkImportTaskStateMachine');
+const { ImportTaskWriter } = require('../writePipeline/operations/import/importTaskWriter');
+const {
+    ImportTaskAlreadyExistsError
+} = require('../writePipeline/operations/import/importTaskAlreadyExistsError');
+const {
+    ImportTaskFlushRejectedError
+} = require('../writePipeline/operations/import/importTaskFlushRejectedError');
 const { logInfo, logError } = require('../common/logging');
+const { WRITE_FAILURE_STAGE } = require('../writePipeline/writeFailure');
+
+const CLIENT_INPUT_FAILURE_STAGES = new Set([
+    WRITE_FAILURE_STAGE.STRUCTURE,
+    WRITE_FAILURE_STAGE.SIZE,
+    WRITE_FAILURE_STAGE.IDENTITY,
+    WRITE_FAILURE_STAGE.INCOMING_SCHEMA,
+    WRITE_FAILURE_STAGE.INCOMING_META
+]);
+
+/**
+ * Returns the reason a pipeline step rejected a Task: the diagnostics of its operation outcome
+ * issues, or the message of its error.
+ * @param {Object|null|undefined} failure
+ * @returns {string}
+ */
+const describeFailure = (failure) => {
+    const diagnostics = (failure?.operationOutcome?.issue ?? [])
+        .map((issue) => issue.diagnostics ?? issue.details?.text)
+        .filter(Boolean);
+    return diagnostics.length > 0 ? diagnostics.join('; ') : String(failure?.error?.message ?? '');
+};
 
 class ImportOperation {
     /**
@@ -31,9 +60,9 @@ class ImportOperation {
      * @property {AuditLogger} auditLogger
      * @property {ConfigManager} configManager
      * @property {SecurityTagManager} securityTagManager
-     * @property {DatabaseUpdateFactory} databaseUpdateFactory
      * @property {DatabaseQueryFactory} databaseQueryFactory
-     * @property {PostSaveProcessor} postSaveProcessor
+     * @property {ImportTaskWriter} importTaskWriter
+     * @property {BulkImportTaskStateMachine} bulkImportTaskStateMachine
      * @property {KafkaClientV2} kafkaClientV2
      *
      * @param {ConstructorParams}
@@ -46,9 +75,9 @@ class ImportOperation {
         auditLogger,
         configManager,
         securityTagManager,
-        databaseUpdateFactory,
         databaseQueryFactory,
-        postSaveProcessor,
+        importTaskWriter,
+        bulkImportTaskStateMachine,
         kafkaClientV2
     }) {
         this.scopesManager = scopesManager;
@@ -72,14 +101,14 @@ class ImportOperation {
         this.securityTagManager = securityTagManager;
         assertTypeEquals(securityTagManager, SecurityTagManager);
 
-        this.databaseUpdateFactory = databaseUpdateFactory;
-        assertTypeEquals(databaseUpdateFactory, DatabaseUpdateFactory);
-
         this.databaseQueryFactory = databaseQueryFactory;
         assertTypeEquals(databaseQueryFactory, DatabaseQueryFactory);
 
-        this.postSaveProcessor = postSaveProcessor;
-        assertTypeEquals(postSaveProcessor, PostSaveProcessor);
+        this.importTaskWriter = importTaskWriter;
+        assertTypeEquals(importTaskWriter, ImportTaskWriter);
+
+        this.bulkImportTaskStateMachine = bulkImportTaskStateMachine;
+        assertTypeEquals(bulkImportTaskStateMachine, BulkImportTaskStateMachine);
 
         this.kafkaClientV2 = kafkaClientV2;
         assertTypeEquals(kafkaClientV2, KafkaClientV2);
@@ -101,6 +130,10 @@ class ImportOperation {
             throw new BadRequestError(new Error(
                 'Parameters.id is required and must be a non-empty string'
             ));
+        }
+
+        if (body.id.includes('|')) {
+            throw new BadRequestError(new Error('Parameters.id must not contain "|"'));
         }
 
         const inputParams = body.parameter.filter((p) => p.name === 'input');
@@ -234,37 +267,37 @@ class ImportOperation {
             });
         });
 
-        taskResource.meta.lastUpdated = new Date(moment.utc().format('YYYY-MM-DDTHH:mm:ss.SSSZ'));
-
-        const databaseUpdateManager = this.databaseUpdateFactory.createFastDatabaseUpdateManager({
-            resourceType: 'Task',
-            base_version: '4_0_0'
-        });
-
-        let savedTask;
         try {
-            savedTask = await databaseUpdateManager.insertOneAsync({
-                doc: FhirResourceWriteSerializer.serialize({ obj: taskResource }),
-                requestInfo
+            const result = await this.importTaskWriter.writeWithStoredAsync({
+                requestInfo: new FhirRequestInfo({
+                    ...requestInfo,
+                    requestId: generateUUID(),
+                    scope: getBulkImportTaskScope(taskResource)
+                }),
+                task: taskResource,
+                stored: null
             });
+            if (!result.written) {
+                const stage = result.failure?.stage;
+                if (CLIENT_INPUT_FAILURE_STAGES.has(stage)) {
+                    throw new BadRequestError(new Error(
+                        `The import Task was rejected at the ${stage} stage: ${describeFailure(result.failure)}`
+                    ));
+                }
+                throw new Error(`The import Task was rejected by the write pipeline at the ${stage} stage`);
+            }
+            return result.savedTask ?? taskResource;
         } catch (e) {
-            // E11000 from the unique _uuid index means a concurrent request won the race
-            if (e.original_error?.code === 11000 || e.nested?.code === 11000) {
+            if (
+                e instanceof ImportTaskAlreadyExistsError ||
+                (e instanceof ImportTaskFlushRejectedError && e.isDuplicateKey)
+            ) {
                 throw new BadRequestError(new Error(
                     `An import Task with id "${id}" already exists`
                 ));
             }
             throw e;
         }
-
-        await this.postSaveProcessor.afterSaveAsync({
-            requestId,
-            eventType: 'C',
-            resourceType: 'Task',
-            doc: savedTask
-        });
-
-        return savedTask;
     }
 
     /**
@@ -285,15 +318,22 @@ class ImportOperation {
         if (!task) {
             return;
         }
-        const databaseUpdateManager = this.databaseUpdateFactory.createFastDatabaseUpdateManager({
-            resourceType: 'Task',
-            base_version: '4_0_0'
-        });
         const updated = deepcopy(task);
         updated.status = 'failed';
         updated.meta.lastUpdated = new Date(moment.utc().format('YYYY-MM-DDTHH:mm:ss.SSSZ'));
         updated.statusReason = { text: reason };
-        await databaseUpdateManager.updateOneAsync({ doc: updated });
+        const result = await this.importTaskWriter.writeWithStoredAsync({
+            requestInfo: this.bulkImportTaskStateMachine.buildOrchestratorRequestInfo(task),
+            task: updated,
+            stored: task
+        });
+        if (!result.written) {
+            logError('The failed status of the import Task was rejected by the write pipeline', {
+                taskId,
+                stage: result.failure?.stage,
+                error: describeFailure(result.failure)
+            });
+        }
     }
 
     /**

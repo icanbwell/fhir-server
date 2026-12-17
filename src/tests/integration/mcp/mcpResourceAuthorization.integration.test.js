@@ -17,7 +17,8 @@ const {
     commonAfterEach,
     getHeaders,
     getFullAccessToken,
-    createTestRequest
+    createTestRequest,
+    getTestContainer
 } = require('../common');
 const {
     callMcpTool,
@@ -30,6 +31,7 @@ const {
     patientScopedToken
 } = require('./mcpTestHelpers');
 const { DatabaseCursor } = require('../../../dataLayer/databaseCursor');
+const { generateUUIDv5 } = require('../../../utils/uid.util');
 
 describe('/mcp resource authorization', () => {
     afterEach(async () => {
@@ -100,8 +102,8 @@ describe('/mcp resource authorization', () => {
     test('a delegated actor using /mcp is subject to the same consent gate and sensitivity denylist as REST (resource-authorization.md §6c, §10)', async () => {
         const ENABLE_DELEGATED_ACCESS_DETECTION = process.env.ENABLE_DELEGATED_ACCESS_DETECTION;
         process.env.ENABLE_DELEGATED_ACCESS_DETECTION = 'true';
-        // DelegatedAccessRulesManager.fetchConsentResourcesAsync (src/utils/delegatedAccessRulesManager.js)
-        // hints the Consent query at the 'consent_of_linked_person' named index (see
+        // Consent searches (the PROA/CMS consent managers) hint at the
+        // 'consent_of_linked_person' named index (see
         // src/indexes/customIndexes.js) -- that index only exists once the custom-index migration
         // has run against a real deployment; the ephemeral jest MongoMemoryServer never runs it, so
         // the real DatabaseCursor.hint() would throw "hint provided does not correspond to an
@@ -161,21 +163,43 @@ describe('/mcp resource authorization', () => {
             // below already relies on, so the helper's base patient-scoped payload applies unchanged.
             const delegatedToken = patientScopedToken(grantorPersonId, {
                 username: 'delegated-actor@example.com',
-                act: { reference: `RelatedPerson/${actorRelatedPersonId}`, sub: 'delegated-sub-mcp-sec2' }
+                act: { reference: `RelatedPerson/${actorRelatedPersonId}`, sub: 'delegated-sub-mcp-sec2' },
+                // Names the Consent merged below by its uuid, derived from its id and `client` owner.
+                entitlements: [`Consent/${generateUUIDv5('mcp-sec2-consent|client')}`]
             });
 
-            // No Consent authorizing this actor yet -- DelegatedAccessRulesManager.hasValidConsentAsync
-            // (called from inside ScopesValidator.isScopesValidAsync, shared by every entry point) must
-            // deny before any query is built.
-            const { rpc: deniedRpc } = await callMcpTool(request, delegatedToken, 'search_observation', {
-                patient: `Patient/${grantorPatientId}`
-            });
-            expect(deniedRpc.result.isError).toBe(true);
-            const deniedOutcome = JSON.parse(deniedRpc.result.content[0].text);
-            expect(deniedOutcome.issue[0].code).toBe('forbidden');
-            expect(deniedOutcome.issue[0].details.text).toContain(
+            // The Consent the token names does not exist yet, so login refuses with 403 before the
+            // MCP handler runs; the response is an OperationOutcome, not a JSON-RPC envelope.
+            const errorAuditSpy = jest.spyOn(getTestContainer().auditLogger, 'logErrorAuditEntryAsync');
+            const deniedResp = await request
+                .post('/mcp')
+                .set({
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json, text/event-stream',
+                    Authorization: `Bearer ${delegatedToken}`
+                })
+                .send({
+                    jsonrpc: '2.0',
+                    id: 1,
+                    method: 'tools/call',
+                    params: { name: 'search_observation', arguments: { patient: `Patient/${grantorPatientId}` } }
+                });
+            expect(deniedResp.status).toBe(403);
+            expect(deniedResp.body.issue[0].code).toBe('forbidden');
+            expect(deniedResp.body.issue[0].details.text).toContain(
                 'User does not have valid permission for delegated access'
             );
+            // The refusal writes one error AuditEvent, as a 401 at login does. The app-level audit
+            // runs when the response finishes, which can be after it is received.
+            for (let i = 0; i < 50 && errorAuditSpy.mock.calls.length === 0; i++) {
+                await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            expect(errorAuditSpy).toHaveBeenCalledTimes(1);
+            expect(errorAuditSpy).toHaveBeenCalledWith(expect.objectContaining({
+                errorCode: 403,
+                errorMessage: 'Forbidden: delegated_actor_consent_not_found'
+            }));
+            errorAuditSpy.mockRestore();
 
             // Grantor-to-actor Consent, permit-type, with a deny sub-provision for MENTAL_HEALTH --
             // mirrors fixtures/Consent/consentWithSensitiveCategoriesExcluded.json from
@@ -220,6 +244,23 @@ describe('/mcp resource authorization', () => {
             const ids = idsInBundle(bundleFromToolResult(rpc));
             expect(ids).toContain(allowedObservationId);
             expect(ids).not.toContain(deniedObservationId);
+
+            // Another delegate naming the same stored Consent passes login, which finds it, and is
+            // refused by the per-request check because the Consent does not name it as its actor.
+            const otherDelegateToken = patientScopedToken(grantorPersonId, {
+                username: 'other-delegated-actor@example.com',
+                act: { reference: 'RelatedPerson/mcp-sec2-other-actor', sub: 'delegated-sub-mcp-sec2-other' },
+                entitlements: [`Consent/${generateUUIDv5('mcp-sec2-consent|client')}`]
+            });
+            const { rpc: otherDelegateRpc } = await callMcpTool(request, otherDelegateToken, 'search_observation', {
+                patient: `Patient/${grantorPatientId}`
+            });
+            expect(otherDelegateRpc.result.isError).toBe(true);
+            const otherDelegateOutcome = JSON.parse(otherDelegateRpc.result.content[0].text);
+            expect(otherDelegateOutcome.issue[0].code).toBe('forbidden');
+            expect(otherDelegateOutcome.issue[0].details.text).toContain(
+                'User does not have valid permission for delegated access'
+            );
         } finally {
             cursorHintSpy.mockRestore();
             process.env.ENABLE_DELEGATED_ACCESS_DETECTION = ENABLE_DELEGATED_ACCESS_DETECTION;

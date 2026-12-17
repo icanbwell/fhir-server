@@ -1,11 +1,10 @@
-const { assertTypeEquals } = require('../../../../utils/assertType');
+const { assertTypeEquals, assertIsValid } = require('../../../../utils/assertType');
 const { R4ArgsParser } = require('../../../query/r4ArgsParser');
 const { BadRequestError, NotFoundError } = require('../../../../utils/httpErrors');
 const { isUuid, generateUUIDv5 } = require('../../../../utils/uid.util');
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../../writeFailure');
 const { WriteItem } = require('../../writeItem');
 const { WriteContext } = require('../../writeContext');
-const { AccessFilteredFinder } = require('./accessFilteredFinder');
 
 /**
  * The name the lookups of an admin write carry in the database query's extra info.
@@ -39,6 +38,43 @@ const LOOKUP_LIMIT = 2;
 const SOURCE_ASSIGNING_AUTHORITY_SEPARATOR = '|';
 
 /**
+ * Returns the value an admin reference's id is searched for with, as the search API's own
+ * reference rewrite reads an `_id` value: the uuid of a `<uuid>|authority`, the `_uuid` the
+ * server gives `id|authority` (the uuid v5 of that text) for a plain id with an authority, and
+ * otherwise the id itself. The caller has checked that the id holds at most one `|`.
+ * @param {{id: string}} reference
+ * @returns {string}
+ */
+function adminLookupIdOf ({ id }) {
+    const [sourceId, sourceAssigningAuthority] = id.split(SOURCE_ASSIGNING_AUTHORITY_SEPARATOR);
+    if (sourceAssigningAuthority === undefined || isUuid(sourceId)) {
+        return sourceId;
+    }
+    return generateUUIDv5(
+        `${sourceId}${SOURCE_ASSIGNING_AUTHORITY_SEPARATOR}${sourceAssigningAuthority}`
+    );
+}
+
+/**
+ * Returns the error for an admin reference that matches more than one document. For a `_uuid`
+ * lookup it is a plain `Error`, because the data should never hold that. For a plain id it is a
+ * 400 `invalid` that asks for the `_uuid` and does not echo the id.
+ * @param {{resourceType: string, id: string}} reference
+ * @returns {Error}
+ */
+function adminMultipleFoundError (reference) {
+    const lookupId = adminLookupIdOf(reference);
+    if (isUuid(lookupId)) {
+        return new Error(
+            `Multiple resources found with _uuid ${reference.resourceType}/${lookupId}`
+        );
+    }
+    return new BadRequestError(
+        new Error(`The id matches more than one ${reference.resourceType}; pass the _uuid`)
+    );
+}
+
+/**
  * The existing-resource loader for the `findExisting` step of an admin write, once for the batch.
  * It reads each item's `adminChange`, which names its `target` and its `linkTarget` by the id the
  * caller sent (a `_uuid`, a plain `id` or `id|authority`, see `_lookupIdOf`), and finds them
@@ -59,15 +95,16 @@ const SOURCE_ASSIGNING_AUTHORITY_SEPARATOR = '|';
  */
 class AdminTargetLoader {
     /**
-     * @param {AccessFilteredFinder} accessFilteredFinder
+     * @param {{findAsync: function(Object): Promise<Object[]>}} targetFinder finds the documents a
+     *   reference names, with the same call as `AccessFilteredFinder.findAsync`
      * @param {R4ArgsParser} r4ArgsParser
      */
-    constructor ({ accessFilteredFinder, r4ArgsParser }) {
+    constructor ({ targetFinder, r4ArgsParser }) {
         /**
-         * @type {AccessFilteredFinder}
+         * @type {{findAsync: function(Object): Promise<Object[]>}}
          */
-        this.accessFilteredFinder = accessFilteredFinder;
-        assertTypeEquals(accessFilteredFinder, AccessFilteredFinder);
+        this.targetFinder = targetFinder;
+        assertIsValid(typeof targetFinder?.findAsync === 'function', 'AdminTargetLoader needs a target finder');
         /**
          * @type {R4ArgsParser}
          */
@@ -173,7 +210,7 @@ class AdminTargetLoader {
         const { requestInfo, base_version } = context;
         const { resourceType } = reference;
         const id = this._lookupIdOf(reference);
-        return await this.accessFilteredFinder.findAsync({
+        return await this.targetFinder.findAsync({
             requestInfo,
             base_version,
             resourceType,
@@ -192,14 +229,8 @@ class AdminTargetLoader {
      * @param {{resourceType: string, id: string}} reference
      * @returns {string}
      */
-    _lookupIdOf ({ id }) {
-        const [sourceId, sourceAssigningAuthority] = id.split(SOURCE_ASSIGNING_AUTHORITY_SEPARATOR);
-        if (sourceAssigningAuthority === undefined || isUuid(sourceId)) {
-            return sourceId;
-        }
-        return generateUUIDv5(
-            `${sourceId}${SOURCE_ASSIGNING_AUTHORITY_SEPARATOR}${sourceAssigningAuthority}`
-        );
+    _lookupIdOf (reference) {
+        return adminLookupIdOf(reference);
     }
 
     /**
@@ -219,15 +250,7 @@ class AdminTargetLoader {
      * @returns {Error}
      */
     _multipleFoundError (reference) {
-        const lookupId = this._lookupIdOf(reference);
-        if (isUuid(lookupId)) {
-            return new Error(
-                `Multiple resources found with _uuid ${reference.resourceType}/${lookupId}`
-            );
-        }
-        return new BadRequestError(
-            new Error(`The id matches more than one ${reference.resourceType}; pass the _uuid`)
-        );
+        return adminMultipleFoundError(reference);
     }
 
     /**
@@ -246,5 +269,9 @@ class AdminTargetLoader {
 }
 
 module.exports = {
-    AdminTargetLoader
+    AdminTargetLoader,
+    ADMIN_OPERATION_NAME,
+    LOOKUP_LIMIT,
+    adminLookupIdOf,
+    adminMultipleFoundError
 };

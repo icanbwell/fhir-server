@@ -225,10 +225,11 @@ as separate authorization paths, specifically to keep this restriction from bein
 
 Setting `LOG_PATIENT_SCOPE_NON_PATIENT_RESOURCE_READS=true` logs each allowed read on that
 fall-through path (`Patient scoped token read a resource type with no patient filter`) with the
-resource type, the interaction, the user type, whether the token has the wildcard access code and
-whether it carries a person id. It changes no response, and the line has no user identifier and
-no scope string. It is off by default and exists to measure which resource types patient-scoped
-callers read this way.
+resource type, the interaction, the user type, the token's issuer and client id, the access codes
+it grants for the request (`*`, or tenant slugs), whether the token has the wildcard access code
+and whether it carries a person id. It changes no response, and the line has no user identifier
+and no scope string. It is off by default and exists to measure which resource types
+patient-scoped callers read this way and which issuers and clients hold the wildcard access code.
 
 - `PatientScopeManager.getPatientIdsFromScopeAsync` (`src/operations/security/patientScopeManager.js`)
   resolves the JWT's person id into the proxy-patient id (`person.<uuid>`) plus every linked
@@ -263,6 +264,15 @@ callers read this way.
   neither is refused, not widened), and the `Binary` is returned only if its `securityContext` is
   absent or exactly the parent CodeSystem (`isBinaryReadableViaCodeSystem`). GraphQL v2 has no such
   lookup.
+- **`Group` is read-only for patient-scoped tokens, and its roster is hidden.** A patient-scoped
+  caller finds the Groups that list one of its patients (`member.entity.reference`), but each Group
+  comes back without `member` and `quantity` (`GroupMemberPatientScopeFilterEnrichmentProvider`,
+  also applied to Groups in `contained`; an extended Group's roster is not streamed and GraphQL
+  `member` returns nothing). Every Group write is refused with 403: `PatientFilterManager.canWriteResourceWithPatientScope`
+  excludes `Group`, so `ScopesValidator.isScopesValidAsync` rejects the write for the resource type
+  and `PatientScopeManager.canWriteResourceAsync` rejects it per resource. This holds for mixed
+  tokens such as `patient/*.* user/*.* access/*.*` too. See
+  `docs/adr/0008-filter-group-member-for-patient-scoped-tokens.md`.
 - **Person `$everything`** narrows the *result set* (not the underlying access check) to only the
   explicitly-requested Person id(s) — a sibling Person sharing the same underlying Patient is
   resolved internally but excluded from the response. See `readme/personEverything.md`.
@@ -430,29 +440,43 @@ sequenceDiagram
 
 1. **Detection** — gated by `configManager.enableDelegatedAccessDetection`. If the JWT carries an
    `act` claim, `AuthService.processForDelegatedActor` (`src/strategies/authService.js`) sets
-   `userType: delegatedUser` and `actor` on the request context; `entitlements`, if present, become
-   `purposeOfUse`.
+   `userType: delegatedUser` and `actor` on the request context. `AuthService.processUserInfo`
+   then resolves each `Consent/<id>` in `entitlements` at login, and `purposeOfUse` becomes the
+   Consent's `provision.purpose` codes plus the token's bare codes. A Consent that is not found is
+   refused there: 403 for a `RelatedPerson` actor, 401 for an `Organization` actor, logged as
+   `Auth rejected` with `reason: delegated_actor_consent_not_found`. A `RelatedPerson` actor also
+   keeps `entitlements` on `actor.entitlements`, and its Consent is read at login only when
+   `entitlements` holds exactly one `Consent/<uuid>`; any other shape is not read, and its bare
+   codes become `purposeOfUse` (step 3 refuses it).
 2. **Operation restriction** — checked before anything else below: `OperationAccessManager` →
    `DelegatedAccessManager.verifyAccess` (`src/utils/delegatedAccessManager.js`) runs at the top of
    the operation handler in `fhirOperationsManager.js`, before request args are even parsed
    (REST-specific — see §12's "Open (latent, harmless today)" entry for why this doesn't extend to
    `/mcp`). It always allows `search`, `searchById`, `everything`, and `graph`. It allows `create`,
-   `update`, `patch` and `merge` only when `ENABLE_DELEGATED_ACCESS_WRITES` is on, the operation is
-   listed in `WRITE_PIPELINE_OPERATIONS` (so it runs on the shared write pipeline) and the actor is
+   `update`, `patch` and `merge` only when `ENABLE_DELEGATED_ACCESS_WRITES` is on and the actor is
    not an `Organization`. It refuses everything else with `ForbiddenError`, including any request
    with the `DELETE` method, `remove`, `remove_by_query`, history reads and GraphQL mutations
    (`$import` stays refused too). The refusals, in order, are
-   `operation_not_allowed`, `delete_refused`, `writes_disabled`, `pipeline_not_enabled` and
-   `organization_actor_write`. A refused request never reaches the consent/query logic below.
+   `operation_not_allowed`, `delete_refused`, `writes_disabled` and `organization_actor_write`. A refused request never reaches the consent/query logic below.
 3. **Pre-query consent gate** (alongside the §3 scope check) — `ScopesValidator.isScopesValidAsync`
    calls `DelegatedAccessScopeManager.decideAccessAsync` →
-   `DelegatedAccessRulesManager.hasValidConsentAsync`. No active Consent tying the grantor Person
-   to the actor → `ForbiddenError` before any query is built. When the Consent's resource
-   permissions are read, the Consent's letters for the resource type must also contain the
-   requested letters (write letters always, read letters only with the delegated read Consent
-   flag on); an Organization actor is exempt. Both come from one function,
+   `DelegatedAccessRulesManager.hasValidConsentAsync` → `getFilteringRulesAsync`. It reads the
+   single Consent named in `actor.entitlements` by `_uuid` and checks it against the token (active,
+   permit, data-sharing category, within its period, `patient` = the grantor's proxy patient,
+   `provision.actor` includes `act.reference`). No `Consent/<id>` entry or more than one, an id that
+   is not a uuid or carries an authority, a Consent removed after login, or any failed check → 403
+   `ForbiddenError` before any query is built. A transient read error → 503 with a generic message.
+   When the Consent's resource permissions are read, the Consent's letters for the resource type
+   must also contain the requested letters (write letters always, read letters only with the
+   delegated read Consent flag on); an Organization actor is exempt. Both come from one function,
    `DelegatedAccessRulesManager.decideResourceAccess`, so a read and a write cannot drift apart. A
-   resource type the Consent does not list is `resource_type_not_permitted`.
+   resource type the Consent does not list is `resource_type_not_permitted`. The Consent's `d`
+   letter is not read at all, so a delete can never be granted. A write letter is also dropped as
+   the Consent is read when the resource type is not in the delegated write allow mapping
+   (`src/utils/delegatedWriteFilterParams.json`, today `Appointment`, `CareTeam`,
+   `DocumentReference`, `Patient`, `Person`, `QuestionnaireResponse`, `RelatedPerson` and `Task`),
+   whatever the Consent grants. The write is then `resource_type_not_permitted`;
+   reads of those types are unaffected.
 4. **Query path** — because the actor holds a `patient/` scope, `SearchManager.constructQueryAsync`
    routes the request through the ordinary patient-scope/identity-graph branch (§5), **not** the
    access-tag branch (§1); reachability is decided exactly as it would be for the grantor Person.
@@ -461,11 +485,10 @@ sequenceDiagram
    `SearchManager.constructQueryAsync` additionally calls
    `DataSharingManager.updateQueryForDelegatedAccessSensitiveData`
    (`src/operations/search/dataSharingManager.js`), which:
-   - looks up the grantor→actor Consent via `DelegatedAccessRulesManager.getFilteringRulesAsync`
-     (cached on the request-scoped `actor` object, so it's fetched once per request);
-   - returns an impossible query (`_uuid: '__invalid__'`) if no active Consent is found, and throws
-     `ForbiddenError` if more than one is found — ambiguous permissions fail closed rather than
-     guessing;
+   - takes the filtering rules from `DelegatedAccessRulesManager.getFilteringRulesAsync` (cached
+     on the request-scoped `actor` object by the step 3 gate, so the Consent is read once per
+     request);
+   - returns an impossible query (`_uuid: '__invalid__'`) if there are no filtering rules;
    - otherwise parses `consent.provision.provision[]` entries with `type: 'deny'` and a
      `sensitivity-category` `securityLabel` into a denied-code list, and ANDs a
      `meta.security` `$not`/`$elemMatch` exclusion for those codes **plus** the hardcoded
@@ -496,7 +519,11 @@ sequenceDiagram
    none denied: `unclassified` is refused (`unclassified_stored`), a denied label is refused
    (`sensitive_label_denied`), a label the Consent neither permits nor denies is refused
    (`sensitive_label_not_permitted`). A create has no stored resource and skips it, and the step
-   removes the labels the delegate sent on it. A delegate cannot choose the labels it saves: on a
+   removes the labels the delegate sent on it. A write of the data-sharing access Consent that
+   grants the delegate its permissions is refused (`own_consent_write`) whatever letters the
+   Consent grants for `Consent`. A write letter (`c`, `u`) the Consent filters by patient is also
+   checked: the stored and the incoming resource, or the built document of a patch or `$merge`, must
+   name only the patients the filter lists (`write_filter_not_satisfied`). A delegate cannot choose the labels it saves: on a
    tagged type `UnclassifiedSensitivityTagHandler` saves only `unclassified`, as for every caller
    whose suppress header is not honoured; on any other type an update keeps the stored labels
    (`ResourceMerger.overWriteNonWritableFields`). The result is that a resource a delegate writes on a

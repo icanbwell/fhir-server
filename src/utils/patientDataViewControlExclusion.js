@@ -4,7 +4,7 @@ const { ConfigManager } = require('./configManager');
 const { PatientDataViewControlManager } = require('./patientDataViewController');
 const { PatientScopeManager } = require('../operations/security/patientScopeManager');
 const { ScopesManager } = require('../operations/security/scopesManager');
-const { ForbiddenError, NotFoundError } = require('./httpErrors');
+const { ForbiddenError } = require('./httpErrors');
 const {
     recordViewControlOutcome,
     recordViewControlWriteBlocked,
@@ -22,6 +22,26 @@ const {
     buildBlockedIdSetByType,
     filterCompositionBlockedReferenceSections
 } = require('./compositionSectionFilter');
+
+/**
+ * Builds the 403 a user's write gets for a stored resource their Consent hides. It carries a marker, so a
+ * caller can tell it from a 403 the Consent lookup raises (the user's scopes can't search Consents).
+ * (`ServerError` resets the prototype, so a subclass can't be told apart with `instanceof`.)
+ * @param {string} message
+ * @return {ForbiddenError}
+ */
+function createHiddenResourceForbiddenError (message) {
+    return new ForbiddenError(message, { hiddenByViewControl: true });
+}
+
+/**
+ * Whether the error is the 403 for a stored resource the user's Consent hides
+ * @param {Error|undefined} error
+ * @return {boolean}
+ */
+function isHiddenResourceForbiddenError (error) {
+    return error?.hiddenByViewControl === true && error.statusCode === 403;
+}
 
 /**
  * Applies a Person's `dataConnectionViewControl` Consent to a read: the lookup every read path shares
@@ -219,11 +239,13 @@ class PatientDataViewControlExclusion {
     }
 
     /**
-     * Refuses a user's write to a stored resource its Consent hides, with the 404 a read-by-id gives, so a
-     * write response can't show a resource the user can't read. It is called with the stored resource
-     * after it was found, never as a query filter: a filter would make a hidden resource look
-     * missing, and a PUT would then create it. The stored `_uuid` and source id are matched the way
-     * the read filter matches them, so every id form in the URL is covered.
+     * Refuses a user's write to a stored resource its Consent hides, with a 403, so a write response can't
+     * show a resource the user can't read. A 404 would read as "nothing is stored here", which is false for
+     * a write that creates a missing id (a PUT or `$merge` of a missing id is a create). It is called
+     * with the stored resource after it was found, never as a query filter: a filter would make a hidden
+     * resource look missing, and a PUT would then create it. The stored `_uuid` and source id are matched the way
+     * the read filter matches them, so every id form in the URL is covered. The message does not mention
+     * the Consent.
      *
      * Only the user in the token is checked, so service and admin tokens, and users of clients that
      * are not enrolled, pass untouched. A failed lookup propagates (fail closed).
@@ -231,18 +253,17 @@ class PatientDataViewControlExclusion {
      * @param {string} base_version
      * @param {string} resourceType
      * @param {Object} resource the stored resource, as loaded for the write
-     * @param {string} id the id the request used, so the error reads the same as for a missing resource
+     * @param {string} id the id the request used
      * @param {string} operation one of VIEW_CONTROL_WRITE_OPERATION
      * @return {Promise<void>}
-     * @throws {NotFoundError} when the Consent hides the resource
+     * @throws {ForbiddenError} when the Consent hides the resource
      */
     async assertNotHiddenAsync({ requestInfo, base_version, resourceType, resource, id, operation }) {
         const lookup = await this.getConsentLookupAsync({ requestInfo, base_version });
         const isHidden = lookup.hiddenMatcher();
         if (isHidden && isHidden({ ...resource, resourceType })) {
             recordViewControlWriteBlocked(operation);
-            // built as the write paths build their missing-resource 404, so the two bodies match
-            throw new NotFoundError(new Error(`Resource not found: ${resourceType}/${id}`));
+            throw createHiddenResourceForbiddenError(`Access to ${resourceType}/${id} is forbidden`);
         }
     }
 
@@ -473,4 +494,4 @@ async function getUserViewControlExcludeMapAsync({ exclusion, requestInfo, base_
         .viewControlResourceToExcludeMap;
 }
 
-module.exports = { PatientDataViewControlExclusion, getUserViewControlExcludeMapAsync };
+module.exports = { PatientDataViewControlExclusion, createHiddenResourceForbiddenError, isHiddenResourceForbiddenError, getUserViewControlExcludeMapAsync };

@@ -5,6 +5,13 @@ date: 2026-11-12
 
 # One write pipeline with per-operation profiles
 
+> **Update:** the old write flows and the `WRITE_PIPELINE_OPERATIONS` rollout switch have been
+> removed. POST, PUT, PATCH, `$merge`, the `$import` worker and the admin writes run only on the
+> write pipeline, and the environment variable is ignored. The sections below describe the design
+> and the rollout as they were decided, so they still talk about the switch and the old path. The
+> link cleanup the admin deletes do also runs on the pipeline now (the `adminLinkCleanup` profile),
+> and `AdminResourceWriter` is gone.
+
 ## Context and Problem Statement
 
 POST, PUT, PATCH, `$merge`, the `$import` worker and the admin resource writer each run their own
@@ -150,8 +157,6 @@ differences are plain data next to each other.
   together.
 - Bad, because tests that pin an accepted difference need two versions while both paths exist: the
   test updated to the new behavior, and an `oldWrite` copy that runs the old path.
-- Bad, because the old `AdminResourceWriter` stays: the admin deletes, including their link
-  cleanup, still use it, and so do the admin operations while the switch is off.
 - Bad, because both paths share the stream in `mergeAsyncStream`, so a fix to it, or a bug in it,
   reaches both: turning the switch off moves only the per-line merge and the flush back. The
   streaming audit fix (each result audited once) is such a fix, so it changes the old path too.

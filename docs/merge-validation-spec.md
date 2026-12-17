@@ -131,7 +131,7 @@ If a batch contains multiple entries that resolve to the same resource (matched 
 
 | Area | Primary file(s) |
 |------|----------------|
-| Core field checks | `src/operations/merge/mergeManager.js` |
+| Core field checks | `src/operations/writePipeline/resourceStructureChecker.js` (error entries from `src/operations/merge/mergeManager.js`) |
 | Schema validation | `src/utils/validator.util.js`, `src/operations/common/resourceValidator.js` |
 | Reference validation | `src/utils/referenceValidator.js` |
 | Scope & access checks | `src/operations/security/scopesValidator.js`, `src/operations/merge/validators/writeAllowedByScopesValidator.js` |

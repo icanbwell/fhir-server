@@ -42,48 +42,72 @@ When a delegated actor is detected, `userType` is set to `delegatedUser` regardl
 
 When `ENABLE_DELEGATED_ACCESS_DETECTION` is disabled, the `act` claim is completely ignored.
 
-## Delegated Actor Consent Fetching
+## Delegated Actor Consent Read
 
-When a delegated actor is detected, the server looks up a single active `Consent` that ties:
+A `RelatedPerson` token names its Consent in the JWT `entitlements` claim, next to its purpose-of-use code:
+`"entitlements": ["Consent/<consent uuid>", "FAMRQT"]`. Authentication keeps the claim on `actor.entitlements`
+and reads the named Consent for `purposeOfEvent` and `agent.policy` (see "Audit Logging"). A Consent it cannot
+find is refused there with 403. Authentication reads only the reference the per-request check reads (step 1
+and 2 below: one `Consent/<uuid>`, no authority). For any other shape it reads nothing, records the bare codes
+as `purposeOfEvent` and the first `Consent/` entry as `agent.policy`, and the per-request check refuses the
+request. On each request, `ScopesValidator` calls
+`DelegatedAccessRulesManager.getFilteringRulesAsync` (through `hasValidConsentAsync`) before any query runs. It:
 
-- grantor person (as a proxy `Patient/person.<personIdFromJwtToken>`)
-- grantee delegated actor (from the JWT `act.reference` reference)
-
-
-## Consent Query
-
-The delegated actor Consent lookup is a MongoDB query against `Consent_<base_version>` with these constraints:
-
-- `status` must be `active`
-- `provision.type` must be `permit`
-- `patient` must match the proxy patient for the requesting person:
-  - `patient.reference = Patient/person.<personIdFromJwtToken>`
-- `provision.actor.reference` must match the delegated actor reference (`act.reference`):
-  - `provision.actor.reference._uuid = <delegatedActor>`
-- `category.coding` must contain the data sharing access consent category:
-  - `system = http://www.icanbwell.com/consent-category` and `code` in configured `DATA_SHARING_ACCESS_CONSENT_CODES`
-- the Consent must be currently effective (open-ended allowed):
-  - `provision.period.start <= now` OR `provision.period.start` is missing
-  - `provision.period.end >= now` OR `provision.period.end` is missing
-
-### What Happens Next
-
-After the query returns:
-
-- If **no Consent** is found: delegated access is treated as **not permitted** (request fails authorization).
-- If **exactly one Consent** is found: it is used to build delegated-access filtering rules.
-- If **multiple Consents** are found: access is rejected as ambiguous.
+1. takes the single `Consent/<id>` entry from `actor.entitlements`;
+2. reads that Consent from `Consent_<base_version>` by `_uuid`. The id must be a uuid; a sourceId or an id with an
+   authority (`<id>|<authority>`) is refused without a read;
+3. checks it in memory against the token (`consentGrantsAccess`), in this order:
+   - `status` is `active`
+   - `provision.type` is `permit`
+   - `category.coding` has `system = http://www.icanbwell.com/consent-category` and a `code` in
+     `DATA_SHARING_ACCESS_CONSENT_CODES`
+   - `provision.period` has a `start` or an `end`; `start <= now` when present and `end >= now` when present.
+     An empty or unparseable date fails.
+   - `patient` is the proxy patient of the grantor: `Patient/person.<personIdFromJwtToken>`
+   - `provision.actor[].reference` includes `act.reference`
+4. builds the filtering rules from the Consent and caches them on the request's `actor`, so the Consent is
+   read once per request and never across requests.
 
 ### Error Cases
-- No active Consent found: Forbidden 403 — `"actor {actor} doesn't have enough permissions to perform this action"`
-- Multiple Consents found: Forbidden 403 — `"ambiguous permissions found for the actor {actor}"`
-- Invalid `act` claim format (when detection enabled): 401 Unauthorized — the `act` must be an object with `reference` and `sub` field.
+
+Every refusal is Forbidden 403 `"User does not have valid permission for delegated access"`, never 401:
+
+- `entitlements` has no `Consent/<id>` entry (for example a token with only a purpose code), or more than one
+- the `Consent/<id>` is not a uuid, or carries an authority
+- the Consent is not found
+- any check in step 3 fails
+
+A Consent that is not found is refused at authentication, which logs `Auth rejected` with
+`reason: delegated_actor_consent_not_found`. Every other refusal logs `Delegated Consent refused` with the Consent
+reference and a `reason` (the response does not carry it). The reason is the first check that failed:
+
+| `reason` | Refused because |
+|---|---|
+| `consent_reference_missing` | `entitlements` has no `Consent/<id>` entry |
+| `consent_reference_multiple` | `entitlements` has more than one `Consent/<id>` entry |
+| `consent_id_not_uuid` | the Consent id is not a uuid |
+| `consent_id_has_authority` | the Consent id carries an authority |
+| `consent_not_found` | no Consent has that `_uuid` |
+| `consent_ambiguous` | more than one Consent has that `_uuid` |
+| `consent_not_active` | `status` is not `active` |
+| `provision_not_permit` | `provision.type` is not `permit` |
+| `category_not_allowed` | no allowed data-sharing category |
+| `period_missing` | `provision.period` has neither `start` nor `end` |
+| `period_invalid` | a period date is empty or unparseable |
+| `period_not_started` | `start` is after now |
+| `period_ended` | `end` is before now |
+| `grantor_mismatch` | `patient` is not the grantor's proxy patient |
+| `actor_mismatch` | no `provision.actor` is `act.reference` |
+
+A transient database error on
+either read is a 503 with a generic message. An invalid `act` claim format (when detection is enabled) is 401
+Unauthorized: the `act` must be an object with `reference` and `sub` fields.
 
 ## Organization Actors
 
-The Consent Query above ties a grantor **person** to a delegated actor via a `patient`-scoped Consent. That model doesn't apply when the delegated actor is an `Organization`: the authorizing Consent for that flow is an **org-level grant, established once at client onboarding, with no `patient` field at all** — it authorizes the Organization generally, not a specific person.
+The Consent read above ties a grantor **person** to a delegated actor via a `patient`-scoped Consent. That model doesn't apply when the delegated actor is an `Organization`: the authorizing Consent for that flow is an **org-level grant, established once at client onboarding, with no `patient` field at all** — it authorizes the Organization generally, not a specific person.
 
-Because that Consent can never satisfy the `patient.reference` match above, `DelegatedAccessRulesManager.getFilteringRulesAsync` **skips the per-person Consent lookup entirely** when the actor reference is `Organization/<id>`, rather than trying to adapt the query. This is a deliberate trust boundary, not an oversight: the upstream token-minting service already verifies Person ownership and an active org-level Consent (`dataSharing` category, Treatment scope, matching `provision.actor`) before it ever mints the token — fhir-server trusts that mint-time verification for this actor type, the same way it trusts every other signed JWT claim, rather than re-deriving a per-person consent that was never meant to exist.
+Because that Consent can never satisfy the `patient` check above, `DelegatedAccessRulesManager.getFilteringRulesAsync` **skips the per-person Consent read entirely** when the actor reference is `Organization/<id>`. This is a deliberate trust boundary, not an oversight: the upstream token-minting service already verifies Person ownership and an active org-level Consent (`dataSharing` category, Treatment scope, matching `provision.actor`) before it ever mints the token — fhir-server trusts that mint-time verification for this actor type, the same way it trusts every other signed JWT claim, rather than re-deriving a per-person consent that was never meant to exist.
 
 Consequences of the skip:
 - `hasValidConsentAsync` returns `true` unconditionally for an `Organization` actor — no database query, no ambiguous/no-consent rejection path.
@@ -93,7 +117,7 @@ Consequences of the skip:
 
 ## Building Filtering Rules
 
-When a single matching `Consent` is found, the server extracts filtering rules used to **exclude sensitive categories** from delegated access.
+When the Consent passes the checks, the server extracts filtering rules used to **exclude sensitive categories** from delegated access.
 
 In particular, it walks **nested provisions** under `Consent.provision.provision` and looks for `deny` provisions that contain `securityLabel` entries.
 
@@ -105,7 +129,7 @@ In particular, it walks **nested provisions** under `Consent.provision.provision
 When `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS` is on, the same walk reads two more values into the filtering rules. Like `deniedSensitiveCategories`, both are non-enumerable, so they stay out of logs. With `ENABLE_DELEGATED_ACCESS_WRITES` on, a delegated write is checked against them; with `ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS` on, so is a delegated read (see "Delegated writes"). With neither on, nothing in the request path acts on them. When the extraction flag is off the rules are exactly what they were before.
 
 - `permittedSensitiveCategories`: the sensitive category codes of `permit` provisions that carry `securityLabel` entries (the counterpart of the denied list).
-- `resourcePermissions`: a `Map` from resource type to the CRUDS letters the Consent permits for it, in `c`, `r`, `u`, `d`, `s` order.
+- `resourcePermissions`: a `Map` from resource type to the CRUDS letters the Consent permits for it, in `c`, `r`, `u`, `s` order. The delete letter `d` is not read: a delegate is never allowed to delete, so a Consent cannot grant it.
 
 Each resource type is its own `permit` provision under `Consent.provision.provision`:
 
@@ -121,7 +145,7 @@ Each resource type is its own `permit` provision under `Consent.provision.provis
 }
 ```
 
-- Only `permit` provisions count. A `class` coding must be of the `http://hl7.org/fhir/resource-types` system and an `action` coding of the permission system above; the systems are matched case-insensitively. Other codings, and letters other than `c`, `r`, `u`, `d` and `s`, are ignored.
+- Only `permit` provisions count. A `class` coding must be of the `http://hl7.org/fhir/resource-types` system and an `action` coding of the permission system above; the systems are matched case-insensitively. Other codings, and letters other than `c`, `r`, `u` and `s`, are ignored, `d` among them.
 - Provisions that name the same resource type are combined. A resource type without a provision is not permitted.
 - `Organization` actors skip the Consent lookup (see "Organization actors"), so their rules carry neither value.
 
@@ -241,8 +265,7 @@ The gate refuses in this order, and the first match wins. Each refusal is a 403 
 | 1 | The operation is neither a read operation nor one of `create`, `update`, `patch`, `merge` | `operation_not_allowed` |
 | 2 | The request method is `DELETE` | `delete_refused` |
 | 3 | A write, and `ENABLE_DELEGATED_ACCESS_WRITES` is off | `writes_disabled` |
-| 4 | A write, and the operation is not listed in `WRITE_PIPELINE_OPERATIONS` (it still runs on its old path, where the delegated checks are not wired in) | `pipeline_not_enabled` |
-| 5 | A write, and the actor is an `Organization` | `organization_actor_write` |
+| 4 | A write, and the actor is an `Organization` | `organization_actor_write` |
 
 An `Organization` actor is also limited to `DELEGATED_ORGANIZATION_ACTOR_ALLOWED_OPERATIONS` (see below). That refusal is not recorded as a delegated access decision.
 
@@ -271,15 +294,17 @@ When `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS` is off, `ENABLE_DELEGATED_A
 
 ### Which operations can write
 
-Only `create`, `update`, `patch` and `merge`, and only when the operation is listed in `WRITE_PIPELINE_OPERATIONS`, so that it runs on the shared write pipeline (`docs/specs/unified-write-pipeline.md`). An operation still on its old path stays 403 for a delegate (`pipeline_not_enabled`). Delete (`remove`, `remove_by_query`, `DELETE ...$graph`), history, GraphQL mutations, `$import` and any write by an `Organization` actor stay refused.
+Only `create`, `update`, `patch` and `merge`; every write runs on the shared write pipeline (`docs/specs/unified-write-pipeline.md`). Delete (`remove`, `remove_by_query`, `DELETE ...$graph`), history, GraphQL mutations, `$import` and any write by an `Organization` actor stay refused.
 
 ### Checks for a delegated write, in order
 
 1. **Operation gate** (above): `DelegatedAccessManager.verifyAccess`, before the operation runs.
 2. **Scope letter**: the token's SMART v2 scope must carry the letter for the operation on the resource type (`c` for create, `u` for update, patch and `$merge`). A miss is `scope_missing`. Inside `isScopesValidAsync` this evaluation runs after the Consent decision in step 3, so a request that fails both is labelled with the Consent reason.
-3. **Consent decision**: `ScopesValidator.isScopesValidAsync` finds the Consent, then calls `DelegatedAccessRulesManager.decideResourceAccess`. The Consent's letters for the resource type must contain every requested letter. A resource type with no entry is `resource_type_not_permitted`; no valid Consent (none found, inactive, outside its period, or ambiguous) is `no_consent`.
-4. **Stored-label check**: the `delegatedAccessCheck` step of the write pipeline (see below).
-5. **Sensitivity labels on the saved document** (not a refusal; see below).
+3. **A resource type a delegate can write**: the allow mapping `src/utils/delegatedWriteFilterParams.json` lists the types a delegate may write, each with the filter parameter names it accepts. A `c` or `u` letter on any other type is dropped as the Consent is read, so the write is `resource_type_not_permitted` whatever the Consent grants. Reads of those types are unaffected.
+4. **Consent decision**: `ScopesValidator.isScopesValidAsync` finds the Consent, then calls `DelegatedAccessRulesManager.decideResourceAccess`. The Consent's letters for the resource type must contain every requested letter. A resource type with no entry is `resource_type_not_permitted`; no valid Consent (none found, inactive, outside its period, or ambiguous) is `no_consent`.
+5. **Stored-label check**: the `delegatedAccessCheck` step of the write pipeline (see below).
+6. **Patient filter on the write letters**: when the Consent filters `c` or `u` by patient, the stored and the incoming resource, or the built document of a patch or `$merge`, must name only the listed patients (see "Patient filter on a write letter").
+7. **Sensitivity labels on the saved document** (not a refusal; see below).
 
 ### The one decision function
 
@@ -289,6 +314,8 @@ Only `create`, `update`, `patch` and `merge`, and only when the operation is lis
 |-------------------|--------------|
 | `c`, `u`, `d` (writes) | always, for a `RelatedPerson` delegate |
 | `r`, `s` (reads) | `ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS` is on |
+
+A requested `d` is checked like any other letter and always fails, because the Consent's letters never carry `d`. Delete is refused earlier anyway, by the operation gate.
 
 An `Organization` actor has no per-person Consent and is exempt from the letters check. With the read flag off, reads are exactly as before.
 
@@ -310,6 +337,49 @@ The resource type does not matter: when every label passes, the update is allowe
 
 A stored resource with no sensitivity label is allowed. A delegate with no Consent has every item it may access refused with `no_consent`. A refused `$merge` entry is reported in that entry's `operationOutcome` and the request stays 200.
 
+### Patient filter on a write letter
+
+An `action` of a per-resource `permit` provision can limit its write letters (`c`, `u`) to some patients with the extension `https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter`:
+
+```json
+{
+  "coding": [{ "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission", "code": "c" }],
+  "extension": [{
+    "url": "https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter",
+    "valueExpression": {
+      "language": "application/x-fhir-query",
+      "expression": "QuestionnaireResponse?patient:exact=Patient/<uuid>,Patient/person.<uuid>"
+    }
+  }]
+}
+```
+
+- An action with no extension is not filtered. A filter on `r` or `s` is not read.
+- The expression names the entry's resource type and one parameter with the `exact` modifier, which is the only modifier accepted. It is what the check does: the patients the filter lists are compared with the ones the resource names, as written. A listed proxy patient is never expanded into the patients its person links to, a listed patient never reaches its person's proxy, and no `Person.link` is followed on either side. The types a delegate may write, and the parameter names each accepts, are the allow mapping in `src/utils/delegatedWriteFilterParams.json`:
+
+| Resource type | Parameters a filter may use | Field matched |
+|---|---|---|
+| `Appointment` | `patient`, `actor` | `participant.actor.reference` |
+| `CareTeam` | `patient`, `subject` | `subject.reference` |
+| `DocumentReference` | `patient`, `subject` | `subject.reference` |
+| `Patient` | `_id`, `id` | `id` |
+| `Person` | `_id`, `id` | `id` |
+| `QuestionnaireResponse` | `patient`, `subject` | `subject.reference` |
+| `RelatedPerson` | `patient` | `patient.reference` |
+| `Task` | `patient`, `subject` | `for.reference` |
+
+  Patient and Person are matched on their own id, so their filters list ids rather than references. No clinical
+  observation type is on the list: a delegate writes the resources of the patient's own care, such as its
+  appointments, documents and tasks, not its clinical record. Every other resource type is refused for a delegated write, with or without a filter: the mapping is the one place that decides both which types a delegate writes and what its filter may say. Adding a type means adding it there, with a parameter the FHIR search parameters define on the field `PatientFilterManager` maps for it, which a unit test checks.
+- A reference field takes `Patient/<uuid>` and the proxy `Patient/person.<uuid>` together in one list, each with or without a `|<sourceAssigningAuthority>` suffix. Every value is read into the patient to compare with the same way the server reads that reference off a resource: an id it takes for a uuid compares as itself with the authority dropped, and any other id compares as the v5 uuid derived from `<id>|<sourceAssigningAuthority>`, so `Patient/12345|client` names the patient whose `_uuid` comes from that pair. `isUuid` finds a uuid anywhere in an id, so a prefixed id such as `person.<uuid>` or any other `<prefix>.<uuid>` is one the server keeps verbatim, and so does the filter. A source id with no authority is refused, since it would name one patient in every tenant holding that id. A proxy matches only a proxy that is listed.
+- Every Patient reference in the resource must be in the list and there must be at least one. References to other types are ignored, and so is a reference whose type is not `Patient` at all, a misspelled `Patients/<uuid>` among them: a resource whose only reference is one of those names no patient and is refused, rather than being saved under a reference the delegate could never read back. On an update the stored resource and the incoming resource must both satisfy it; on a patch or `$merge` the built document must.
+- The filter is checked on top of the patient scope checks.
+- A filter that cannot be used (wrong language, another resource type, unsupported type, parameter, modifier or value, more than one parameter or extension, or a letter filtered in one action and not in another) is logged and the letter is not permitted. A write that does not satisfy the filter is a 403 with the reason `write_filter_not_satisfied`.
+
+### Writes of the delegate's own Consent
+
+A delegate can never create or change the Consent that grants it its permissions, whatever letters that Consent grants for `Consent`. A write is refused with a 403 and the reason `own_consent_write` when the Consent it writes has a category coding in the consent-category system whose code is one of `DATA_SHARING_ACCESS_CONSENT_CODES`, the definition the Consent lookup uses (`DelegatedAccessRulesManager.isDataSharingAccessConsent`). The refusal covers a create, an update, a patch and a `$merge`, including a write that turns another Consent into one of that category or takes the category off one. The `delegatedAccessCheck` step checks the incoming resource and a stored resource the caller may access; it never looks at a stored resource the caller may not access. A PATCH body is not a resource, and a smart `$merge` combines the elements of the stored and the incoming resource, so for those two the `accessOnResult` step checks the built document. Any other Consent category follows the per-resource letters only.
+
 ### Sensitivity labels on what is saved
 
 A delegate cannot choose the sensitivity labels of what it saves.
@@ -327,7 +397,7 @@ A delegate cannot choose the sensitivity labels of what it saves.
 - **Audit.** Every delegated write attempt, allowed or refused, produces an AuditEvent with the two agents (the patient with `requestor: false`, the actor with `requestor: true`). On an allowed write, and on a refusal after the Consent lookup, `agent.policy` is the looked-up `Consent/<id>?version=<n>`: the lookup overwrites the reference taken from the token's `entitlements`. A refusal at the gate, before any lookup, audits the bare `Consent/<id>` from the token, or no policy when the token has none. A refusal that throws (the gate, or a refused create, update or patch) reaches the route's error audit, which writes a Security Alert AuditEvent. A refused `$merge` entry does not throw, so `WriteAuditor` writes one error AuditEvent (403) for each entry refused, next to the 400 and 413 entries, so a refused entry can be found by its id.
 - **Log.** One structured line per decision, `Delegated access decision`, with `decision` (`allow` or `refuse`), `reason`, `resourceType`, `operation` (`read` or `write`), `accessRequested`, `actorReference` and `consentPolicy` (the Consent id and version). A refusal is logged at `info`, an allow at `debug`. It never carries a token, scope list, Consent content or resource content.
 - **Metric.** `fhir_delegated_access_decision_total`, a counter with the labels `decision` (`allow`, `refuse`), `reason` (`none` for an allow), `resource_type` and `operation` (`read`, `write`). The actor and the Consent id are never labels. Both come from one helper, `recordDelegatedAccessDecision` (`src/utils/delegatedAccessDecisionRecorder.js`), so no call site builds its own log or label set.
-- **Reasons.** `writes_disabled`, `pipeline_not_enabled`, `operation_not_allowed`, `delete_refused`, `organization_actor_write`, `no_consent`, `scope_missing`, `resource_type_not_permitted`, `sensitive_label_denied`, `sensitive_label_not_permitted`, `unclassified_stored`. The vocabulary also has `consent_not_active`, but it is not emitted yet: the Consent query cannot tell an inactive or expired Consent from none, so every no-match, and an ambiguous Consent, is recorded as `no_consent`.
+- **Reasons.** `writes_disabled`, `operation_not_allowed`, `delete_refused`, `organization_actor_write`, `no_consent`, `scope_missing`, `resource_type_not_permitted`, `sensitive_label_denied`, `sensitive_label_not_permitted`, `unclassified_stored`, `own_consent_write`, `write_filter_not_satisfied`. The vocabulary also has `consent_not_active`, but it is not emitted yet: the Consent query cannot tell an inactive or expired Consent from none, so every no-match, and an ambiguous Consent, is recorded as `no_consent`.
 - **Where a decision is recorded.** Gate refusals in `DelegatedAccessManager.verifyAccess`; Consent and scope refusals, and the allow of a read, in `isScopesValidAsync`; the stored-label decision, and the allow of a write, in the `delegatedAccessCheck` step. A write's allow is recorded only by the step, so a write is never counted twice.
 
 ## Redis Caching
@@ -343,18 +413,19 @@ The `source.observer` references the delegated actor.
 
 ### Purpose of Event (Entitlements)
 
-If the delegated user's JWT carries an `entitlements` array, those values are copied into `context.purposeOfUse` during authentication and then surface as `purposeOfEvent.coding` on the two-agent AuditEvent. `entitlements` supports two shapes:
+If the delegated user's JWT carries an `entitlements` array, its purpose-of-use codes are set on `context.purposeOfUse` during authentication and then surface as `purposeOfEvent.coding` on the two-agent AuditEvent. `entitlements` supports three shapes:
 
-1. **Legacy: bare v3-ActReason code(s)** — e.g. `"entitlements": ["FAMRQT"]`. Each code is copied through **as-is**, with no validation or mapping, and becomes one `purposeOfEvent[].coding[]` entry.
-2. **Consent reference** — e.g. `"entitlements": ["Consent/<id>"]`. This is the shape minted by an upstream token-exchange grant for client-initiated access: the token has no live end-user session to carry a bare ActReason code, so it instead points at the org-level `Consent` created during client onboarding. During authentication, `AuthService.processUserInfo` detects the `Consent/<id>` shape and calls `DelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync` to dereference the `Consent`, substituting its `provision.purpose[].code` values in place of the raw reference before it is ever stored on `context.purposeOfUse`. A bare-code `entitlements` array skips this resolution entirely and stays synchronous.
+1. **Legacy: bare v3-ActReason code(s)** — e.g. `"entitlements": ["FAMRQT"]`. Each code is copied through **as-is**, with no validation or mapping, and becomes one `purposeOfEvent[].coding[]` entry. A `RelatedPerson` token of this shape authenticates but every request is refused with 403, because it names no Consent.
+2. **`RelatedPerson` actor: Consent reference plus code(s)** — e.g. `"entitlements": ["Consent/<uuid>", "FAMRQT"]`. During authentication, `AuthService.processUserInfo` calls `DelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync`, which replaces the `Consent/` entry with that Consent's `provision.purpose[].code` values and copies the bare codes as-is, so `purposeOfEvent` carries the Consent's purpose codes and `FAMRQT`. The per-request check reads the same Consent again (see "Delegated Actor Consent Read" above). A Consent named by sourceId, with an authority, or more than one `Consent/` entry is not read at authentication: `purposeOfEvent` carries only the bare codes, and every request is refused with 403.
+3. **`Organization` actor: Consent reference** — e.g. `"entitlements": ["Consent/<id>"]`. The entry points at the org-level `Consent` created during client onboarding. An `Organization` token may instead carry bare codes (shape 1); they are copied to `context.purposeOfUse` as-is, with no check against an allowed list. During authentication, `AuthService.processUserInfo` detects the `Consent/<id>` shape and calls `DelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync` to dereference the `Consent`, substituting its `provision.purpose[].code` values in place of the raw reference before it is ever stored on `context.purposeOfUse`. A bare-code `entitlements` array skips this resolution entirely and stays synchronous.
 
-**If the Consent named in `entitlements` cannot be resolved** (deleted, wrong id, transient DB error), authentication fails closed: `processUserInfo` rejects with `done(null, false, { reason: 'delegated_actor_consent_not_found' })` (401), the same way any other malformed/unverifiable claim is rejected. This is a fail-closed change from an earlier iteration that silently proceeded with an empty `purposeOfEvent` — a `Consent/<id>` entitlement is supposed to be verifiable proof of a purpose, so failing to verify it now denies the request rather than degrading quietly. This is distinct from "the Consent was found but has no `provision.purpose` codes," which still just produces an empty `purposeOfEvent` on an otherwise-successful request (a data-quality issue, not an authorization failure).
+**If the Consent named in an `Organization` actor's `entitlements` cannot be resolved** (deleted or wrong id; a transient DB error is a 503 instead), authentication fails closed: `processUserInfo` rejects with `done(null, false, { reason: 'delegated_actor_consent_not_found' })` (401), the same way any other malformed/unverifiable claim is rejected. This is a fail-closed change from an earlier iteration that silently proceeded with an empty `purposeOfEvent` — a `Consent/<id>` entitlement is supposed to be verifiable proof of a purpose, so failing to verify it now denies the request rather than degrading quietly. **For a `RelatedPerson` actor** the same case is refused with 403 `"User does not have valid permission for delegated access"`, never 401. Either refusal writes one error AuditEvent on every route, with no authenticated user or delegated agents: the 401 with `Invalid Token: delegated_actor_consent_not_found`, the 403 with `Forbidden: delegated_actor_consent_not_found`. This is distinct from "the Consent was found but has no `provision.purpose` codes," which still just produces an empty `purposeOfEvent` on an otherwise-successful request (a data-quality issue, not an authorization failure).
 
-In both cases the resulting codes are rendered into `purposeOfEvent[].coding[]` with `system` always `http://terminology.hl7.org/CodeSystem/v3-ActReason`. If the JWT has no `entitlements` array (or it is empty), or a resolved Consent has no purpose codes, `purposeOfEvent` is omitted from the audit event.
+In every case the resulting codes are rendered into `purposeOfEvent[].coding[]` with `system` always `http://terminology.hl7.org/CodeSystem/v3-ActReason`. If the JWT has no `entitlements` array (or it is empty), or a resolved Consent has no purpose codes, `purposeOfEvent` is omitted from the audit event.
 
 ### Consent Policy (agent.policy)
 
-Separately from `purposeOfEvent`, a successfully-resolved `Consent/<id>` entitlement is also recorded as-is (the raw reference, not dereferenced further) on `context.actor.consentPolicy`, and `AuditLogger.buildAgents` surfaces it as the delegated actor agent's `agent.policy` — FHIR's designated slot for "the specific patient consent, guarantor funding, etc." that authorized the event. This is the same field `hasValidConsentAsync` sets for the per-person grantor↔actor Consent in the `RelatedPerson` flow; whichever flow applies to a given actor sets it.
+Separately from `purposeOfEvent`, a successfully-resolved `Consent/<id>` entitlement is also recorded as-is (the raw reference, not dereferenced further) on `context.actor.consentPolicy`, and `AuditLogger.buildAgents` surfaces it as the delegated actor agent's `agent.policy` — FHIR's designated slot for "the specific patient consent, guarantor funding, etc." that authorized the event. For a `RelatedPerson` actor, `hasValidConsentAsync` overwrites it with `Consent/<uuid>?version=<n>` when the per-request check passes. A refused request keeps the raw reference, so its error AuditEvent still names the Consent the token claimed.
 
 For example, a JWT with `"entitlements": ["FAMRQT"]` produces:
 
@@ -411,9 +482,13 @@ The generated token will contain:
     "reference": "RelatedPerson/36265db4-0da2-4436-b4e8-85bf7e52a425",
     "sub": "46265db4-0da2-4436-b4e8-85bf7e52a426"
   },
-  "entitlements": ["FAMRQT"]
+  "entitlements": ["Consent/5c3e8a71-2f4d-4b9a-8e6c-1d7f0a9b3c25", "FAMRQT"]
 }
 ```
+
+A `Consent` with that exact `id` must exist before the token is used, or every request is refused with 403. It must pass
+the checks in "Delegated Actor Consent Read" above: `patient.reference` = `Patient/person.<clientFhirPersonId>` and
+`provision.actor.reference` = the `act.reference` above.
 
 ### Generate a delegated access token (Organization actor)
 
@@ -469,7 +544,7 @@ Filtering happens at the **enrichment level** via `EnrichmentManager`, across al
 ## Config
 
 - `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS`: true/false, default `false`. When `true`, the delegated filtering rules also carry `permittedSensitiveCategories` and `resourcePermissions`, read from the Consent (see "Per-resource permissions"). Only applies while `ENABLE_DELEGATED_ACCESS_DETECTION` is on.
-- `ENABLE_DELEGATED_ACCESS_WRITES`: true/false, default `false`. When `true`, a `RelatedPerson` delegated token can create, update, patch and `$merge`, for an operation listed in `WRITE_PIPELINE_OPERATIONS`, bounded by the token's v2 letter scopes and the Consent's per-resource letters. When `false`, every delegated write is a 403. Ignored (read as off) while `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS` is off. See "Delegated writes".
+- `ENABLE_DELEGATED_ACCESS_WRITES`: true/false, default `false`. When `true`, a `RelatedPerson` delegated token can create, update, patch and `$merge`, bounded by the token's v2 letter scopes and the Consent's per-resource letters. When `false`, every delegated write is a 403. Ignored (read as off) while `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS` is off. See "Delegated writes".
 - `ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS`: true/false, default `false`. When `true`, a `RelatedPerson` delegated read (`r`, `s`) also needs the Consent's letters for the resource type, through the same decision function as a write. When `false`, reads are not restricted by the Consent's letters. Ignored (read as off) while `ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS` is off.
 - `ENABLE_DELEGATED_V2_SCOPES_ONLY`: true/false, default `false`. When `true`, a `RelatedPerson` delegated token keeps only SMART v2 letter scopes (for example `patient/Observation.rs`); v1 `.read`, `.write` and `.*` scopes on `patient/`, `user/`, `access/`, `system/` and `admin/` are dropped. A token left with no `patient/` scope is refused with 401. `Organization` actors and tokens without a delegated actor are unchanged. Turn it on together with `ENABLE_SMART_V2_CRUDS_SCOPES`. If that flag is off, the delegate passes login but every request is 403. Only applies while `ENABLE_DELEGATED_ACCESS_DETECTION` is on.
 - `DELEGATED_ORGANIZATION_ACTOR_ALLOWED_OPERATIONS`: `<ResourceType>:<operation>` pairs an `Organization` actor may call (default `Person:everything`). See "Organization actors" above.

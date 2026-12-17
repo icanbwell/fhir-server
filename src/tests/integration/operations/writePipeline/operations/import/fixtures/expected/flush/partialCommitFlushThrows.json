@@ -10,12 +10,12 @@
       "fhir_import.outcome": "failed"
     },
     {
-      "fhir_import.resources_created": 1,
-      "fhir_import.resources_updated": 1,
+      "fhir_import.resources_created": 2,
+      "fhir_import.resources_updated": 0,
       "fhir_import.resources_failed": 0
     }
   ],
-  "readAttempts": 3,
+  "readAttempts": 1,
   "stored": {
     "Patient_4_0_0": [
       {
@@ -208,7 +208,7 @@
         "display": "Query",
         "id": "e896a34e-1806-5b5a-9b10-3ca6e97d6ccf"
       },
-      "action": "U",
+      "action": "C",
       "entity": [
         {
           "what": {

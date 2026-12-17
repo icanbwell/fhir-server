@@ -13,11 +13,6 @@ const { isUuid } = require('../../../../../../utils/uid.util');
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 /**
- * The environment variable the path switch changes, restored after every test.
- */
-const ENVIRONMENT_KEYS = ['WRITE_PIPELINE_OPERATIONS'];
-
-/**
  * The headers of a caller who may create resources owned by `client` only, so that a resource
  * owned by `other-client` is rejected by the access check with 403 once it passes validation.
  */
@@ -27,13 +22,6 @@ const OTHER_TENANT_HEADERS = getHeaders('user/*.* access/client.*');
  * Stands in for the id the server generated for the rejected resource, which differs on every run.
  */
 const GENERATED_ID_PLACEHOLDER = '<generated-id>';
-
-/**
- * Sends POST to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'create' : '';
-};
 
 /**
  * Reads every document stored in the resource type's collection straight from the MongoDB
@@ -63,43 +51,18 @@ const withGeneratedIdMasked = (text) =>
         .map((token) => (isUuid(token) ? GENERATED_ID_PLACEHOLDER : token))
         .join(' ');
 
-describe('POST attachments on the old and the new write path', () => {
-    const originalEnvironment = Object.fromEntries(
-        ENVIRONMENT_KEYS.map((key) => [key, process.env[key]])
-    );
-
+describe('POST attachments', () => {
     beforeEach(async () => {
         await commonBeforeEach();
     });
 
     afterEach(async () => {
-        for (const [key, value] of Object.entries(originalEnvironment)) {
-            if (value === undefined) {
-                delete process.env[key];
-            } else {
-                process.env[key] = value;
-            }
-        }
         jest.restoreAllMocks();
         await commonAfterEach();
     });
 
-    const cases = [
-        {
-            name: 'stores no attachment for a POST rejected with 403',
-            path: 'new',
-            expectedGridFsFilesAdded: 0
-        },
-        {
-            name: 'stores no attachment for a POST rejected with 403 on the old path',
-            path: 'old',
-            expectedGridFsFilesAdded: 0
-        }
-    ];
-
-    test.each(cases)('$name', async ({ path, expectedGridFsFilesAdded }) => {
+    test('stores no attachment for a POST rejected with 403', async () => {
         const request = await createTestRequest();
-        useWritePath(path);
         const gridFsFilesBefore = await countGridFsFilesAsync();
 
         const resp = await request
@@ -117,6 +80,6 @@ describe('POST attachments on the old and the new write path', () => {
             timeoutInSeconds: 20
         });
         expect(await readStoredDocuments('DocumentReference')).toStrictEqual([]);
-        expect((await countGridFsFilesAsync()) - gridFsFilesBefore).toBe(expectedGridFsFilesAdded);
+        expect((await countGridFsFilesAsync()) - gridFsFilesBefore).toBe(0);
     });
 });

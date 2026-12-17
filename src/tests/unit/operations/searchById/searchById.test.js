@@ -363,6 +363,45 @@ describe('SearchByIdOperation', () => {
                 }
             });
 
+            test('returns the Group without reading the roster when the token has a patient scope', async () => {
+                const foundResource = {
+                    id: 'group-5',
+                    _uuid: 'uuid-group-5',
+                    resourceType: 'Group',
+                    meta: { versionId: '1', security: [] },
+                    [MONGO_GROUP_EXTENDED_FIELD]: true
+                };
+
+                mocks.databaseQueryFactory.createQuery.mockReturnValue({
+                    findAsync: jest.fn().mockResolvedValue({
+                        toArrayAsync: jest.fn().mockResolvedValue([foundResource])
+                    })
+                });
+                const requestInfo = { ...makeRequestInfo(), scope: 'patient/*.read', isUser: true };
+
+                const savedEnableExtendedGroup = process.env.ENABLE_EXTENDED_GROUP;
+                process.env.ENABLE_EXTENDED_GROUP = '1';
+                try {
+                    const result = await searchByIdOp.searchByIdAsync({
+                        requestInfo,
+                        parsedArgs: mockParsedArgs,
+                        resourceType: 'Group',
+                        res: { on: jest.fn() }
+                    });
+
+                    expect(result).toEqual(expect.objectContaining({ id: 'group-5' }));
+                    expect(mocks.mongoGroupMemberRepository.getMemberCursorAsync).not.toHaveBeenCalled();
+                    expect(mocks.searchManager.streamGroupMemberArrayAsync).not.toHaveBeenCalled();
+                    expect(mocks.enrichmentManager.enrichAsync).toHaveBeenCalledWith(
+                        expect.objectContaining({
+                            enrichmentContext: expect.objectContaining({ requestInfo })
+                        })
+                    );
+                } finally {
+                    process.env.ENABLE_EXTENDED_GROUP = savedEnableExtendedGroup;
+                }
+            });
+
             test('returns the resource normally, without streaming, when the Group is not extended storage', async () => {
                 const foundResource = {
                     id: 'group-2',

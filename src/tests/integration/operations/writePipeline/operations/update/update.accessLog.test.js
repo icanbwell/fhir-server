@@ -15,16 +15,6 @@ const { generateUUIDv5 } = require('../../../../../../utils/uid.util');
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-
-/**
- * The environment variable the path switch changes, restored after every test.
- */
-const ENVIRONMENT_KEYS = ['WRITE_PIPELINE_OPERATIONS'];
-
-/**
  * The most times the access log spy is checked for the request's call, once the response is in.
  */
 const MAX_ACCESS_LOG_POLLS = 50;
@@ -111,19 +101,6 @@ const failedEntry = ({ id, uuid, sourceAssigningAuthority, resourceType, operati
 });
 
 /**
- * Sends PUT to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'update' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((path) => ({ ...testCase, path })));
-
-/**
  * Replaces the test container's mock access logger with the real `AccessLogger`.
  */
 const registerRealAccessLogger = (container) => {
@@ -137,7 +114,7 @@ const registerRealAccessLogger = (container) => {
 };
 
 /**
- * Stores a resource that a case needs to exist already, through `$merge` on the old path.
+ * Stores a resource that a case needs to exist already, through `$merge`.
  */
 const storeResource = (request, resource) =>
     request.post(`/4_0_0/${resource.resourceType}/$merge`).send(resource).set(getHeaders());
@@ -173,31 +150,12 @@ const waitForAccessLogCallsAsync = async (logAccessLogAsync, expectedCalls = 1) 
 const loggedOperationResult = (operationResult) =>
     operationResult === undefined ? undefined : JSON.parse(JSON.stringify(operationResult));
 
-/**
- * Returns the operation result a case must log on the given path: the case's
- * `expectedOperationResultByPath` entry for that path when it has one, else its
- * `expectedOperationResult`.
- */
-const operationResultFor = ({ expectedOperationResult, expectedOperationResultByPath, path }) =>
-    expectedOperationResultByPath?.[path] ?? expectedOperationResult;
-
-describe('PUT access log on the old and the new write path', () => {
-    const originalEnvironment = Object.fromEntries(
-        ENVIRONMENT_KEYS.map((key) => [key, process.env[key]])
-    );
-
+describe('PUT access log', () => {
     beforeEach(async () => {
         await commonBeforeEach();
     });
 
     afterEach(async () => {
-        for (const [key, value] of Object.entries(originalEnvironment)) {
-            if (value === undefined) {
-                delete process.env[key];
-            } else {
-                process.env[key] = value;
-            }
-        }
         jest.restoreAllMocks();
         await commonAfterEach();
     });
@@ -302,23 +260,14 @@ describe('PUT access log on the old and the new write path', () => {
                 { system: 'https://www.icanbwell.com/access', code: 'client' }
             ]),
             status: 400,
-            expectedOperationResultByPath: {
-                old: [
-                    failedEntry({
-                        id: patientByUuidResource.id,
-                        resourceType: 'Patient',
-                        operationOutcome: missingOwnerOutcome(patientByUuidResource.id)
-                    })
-                ],
-                new: [
-                    failedEntry({
-                        id: patientByUuidResource.id,
-                        uuid: patientByUuidResource.id,
-                        resourceType: 'Patient',
-                        operationOutcome: missingOwnerOutcome(patientByUuidResource.id)
-                    })
-                ]
-            }
+            expectedOperationResult: [
+                failedEntry({
+                    id: patientByUuidResource.id,
+                    uuid: patientByUuidResource.id,
+                    resourceType: 'Patient',
+                    operationOutcome: missingOwnerOutcome(patientByUuidResource.id)
+                })
+            ]
         },
         {
             name: 'invalidSchemaOnExisting logs the failed entry of the stored non-uuid id',
@@ -339,24 +288,15 @@ describe('PUT access log on the old and the new write path', () => {
             name: 'invalidSchemaOnNew logs the failed entry of a non-uuid id that is not stored',
             body: variant(patientResource, { birthDate: 'not-a-date' }),
             status: 400,
-            expectedOperationResultByPath: {
-                old: [
-                    failedEntry({
-                        id: patientResource.id,
-                        resourceType: 'Patient',
-                        operationOutcome: invalidBirthDateOutcome(patientResource.id)
-                    })
-                ],
-                new: [
-                    failedEntry({
-                        id: patientResource.id,
-                        uuid: PATIENT_UUID,
-                        sourceAssigningAuthority: 'client',
-                        resourceType: 'Patient',
-                        operationOutcome: invalidBirthDateOutcome(patientResource.id)
-                    })
-                ]
-            }
+            expectedOperationResult: [
+                failedEntry({
+                    id: patientResource.id,
+                    uuid: PATIENT_UUID,
+                    sourceAssigningAuthority: 'client',
+                    resourceType: 'Patient',
+                    operationOutcome: invalidBirthDateOutcome(patientResource.id)
+                })
+            ]
         },
         {
             name: 'invalidSchemaOnExistingUuidId logs the failed entry of the stored uuid id',
@@ -364,46 +304,31 @@ describe('PUT access log on the old and the new write path', () => {
             previous: [patientByUuidResource],
             body: variant(patientByUuidResource, { birthDate: 'not-a-date' }),
             status: 400,
-            expectedOperationResultByPath: {
-                old: [
-                    failedEntry({
-                        id: patientByUuidResource.id,
-                        uuid: patientByUuidResource.id,
-                        sourceAssigningAuthority: 'client',
-                        resourceType: 'Patient',
-                        operationOutcome: invalidBirthDateOutcome(patientByUuidResource.id)
-                    })
-                ],
-                new: [
-                    failedEntry({
-                        id: patientByUuidResource.id,
-                        uuid: patientByUuidResource.id,
-                        resourceType: 'Patient',
-                        operationOutcome: invalidBirthDateOutcome(patientByUuidResource.id)
-                    })
-                ]
-            }
+            expectedOperationResult: [
+                failedEntry({
+                    id: patientByUuidResource.id,
+                    uuid: patientByUuidResource.id,
+                    resourceType: 'Patient',
+                    operationOutcome: invalidBirthDateOutcome(patientByUuidResource.id)
+                })
+            ]
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path', async ({
-        path,
+    test.each(cases)('$name', async ({
         id = patientResource.id,
         previous = [],
         body,
         status,
-        expectedOperationResult,
-        expectedOperationResultByPath
+        expectedOperationResult
     }) => {
         const request = await createTestRequest(registerRealAccessLogger);
         const logAccessLogAsync = jest.spyOn(getTestContainer().accessLogger, 'logAccessLogAsync');
-        useWritePath('old');
         for (const resource of previous) {
             await storeResource(request, resource).expect(200);
         }
         await waitForAccessLogCallsAsync(logAccessLogAsync, previous.length);
         logAccessLogAsync.mockClear();
-        useWritePath(path);
 
         const resp = await request.put(`/4_0_0/Patient/${id}`).send(body).set(getHeaders());
 
@@ -415,8 +340,6 @@ describe('PUT access log on the old and the new write path', () => {
             const stored = await readStoredDocuments('Patient');
             expect(stored.map((document) => document._uuid)).toStrictEqual([PATIENT_UUID]);
         }
-        expect(loggedOperationResult(calls[0].operationResult)).toStrictEqual(
-            operationResultFor({ expectedOperationResult, expectedOperationResultByPath, path })
-        );
+        expect(loggedOperationResult(calls[0].operationResult)).toStrictEqual(expectedOperationResult);
     });
 });

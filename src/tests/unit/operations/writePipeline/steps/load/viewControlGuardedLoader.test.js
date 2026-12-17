@@ -1,7 +1,7 @@
 const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
 const { ViewControlGuardedLoader } = require('../../../../../../operations/writePipeline/steps/load/viewControlGuardedLoader');
-const { PatientDataViewControlExclusion } = require('../../../../../../utils/patientDataViewControlExclusion');
-const { NotFoundError } = require('../../../../../../utils/httpErrors');
+const { PatientDataViewControlExclusion, createHiddenResourceForbiddenError } = require('../../../../../../utils/patientDataViewControlExclusion');
+const { ForbiddenError } = require('../../../../../../utils/httpErrors');
 const { WriteItem, WRITE_ITEM_STATUS } = require('../../../../../../operations/writePipeline/writeItem');
 const { WriteContext } = require('../../../../../../operations/writePipeline/writeContext');
 const { WRITE_FAILURE_STAGE } = require('../../../../../../operations/writePipeline/writeFailure');
@@ -82,8 +82,8 @@ describe('ViewControlGuardedLoader', () => {
         expect(assertNotHiddenAsync).toHaveBeenCalledWith(expect.objectContaining({ id: 'requested-id' }));
     });
 
-    test('fails the item at the lookup stage with the not-found error when its stored document is hidden', async () => {
-        const hiddenError = new NotFoundError(new Error('Resource not found: CarePlan/requested-id'));
+    test('fails the item at the lookup stage with the forbidden error when its stored document is hidden', async () => {
+        const hiddenError = createHiddenResourceForbiddenError('Access to CarePlan/requested-id is forbidden');
         assertNotHiddenAsync.mockRejectedValue(hiddenError);
         const item = buildItem();
 
@@ -98,7 +98,7 @@ describe('ViewControlGuardedLoader', () => {
     test('fails only the hidden item of a batch', async () => {
         assertNotHiddenAsync
             .mockResolvedValueOnce(undefined)
-            .mockRejectedValueOnce(new NotFoundError(new Error('hidden')));
+            .mockRejectedValueOnce(createHiddenResourceForbiddenError('hidden'));
         const [first, second] = [buildItem(0), buildItem(1)];
 
         await loader.loadAsync({ items: [first, second], context: buildContext() });
@@ -177,7 +177,8 @@ describe('ViewControlGuardedLoader', () => {
 
     test.each([
         ['a lookup error', new Error('consent store unavailable')],
-        ['a forbidden error', Object.assign(new Error('forbidden'), { statusCode: 403 })]
+        ['a forbidden error from the lookup', new ForbiddenError('the caller cannot search Consents')],
+        ['a not-found error from the lookup', Object.assign(new Error('Person not found'), { statusCode: 404 })]
     ])('propagates %s and fails the request (fail closed)', async (_name, error) => {
         assertNotHiddenAsync.mockRejectedValue(error);
         const item = buildItem();

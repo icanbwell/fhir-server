@@ -25,9 +25,9 @@
  *  - INV-G4: conditional registrations (kafkaClient, kafkaClientV2, clickHouseClientManager, ...)
  *    must resolve to the flag-appropriate implementation, not silently default to the "real" one
  *    when a feature is disabled (which would attempt real I/O in every environment).
- *  - INV-G5: preSaveHandlers documented ordering constraints (UuidColumnHandler after
- *    SourceAssigningAuthorityColumnHandler, ReferenceGlobalIdHandler after both) must hold, since
- *    getting this backwards silently corrupts every written resource's uuid/reference fields.
+ *  - INV-G5: preSaveHandlers documented ordering constraint (UuidColumnHandler after
+ *    SourceAssigningAuthorityColumnHandler) must hold, since getting this backwards silently
+ *    corrupts every written resource's uuid field.
  */
 
 const { describe, test, expect, jest: jestObj } = require('@jest/globals');
@@ -66,11 +66,9 @@ const { FhirOperationsManager } = require('../../operations/fhirOperationsManage
 const { SearchBundleOperation } = require('../../operations/search/searchBundle');
 const { MergeOperation } = require('../../operations/merge/merge');
 const { MergeManager } = require('../../operations/merge/mergeManager');
-const { FastDatabaseBulkInserter } = require('../../dataLayer/fastDatabaseBulkInserter');
 const { MongoBulkWriteExecutor } = require('../../dataLayer/bulkWriteExecutors/mongoBulkWriteExecutor');
 const { SourceAssigningAuthorityColumnHandler } = require('../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
 const { UuidColumnHandler } = require('../../preSaveHandlers/handlers/uuidColumnHandler');
-const { ReferenceGlobalIdHandler } = require('../../preSaveHandlers/handlers/referenceGlobalIdHandler');
 const { OperationAccessManager } = require('../../utils/operationAccessManager');
 const { CMSManager } = require('../../utils/cmsManager');
 const { DelegatedAccessManager } = require('../../utils/delegatedAccessManager');
@@ -96,6 +94,7 @@ const { InsertBuilder } = require('../../operations/writePipeline/steps/build/in
 const { ReplaceBuilder } = require('../../operations/writePipeline/steps/build/replaceBuilder');
 const { MERGE_WRITE_PROFILE } = require('../../operations/writePipeline/operations/merge/profile');
 const { CREATE_WRITE_PROFILE } = require('../../operations/writePipeline/operations/create/profile');
+const { CreateResponder } = require('../../operations/writePipeline/operations/create/responder');
 const { UPDATE_WRITE_PROFILE } = require('../../operations/writePipeline/operations/update/profile');
 const { UpdateResponder } = require('../../operations/writePipeline/operations/update/responder');
 const { PATCH_WRITE_PROFILE } = require('../../operations/writePipeline/operations/patch/profile');
@@ -111,14 +110,18 @@ const { PatchBuilder } = require('../../operations/writePipeline/steps/build/pat
 const { PatchWriter } = require('../../operations/writePipeline/steps/write/patchWriter');
 const {
     ADMIN_LINK_WRITE_PROFILE,
+    ADMIN_LINK_CLEANUP_WRITE_PROFILE,
     ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
 } = require('../../operations/writePipeline/operations/admin/profile');
 const { ADMIN_OPERATIONS } = require('../../operations/writePipeline/operations/admin/adminOperations');
 const { AdminResponder } = require('../../operations/writePipeline/operations/admin/responder');
 const { ValidateResultStep } = require('../../operations/writePipeline/steps/validateResultStep');
 const { AdminTargetLoader } = require('../../operations/writePipeline/steps/load/adminTargetLoader');
+const { AnyTenantFinder } = require('../../operations/writePipeline/steps/load/anyTenantFinder');
 const { AdminTargetsAccessChecker } = require('../../operations/writePipeline/steps/access/adminTargetsAccessChecker');
 const { AdminResultAccessChecker } = require('../../operations/writePipeline/steps/access/adminResultAccessChecker');
+const { AccessTagChangeChecker } = require('../../operations/writePipeline/steps/access/accessTagChangeChecker');
+const { DelegatedResultAccessChecker } = require('../../operations/writePipeline/steps/access/delegatedResultAccessChecker');
 const { AdminBuilder } = require('../../operations/writePipeline/steps/build/adminBuilder');
 const { AdminWriteRunner } = require('../../admin/adminWriteRunner');
 const { ImportResponder } = require('../../operations/writePipeline/operations/import/responder');
@@ -273,22 +276,20 @@ describe('createContainer', () => {
         expect(manager.mergeOperation).toBe(container.mergeOperation);
     });
 
-    test('mergeManager is wired to the fast bulk inserter under the databaseBulkInserter property', () => {
+    test('the bulk import Task state machine writes through the import Task writer', () => {
         const container = createContainer();
         expect(container.mergeManager).toBeInstanceOf(MergeManager);
-        expect(container.mergeManager.databaseBulkInserter).toBeInstanceOf(FastDatabaseBulkInserter);
-        expect(container.mergeManager.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
+        expect(container.bulkImportTaskStateMachine.importTaskWriter).toBe(container.importTaskWriter);
+        expect(container.importTaskWriter.writePipeline).toBe(container.writePipeline);
     });
 
-    test.each(['createOperation', 'updateOperation', 'patchOperation'])(
-        '%s is wired to the fast bulk inserter under the databaseBulkInserter property',
-        (operationName) => {
-            const container = createContainer();
-            const operation = container[operationName];
-            expect(operation.databaseBulkInserter).toBeInstanceOf(FastDatabaseBulkInserter);
-            expect(operation.databaseBulkInserter).toBe(container.fastDatabaseBulkInserter);
-        }
-    );
+    test('createOperation is wired to the write pipeline and the create responder', () => {
+        const container = createContainer();
+        const operation = container.createOperation;
+        expect(operation.writePipeline).toBe(container.writePipeline);
+        expect(operation.createResponder).toBeInstanceOf(CreateResponder);
+        expect(operation.createResponder).toBe(container.createResponder);
+    });
 
     test('writePipeline registers the url identify, replace build and httpPreconditions write variants', () => {
         const container = createContainer();
@@ -304,11 +305,10 @@ describe('createContainer', () => {
         expect(write.httpPreconditions.writer.versionedWriter).toBeInstanceOf(VersionedWriter);
     });
 
-    test('updateOperation is wired to the write pipeline, its switch and the update responder', () => {
+    test('updateOperation is wired to the write pipeline and the update responder', () => {
         const container = createContainer();
         const operation = container.updateOperation;
         expect(operation.writePipeline).toBe(container.writePipeline);
-        expect(operation.writePipelineSwitch).toBe(container.writePipelineSwitch);
         expect(operation.updateResponder).toBeInstanceOf(UpdateResponder);
         expect(operation.updateResponder).toBe(container.updateResponder);
         expect(container.writePipeline.registeredProfiles.has(UPDATE_WRITE_PROFILE)).toBe(true);
@@ -350,11 +350,10 @@ describe('createContainer', () => {
         expect(pipeline.findExistingStep.existingResourceLoader).toBeInstanceOf(BulkPreloadLoader);
     });
 
-    test('patchOperation is wired to the write pipeline, its switch and the patch responder', () => {
+    test('patchOperation is wired to the write pipeline and the patch responder', () => {
         const container = createContainer();
         const operation = container.patchOperation;
         expect(operation.writePipeline).toBe(container.writePipeline);
-        expect(operation.writePipelineSwitch).toBe(container.writePipelineSwitch);
         expect(operation.patchResponder).toBeInstanceOf(PatchResponder);
         expect(operation.patchResponder).toBe(container.patchResponder);
         expect(container.writePipeline.registeredProfiles.has(PATCH_WRITE_PROFILE)).toBe(true);
@@ -366,10 +365,25 @@ describe('createContainer', () => {
         expect(step).toBeInstanceOf(DelegatedAccessCheckStep);
         expect(step.delegatedAccessRulesManager).toBe(container.delegatedAccessRulesManager);
         expect(step.scopesValidator).toBe(container.scopesValidator);
+        expect(step.delegatedWriteFilterGate).toBe(container.delegatedWriteFilterGate);
     });
 
     test('writePipeline still resolves the $merge and create profiles to their steps', () => {
-        const pipeline = createContainer().writePipeline;
+        const container = createContainer();
+        const pipeline = container.writePipeline;
+        expect(MERGE_WRITE_PROFILE.variants).toStrictEqual({
+            findExisting: 'bulkViewControlMerge',
+            accessOnResult: 'delegated'
+        });
+        expect(pipeline.stepVariants.accessOnResult.delegated).toBeInstanceOf(AccessCheckStep);
+        const mergeChecker = pipeline.stepVariants.accessOnResult.delegated.accessChecker;
+        expect(mergeChecker).toBeInstanceOf(DelegatedResultAccessChecker);
+        expect(mergeChecker.delegatedWriteFilterGate).toBe(container.delegatedWriteFilterGate);
+        expect(mergeChecker.accessTagChangeChecker).toBeNull();
+        const patchChecker = pipeline.accessOnResultStep.accessChecker;
+        expect(patchChecker).toBeInstanceOf(DelegatedResultAccessChecker);
+        expect(patchChecker.delegatedWriteFilterGate).toBe(container.delegatedWriteFilterGate);
+        expect(patchChecker.accessTagChangeChecker).toBeInstanceOf(AccessTagChangeChecker);
         expect(pipeline.identifyStep.identityResolver).toBeInstanceOf(SourceIdentityResolver);
         expect(pipeline.buildDocumentStep.builder).toBeInstanceOf(SmartMergeBuilder);
         expect(pipeline.writeStep.writer).toBeInstanceOf(VersionedWriter);
@@ -384,7 +398,14 @@ describe('createContainer', () => {
             name: 'patch',
             accessRequested: 'u',
             action: 'patch',
-            off: ['identify', 'prepareBody', 'validateIncoming', 'validateNewResource', 'validateAgainstStored'],
+            off: [
+                'identify',
+                'prepareBody',
+                'validateIncoming',
+                'validateNewResource',
+                'serialize',
+                'validateAgainstStored'
+            ],
             variants: {
                 findExisting: 'search',
                 accessBeforeBuild: 'stored',
@@ -406,6 +427,7 @@ describe('createContainer', () => {
                 'prepareBody',
                 'validateIncoming',
                 'validateNewResource',
+                'serialize',
                 'validateAgainstStored'
             ],
             variants: {
@@ -428,6 +450,7 @@ describe('createContainer', () => {
                 'prepareBody',
                 'validateIncoming',
                 'validateNewResource',
+                'serialize',
                 'validateAgainstStored'
             ],
             variants: {
@@ -438,6 +461,41 @@ describe('createContainer', () => {
                 accessOnResult: 'admin'
             }
         });
+    });
+
+    test('the admin link cleanup profile is the admin link profile with the Person found in any tenant and both access checks and the result validation off', () => {
+        expect(ADMIN_LINK_CLEANUP_WRITE_PROFILE).toStrictEqual({
+            name: 'adminLinkCleanup',
+            accessRequested: 'u',
+            action: 'admin',
+            off: [
+                'scopeCheck',
+                'identify',
+                'prepareBody',
+                'validateIncoming',
+                'validateNewResource',
+                'serialize',
+                'validateAgainstStored',
+                'accessBeforeBuild',
+                'validateResult',
+                'accessOnResult'
+            ],
+            variants: {
+                findExisting: 'adminTargetsAnyTenant',
+                buildDocument: 'admin'
+            }
+        });
+    });
+
+    test('writePipeline registers the cleanup profile and finds its Person with a loader that reads any tenant', () => {
+        const container = createContainer();
+        const { findExisting } = container.writePipeline.stepVariants;
+
+        expect(container.writePipeline.registeredProfiles.has(ADMIN_LINK_CLEANUP_WRITE_PROFILE)).toBe(true);
+        const loader = findExisting.adminTargetsAnyTenant.existingResourceLoader;
+        expect(loader).toBeInstanceOf(AdminTargetLoader);
+        expect(loader.targetFinder).toBeInstanceOf(AnyTenantFinder);
+        expect(container.adminTargetLoader.targetFinder).toBe(container.accessFilteredFinder);
     });
 
     test('writePipeline registers both admin profiles and wires the admin variants to the registered admin services', () => {
@@ -471,9 +529,13 @@ describe('createContainer', () => {
     });
 
     test.each(Object.keys(ADMIN_OPERATIONS))(
-        'the %s admin operation runs under one of the two admin profiles',
+        'the %s admin operation runs under one of the admin profiles',
         (operationName) => {
-            expect([ADMIN_LINK_WRITE_PROFILE.name, ADMIN_PATIENT_REFERENCE_WRITE_PROFILE.name]).toContain(
+            expect([
+                ADMIN_LINK_WRITE_PROFILE.name,
+                ADMIN_LINK_CLEANUP_WRITE_PROFILE.name,
+                ADMIN_PATIENT_REFERENCE_WRITE_PROFILE.name
+            ]).toContain(
                 ADMIN_OPERATIONS[`${operationName}`].profile
             );
         }
@@ -491,10 +553,9 @@ describe('createContainer', () => {
         expect(runner.requestSpecificCache).toBe(container.requestSpecificCache);
     });
 
-    test('adminPersonPatientLinkManager is wired to the write pipeline switch and the admin write runner', () => {
+    test('adminPersonPatientLinkManager is wired to the admin write runner', () => {
         const container = createContainer();
         const manager = container.adminPersonPatientLinkManager;
-        expect(manager.writePipelineSwitch).toBe(container.writePipelineSwitch);
         expect(manager.adminWriteRunner).toBe(container.adminWriteRunner);
     });
 
@@ -511,20 +572,17 @@ describe('createContainer', () => {
         expect(writer.customTracer).toBe(container.customTracer);
     });
 
-    test('preSaveManager orders SourceAssigningAuthorityColumnHandler before UuidColumnHandler before ReferenceGlobalIdHandler', () => {
+    test('preSaveManager orders SourceAssigningAuthorityColumnHandler before UuidColumnHandler', () => {
         // preSave.js's factory comment: "UuidColumnHandler MUST come after
-        // SourceAssigningAuthorityColumnHandler since it uses sourceAssigningAuthority value" and
-        // "ReferenceGlobalIdHandler should come after SourceAssigningAuthorityColumnHandler and
-        // UuidColumnHandler". If a future edit reorders these, resources get uuid/reference-global-id
-        // fields computed from a stale/absent sourceAssigningAuthority -- a silent data-quality bug.
+        // SourceAssigningAuthorityColumnHandler since it uses sourceAssigningAuthority value".
+        // If a future edit reorders these, resources get uuid fields computed from a stale/absent
+        // sourceAssigningAuthority -- a silent data-quality bug.
         const container = createContainer();
         const handlers = container.preSaveManager.preSaveHandlers;
         const idxSAA = handlers.findIndex((h) => h instanceof SourceAssigningAuthorityColumnHandler);
         const idxUuid = handlers.findIndex((h) => h instanceof UuidColumnHandler);
-        const idxRef = handlers.findIndex((h) => h instanceof ReferenceGlobalIdHandler);
         expect(idxSAA).toBeGreaterThanOrEqual(0);
         expect(idxUuid).toBeGreaterThan(idxSAA);
-        expect(idxRef).toBeGreaterThan(idxUuid);
     });
 
     test('accessManager wires accessProviders to the shared cmsManager/delegatedAccessManager/resourceOperationAccessProvider singletons, in order', () => {

@@ -1,6 +1,9 @@
 /**
- * A user token's PATCH, PUT and `$merge` on a resource the user's `dataConnectionViewControl` Consent hides is
- * a 404 identical to a missing resource (for `$merge`, a not-found entry in its result), and writes nothing. A visible resource is written as before.
+ * A user token's PATCH on a resource the user's `dataConnectionViewControl` Consent hides is a 404 identical to
+ * a missing resource, and writes nothing. A PUT or `$merge` of it is a 403 (for `$merge`, a forbidden entry in
+ * its result), because a missing id is created and a 404 would read as "nothing is stored here". A visible
+ * resource is written as before. Group is read-only for a patient-scoped token, so a PATCH of a Group is a 403
+ * whether it is hidden or visible, refused before the Group is looked up.
  * Service and admin tokens, and users of clients that are not enrolled, are unchanged. A failed
  * Consent lookup fails the request. All data is synthetic.
  */
@@ -45,6 +48,8 @@ const SECURITY = [
 const HIDDEN_GROUP = 'vc-group-hidden';
 const VISIBLE_GROUP = 'vc-group-visible';
 const HIDDEN_GROUP_UUID = generateUUIDv5(`${HIDDEN_GROUP}|${OWNER}`);
+const VISIBLE_GROUP_UUID = generateUUIDv5(`${VISIBLE_GROUP}|${OWNER}`);
+const GROUP_WRITE_REFUSED = 'Write not allowed for Group using patient scope';
 const group = (id) => ({
     resourceType: 'Group',
     id,
@@ -75,18 +80,8 @@ const composition = () => ({
     ]
 });
 
-/**
- * The write paths under test. `old` is the code a deployment without the write pipeline runs.
- */
-const WRITE_PATHS = ['old', 'new'];
-
-const useWritePath = (writePath) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = writePath === 'new' ? 'update,patch,merge' : '';
-};
-
-describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and PUT (%s write path)', (writePath) => {
+describe('dataConnectionViewControl Consent on user PATCH and PUT', () => {
     let savedEnrolled;
-    let savedPipeline;
     let request;
 
     const merge = async (type, resource) => {
@@ -129,12 +124,10 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             id: 'data-group', meaning: 'instance', reference: { reference: `Group/${HIDDEN_GROUP}` }
         });
         await merge('Consent', consent);
-        useWritePath(writePath);
     }
 
     beforeEach(async () => {
         savedEnrolled = process.env.CLIENTS_WITH_DATA_CONNECTION_VIEW_CONTROL;
-        savedPipeline = process.env.WRITE_PIPELINE_OPERATIONS;
         process.env.CLIENTS_WITH_DATA_CONNECTION_VIEW_CONTROL = OWNER;
         await commonBeforeEach();
     });
@@ -148,7 +141,6 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             }
         };
         restore('CLIENTS_WITH_DATA_CONNECTION_VIEW_CONTROL', savedEnrolled);
-        restore('WRITE_PIPELINE_OPERATIONS', savedPipeline);
         await commonAfterEach();
     });
 
@@ -158,15 +150,22 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
         });
 
         test.each([
-            ['PATCH by uuid', () => patchTitle(HIDDEN_UUID, userHeaders())],
-            ['PATCH by source id', () => patchTitle(HIDDEN, userHeaders())],
-            ['PUT by uuid', () => putTitle(HIDDEN_UUID, 'carePlan.json', userHeaders())],
-            ['PUT by source id and authority', () => putTitle(`${HIDDEN}|${OWNER}`, 'carePlan.json', userHeaders(), HIDDEN)]
-        ])('%s of the hidden resource is a 404 and writes nothing', async (_name, send) => {
+            ['PATCH by uuid', 404, () => patchTitle(HIDDEN_UUID, userHeaders())],
+            ['PATCH by source id', 404, () => patchTitle(HIDDEN, userHeaders())],
+            ['PUT by uuid', 403, () => putTitle(HIDDEN_UUID, 'carePlan.json', userHeaders())],
+            ['PUT by source id and authority', 403, () => putTitle(`${HIDDEN}|${OWNER}`, 'carePlan.json', userHeaders(), HIDDEN)]
+        ])('%s of the hidden resource is a %i and writes nothing', async (_name, status, send) => {
             const resp = await send();
 
-            expect(resp.status).toBe(404);
+            expect(resp.status).toBe(status);
             await expectHiddenUnchanged();
+        });
+
+        test('the 403 for a hidden resource on PUT does not mention the Consent', async () => {
+            const resp = await putTitle(HIDDEN_UUID, 'carePlan.json', userHeaders());
+
+            expect(resp.status).toBe(403);
+            expect(JSON.stringify(resp.body).toLowerCase()).not.toContain('consent');
         });
 
         test('the 404 for a hidden resource is identical to the 404 for a missing one', async () => {
@@ -197,7 +196,7 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             expect((await storedCarePlans())[VISIBLE].title).toBe(NEW_TITLE);
         });
 
-        test('PUT by uuid of a hidden stored resource that has no meta is a 404 and inserts nothing', async () => {
+        test('PUT by uuid of a hidden stored resource that has no meta is a 403 and inserts nothing', async () => {
             // a stored document without meta is "not found" to the old PUT's update branch, which then inserts
             const db = await getTestContainer().mongoDatabaseManager.getClientDbAsync();
             const unset = await db.collection('CarePlan_4_0_0').updateOne(
@@ -207,7 +206,7 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
 
             const resp = await putTitle(HIDDEN_UUID, 'carePlan.json', userHeaders());
 
-            expect(resp.status).toBe(404);
+            expect(resp.status).toBe(403);
             const documents = await db.collection('CarePlan_4_0_0').find({}).toArray();
             expect(documents.map((d) => d._uuid).sort()).toEqual([HIDDEN_UUID, expect.any(String)].sort());
             expect(documents.find((d) => d._uuid === HIDDEN_UUID).title).toBe(ORIGINAL_TITLE);
@@ -217,26 +216,30 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
         test.each([
             ['by source id', HIDDEN_GROUP],
             ['by uuid', HIDDEN_GROUP_UUID]
-        ])('PATCH with member operations on the hidden Group %s is a 404 and changes no member', async (_name, id) => {
+        ])('PATCH with member operations on the hidden Group %s is a 403 and changes no member', async (_name, id) => {
             const resp = await request
                 .patch(`/4_0_0/Group/${id}`)
                 .send(ADD_MEMBER)
                 .set({ ...userHeaders(), 'Content-Type': JSON_PATCH });
 
-            expect(resp.status).toBe(404);
+            expect(resp.status).toBe(403);
+            expect(resp.body.issue[0].diagnostics).toContain(GROUP_WRITE_REFUSED);
             const stored = await request.get(`/4_0_0/Group/${HIDDEN_GROUP_UUID}`).set(getHeaders());
             expect(stored.body.member).toHaveLength(1);
             expect(stored.body.meta.versionId).toBe('1');
         });
 
-        test('PATCH with member operations on a visible Group is written as before', async () => {
+        test('PATCH with member operations on a visible Group is a 403 and changes no member', async () => {
             const resp = await request
                 .patch(`/4_0_0/Group/${VISIBLE_GROUP}`)
                 .send(ADD_MEMBER)
                 .set({ ...userHeaders(), 'Content-Type': JSON_PATCH });
 
-            expect(resp.status).toBe(200);
-            expect(resp.body.member).toHaveLength(2);
+            expect(resp.status).toBe(403);
+            expect(resp.body.issue[0].diagnostics).toContain(GROUP_WRITE_REFUSED);
+            const stored = await request.get(`/4_0_0/Group/${VISIBLE_GROUP_UUID}`).set(getHeaders());
+            expect(stored.body.member).toHaveLength(1);
+            expect(stored.body.meta.versionId).toBe('1');
         });
 
         const sectionIds = (body) => (body.section || []).map((x) => x.id);
@@ -300,14 +303,15 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             return request.post('/4_0_0/CarePlan/1/$merge').send(body).set(headers);
         };
 
-        test('$merge of the hidden resource reports not found and writes nothing', async () => {
+        test('$merge of the hidden resource reports forbidden and writes nothing', async () => {
             const id = HIDDEN;
             const resp = await mergeTitle(id, 'carePlan.json', userHeaders());
 
             const [entry] = [].concat(resp.body);
             expect(entry.created).toBe(false);
             expect(entry.updated).toBe(false);
-            expect(JSON.stringify(entry)).toContain(`Resource not found: CarePlan/${id}`);
+            expect(JSON.stringify(entry)).toContain(`Access to CarePlan/${id} is forbidden`);
+            expect(entry.issue.code).toBe('forbidden');
             await expectHiddenUnchanged();
         });
 
@@ -341,7 +345,7 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             expect(stored[VISIBLE].title).toBe(NEW_TITLE);
         });
 
-        test('a failed Consent lookup fails the whole $merge request on both write paths and writes nothing', async () => {
+        test('a failed Consent lookup fails the whole $merge request and writes nothing', async () => {
             const spy = jestObj.spyOn(PatientDataViewControlManager.prototype, 'getConsentAsync')
                 .mockRejectedValue(new Error('consent store unavailable'));
             try {
@@ -377,11 +381,11 @@ describe.each(WRITE_PATHS)('dataConnectionViewControl Consent on user PATCH and 
             expect(stored[VISIBLE].title).not.toBe(NEW_TITLE);
         });
 
-        test('PUT to a hidden id is a 404 while PUT to an id nothing stored is a create', async () => {
+        test('PUT to a hidden id is a 403 while PUT to an id nothing stored is a create', async () => {
             const hidden = await putTitle(HIDDEN_UUID, 'carePlan.json', userHeaders());
             const missing = await putTitle('care-plan-new', 'carePlan2.json', userHeaders());
 
-            expect(hidden.status).toBe(404);
+            expect(hidden.status).toBe(403);
             expect(missing.status).toBe(201);
             const stored = await storedCarePlans();
             expect(stored[HIDDEN].title).toBe(ORIGINAL_TITLE);

@@ -6,7 +6,6 @@
  */
 const DELEGATED_ACCESS_REASON = Object.freeze({
     WRITES_DISABLED: 'writes_disabled',
-    PIPELINE_NOT_ENABLED: 'pipeline_not_enabled',
     OPERATION_NOT_ALLOWED: 'operation_not_allowed',
     DELETE_REFUSED: 'delete_refused',
     ORGANIZATION_ACTOR_WRITE: 'organization_actor_write',
@@ -16,8 +15,15 @@ const DELEGATED_ACCESS_REASON = Object.freeze({
     RESOURCE_TYPE_NOT_PERMITTED: 'resource_type_not_permitted',
     SENSITIVE_LABEL_DENIED: 'sensitive_label_denied',
     SENSITIVE_LABEL_NOT_PERMITTED: 'sensitive_label_not_permitted',
-    UNCLASSIFIED_STORED: 'unclassified_stored'
+    UNCLASSIFIED_STORED: 'unclassified_stored',
+    OWN_CONSENT_WRITE: 'own_consent_write',
+    WRITE_FILTER_NOT_SATISFIED: 'write_filter_not_satisfied'
 });
+
+/**
+ * The message of the 403 a refused delegated write returns.
+ */
+const DELEGATED_ACCESS_REFUSAL_MESSAGE = 'User does not have valid permission for delegated access';
 
 const WRITE_LETTERS = ['c', 'u', 'd'];
 
@@ -57,6 +63,7 @@ function delegatedOperationKind (accessRequested) {
 
 module.exports = {
     DELEGATED_ACCESS_REASON,
+    DELEGATED_ACCESS_REFUSAL_MESSAGE,
     allowDecision,
     refuseDecision,
     delegatedOperationKind

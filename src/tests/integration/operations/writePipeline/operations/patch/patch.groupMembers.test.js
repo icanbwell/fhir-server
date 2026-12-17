@@ -32,18 +32,9 @@ const {
 } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
+ * The environment variables a case may change, restored after every test.
  */
-const PATHS = ['old', 'new'];
-
-/**
- * The environment variables a case or a path switch may change, restored after every test.
- */
-const ENVIRONMENT_KEYS = [
-    'WRITE_PIPELINE_OPERATIONS',
-    'ENABLE_EXTENDED_GROUP',
-    'GROUP_MEMBER_PROMOTION_LIMIT'
-];
+const ENVIRONMENT_KEYS = ['ENABLE_EXTENDED_GROUP', 'GROUP_MEMBER_PROMOTION_LIMIT'];
 
 /**
  * The environment variables that register the ClickHouse Group handler for the whole file,
@@ -192,34 +183,6 @@ const externalStoragePatchHeaders = () => ({
 });
 
 /**
- * Sends PATCH to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (writePath) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = writePath === 'new' ? 'patch' : '';
-};
-
-/**
- * Returns the expectation a case has on the given path: its `byPath` entry for that path merged
- * over its `expected`.
- */
-const expectationFor = ({ expected, byPath }, writePath) => ({
-    ...expected,
-    ...(byPath?.[writePath] ?? {})
-});
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) =>
-        PATHS.map((writePath) => ({
-            ...testCase,
-            path: writePath,
-            expectation: expectationFor(testCase, writePath)
-        }))
-    );
-
-/**
  * Waits for the given number of milliseconds.
  */
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -231,11 +194,10 @@ const waitForPostRequestTasks = () =>
     getTestContainer().postRequestProcessor.waitTillAllRequestsDoneAsync({ timeoutInSeconds: 20 });
 
 /**
- * Stores the Group a case starts from through `$merge` on the old path, with the given headers,
+ * Stores the Group a case starts from through `$merge`, with the given headers,
  * and waits for every post-request task it queued.
  */
 const storeGroupAsync = async (request, group, headers = getHeaders()) => {
-    useWritePath('old');
     const resp = await request.post('/4_0_0/Group/$merge').send(group).set(headers);
     expect(resp.status).toBe(200);
     expect(resp.body.created).toBe(true);
@@ -249,11 +211,10 @@ const patchGroup = (request, body, headers = patchHeaders()) =>
     request.patch(`/4_0_0/Group/${groupResource.id}`).send(body).set(headers);
 
 /**
- * Sends a PATCH that a case needs to have run already, on the old path, and waits for every
- * post-request task it queued.
+ * Sends a PATCH that a case needs to have run already, and waits for every post-request task it
+ * queued.
  */
 const seedPatchAsync = async (request, body, headers = patchHeaders()) => {
-    useWritePath('old');
     const resp = await patchGroup(request, body, headers);
     expect(resp.status).toBe(200);
     await waitForPostRequestTasks();
@@ -404,9 +365,9 @@ const responseMember = (name, fields = {}) => ({
 
 /**
  * Returns the response body of a PATCH of the Group fixture at the given version, with the
- * given fields and tags added, and with the identifiers the server adds unless told not to.
+ * given fields and tags added, and with the identifiers the server adds.
  */
-const groupResponse = ({ versionId, fields = {}, tags, identifiers = true }) => ({
+const groupResponse = ({ versionId, fields = {}, tags }) => ({
     resourceType: 'Group',
     id: groupResource.id,
     meta: {
@@ -418,7 +379,7 @@ const groupResponse = ({ versionId, fields = {}, tags, identifiers = true }) => 
     type: groupResource.type,
     actual: groupResource.actual,
     ...fields,
-    ...(identifiers ? { identifier: GROUP_IDENTIFIERS } : {})
+    identifier: GROUP_IDENTIFIERS
 });
 
 /**
@@ -453,7 +414,7 @@ const expectRowsStampedWithGroup = ({ rows, group }) => {
     expect(group.meta.security).toStrictEqual(STORED_SECURITY_TAGS);
 };
 
-describe('PATCH of Group members on the old and the new write path', () => {
+describe('PATCH of Group members', () => {
     const originalEnvironment = Object.fromEntries(
         [...ENVIRONMENT_KEYS, ...Object.keys(CLICKHOUSE_ENVIRONMENT)].map((key) => [
             key,
@@ -494,8 +455,8 @@ describe('PATCH of Group members on the old and the new write path', () => {
 
     describe('extended Group', () => {
         /**
-         * Stores the Group, marks it extended and adds the given members to it with a PATCH on
-         * the old path, which bumps the Group to version 2 when it adds any.
+         * Stores the Group, marks it extended and adds the given members to it with a PATCH,
+         * which bumps the Group to version 2 when it adds any.
          */
         const seedExtendedGroupAsync = async (request, memberNames) => {
             await storeGroupAsync(request, deepcopy(groupResource));
@@ -509,8 +470,8 @@ describe('PATCH of Group members on the old and the new write path', () => {
         };
 
         /**
-         * Stores the Group with three embedded members and promotes it with a PATCH on the old
-         * path that adds a fourth, so it is extended with four member rows at version 2.
+         * Stores the Group with three embedded members and promotes it with a PATCH that adds a
+         * fourth, so it is extended with four member rows at version 2.
          */
         const seedPromotedGroupAsync = async (request) => {
             await storeGroupAsync(request, groupWithMembers(['a', 'b', 'c']));
@@ -581,28 +542,19 @@ describe('PATCH of Group members on the old and the new write path', () => {
                     groupHistoryVersions: ['1'],
                     memberRows: [],
                     memberHistoryAtVersion: [],
-                    response: groupResponse({ versionId: '1', tags: [EXTENDED_GROUP_TAG] })
-                },
-                /**
-                 * Accepted difference: a no-op PATCH answers `updated: false` and stores an
-                 * access-log entry of the stored Group on the new path; the old path stores none.
-                 */
-                byPath: {
-                    old: { accessLog: [null] },
-                    new: {
-                        accessLog: [
-                            [
-                                {
-                                    created: false,
-                                    updated: false,
-                                    id: groupResource.id,
-                                    uuid: GROUP_UUID,
-                                    sourceAssigningAuthority: 'client',
-                                    resourceType: 'Group'
-                                }
-                            ]
+                    response: groupResponse({ versionId: '1', tags: [EXTENDED_GROUP_TAG] }),
+                    accessLog: [
+                        [
+                            {
+                                created: false,
+                                updated: false,
+                                id: groupResource.id,
+                                uuid: GROUP_UUID,
+                                sourceAssigningAuthority: 'client',
+                                resourceType: 'Group'
+                            }
                         ]
-                    }
+                    ]
                 }
             },
             {
@@ -627,9 +579,9 @@ describe('PATCH of Group members on the old and the new write path', () => {
             }
         ];
 
-        test.each(withEachPath(cases))(
-            '$name on the $path path',
-            async ({ path: writePath, seed, body, expectation }) => {
+        test.each(cases)(
+            '$name',
+            async ({ seed, body, expected }) => {
                 const request = await createTestRequest();
                 Object.assign(process.env, EXTENDED_ENVIRONMENT);
                 await seed(request);
@@ -640,40 +592,39 @@ describe('PATCH of Group members on the old and the new write path', () => {
                 );
                 await delay(100);
                 logAccessLogAsync.mockClear();
-                useWritePath(writePath);
 
                 const resp = await patchGroup(request, body);
 
                 expect(resp.status).toBe(200);
-                expect(withoutLastUpdated(resp.body)).toStrictEqual(expectation.response);
+                expect(withoutLastUpdated(resp.body)).toStrictEqual(expected.response);
                 const group = await readStoredGroup();
-                expect(group.meta.versionId).toBe(expectation.versionId);
+                expect(group.meta.versionId).toBe(expected.versionId);
                 expect(group.member).toBeUndefined();
                 expect(group[MONGO_GROUP_EXTENDED_FIELD]).toBe(true);
-                expect(group.name).toBe(expectation.name);
+                expect(group.name).toBe(expected.name);
                 const groupHistory = await readSettled(
                     readGroupHistoryRows,
-                    expectation.groupHistoryVersions.length
+                    expected.groupHistoryVersions.length
                 );
                 expect(groupHistory.map((row) => row.resource.meta.versionId).sort()).toStrictEqual(
-                    expectation.groupHistoryVersions
+                    expected.groupHistoryVersions
                 );
                 const memberHistory = await readSettled(
                     readMemberHistoryRows,
-                    memberHistoryBefore.length + expectation.memberHistoryAtVersion.length
+                    memberHistoryBefore.length + expected.memberHistoryAtVersion.length
                 );
                 expect(
-                    summarizeMemberHistoryAt(memberHistory, expectation.versionId)
-                ).toStrictEqual(expectation.memberHistoryAtVersion);
+                    summarizeMemberHistoryAt(memberHistory, expected.versionId)
+                ).toStrictEqual(expected.memberHistoryAtVersion);
                 expect(memberHistory).toHaveLength(
-                    memberHistoryBefore.length + expectation.memberHistoryAtVersion.length
+                    memberHistoryBefore.length + expected.memberHistoryAtVersion.length
                 );
                 const rows = await readMemberRows();
-                expect(summarizeMemberRows(rows)).toStrictEqual(expectation.memberRows);
+                expect(summarizeMemberRows(rows)).toStrictEqual(expected.memberRows);
                 expectRowsStampedWithGroup({ rows, group });
-                if (expectation.accessLog) {
+                if (expected.accessLog) {
                     expect(await waitForAccessLogResults(logAccessLogAsync)).toStrictEqual(
-                        expectation.accessLog
+                        expected.accessLog
                     );
                 }
             }
@@ -741,36 +692,35 @@ describe('PATCH of Group members on the old and the new write path', () => {
                 ...fields
             }));
 
-        test.each(withEachPath(cases))(
-            '$name on the $path path',
-            async ({ path: writePath, stored, env, body, expectation }) => {
+        test.each(cases)(
+            '$name',
+            async ({ stored, env, body, expected }) => {
                 const request = await createTestRequest();
                 await storeGroupAsync(request, stored);
                 Object.assign(process.env, env);
-                useWritePath(writePath);
 
                 const resp = await patchGroup(request, body);
 
                 expect(resp.status).toBe(200);
-                expect(withoutLastUpdated(resp.body)).toStrictEqual(expectation.response);
+                expect(withoutLastUpdated(resp.body)).toStrictEqual(expected.response);
                 const group = await readStoredGroup();
                 expect(group.meta.versionId).toBe('2');
-                expect(clientMembers(group.member)).toStrictEqual(expectation.storedMembers);
-                expect(group[MONGO_GROUP_EXTENDED_FIELD]).toBe(expectation.extended);
+                expect(clientMembers(group.member)).toStrictEqual(expected.storedMembers);
+                expect(group[MONGO_GROUP_EXTENDED_FIELD]).toBe(expected.extended);
                 const groupHistory = await readSettled(readGroupHistoryRows, 2);
                 expect(groupHistory.map((row) => row.resource.meta.versionId).sort()).toStrictEqual(
                     ['1', '2']
                 );
                 const memberHistory = await readSettled(
                     readMemberHistoryRows,
-                    expectation.memberHistoryAtVersion.length
+                    expected.memberHistoryAtVersion.length
                 );
-                expect(memberHistory).toHaveLength(expectation.memberHistoryAtVersion.length);
+                expect(memberHistory).toHaveLength(expected.memberHistoryAtVersion.length);
                 expect(summarizeMemberHistoryAt(memberHistory, '2')).toStrictEqual(
-                    expectation.memberHistoryAtVersion
+                    expected.memberHistoryAtVersion
                 );
                 const rows = await readMemberRows();
-                expect(summarizeMemberRows(rows)).toStrictEqual(expectation.memberRows);
+                expect(summarizeMemberRows(rows)).toStrictEqual(expected.memberRows);
                 expectRowsStampedWithGroup({ rows, group });
             }
         );
@@ -817,36 +767,12 @@ describe('PATCH of Group members on the old and the new write path', () => {
                         memberEvent(EVENT_TYPES.MEMBER_ADDED, 'c'),
                         memberEvent(EVENT_TYPES.MEMBER_REMOVED, 'a')
                     ],
-                    groupHistoryVersions: ['1', '2']
-                },
-                /**
-                 * Accepted differences: the new path validates, audits and success-logs a
-                 * member-only PATCH of a ClickHouse Group, where the old path returns before all
-                 * three, and its response carries the enriched identifiers that every other PATCH
-                 * response has.
-                 */
-                byPath: {
-                    old: {
-                        auditEntries: [],
-                        /**
-                         * Accepted difference: the old path answers with
-                         * `buildMemberPatchResponse`, which skips identifier enrichment, so its
-                         * response has no `identifier` entries; the new path's response carries
-                         * the enriched `identifier: [sourceId, uuid]` of every other PATCH.
-                         */
-                        response: groupResponse({
-                            versionId: '2',
-                            tags: [EXTERNAL_STORAGE_MEMBER_TAG],
-                            identifiers: false
-                        })
-                    },
-                    new: {
-                        auditEntries: [{ operation: 'update', ids: [GROUP_UUID] }],
-                        response: groupResponse({
-                            versionId: '2',
-                            tags: [EXTERNAL_STORAGE_MEMBER_TAG]
-                        })
-                    }
+                    groupHistoryVersions: ['1', '2'],
+                    auditEntries: [{ operation: 'update', ids: [GROUP_UUID] }],
+                    response: groupResponse({
+                        versionId: '2',
+                        tags: [EXTERNAL_STORAGE_MEMBER_TAG]
+                    })
                 }
             },
             {
@@ -854,6 +780,7 @@ describe('PATCH of Group members on the old and the new write path', () => {
                 body: [renameOperation, addMemberOperation('c')],
                 expected: {
                     events: [memberEvent(EVENT_TYPES.MEMBER_ADDED, 'c')],
+                    groupHistoryVersions: ['1', '2'],
                     name: 'patch-members-renamed',
                     auditEntries: [{ operation: 'update', ids: [GROUP_UUID] }],
                     response: groupResponse({
@@ -861,21 +788,13 @@ describe('PATCH of Group members on the old and the new write path', () => {
                         tags: [EXTERNAL_STORAGE_MEMBER_TAG],
                         fields: { name: 'patch-members-renamed' }
                     })
-                },
-                /**
-                 * Accepted difference: the old path writes the Group twice, both at the new
-                 * version, so it stores two history rows for it; the new path writes it once.
-                 */
-                byPath: {
-                    old: { groupHistoryVersions: ['1', '2', '2'] },
-                    new: { groupHistoryVersions: ['1', '2'] }
                 }
             }
         ];
 
-        test.each(withEachPath(cases))(
-            '$name on the $path path',
-            async ({ path: writePath, body, expectation }) => {
+        test.each(cases)(
+            '$name',
+            async ({ body, expected }) => {
                 const request = await createTestRequest();
                 const headers = externalStoragePatchHeaders();
                 await storeGroupAsync(request, groupWithMembers(['a', 'b']), headers);
@@ -892,12 +811,11 @@ describe('PATCH of Group members on the old and the new write path', () => {
                     getTestContainer().auditLogger,
                     'logAuditEntryAsync'
                 );
-                useWritePath(writePath);
 
                 const resp = await patchGroup(request, body, headers);
 
                 expect(resp.status).toBe(200);
-                expect(withoutLastUpdated(resp.body)).toStrictEqual(expectation.response);
+                expect(withoutLastUpdated(resp.body)).toStrictEqual(expected.response);
                 await waitForPostRequestTasks();
                 expect(
                     writeEventsAsync.mock.calls.map(
@@ -907,25 +825,25 @@ describe('PATCH of Group members on the old and the new write path', () => {
                 const eventsAfter = await readMemberEventsAsync();
                 expect(eventsAfter.slice(0, eventsBefore.length)).toStrictEqual(eventsBefore);
                 expect(sortedByJson(eventsAfter.slice(eventsBefore.length))).toStrictEqual(
-                    sortedByJson(expectation.events)
+                    sortedByJson(expected.events)
                 );
                 const group = await readStoredGroup();
                 expect(group.meta.versionId).toBe('2');
                 expect(group.member).toBeUndefined();
-                expect(group.name).toBe(expectation.name);
+                expect(group.name).toBe(expected.name);
                 const groupHistory = await readSettled(
                     readGroupHistoryRows,
-                    expectation.groupHistoryVersions.length
+                    expected.groupHistoryVersions.length
                 );
                 expect(groupHistory.map((row) => row.resource.meta.versionId).sort()).toStrictEqual(
-                    expectation.groupHistoryVersions
+                    expected.groupHistoryVersions
                 );
                 expect(
                     logAuditEntryAsync.mock.calls.map(([{ operation, ids }]) => ({
                         operation,
                         ids
                     }))
-                ).toStrictEqual(expectation.auditEntries);
+                ).toStrictEqual(expected.auditEntries);
             }
         );
 
@@ -933,33 +851,20 @@ describe('PATCH of Group members on the old and the new write path', () => {
             {
                 name: 'mixedPatchRejectedWritesNoEvents',
                 body: [addMemberOperation('c'), invalidAccessTagOperation],
-                expected: { status: 400, issueCode: 'invalid' },
-                /**
-                 * Accepted difference: the old path writes the member operations before it checks
-                 * the rest of the patch, so a rejected mixed PATCH has already bumped the Group to
-                 * version 2 and written its events; the new path writes nothing for a rejected
-                 * PATCH, so the stored Group and ClickHouse stay as they were.
-                 */
-                byPath: {
-                    old: {
-                        versionId: '2',
-                        groupHistoryVersions: ['1', '2'],
-                        newEvents: [memberEvent(EVENT_TYPES.MEMBER_ADDED, 'c')],
-                        eventWrites: 1
-                    },
-                    new: {
-                        versionId: '1',
-                        groupHistoryVersions: ['1'],
-                        newEvents: [],
-                        eventWrites: 0
-                    }
+                expected: {
+                    status: 400,
+                    issueCode: 'invalid',
+                    versionId: '1',
+                    groupHistoryVersions: ['1'],
+                    newEvents: [],
+                    eventWrites: 0
                 }
             }
         ];
 
-        test.each(withEachPath(rejectedCases))(
-            '$name on the $path path',
-            async ({ path: writePath, body, expectation }) => {
+        test.each(rejectedCases)(
+            '$name',
+            async ({ body, expected }) => {
                 const request = await createTestRequest();
                 const headers = externalStoragePatchHeaders();
                 await storeGroupAsync(request, groupWithMembers(['a', 'b']), headers);
@@ -968,28 +873,27 @@ describe('PATCH of Group members on the old and the new write path', () => {
                     ClickHouseGroupHandler.prototype,
                     'writeEventsAsync'
                 );
-                useWritePath(writePath);
 
                 const resp = await patchGroup(request, body, headers);
 
-                expect(resp.status).toBe(expectation.status);
+                expect(resp.status).toBe(expected.status);
                 expect(resp.body.resourceType).toBe('OperationOutcome');
-                expect(resp.body.issue.map((issue) => issue.code)).toContain(expectation.issueCode);
+                expect(resp.body.issue.map((issue) => issue.code)).toContain(expected.issueCode);
                 await waitForPostRequestTasks();
-                expect(writeEventsAsync).toHaveBeenCalledTimes(expectation.eventWrites);
+                expect(writeEventsAsync).toHaveBeenCalledTimes(expected.eventWrites);
                 const eventsAfter = await readMemberEventsAsync();
                 expect(eventsAfter.slice(0, eventsBefore.length)).toStrictEqual(eventsBefore);
                 expect(sortedByJson(eventsAfter.slice(eventsBefore.length))).toStrictEqual(
-                    sortedByJson(expectation.newEvents)
+                    sortedByJson(expected.newEvents)
                 );
                 const group = await readStoredGroup();
-                expect(group.meta.versionId).toBe(expectation.versionId);
+                expect(group.meta.versionId).toBe(expected.versionId);
                 const groupHistory = await readSettled(
                     readGroupHistoryRows,
-                    expectation.groupHistoryVersions.length
+                    expected.groupHistoryVersions.length
                 );
                 expect(groupHistory.map((row) => row.resource.meta.versionId).sort()).toStrictEqual(
-                    expectation.groupHistoryVersions
+                    expected.groupHistoryVersions
                 );
             }
         );

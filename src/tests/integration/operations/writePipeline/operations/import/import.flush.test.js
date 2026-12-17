@@ -46,8 +46,6 @@ const {
     fixture,
     fixtureWithId,
     fixtureChanged,
-    useWritePath,
-    withEachPath,
     expectedFileOf,
     writesExpectedFile,
     expectMatchesExpectedFile,
@@ -190,7 +188,7 @@ const rangeFailureMessagesOf = (container) =>
         .filter(({ type }) => type === 'ImportRangeFailed')
         .map(({ data }) => data.errorMessage);
 
-describe('$import flush failures on the old and the new write path', () => {
+describe('$import flush failures', () => {
     registerImportTestHooks();
 
     afterEach(() => {
@@ -200,8 +198,7 @@ describe('$import flush failures on the old and the new write path', () => {
     /**
      * Each case has a stable `key`, which names its expected file under `expected/flush`, the NDJSON
      * `lines`, the `env` it needs, an optional `prepare` that changes the worker's container
-     * before the range runs, and the `rangeFailureMessages` the worker publishes on each path. A case that differs on the new path sets `expectedNew` to the row of
-     * the plan's differences that it shows.
+     * before the range runs, and the `rangeFailureMessages` the worker publishes.
      */
     const cases = [
         {
@@ -209,7 +206,7 @@ describe('$import flush failures on the old and the new write path', () => {
             name: 'fails the range without a retry when a later batch flush throws, keeping and auditing the batch flushed before it',
             env: { BULK_IMPORT_BATCH_SIZE: '2' },
             prepare: failRangeFlushes([2]),
-            rangeFailureMessages: { old: ['bulk write unavailable'], new: ['bulk write unavailable'] },
+            rangeFailureMessages: ['bulk write unavailable'],
             lines: [
                 fixture('patient'),
                 fixture('patientTwoOwnerTags'),
@@ -222,15 +219,14 @@ describe('$import flush failures on the old and the new write path', () => {
             name: 'reads the range three times and fails it when every flush throws before any batch is flushed',
             env: { BULK_IMPORT_BATCH_SIZE: '2' },
             prepare: failRangeFlushes('all'),
-            rangeFailureMessages: { old: ['bulk write unavailable'], new: ['bulk write unavailable'] },
+            rangeFailureMessages: ['bulk write unavailable'],
             lines: [fixture('patient'), fixture('patientTwoOwnerTags')]
         },
         {
             key: 'oversizedPatientInBatch',
             name: 'reports the lines of a flush in which one Patient is over the document size limit',
-            expectedNew: 'difference 3: every Patient of the flush the database rejects is failed and frees its ifNoneExist key',
             env: { BULK_IMPORT_BATCH_SIZE: '4' },
-            rangeFailureMessages: { old: [], new: [] },
+            rangeFailureMessages: [],
             lines: [
                 fixture('ifNoneExistPatient'),
                 fixtureChanged('patient', (resource) => {
@@ -246,7 +242,7 @@ describe('$import flush failures on the old and the new write path', () => {
             key: 'checkThrowsForOneLine',
             name: 'fails only the line whose meta check throws an unexpected error',
             prepare: throwInMetaCheckForOneLine,
-            rangeFailureMessages: { old: [], new: [] },
+            rangeFailureMessages: [],
             lines: [
                 fixture('patient'),
                 fixtureWithId('patient', CHECK_THROWS_ID),
@@ -256,9 +252,8 @@ describe('$import flush failures on the old and the new write path', () => {
         {
             key: 'partialCommitFlushThrows',
             name: 'keeps and audits the Patient a flush committed before its Observation write threw, and fails the range',
-            expectedNew: 'a flush of more than one resource type that throws is not read again, so the Patient it committed is counted and audited created, where the old path reads the range three times and counts and audits it updated',
             prepare: failObservationWritesAfterOtherTypes,
-            rangeFailureMessages: { old: [OBSERVATION_WRITE_ERROR], new: [OBSERVATION_WRITE_ERROR] },
+            rangeFailureMessages: [OBSERVATION_WRITE_ERROR],
             lines: [fixture('patient'), fixture('observation')]
         },
         {
@@ -266,7 +261,7 @@ describe('$import flush failures on the old and the new write path', () => {
             name: 'keeps and audits both batches when the later flush commits its Patient before its Observation write throws',
             env: { BULK_IMPORT_BATCH_SIZE: '2' },
             prepare: failObservationWritesAfterOtherTypes,
-            rangeFailureMessages: { old: [OBSERVATION_WRITE_ERROR], new: [OBSERVATION_WRITE_ERROR] },
+            rangeFailureMessages: [OBSERVATION_WRITE_ERROR],
             lines: [
                 fixture('patient'),
                 fixtureWithId('patient', 'import-partial-earlier'),
@@ -277,13 +272,9 @@ describe('$import flush failures on the old and the new write path', () => {
         {
             key: 'oversizedPatientOtherOwner',
             name: 'reports a healthy Patient of another owner in a flush in which one Patient is over the document size limit',
-            expectedNew: 'both Patients of the flush the database rejects are failed, whichever owner each has',
-            rangeFailureMessages: { old: [], new: [] },
-            storedPatientIds: { old: [], new: [] },
-            failedLineIds: {
-                old: [],
-                new: ['import-oversized-client-a', 'import-healthy-client-b']
-            },
+            rangeFailureMessages: [],
+            storedPatientIds: [],
+            failedLineIds: ['import-oversized-client-a', 'import-healthy-client-b'],
             lines: [
                 fixtureChanged('patient', (resource) => {
                     resource.id = 'import-oversized-client-a';
@@ -299,15 +290,13 @@ describe('$import flush failures on the old and the new write path', () => {
             key: 'singleTypeFlushThrowsOnce',
             name: 'reads the range again when a flush of one resource type throws once, creating and auditing each Patient once',
             prepare: failRangeFlushes([1]),
-            rangeFailureMessages: { old: [], new: [] },
+            rangeFailureMessages: [],
             lines: [fixture('patient'), fixtureWithId('patient', 'import-single-type-second')]
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $writePath path', async ({
+    test.each(cases)('$name', async ({
         key,
-        writePath,
-        expectedNew,
         lines,
         env = {},
         prepare = () => {},
@@ -317,7 +306,6 @@ describe('$import flush failures on the old and the new write path', () => {
     }) => {
         const request = await createTestRequest();
         Object.assign(process.env, env);
-        useWritePath(writePath);
         await startImportAsync(request);
         const container = createImportContainer(lines);
         prepare(container);
@@ -326,74 +314,69 @@ describe('$import flush failures on the old and the new write path', () => {
 
         expectMatchesExpectedFile({
             recorded: { ...recorded, progressEvents: progressEventTypesOf(container) },
-            file: expectedFileOf({ directory: FLUSH_EXPECTED_DIRECTORY, key, expectedNew, writePath }),
-            write: writesExpectedFile({ expectedNew, writePath })
+            file: expectedFileOf({ directory: FLUSH_EXPECTED_DIRECTORY, key }),
+            write: writesExpectedFile()
         });
-        expect(rangeFailureMessagesOf(container)).toStrictEqual(rangeFailureMessages[writePath]);
+        expect(rangeFailureMessagesOf(container)).toStrictEqual(rangeFailureMessages);
         if (storedPatientIds) {
             expect((recorded.stored.Patient_4_0_0 ?? []).map(({ id }) => id)).toStrictEqual(
-                storedPatientIds[writePath]
+                storedPatientIds
             );
         }
         if (failedLineIds) {
-            expect(recorded.errors.map(({ id }) => id)).toStrictEqual(failedLineIds[writePath]);
+            expect(recorded.errors.map(({ id }) => id)).toStrictEqual(failedLineIds);
         }
     });
 
-    test.each(['old', 'new'])(
-        'fails only the line whose schema check throws an unexpected error, and completes the range, on the %s path',
-        async (writePath) => {
-            const request = await createTestRequest();
-            useWritePath(writePath);
-            await startImportAsync(request);
-            const container = createImportContainer([
-                fixture('patient'),
-                fixtureWithId('patient', SCHEMA_THROWS_ID),
-                fixture('observation')
-            ]);
-            throwInSchemaCheckForOneLine();
-
-            const recorded = await recordRangeAsync({ request, container, scope: SCOPE_ALL });
-
-            expect(rangeFailureMessagesOf(container)).toStrictEqual([]);
-            expect(progressEventTypesOf(container)).toStrictEqual([
-                'ImportRangeStarted',
-                'ImportRangeCompleted'
-            ]);
-            expect(recorded.spanAttributes).toStrictEqual([
-                {
-                    'fhir_import.resources_created': 2,
-                    'fhir_import.resources_updated': 0,
-                    'fhir_import.resources_failed': 1
-                }
-            ]);
-            const results = recorded.result.map(({ id, created, updated }) => ({
-                id,
-                created,
-                updated
-            }));
-            expect(results).toStrictEqual([
-                { id: 'import-patient-1', created: true, updated: false },
-                { id: SCHEMA_THROWS_ID, created: false, updated: false },
-                { id: 'import-observation-1', created: true, updated: false }
-            ]);
-            expect(recorded.errors.map(({ id }) => id)).toStrictEqual([SCHEMA_THROWS_ID]);
-            expect(recorded.errors[0].issue.diagnostics).toContain(
-                'unexpected schema check failure'
-            );
-            expect((recorded.stored.Patient_4_0_0 ?? []).map(({ id }) => id)).toStrictEqual([
-                'import-patient-1'
-            ]);
-            expect((recorded.stored.Observation_4_0_0 ?? []).map(({ id }) => id)).toStrictEqual([
-                'import-observation-1'
-            ]);
-            expect(recorded.auditEvents.map(({ action }) => action)).toStrictEqual(['C', 'C', 'E']);
-        }
-    );
-
-    test('logs a line that fails at the build and one that fails at the write once each, without the resource body, on the new path', async () => {
+    test('fails only the line whose schema check throws an unexpected error, and completes the range', async () => {
         const request = await createTestRequest();
-        useWritePath('new');
+        await startImportAsync(request);
+        const container = createImportContainer([
+            fixture('patient'),
+            fixtureWithId('patient', SCHEMA_THROWS_ID),
+            fixture('observation')
+        ]);
+        throwInSchemaCheckForOneLine();
+
+        const recorded = await recordRangeAsync({ request, container, scope: SCOPE_ALL });
+
+        expect(rangeFailureMessagesOf(container)).toStrictEqual([]);
+        expect(progressEventTypesOf(container)).toStrictEqual([
+            'ImportRangeStarted',
+            'ImportRangeCompleted'
+        ]);
+        expect(recorded.spanAttributes).toStrictEqual([
+            {
+                'fhir_import.resources_created': 2,
+                'fhir_import.resources_updated': 0,
+                'fhir_import.resources_failed': 1
+            }
+        ]);
+        const results = recorded.result.map(({ id, created, updated }) => ({
+            id,
+            created,
+            updated
+        }));
+        expect(results).toStrictEqual([
+            { id: 'import-patient-1', created: true, updated: false },
+            { id: SCHEMA_THROWS_ID, created: false, updated: false },
+            { id: 'import-observation-1', created: true, updated: false }
+        ]);
+        expect(recorded.errors.map(({ id }) => id)).toStrictEqual([SCHEMA_THROWS_ID]);
+        expect(recorded.errors[0].issue.diagnostics).toContain(
+            'unexpected schema check failure'
+        );
+        expect((recorded.stored.Patient_4_0_0 ?? []).map(({ id }) => id)).toStrictEqual([
+            'import-patient-1'
+        ]);
+        expect((recorded.stored.Observation_4_0_0 ?? []).map(({ id }) => id)).toStrictEqual([
+            'import-observation-1'
+        ]);
+        expect(recorded.auditEvents.map(({ action }) => action)).toStrictEqual(['C', 'C', 'E']);
+    });
+
+    test('logs a line that fails at the build and one that fails at the write once each, without the resource body', async () => {
+        const request = await createTestRequest();
         await startImportAsync(request);
         const container = createImportContainer([
             fixtureWithId('patient', BUILD_THROWS_ID),

@@ -1,5 +1,3 @@
-process.env.WRITE_PIPELINE_OPERATIONS = 'create,update,patch,merge';
-
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 const {
@@ -23,7 +21,7 @@ const {
     delegatedHeaders,
     delegatedPatchHeaders,
     organizationActorHeaders,
-    observation,
+    questionnaireResponse,
     seedAsync,
     readStoredAsync,
     sensitivityCodes,
@@ -135,7 +133,7 @@ describe('Delegated write AuditEvents, writes flag on', () => {
     ])(
         'an allowed %s writes one AuditEvent with the two delegated agents',
         async (operation, action) => {
-            const stored = observation();
+            const stored = questionnaireResponse();
             await seedAsync(request, { resources: operation === 'create' ? [] : [stored] });
 
             const resp = await ALL_WRITES[operation](
@@ -150,7 +148,7 @@ describe('Delegated write AuditEvents, writes flag on', () => {
             expect(events).toHaveLength(1);
             expect(events[0].action).toBe(action);
             expect(events[0].entity.map((entity) => entity.what.reference)).toEqual([
-                `Observation/${operation === 'create' ? resp.body.id : stored.id}`
+                `QuestionnaireResponse/${operation === 'create' ? resp.body.id : stored.id}`
             ]);
             expectDelegatedAgents(events[0], `Consent/${CONSENTS.write.id}?version=1`);
         }
@@ -159,20 +157,20 @@ describe('Delegated write AuditEvents, writes flag on', () => {
     test.each([
         [
             'a create the Consent does not grant',
-            CONSENTS.observationNoCreate,
-            (headers) => ALL_WRITES.create(request, observation(), headers),
-            `Consent/${CONSENTS.observationNoCreate.id}?version=1`
+            CONSENTS.questionnaireResponseNoCreate,
+            (headers) => ALL_WRITES.create(request, questionnaireResponse(), headers),
+            `Consent/${CONSENTS.questionnaireResponseNoCreate.id}?version=1`
         ],
         [
             'a DELETE refused at the gate',
             CONSENTS.write,
-            (headers) => request.delete(`/4_0_0/Observation/${observation().id}`).set(headers),
+            (headers) => request.delete(`/4_0_0/QuestionnaireResponse/${questionnaireResponse().id}`).set(headers),
             `Consent/${CONSENTS.write.id}`
         ]
     ])(
         '%s writes a Security Alert AuditEvent with the two delegated agents',
         async (_name, consent, send, policy) => {
-            await seedAsync(request, { consent, resources: [observation()] });
+            await seedAsync(request, { consent, resources: [questionnaireResponse()] });
 
             const resp = await send(headersWithEntitlement(consent));
             await waitForRequestAsync(resp);
@@ -200,7 +198,7 @@ describe('Delegated write AuditEvents, writes flag on', () => {
 
             const resp = await ALL_WRITES.create(
                 request,
-                observation(),
+                questionnaireResponse(),
                 organizationActorHeaders(overrides())
             );
             await waitForRequestAsync(resp);
@@ -219,12 +217,12 @@ describe('Delegated write AuditEvents, writes flag on', () => {
             'd1000000-0000-4000-8000-0000000000a1',
             'd1000000-0000-4000-8000-0000000000a3'
         ];
-        const refused = refusedIds.map((id) => observation({ id, labels: [LABEL.HIVST] }));
-        const allowed = observation({ id: 'd1000000-0000-4000-8000-0000000000a2' });
+        const refused = refusedIds.map((id) => questionnaireResponse({ id, labels: [LABEL.HIVST] }));
+        const allowed = questionnaireResponse({ id: 'd1000000-0000-4000-8000-0000000000a2' });
         await seedAsync(request, { resources: refused });
 
         const resp = await request
-            .post('/4_0_0/Observation/$merge')
+            .post('/4_0_0/QuestionnaireResponse/$merge')
             .send([...refused.map((r) => ({ ...r, status: 'amended' })), allowed])
             .set(headersWithEntitlement(CONSENTS.write));
         await waitForRequestAsync(resp);
@@ -233,34 +231,34 @@ describe('Delegated write AuditEvents, writes flag on', () => {
         const events = await actorAuditEventsAsync(3);
         const errors = events.filter((e) => e.type.code === SECURITY_ALERT_CODE);
         expect(errors.map((e) => e.outcomeDesc).sort()).toEqual(
-            refusedIds.map((id) => `Observation/${id}: Forbidden`).sort()
+            refusedIds.map((id) => `QuestionnaireResponse/${id}: Forbidden`).sort()
         );
         errors.forEach((e) => expectDelegatedAgents(e, `Consent/${CONSENTS.write.id}?version=1`));
         const created = events.filter((e) => e.action === 'C');
         expect(created).toHaveLength(1);
         expect(created[0].entity.map((entity) => entity.what.reference)).toEqual([
-            `Observation/${allowed.id}`
+            `QuestionnaireResponse/${allowed.id}`
         ]);
         expect(events).toHaveLength(3);
     });
 
     test('a streaming NDJSON $merge saves the allowed line with unclassified and reports the refused line with an error AuditEvent', async () => {
-        const refused = observation({
+        const refused = questionnaireResponse({
             id: 'd1000000-0000-4000-8000-0000000000a1',
             labels: [LABEL.HIVST]
         });
-        const allowed = observation({
+        const allowed = questionnaireResponse({
             id: 'd1000000-0000-4000-8000-0000000000a2',
             labels: [LABEL.MAMMO]
         });
         await seedAsync(request, { resources: [refused] });
-        const refusedBefore = await readStoredAsync('Observation', refused.id);
+        const refusedBefore = await readStoredAsync('QuestionnaireResponse', refused.id);
         const ndjson = [{ ...refused, status: 'amended' }, allowed]
             .map((resource) => JSON.stringify(resource))
             .join('\n');
 
         const resp = await request
-            .post('/4_0_0/Observation/$merge')
+            .post('/4_0_0/QuestionnaireResponse/$merge')
             .send(ndjson)
             .set({
                 ...headersWithEntitlement(CONSENTS.write),
@@ -281,17 +279,17 @@ describe('Delegated write AuditEvents, writes flag on', () => {
         );
         expect(byId[allowed.id].created).toBe(true);
         expect(byId[allowed.id].operationOutcome).toBeUndefined();
-        expect(await readStoredAsync('Observation', refused.id)).toEqual(refusedBefore);
-        expect(sensitivityCodes(await readStoredAsync('Observation', allowed.id))).toEqual([
+        expect(await readStoredAsync('QuestionnaireResponse', refused.id)).toEqual(refusedBefore);
+        expect(sensitivityCodes(await readStoredAsync('QuestionnaireResponse', allowed.id))).toEqual([
             UNCLASSIFIED
         ]);
         const events = await actorAuditEventsAsync(2);
         const errors = events.filter((e) => e.type.code === SECURITY_ALERT_CODE);
-        expect(errors.map((e) => e.outcomeDesc)).toEqual([`Observation/${refused.id}: Forbidden`]);
+        expect(errors.map((e) => e.outcomeDesc)).toEqual([`QuestionnaireResponse/${refused.id}: Forbidden`]);
         expectDelegatedAgents(errors[0], `Consent/${CONSENTS.write.id}?version=1`);
         const created = events.filter((e) => e.action === 'C');
         expect(created.map((e) => e.entity.map((entity) => entity.what.reference))).toEqual([
-            [`Observation/${allowed.id}`]
+            [`QuestionnaireResponse/${allowed.id}`]
         ]);
         expect(events).toHaveLength(2);
     });

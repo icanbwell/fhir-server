@@ -15,7 +15,7 @@ const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals
 /**
  * The environment variables a test changes, restored after every test.
  */
-const ENVIRONMENT_KEYS = ['WRITE_PIPELINE_OPERATIONS', 'REPLACE_RETRIES', 'SKIP_HANDLE_CONCURRENCY'];
+const ENVIRONMENT_KEYS = ['REPLACE_RETRIES', 'SKIP_HANDLE_CONCURRENCY'];
 
 /**
  * The `_uuid` the server derives for the stored Patient of `patient.json`.
@@ -187,7 +187,6 @@ describe('PUT on the write pipeline when its write loses a race', () => {
 
     beforeEach(async () => {
         await commonBeforeEach();
-        process.env.WRITE_PIPELINE_OPERATIONS = 'update';
     });
 
     afterEach(async () => {

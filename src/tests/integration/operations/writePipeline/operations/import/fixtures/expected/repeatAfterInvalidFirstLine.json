@@ -23,13 +23,6 @@
             "details": {
               "text": "$import should match pattern \"^true|false$\" :{\"pattern\":\"^true|false$\"}: at position .active"
             }
-          },
-          {
-            "severity": "error",
-            "code": "invalid",
-            "details": {
-              "text": "$import should match exactly one schema in oneOf :{\"passingSchemas\":null}: at position root"
-            }
           }
         ]
       },
@@ -54,11 +47,11 @@
       "sourceAssigningAuthority": "client-a"
     },
     {
-      "created": false,
+      "created": true,
       "id": "import-patient-1",
       "uuid": "bc87f85d-3ee5-5e63-bae8-e30c6cd3abf1",
       "resourceType": "Patient",
-      "updated": true,
+      "updated": false,
       "sourceAssigningAuthority": "client-a"
     }
   ],
@@ -85,13 +78,6 @@
             "code": "invalid",
             "details": {
               "text": "$import should match pattern \"^true|false$\" :{\"pattern\":\"^true|false$\"}: at position .active"
-            }
-          },
-          {
-            "severity": "error",
-            "code": "invalid",
-            "details": {
-              "text": "$import should match exactly one schema in oneOf :{\"passingSchemas\":null}: at position root"
             }
           }
         ]
@@ -138,8 +124,8 @@
   },
   "spanAttributes": [
     {
-      "fhir_import.resources_created": 0,
-      "fhir_import.resources_updated": 1,
+      "fhir_import.resources_created": 1,
+      "fhir_import.resources_updated": 0,
       "fhir_import.resources_failed": 1
     }
   ],
@@ -225,8 +211,8 @@
               ]
             }
           ],
-          "_sourceAssigningAuthority": "client-a",
           "_uuid": "bc87f85d-3ee5-5e63-bae8-e30c6cd3abf1",
+          "_sourceAssigningAuthority": "client-a",
           "_sourceId": "import-patient-1",
           "_access": {
             "client-a": 1
@@ -296,7 +282,7 @@
         "display": "Query",
         "id": "e896a34e-1806-5b5a-9b10-3ca6e97d6ccf"
       },
-      "action": "U",
+      "action": "C",
       "entity": [
         {
           "what": {
