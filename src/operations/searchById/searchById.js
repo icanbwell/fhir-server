@@ -254,9 +254,10 @@ class SearchByIdOperation {
                 // remove any nulls or empty objects or arrays
                 resource = removeNull(resource);
 
-                // Rehydrate externalized fields before enrichment: the section filters and the data
-                // view control must see the real field, otherwise an offloaded value would be
-                // filtered while empty and then restored unfiltered.
+                // Rehydrate externalized fields before enrichment. Enrichment providers that filter a
+                // field (for example Composition section filters, once that field is offloaded) must
+                // see the real value, not an empty one that is restored unfiltered afterwards.
+                resource = await this.databaseAttachmentManager.transformAttachments(resource, RETRIEVE);
                 resource = await this.base64DataManager.transformAsync(resource, BLOB_OP.RETRIEVE);
 
                 // run any enrichment
@@ -298,7 +299,6 @@ class SearchByIdOperation {
                     action: currentOperationName
                 });
 
-                resource = await this.databaseAttachmentManager.transformAttachments(resource, RETRIEVE);
                 FhirResourceSerializer.serializeByResourceType(resource, resourceType);
 
                 // a patient-scoped caller gets no roster (the enrichment chain removed member)
