@@ -69,6 +69,12 @@ class FhirBundleWriter extends FhirResourceWriterBase {
          * @type {string}
          */
         this.defaultSortId = defaultSortId;
+        /**
+         * OperationOutcome written as the last entry, with `search.mode = outcome`
+         * @type {Object|null}
+         * @private
+         */
+        this._searchOutcome = null;
 
         /**
          * @type {ConfigManager}
@@ -192,6 +198,11 @@ class FhirBundleWriter extends FhirResourceWriterBase {
              */
             const bundleJson = JSON.stringify(cleanObject);
 
+            if (this._searchOutcome) {
+                const outcomeEntry = JSON.stringify({ resource: this._searchOutcome, search: { mode: 'outcome' } });
+                this.push((this._first ? '{"entry":[' : ',') + outcomeEntry);
+                this._first = false;
+            }
             // write ending json
             const output = '],' + bundleJson.substring(1);
             if (this.configManager.logStreamSteps) {
@@ -226,6 +237,14 @@ class FhirBundleWriter extends FhirResourceWriterBase {
         }
         this.push(null);
         callback();
+    }
+
+    /**
+     * Adds an OperationOutcome as the last entry of the Bundle, marked `search.mode = outcome`
+     * @param {Object} operationOutcome
+     */
+    setSearchOutcome (operationOutcome) {
+        this._searchOutcome = operationOutcome;
     }
 
     /**

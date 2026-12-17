@@ -379,6 +379,10 @@ const historyStubDownloadDurationHistogram = meter.createHistogram('fhir_history
     unit: 's'
 });
 
+const compositionSectionSearchWarningCounter = meter.createCounter('composition_section_search_warning_total', {
+    description: 'Composition searches on section or entry that returned the offload warning entry (offloaded sections cannot match).'
+});
+
 const historyMongoFallbackCounter = meter.createCounter('fhir_history_mongo_fallback_total', {
     description: 'History documents written to MongoDB because the Kafka produce failed while the MongoDB history write is disabled, by resource_type and reason.'
 });
@@ -707,6 +711,13 @@ function recordKafkaRetryExhausted (topic, errorCode) {
         [LABEL.ERROR_CODE]: errorCode != null ? String(errorCode) : UNKNOWN,
         [LABEL.SUBSYSTEM]: SUBSYSTEM.KAFKA
     });
+}
+
+/**
+ * Count one Composition search that returned the offload warning entry.
+ */
+function recordCompositionSectionSearchWarning () {
+    compositionSectionSearchWarningCounter.add(1);
 }
 
 /**
@@ -1228,6 +1239,8 @@ module.exports = {
     historyStubDownloadsCounter,
     historyStubDownloadDurationHistogram,
     recordHistoryMongoFallback,
+    recordCompositionSectionSearchWarning,
+    compositionSectionSearchWarningCounter,
     recordHistoryMongoFallbackFailed,
     recordImportOperationTriggered,
     recordImportResourceOutcomes,
