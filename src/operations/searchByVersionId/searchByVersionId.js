@@ -416,6 +416,12 @@ class SearchByVersionIdOperation {
                     historyResource[MONGO_GROUP_EXTENDED_FIELD] === true &&
                     this.configManager.enableExtendedGroup;
 
+                // Rehydrate externalized fields before enrichment (see searchById): the section
+                // filters must see the real field, never an empty one that is restored afterwards.
+                historyResource = await this.base64DataManager.transformAsync(
+                    historyResource, BLOB_OP.RETRIEVE, undefined, { historyRead: true }
+                );
+
                 // run any enrichment
                 historyResource = (await this.enrichmentManager.enrichAsync({
                             resources: [historyResource],
@@ -426,9 +432,6 @@ class SearchByVersionIdOperation {
                 )[0];
 
                 historyResource = await this.databaseAttachmentManager.transformAttachments(historyResource, RETRIEVE);
-                historyResource = await this.base64DataManager.transformAsync(
-                    historyResource, BLOB_OP.RETRIEVE, undefined, { historyRead: true }
-                );
                 await this.fhirLoggingManager.logOperationSuccessAsync({
                     requestInfo,
                     args: parsedArgs.getRawArgs(),
