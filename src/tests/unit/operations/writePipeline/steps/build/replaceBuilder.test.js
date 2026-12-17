@@ -18,6 +18,7 @@ const { WriteItem } = require('../../../../../../operations/writePipeline/writeI
 const { WriteContext } = require('../../../../../../operations/writePipeline/writeContext');
 const { WRITE_FAILURE_STAGE } = require('../../../../../../operations/writePipeline/writeFailure');
 const { generateUUIDv5 } = require('../../../../../../utils/uid.util');
+const { buildDisabledAttachmentScanManager } = require('../../../../attachmentScan/disabledAttachmentScanManager');
 
 const OWNER_SYSTEM = 'https://www.icanbwell.com/owner';
 const SAA_SYSTEM = 'https://www.icanbwell.com/sourceAssigningAuthority';
@@ -99,6 +100,7 @@ const buildBuilder = ({ clickHouseGroup }) => {
             mongoDatabaseManager: Object.create(MongoDatabaseManager.prototype),
             configManager
         }),
+        attachmentScanManager: buildDisabledAttachmentScanManager(),
         base64DataManager: new Base64DataManager({
             configManager,
             requestSpecificCache: Object.create(RequestSpecificCache.prototype),
