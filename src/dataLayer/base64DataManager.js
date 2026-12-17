@@ -338,6 +338,58 @@ class Base64DataManager {
     }
 
     /**
+     * True if `resource` has a configured JSON leaf (`Composition.section`) held in cloud storage.
+     * @param {Object} resource
+     * @returns {boolean}
+     */
+    hasExternalizedJsonLeaf (resource) {
+        if (!resource || !this.enableBase64FieldCloudStorage) {
+            return false;
+        }
+        return (this.resourcePaths[resource.resourceType] || []).some((entry) => {
+            if (codecFor(resource.resourceType, entry.dataPath).kind !== 'json') {
+                return false;
+            }
+            const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+            const blobMeta = resource[blobMetaSegments[blobMetaSegments.length - 1]];
+            return Boolean(blobMeta && blobMeta.hash);
+        });
+    }
+
+    /**
+     * For a partial `$merge` (`smartMerge`): puts the stored value of each JSON leaf that is held in
+     * cloud storage onto `currentCopy`, the merge base, when `resourceToMerge` brings that leaf, so
+     * the array merge keeps the stored elements, appends the new ones and honours `-delete`. Only
+     * the merged result is offloaded afterwards. A leaf the request does not bring is not
+     * downloaded: a merge keeps it as stored. Fails like a read: 503 on a download failure, 500 for a
+     * missing object, 413 over the hydrate budget.
+     * @param {Object} currentCopy - a deep copy of the stored document, mutated in place.
+     * @param {Object} resourceToMerge
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} [requestInfo]
+     * @param {HydrateBudget} [hydrateBudget]
+     * @returns {Promise<void>}
+     */
+    async hydrateStoredJsonLeavesAsync (currentCopy, resourceToMerge, requestInfo, hydrateBudget) {
+        if (!currentCopy || !resourceToMerge || !this.enableBase64FieldCloudStorage) {
+            return;
+        }
+        for (const entry of this.resourcePaths[currentCopy.resourceType] || []) {
+            const codec = codecFor(currentCopy.resourceType, entry.dataPath);
+            if (codec.kind !== 'json') {
+                continue;
+            }
+            const leafKey = this._parseJsonPointer(entry.dataPath).slice(-1)[0];
+            const incoming = resourceToMerge[leafKey];
+            if (incoming === undefined || incoming === null) {
+                continue;
+            }
+            await this._processRetrieveJsonEntry(
+                currentCopy, entry, requestInfo, false, hydrateBudget || this.newHydrateBudget(), codec
+            );
+        }
+    }
+
+    /**
      * Prepares `currentCopy` — a deep copy of the stored document used only as the merge base,
      * NEVER `currentResource` itself — for the array merge: a stored leaf with `_blobMeta` whose
      * hash equals the hash of an incoming `data` on the same configured path gets that `data`
@@ -578,6 +630,8 @@ class Base64DataManager {
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
             const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
             const leafKey = dataSegments[dataSegments.length - 1];
+            const codec = codecFor(currentResource.resourceType, entry.dataPath);
+            const jsonCodec = codec.kind === 'json' ? codec : null;
             // finalResource is the stored document patched by the generic diff, which never sees
             // `_blobMeta`: after a `-delete`, or a PUT that removes or moves elements, its array
             // positions hold other elements than stored.
@@ -609,7 +663,19 @@ class Base64DataManager {
                 }
                 const incomingValue = incomingParent ? incomingParent[leafKey] : undefined;
                 const resolvedPath = `/${this._substituteIndices(dataSegments, indices)}`;
-                if (typeof incomingValue === 'string') {
+                if (jsonCodec) {
+                    if (incomingValue !== undefined && incomingValue !== null) {
+                        const finalParent = this._parentAt(finalResource, dataSegments, indices);
+                        if (finalParent) {
+                            finalParent[leafKey] = incomingValue;
+                        }
+                        const hash = await computeContentHashAsync(jsonCodec.serialize(incomingValue));
+                        if (hash !== blobMeta.hash) {
+                            patches.push({ op: 'replace', path: resolvedPath, value: BINARY_DATA_VALUE_PLACEHOLDER });
+                        }
+                        return;
+                    }
+                } else if (typeof incomingValue === 'string') {
                     const finalParent = this._parentAt(finalResource, dataSegments, indices);
                     if (finalParent) {
                         finalParent[leafKey] = incomingValue;
