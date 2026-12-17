@@ -76,6 +76,8 @@ through the real manager, so a difference between the copy and the manager fails
 - A document that would pass 16 MB with its inline attachments: not written, counted as `too-large`.
 - A key that already holds other bytes: the document is not written and is counted as `key-collision`;
   the object is never overwritten.
+  An existing object that cannot be read to compare its bytes (a storage error) is not a collision: the
+  document is counted as `failed`, and the run that follows retries it.
 
 ## Parameters
 

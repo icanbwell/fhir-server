@@ -136,6 +136,24 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
             expect(runner.documentsSkippedKeyCollision).toBe(1);
         });
 
+        test.each([
+            ['the same bytes', BIG],
+            ['other bytes', 'other bytes']
+        ])('an existing object that cannot be read (%s) is a failure, not a key collision', async (_name, existingBytes) => {
+            const doc = await liveDocumentWith({ content: [BIG] });
+            const hash = await computeContentHashAsync(BIG);
+            const key = `DocumentReference_4_0_0/${UUID}/${hash}/${new Date('2024-01-01T00:00:00Z').getTime()}`;
+            await clients.live.uploadAsync({ filePath: key, data: Buffer.from(existingBytes) });
+            jest.spyOn(clients.live, 'downloadAsync').mockRejectedValue(new Error('read timed out'));
+            const runner = S.buildRunner(clients);
+
+            await runner.processRecordAsync(doc, await S.livePass(runner));
+
+            expect(await stored(doc._id)).toEqual(doc);
+            expect(clients.live.uploadedData[key]).toBe(existingBytes);
+            expect(runner).toMatchObject({ documentsFailed: 1, documentsSkippedKeyCollision: 0, documentsMigrated: 0 });
+        });
+
         test('resumes over an object with the same bytes left by an interrupted run', async () => {
             const doc = await liveDocumentWith({ content: [BIG] });
             const hash = await computeContentHashAsync(BIG);

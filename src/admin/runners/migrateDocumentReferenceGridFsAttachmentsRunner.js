@@ -499,8 +499,9 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         try {
             existing = await ctx.cloudStorageClient.downloadAsync(key);
         } catch (err) {
-            this.adminLogger.logError(`Failed to verify existing object at ${key}: ${err.message}`);
-            existing = undefined;
+            // not a collision: the object could not be read, so nothing is known about its bytes. Counted as a
+            // failure, which a rerun retries, instead of a skip that a rerun leaves alone.
+            throw new Error(`Could not read the existing object at ${key} to compare its bytes: ${err.message}`);
         }
         if (typeof existing === 'string' && await computeContentHashAsync(existing) === hash) {
             this.adminLogger.logInfo(`Key ${key} already holds this attachment's bytes; reusing it`);
