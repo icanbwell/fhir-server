@@ -863,7 +863,7 @@ class SearchManager {
             // projected — otherwise Base64DataManager.transformAsync(RETRIEVE) has nothing
             // to rehydrate, so the sidecar would just be dead weight in the result.
             const base64Entries = this.base64DataManager.resourcePaths[resourceType];
-            if (base64Entries) {
+            if (base64Entries && this.base64DataManager.isResourceTypeEnabled(resourceType)) {
                 for (const entry of base64Entries) {
                     const dataProjectionPath = entry.dataPath
                         .replace(/^\//, '')
@@ -877,7 +877,12 @@ class SearchManager {
                             .replace(/^\//, '')
                             .replace(/\/\[\]/g, '')
                             .replace(/\//g, '.');
-                        projection[blobMetaProjectionPath] = 1;
+                        // a nested sidecar (content.attachment._blobMeta) already comes with its
+                        // projected top-level field; projecting both is a MongoDB path collision
+                        const blobMetaTopLevelKey = blobMetaProjectionPath.split('.')[0];
+                        if (!projection[blobMetaTopLevelKey]) {
+                            projection[blobMetaProjectionPath] = 1;
+                        }
                     }
                 }
             }

@@ -662,9 +662,55 @@ describe('RemoveHelper', () => {
 
             await removeHelper.deleteManyAsync({ ...params, resources: [makePlainPatient()] });
 
-            expect(mockBase64DataManager.deleteLiveObjectAsync).toHaveBeenCalledWith('Patient', 'u-1', '2026-01-01T00:00:00.000Z');
+            expect(mockBase64DataManager.deleteLiveObjectAsync).toHaveBeenCalledWith('Patient', 'u-1', Date.parse('2026-01-01T00:00:00.000Z'));
             expect(mockBase64DataManager.deleteLiveObjectAsync.mock.invocationCallOrder[0])
                 .toBeGreaterThan(mockCollection.deleteMany.mock.invocationCallOrder[0]);
+        });
+
+        test.each([
+            {
+                name: 'several leaves with different bounds',
+                refs: [
+                    ['/content/0/attachment/data', '2026-01-01T00:00:00.000Z'],
+                    ['/content/1/attachment/data', new Date('2026-01-01T00:00:00.001Z')],
+                    ['/extension/0/valueAttachment/data', '2025-12-31T00:00:00.000Z']
+                ],
+                expected: Date.parse('2026-01-01T00:00:00.001Z')
+            },
+            {
+                name: 'several leaves with the same bound',
+                refs: [
+                    ['/content/0/attachment/data', '2026-01-01T00:00:00.000Z'],
+                    ['/content/1/attachment/data', '2026-01-01T00:00:00.000Z']
+                ],
+                expected: Date.parse('2026-01-01T00:00:00.000Z')
+            },
+            {
+                name: 'a leaf with an unreadable bound next to a readable one',
+                refs: [
+                    ['/content/0/attachment/data', 'not a date'],
+                    ['/content/1/attachment/data', '2026-01-01T00:00:00.000Z']
+                ],
+                expected: Date.parse('2026-01-01T00:00:00.000Z')
+            }
+        ])('live-object cleanup sweeps the live prefix once with the latest bound: $name', async ({ refs, expected }) => {
+            mockBase64DataManager.getLiveObjectRefsOrResourceLastUpdated.mockReturnValue(new Map(refs));
+
+            await removeHelper.deleteManyAsync({ ...params, resources: [makePlainPatient()] });
+
+            expect(mockBase64DataManager.deleteLiveObjectAsync).toHaveBeenCalledTimes(1);
+            expect(mockBase64DataManager.deleteLiveObjectAsync).toHaveBeenCalledWith('Patient', 'u-1', expected);
+        });
+
+        test.each([
+            { name: 'without externalized leaves', refs: [] },
+            { name: 'whose only leaf has an unreadable bound', refs: [['/content/0/attachment/data', 'not a date']] }
+        ])('live-object cleanup skips a resource $name', async ({ refs }) => {
+            mockBase64DataManager.getLiveObjectRefsOrResourceLastUpdated.mockReturnValue(new Map(refs));
+
+            await removeHelper.deleteManyAsync({ ...params, resources: [makePlainPatient()] });
+
+            expect(mockBase64DataManager.deleteLiveObjectAsync).not.toHaveBeenCalled();
         });
 
         test('a failed history flush aborts the delete', async () => {

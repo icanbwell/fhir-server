@@ -7,8 +7,15 @@ const {
 } = require('../constants');
 const { DEFAULT_CLICKHOUSE } = require('../constants/groupConstants');
 const { DEFAULT_ASSURANCE_MINIMUM_LEVEL } = require('./personLinkAssuranceLevel');
+const { parseHistoryReplayConfig } = require('./historyReplayConfig');
 
 const env = process.env;
+
+/**
+ * Resource types never routed Kafka-first: a Group roster at a version is rebuilt from MongoDB
+ * GroupMember history, so neither type can lose its MongoDB history write or read from ClickHouse yet.
+ */
+const HISTORY_KAFKA_UNSUPPORTED_RESOURCES = ['Group', 'GroupMember'];
 
 class ConfigManager {
     /**
@@ -980,6 +987,25 @@ class ConfigManager {
     }
 
     /**
+     * Raw value of the flag that moves DocumentReference attachment `data` from GridFS to
+     * cloud storage. Use `enableBase64FieldCloudStorageForDocumentReference` to decide behavior.
+     * @returns {boolean}
+     */
+    get base64FieldCloudStorageDocumentReferenceFlag() {
+        return isTrue(env.BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED);
+    }
+
+    /**
+     * Whether DocumentReference attachment `data` is written and read through Base64DataManager
+     * instead of GridFS. Needs `enableBase64FieldCloudStorage` as well: without it
+     * Base64DataManager does nothing, so DocumentReference stays on GridFS.
+     * @returns {boolean}
+     */
+    get enableBase64FieldCloudStorageForDocumentReference() {
+        return this.enableBase64FieldCloudStorage && this.base64FieldCloudStorageDocumentReferenceFlag;
+    }
+
+    /**
      * Cloud storage client implementation for live base64 payloads
      * (e.g. CLOUD_STORAGE_CLIENTS.S3_CLIENT).
      * The history-side client reuses the existing `historyResourceCloudStorageClient`.
@@ -1448,24 +1474,20 @@ class ConfigManager {
     }
 
     /**
-     * Resource types whose history records are also produced to Kafka (parallel write).
-     * Empty (default) turns the feature off. It never replaces the MongoDB history write,
-     * and requires the V2 Kafka cluster (ENABLE_EVENTS_KAFKA_V2).
+     * Resource types whose history is Kafka-first. For a listed type the history record is produced to
+     * Kafka instead of being written to MongoDB (a record whose produce fails is still written to
+     * MongoDB), and `_history`, vread and search by version id are served from ClickHouse. Add a type
+     * only after ClickHouse holds its complete history, because reads switch as soon as it is listed.
+     * Empty (default) leaves every type on MongoDB. Requires the V2 Kafka cluster (ENABLE_EVENTS_KAFKA_V2).
+     * Group and GroupMember are ignored here: a Group roster at a version is rebuilt from MongoDB
+     * GroupMember history, so both stay on MongoDB.
      * Configuration: RESOURCE_HISTORY_KAFKA_RESOURCES=Observation,Condition
      * @return {string[]}
      */
     get resourceHistoryKafkaResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_KAFKA_RESOURCES, []).filter(Boolean);
-    }
-
-    /**
-     * Resource types whose `_history` reads are served from ClickHouse instead of MongoDB.
-     * Empty (default) leaves every type on MongoDB.
-     * Configuration: RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES=Observation,Condition
-     * @return {string[]}
-     */
-    get resourceHistoryClickHouseReadResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES, []).filter(Boolean);
+        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_KAFKA_RESOURCES, [])
+            .filter(Boolean)
+            .filter((resourceType) => !HISTORY_KAFKA_UNSUPPORTED_RESOURCES.includes(resourceType));
     }
 
     /**
@@ -1480,16 +1502,14 @@ class ConfigManager {
     }
 
     /**
-     * Resource types whose MongoDB history write is replaced by the Kafka produce. Only takes effect
-     * for types also listed in RESOURCE_HISTORY_KAFKA_RESOURCES. A history document whose produce
-     * fails is still written to MongoDB. Enable a type only once its history reads are served
-     * from ClickHouse. Neither MongoDB history nor the ClickHouse history table expires rows.
-     * Empty (default) keeps writing MongoDB history.
-     * Configuration: RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES=Observation,Condition
-     * @return {string[]}
+     * Settings of the job that replays MongoDB fallback history documents to Kafka, from one variable of
+     * comma-separated key=value pairs. Unset (default) means the job does nothing. Invalid input throws.
+     * Configuration: RESOURCE_HISTORY_REPLAY_CONFIG=enabled=true,lookbackDays=7,batchSize=100
+     * @return {{enabled: boolean, lookbackDays: number, batchSize: number, maxDocsPerRun: number,
+     *     maxRunSeconds: number, flushWaitSeconds: number}}
      */
-    get resourceHistoryMongoDisabledResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES, []).filter(Boolean);
+    get resourceHistoryReplayConfig() {
+        return parseHistoryReplayConfig(env.RESOURCE_HISTORY_REPLAY_CONFIG);
     }
 
     /**
@@ -1528,12 +1548,29 @@ class ConfigManager {
      * Maximum number of members an embedded Group's member[] may hold when ENABLE_EXTENDED_GROUP
      * is on. Above it, a PATCH promotes the Group to MongoDB-native extended member storage
      * (promoteExistingGroupIfNeeded), and a POST, PUT or $merge is rejected with too-costly,
-     * pointing to PATCH (getGroupMemberLimitError) -- see src/utils/groupPromotion.js.
+     * pointing to PATCH (getGroupMemberLimitError) -- see src/utils/groupPromotion.js. A Group with
+     * a member that has no entity.reference is exempt: it stays embedded past the limit, and the
+     * write is logged, up to groupNonPromotableMemberLimit.
      * Default: 50000.
      * @returns {number}
      */
     get groupMemberPromotionLimit() {
         return parseInt(env.GROUP_MEMBER_PROMOTION_LIMIT || '50000', 10);
+    }
+
+    /**
+     * Maximum number of members a Group may hold while it stays embedded past
+     * groupMemberPromotionLimit because a member has no entity.reference, so it cannot be promoted.
+     * Above it, a POST, PUT, $merge or PATCH is rejected with too-costly
+     * (getGroupMemberLimitError). It does not apply to a Group whose members all have an
+     * entity.reference, which is promoted or rejected at groupMemberPromotionLimit, nor when
+     * ENABLE_EXTENDED_GROUP is off. A value at or below groupMemberPromotionLimit leaves such a
+     * Group no room past that limit.
+     * Default: 50000.
+     * @returns {number}
+     */
+    get groupNonPromotableMemberLimit() {
+        return parseInt(env.GROUP_NON_PROMOTABLE_MEMBER_LIMIT || '50000', 10);
     }
 
     /**
@@ -1574,7 +1611,7 @@ class ConfigManager {
      * GroupMemberPatchStrategy.determineGroupMemberType, and the checks in
      * src/utils/groupPromotion.js: once member[] is over groupMemberPromotionLimit,
      * getGroupMemberLimitError rejects a POST/PUT/$merge and promoteExistingGroupIfNeeded promotes
-     * the Group to this storage on a PATCH.
+     * the Group to this storage on a PATCH, unless a member has no entity.reference.
      * Default: false -- when disabled, a Group already marked
      * `_extended: true` still has its member changes rejected on PUT/$merge (see
      * getExtendedGroupMemberWriteError) rather than silently falling back to the embedded regime

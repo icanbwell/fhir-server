@@ -100,6 +100,12 @@ class ConnectionDispatcher {
         /** set at shutdown: close the listener once no worker can take a connection */
         this.shuttingDown = false;
         /**
+         * Set while listenWhenWorkerReadyAsync waits for the first worker; runs once, on the first
+         * load report that makes a worker ready
+         * @type {(() => void)|null}
+         */
+        this.startListening = null;
+        /**
          * Sockets sent to each worker whose send callback has not run yet, with the workers each
          * was already tried on. Node lets only one hand-off per worker wait for the worker's
          * acknowledgement and queues the rest; if the worker dies, it drops the queued ones
@@ -180,6 +186,40 @@ class ConnectionDispatcher {
     }
 
     /**
+     * Starts accepting connections once the first worker has reported ready, not before. Until
+     * then nothing listens, so a client (the kubelet's startup probe, for one) is refused and
+     * retries, as it is when Node's round-robin waits for a worker to listen. Listening earlier
+     * accepts connections that no worker can take, and closing those resets the client and counts
+     * a drop for each.
+     * @returns {Promise<import('net').AddressInfo|null>} the address it listens on, or null when
+     *  shutdown began before any worker was ready
+     */
+    listenWhenWorkerReadyAsync() {
+        return new Promise((resolve, reject) => {
+            this.startListening = () => {
+                this.startListening = null;
+                if (this.shuttingDown) {
+                    resolve(null);
+                    return;
+                }
+                this.listenAsync().then((address) => {
+                    this.log('Connection dispatcher listening: first worker is ready', {
+                        port: address.port
+                    });
+                    resolve(address);
+                }, reject);
+            };
+            if (this.loadTable.readAvailableWorkerScores().length > 0) {
+                this.startListening();
+                return;
+            }
+            this.log('Connection dispatcher waiting for the first worker before listening', {
+                port: this.port
+            });
+        });
+    }
+
+    /**
      * Stops accepting connections. Connections already handed to workers are not affected.
      * @returns {Promise<void>}
      */
@@ -221,6 +261,8 @@ class ConnectionDispatcher {
                             workerId: worker.id
                         }
                     );
+                } else if (this.startListening) {
+                    this.startListening();
                 }
                 break;
             case CLUSTER_MESSAGE_TYPES.DRAINING:

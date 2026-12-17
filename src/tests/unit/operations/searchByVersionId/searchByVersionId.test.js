@@ -43,6 +43,10 @@ function createMockInstance(ClassType) {
     return Object.create(ClassType.prototype);
 }
 
+const enableKafkaV2 = (mocks) => Object.defineProperty(mocks.configManager, 'kafkaV2EnableEvents', {
+    get: () => true, configurable: true
+});
+
 describe('SearchByVersionIdOperation', () => {
     let searchByVersionIdOp;
     let mocks;
@@ -627,7 +631,8 @@ describe('SearchByVersionIdOperation', () => {
         });
 
         beforeEach(() => {
-            Object.defineProperty(mocks.configManager, 'resourceHistoryClickHouseReadResources', {
+            enableKafkaV2(mocks);
+            Object.defineProperty(mocks.configManager, 'resourceHistoryKafkaResources', {
                 get: () => ['Patient'], configurable: true
             });
             historyClickHouseRepository = {
@@ -652,7 +657,8 @@ describe('SearchByVersionIdOperation', () => {
         });
 
         test('passes an extended Group member lookup a Date even though ClickHouse returns an ISO string', async () => {
-            Object.defineProperty(mocks.configManager, 'resourceHistoryClickHouseReadResources', {
+            enableKafkaV2(mocks);
+            Object.defineProperty(mocks.configManager, 'resourceHistoryKafkaResources', {
                 get: () => ['Group'], configurable: true
             });
             Object.defineProperty(mocks.configManager, 'enableExtendedGroup', { get: () => true, configurable: true });
@@ -707,7 +713,8 @@ describe('SearchByVersionIdOperation', () => {
             ['ClickHouse', ['Patient']],
             ['MongoDB', ['Observation']]
         ])('refuses a delegated user with 403 on the %s path', async (_store, flagged) => {
-            Object.defineProperty(mocks.configManager, 'resourceHistoryClickHouseReadResources', {
+            enableKafkaV2(mocks);
+            Object.defineProperty(mocks.configManager, 'resourceHistoryKafkaResources', {
                 get: () => flagged, configurable: true
             });
 
@@ -862,7 +869,8 @@ describe('SearchByVersionIdOperation', () => {
         });
 
         test('a type outside the flag list still reads from MongoDB', async () => {
-            Object.defineProperty(mocks.configManager, 'resourceHistoryClickHouseReadResources', {
+            enableKafkaV2(mocks);
+            Object.defineProperty(mocks.configManager, 'resourceHistoryKafkaResources', {
                 get: () => ['Observation'], configurable: true
             });
 

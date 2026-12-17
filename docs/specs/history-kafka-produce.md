@@ -1,12 +1,11 @@
-# Parallel history produce to Kafka
+# History produce to Kafka
 
 ## Goal
 
 Produce each history record to Kafka topic `fhir_server.resource-history.events`, one resource type
-at a time. By default the MongoDB history write is unchanged and the produce runs beside it; for types
-in `RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES` Kafka is the primary history store with a MongoDB fallback
-(see "Kafka-only history"). What consumes the topic is an independent workflow. Out of scope: the
-MongoDB fallback replay job.
+at a time. For a listed type Kafka is the primary history store with a MongoDB fallback (see "Kafka-only
+history"); unlisted types keep the MongoDB history write. What consumes the topic is an independent workflow. The MongoDB
+fallback replay job is specified in `docs/specs/history-fallback-replay.md`.
 
 ## Consumer table
 
@@ -19,23 +18,21 @@ rather than this producer. The loader and the `_history` read path are separate 
 ## Behaviour
 
 - `RESOURCE_HISTORY_KAFKA_RESOURCES` (comma-separated resource types) is the only switch. Empty (default) is
-  off; a listed type produces; unlisted types behave as today. No separate kill switch.
+  off; a listed type produces, replaces its MongoDB history write and reads history from ClickHouse;
+  unlisted types behave as today. No separate kill switch. List a type only after its history is complete in
+  ClickHouse.
 - Requires the V2 Kafka cluster (`ENABLE_EVENTS_KAFKA_V2`); the disabled client would drop events.
-- By default the MongoDB history write is never replaced, skipped or delayed. The produce runs after
-  it, in the same post-request task (inline for delete), and only when the write reported no error.
-  For a type in `RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES` the order reverses: the produce runs first and
-  the MongoDB write covers only what Kafka did not accept.
+- For a listed type the produce runs first (in the post-request task, inline for delete) and the MongoDB
+  write covers only what Kafka did not accept.
 - Flags are read from the environment per call: changing the list is a config rollout, not a code
   change. There is no live reload without that rollout.
-- A produce failure never fails the FHIR write. In parallel mode MongoDB history stays in place; in
-  Kafka-only mode the failed documents are written to MongoDB.
+- A produce failure never fails the FHIR write; the failed documents are written to MongoDB.
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RESOURCE_HISTORY_KAFKA_RESOURCES` | empty (off) | Resource types that produce |
-| `RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES` | empty (off) | Resource types whose MongoDB history write is replaced by the produce; must also be in `RESOURCE_HISTORY_KAFKA_RESOURCES` |
+| `RESOURCE_HISTORY_KAFKA_RESOURCES` | empty (off) | Resource types whose history is produced instead of written to MongoDB, and read from ClickHouse |
 | `RESOURCE_HISTORY_KAFKA_TOPIC` | `fhir_server.resource-history.events` | Target topic |
 | `RESOURCE_HISTORY_KAFKA_BATCH_SIZE` | 50 | Messages per produce call; non-positive/non-numeric falls back to 50 |
 | `KAFKA_PRODUCER_TIMEOUT_MS` | 10000 | Per-attempt produce timeout in ms (history and the AuditEvent ClickPipe path); non-positive/non-numeric falls back to 10000 |
@@ -43,7 +40,7 @@ rather than this producer. The loader and the `_history` read path are separate 
 
 ## Kafka-only history (MongoDB write disabled)
 
-For a type in `RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES` (and in `RESOURCE_HISTORY_KAFKA_RESOURCES`),
+For a type in `RESOURCE_HISTORY_KAFKA_RESOURCES`,
 the history flush produces first and writes to MongoDB only the documents Kafka did not accept
 (after the retries and timeout below), so a Kafka-only outage loses no history and never fails the FHIR
 write (if the MongoDB fallback also fails, see below). Each fallback is logged (resource type, count, reason; no ids or payloads) and counted in
@@ -52,7 +49,7 @@ the executor returns a document-size error), the history is lost: the documents 
 `fhir_history_mongo_fallback_failed_total{resource_type,reason}` (`reason=mongo_write_failed`) and logged
 (resource type, count, request id, reason; no ids or payloads), and the error is rethrown unchanged. Other types, and a type in only the produce
 list, keep the parallel write above. Enable a type only after its `_history` reads are served from
-ClickHouse. `GroupMember` must stay out of the list for now: Group vread rebuilds the roster from the
+ClickHouse. `Group` and `GroupMember` are ignored if listed (they stay on MongoDB): Group vread rebuilds the roster from the
 MongoDB `GroupMember_4_0_0_History` collection (`getMemberCursorAtAsync`). No ClickHouse `_history`/vread read path exists in this repo yet (the read path still queries
 only MongoDB), so listing a type before one ships hides its new versions from those reads. Retention
 is unchanged: neither MongoDB history nor `fhir.Resource_4_0_0_History` expires rows. After a broker-level failure (retries used up or timeout) the

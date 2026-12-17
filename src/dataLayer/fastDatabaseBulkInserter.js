@@ -907,14 +907,6 @@ class FastDatabaseBulkInserter {
                 resourceType, requestId: requestInfo.requestId, operationsToWrite, error: result.error
             });
         }
-        // Parallel history produce: only after a successful history write (a size-rejected write returns
-        // `error` and writes nothing), never replaces it, never throws.
-        if (useHistoryCollection === true && !mongoHistoryDisabled && this.historyKafkaProducer && !result?.error &&
-            this.historyKafkaProducer.isEnabledFor(resourceType)) {
-            await this.historyKafkaProducer.produceAsync({
-                resourceType, operations, requestId: requestInfo.requestId
-            });
-        }
         return result;
     }
 

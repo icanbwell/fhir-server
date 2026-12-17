@@ -39,7 +39,6 @@ const HISTORY_BUCKET = 'test-binary-ch-history-bucket';
 const ENV = {
     ENABLE_CLICKHOUSE: '1',
     ENABLE_EVENTS_KAFKA_V2: '1',
-    RESOURCE_HISTORY_KAFKA_RESOURCES: 'Binary',
     BASE64_FIELD_CLOUD_STORAGE_ENABLED: '1',
     BASE64_FIELD_CLOUD_STORAGE_CLIENT: CLOUD_STORAGE_CLIENTS.S3_CLIENT,
     RESOURCE_BUCKET_NAME: LIVE_BUCKET,
@@ -47,7 +46,9 @@ const ENV = {
     HISTORY_RESOURCE_BUCKET_NAME: HISTORY_BUCKET,
     BASE64_FIELD_DATA_THRESHOLD_KB: '64'
 };
-const READ_FLAG = 'RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES';
+// Listing a type here makes its history Kafka-first and reads it from ClickHouse, so the tests leave it
+// unset while writing and reading MongoDB history, and set it for the migration and the ClickHouse reads.
+const ROUTING_LIST = 'RESOURCE_HISTORY_KAFKA_RESOURCES';
 
 const buildBinary = ({ id, data, contentType = 'application/pdf' }) => ({
     resourceType: 'Binary',
@@ -75,9 +76,9 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
     let requestId;
 
     beforeAll(() => {
-        savedEnv = Object.fromEntries([...Object.keys(ENV), READ_FLAG].map((k) => [k, process.env[k]]));
+        savedEnv = Object.fromEntries([...Object.keys(ENV), ROUTING_LIST].map((k) => [k, process.env[k]]));
         Object.assign(process.env, ENV);
-        delete process.env[READ_FLAG];
+        delete process.env[ROUTING_LIST];
     });
 
     afterAll(() => {
@@ -117,7 +118,7 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
     });
 
     afterEach(async () => {
-        delete process.env[READ_FLAG];
+        delete process.env[ROUTING_LIST];
         await commonAfterEach();
         jest.restoreAllMocks();
     });
@@ -164,6 +165,39 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
         }));
     };
 
+    const HISTORY_COLLECTION = 'Binary_4_0_0_History';
+
+    const historyCollectionAsync = async (container) => {
+        const db = await container.mongoDatabaseManager.getResourceHistoryDbAsync();
+        return db.collection(HISTORY_COLLECTION);
+    };
+
+    /**
+     * Moves every Binary history document from MongoDB to ClickHouse the way the migration job does.
+     */
+    const migrateBinaryHistoryAsync = async (container, { keepMongoHistory = false } = {}) => {
+        container.kafkaClientV2.clear();
+        const collection = await historyCollectionAsync(container);
+        const docs = await collection.find({}).toArray();
+        process.env[ROUTING_LIST] = 'Binary';
+        let result;
+        try {
+            result = await processDocsAsync({
+                docs,
+                resourceType: 'Binary',
+                collection,
+                historyKafkaProducer: container.historyKafkaProducer,
+                requestId: 'synthetic-migration',
+                acceptsCloudStorageStubs: true,
+                keepMongo: keepMongoHistory
+            });
+        } finally {
+            delete process.env[ROUTING_LIST];
+        }
+        expect(result.failed).toBe(0);
+        await loadProducedHistoryIntoClickHouseAsync(container, docs.length);
+    };
+
     /**
      * Fields that legitimately differ between two reads of the same history: the Bundle's own id and
      * timestamp, and its paging links (ClickHouse pages by `_historyCursor`).
@@ -191,7 +225,7 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
      * @return {Promise<{status: number, body: Object, historyDownloads: number, stubPaths: string[]}>}
      */
     const readFromMongoAsync = async (request, container, url) => {
-        delete process.env[READ_FLAG];
+        delete process.env[ROUTING_LIST];
         const historySpy = jest.spyOn(container.historyResourceCloudStorageClient, 'downloadAsync');
         const stubSpy = jest.spyOn(container.historyResourceCloudStorageClient, 'downloadInBatchAsync');
         try {
@@ -217,7 +251,7 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
      * @return {Promise<{status: number, body: Object, historyDownloads: number, stubPaths: string[]}>}
      */
     const readFromClickHouseAsync = async (request, container, url) => {
-        process.env[READ_FLAG] = 'Binary';
+        process.env[ROUTING_LIST] = 'Binary';
         const liveSpy = jest.spyOn(container.base64FieldCloudStorageClient, 'downloadAsync');
         const historySpy = jest.spyOn(container.historyResourceCloudStorageClient, 'downloadAsync');
         const stubSpy = jest.spyOn(container.historyResourceCloudStorageClient, 'downloadInBatchAsync');
@@ -243,7 +277,7 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
             stubSpy.mockRestore();
             pageSpy.mockRestore();
             versionSpy.mockRestore();
-            delete process.env[READ_FLAG];
+            delete process.env[ROUTING_LIST];
         }
     };
 
@@ -342,7 +376,7 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
 
         const { rows, data } = await writeAsync({ request, container, id });
         const uuid = await readUuidAsync(container, id);
-        await loadProducedHistoryIntoClickHouseAsync(container, rows);
+        await migrateBinaryHistoryAsync(container, { keepMongoHistory: true });
 
         const instance = await readFromBothStoresAsync(request, container, `/4_0_0/Binary/${uuid}/_history`);
         expect(instance.clickHouse.status).toBe(200);
@@ -371,7 +405,7 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
         await putAsync(request, container, buildBinary({ id: 'binary-ch-a', data: LARGE_DATA }), 201);
         await putAsync(request, container, buildBinary({ id: 'binary-ch-b', data: ALT_LARGE_DATA }), 201);
         await putAsync(request, container, buildBinary({ id: 'binary-ch-a', data: SMALL_DATA }), 200);
-        await loadProducedHistoryIntoClickHouseAsync(container, 3);
+        await migrateBinaryHistoryAsync(container, { keepMongoHistory: true });
 
         const typeLevel = await readFromBothStoresAsync(request, container, '/4_0_0/Binary/_history');
         expect(historyDataOf(typeLevel.clickHouse)).toStrictEqual([SMALL_DATA, ALT_LARGE_DATA, LARGE_DATA]);
@@ -387,7 +421,7 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
         const uuid = await readUuidAsync(container, id);
         await request.delete(`/4_0_0/Binary/${id}`).set(getHeaders()).expect(204);
         await drainAsync(container);
-        await loadProducedHistoryIntoClickHouseAsync(container, 3);
+        await migrateBinaryHistoryAsync(container, { keepMongoHistory: true });
 
         const instance = await readFromBothStoresAsync(request, container, `/4_0_0/Binary/${uuid}/_history`);
         expect(instance.clickHouse.status).toBe(200);
@@ -406,7 +440,7 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
         await putAsync(request, container, buildBinary({ id, data: LARGE_DATA }), 201);
         await putAsync(request, container, buildBinary({ id, data: ALT_LARGE_DATA }), 200);
         const uuid = await readUuidAsync(container, id);
-        await loadProducedHistoryIntoClickHouseAsync(container, 2);
+        await migrateBinaryHistoryAsync(container, { keepMongoHistory: true });
 
         const historyClient = container.historyResourceCloudStorageClient;
         const v1Hash = JSON.parse(container.kafkaClientV2.getCloudEventMessages()
@@ -431,13 +465,13 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
 
         await putAsync(request, container, buildBinary({ id, data: LARGE_DATA }), 201);
         const uuid = await readUuidAsync(container, id);
-        await loadProducedHistoryIntoClickHouseAsync(container, 1);
+        await migrateBinaryHistoryAsync(container, { keepMongoHistory: true });
 
         for (const flag of [undefined, 'Binary']) {
             if (flag) {
-                process.env[READ_FLAG] = flag;
+                process.env[ROUTING_LIST] = flag;
             } else {
-                delete process.env[READ_FLAG];
+                delete process.env[ROUTING_LIST];
             }
             const resp = await withNockSuspended(
                 () => request.get(`/4_0_0/Binary/${uuid}/_history`).set(getHeaders(scope))
@@ -451,13 +485,6 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
      * stubs), then moved to ClickHouse as they are by migrateHistoryToKafka.
      */
     describe('_ref stubs migrated by migrateHistoryToKafka', () => {
-        const HISTORY_COLLECTION = 'Binary_4_0_0_History';
-
-        const historyCollectionAsync = async (container) => {
-            const db = await container.mongoDatabaseManager.getResourceHistoryDbAsync();
-            return db.collection(HISTORY_COLLECTION);
-        };
-
         /**
          * Replaces the matching history documents with `_ref` stubs, uploading each whole document to
          * the history bucket. Calls processRecordAsync directly since processAsync skips recent docs.
@@ -483,25 +510,6 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
                 ({ replaceOne: { replacement } }) =>
                     `${HISTORY_COLLECTION}/${replacement.resource._uuid}/${replacement._ref}.json`
             );
-        };
-
-        /**
-         * Moves every Binary history document from MongoDB to ClickHouse the way the migration job does.
-         */
-        const migrateBinaryHistoryAsync = async (container) => {
-            container.kafkaClientV2.clear();
-            const collection = await historyCollectionAsync(container);
-            const docs = await collection.find({}).toArray();
-            const result = await processDocsAsync({
-                docs,
-                resourceType: 'Binary',
-                collection,
-                historyKafkaProducer: container.historyKafkaProducer,
-                requestId: 'synthetic-migration',
-                acceptsCloudStorageStubs: true
-            });
-            expect(result.failed).toBe(0);
-            await loadProducedHistoryIntoClickHouseAsync(container, docs.length);
         };
 
         /**
@@ -744,14 +752,14 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
             const singleSpy = jest.spyOn(client, 'downloadAsync')
                 .mockRejectedValue(new Error('synthetic S3 failure'));
             const repoSpy = jest.spyOn(container.historyClickHouseRepository, repoMethod);
-            process.env[READ_FLAG] = 'Binary';
+            process.env[ROUTING_LIST] = 'Binary';
             try {
                 const resp = await getAsync(request, `/4_0_0/Binary/${uuid}${suffix}`);
                 expect(resp.status).toBe(500);
                 // the failure came from the ClickHouse read path
                 expect(repoSpy).toHaveBeenCalledTimes(1);
             } finally {
-                delete process.env[READ_FLAG];
+                delete process.env[ROUTING_LIST];
                 batchSpy.mockRestore();
                 singleSpy.mockRestore();
                 repoSpy.mockRestore();

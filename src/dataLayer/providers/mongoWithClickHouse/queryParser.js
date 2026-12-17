@@ -137,24 +137,32 @@ class QueryParser {
     }
 
     /**
-     * Extracts security tags from MongoDB query for ClickHouse filtering
+     * Extracts the security tag conditions of a MongoDB query for ClickHouse filtering
      *
      * Security tags in MongoDB queries look like:
      * { 'meta.security': { $elemMatch: { system: 'https://...', code: { $in: ['tag1', 'tag2'] } } } }
+     * or, with the access index, { '_access.tag1': 1 }.
      *
      * In ClickHouse, these are stored as:
      * - access_tags Array(String) - from meta.security with system=access
      * - owner_tags Array(String) - from meta.security with system=owner
      *
+     * Each condition becomes a clause: a list of codes of which the resource must carry at least
+     * one. Clauses are AND-ed, as the conditions are in the query, so a caller's `_security`
+     * filter is applied next to the scope's access filter and can only narrow it. A clause
+     * maps to one `hasAny` in ClickHouse; merging clauses into one list would either widen the
+     * filter (union) or drop resources that carry tags from both clauses (intersection).
+     *
+     * An `$or` yields a clause only when every branch has one, holding the codes of all the
+     * branches: any resource matching a branch carries one of them. Conditions that cannot be
+     * read as a clause (`$nor`, `$not`, other operators) are left out. Leaving a condition out
+     * widens the ClickHouse filter but never past the scope's access filter, which the server
+     * always AND-s into the query at the top level.
+     *
      * @param {Object} query - MongoDB query object
-     * @returns {{accessTags: string[], ownerTags: string[]}} Extracted security tags
+     * @returns {{accessTagClauses: string[][], ownerTagClauses: string[][]}} AND-ed clauses
      */
     static extractSecurityTags(query) {
-        const result = {
-            accessTags: [],
-            ownerTags: []
-        };
-
         const ACCESS_SYSTEM = SECURITY_TAG_SYSTEMS.ACCESS;
         const OWNER_SYSTEM = SECURITY_TAG_SYSTEMS.OWNER;
 
@@ -191,56 +199,79 @@ class QueryParser {
         };
 
         /**
-         * Recursively extract security tags from nested query structure
+         * Collects the AND-ed access and owner clauses of a query object
          * @param {Object} obj - Query object to search
+         * @returns {{access: string[][], owner: string[][]}}
          */
-        const extractRecursive = (obj) => {
+        const extractClauses = (obj) => {
+            const access = [];
+            const owner = [];
             if (!obj || typeof obj !== 'object') {
-                return;
+                return { access, owner };
             }
 
             // Check for meta.security $elemMatch
             if (obj['meta.security'] && obj['meta.security'].$elemMatch) {
                 const elemMatch = obj['meta.security'].$elemMatch;
-
-                // Extract access tags
                 const accessCodes = extractCodesFromElemMatch(elemMatch, ACCESS_SYSTEM);
-                result.accessTags.push(...accessCodes);
-
-                // Extract owner tags
+                if (accessCodes.length > 0) {
+                    access.push(accessCodes);
+                }
                 const ownerCodes = extractCodesFromElemMatch(elemMatch, OWNER_SYSTEM);
-                result.ownerTags.push(...ownerCodes);
+                if (ownerCodes.length > 0) {
+                    owner.push(ownerCodes);
+                }
             }
 
             // Check for _access.* index fields (alternative MongoDB index-based query format)
             for (const key of Object.keys(obj)) {
-                if (key.startsWith('_access.')) {
-                    const accessCode = key.substring('_access.'.length);
-                    if (obj[key] === 1) {
-                        result.accessTags.push(accessCode);
-                    }
+                if (key.startsWith('_access.') && obj[key] === 1) {
+                    access.push([key.substring('_access.'.length)]);
                 }
             }
 
-            // Recurse into $and and $or arrays
-            if (obj.$and && Array.isArray(obj.$and)) {
-                obj.$and.forEach(extractRecursive);
+            // $and branches must all hold: keep every branch's clauses
+            if (Array.isArray(obj.$and)) {
+                for (const condition of obj.$and) {
+                    const branch = extractClauses(condition);
+                    access.push(...branch.access);
+                    owner.push(...branch.owner);
+                }
             }
-            if (obj.$or && Array.isArray(obj.$or)) {
-                obj.$or.forEach(extractRecursive);
+
+            // $or: one clause with the codes of every branch, when each branch has a clause
+            if (Array.isArray(obj.$or) && obj.$or.length > 0) {
+                const branches = obj.$or.map(extractClauses);
+                for (const [kind, clauses] of [['access', access], ['owner', owner]]) {
+                    if (branches.every((branch) => branch[kind].length > 0)) {
+                        clauses.push(branches.flatMap((branch) => branch[kind].flat()));
+                    }
+                }
             }
+            return { access, owner };
         };
 
-        extractRecursive(query);
+        /**
+         * Removes duplicate codes in a clause and duplicate clauses
+         * @param {string[][]} clauses
+         * @returns {string[][]}
+         */
+        const dedupe = (clauses) => {
+            const byKey = new Map();
+            for (const clause of clauses) {
+                const codes = [...new Set(clause)];
+                byKey.set(JSON.stringify([...codes].sort()), codes);
+            }
+            return [...byKey.values()];
+        };
 
-        // Deduplicate tags
-        result.accessTags = [...new Set(result.accessTags)];
-        result.ownerTags = [...new Set(result.ownerTags)];
+        const { access, owner } = extractClauses(query);
+        const result = {
+            accessTagClauses: dedupe(access),
+            ownerTagClauses: dedupe(owner)
+        };
 
-        logDebug('Extracted security tags from query', {
-            accessTags: result.accessTags,
-            ownerTags: result.ownerTags
-        });
+        logDebug('Extracted security tag clauses from query', result);
 
         return result;
     }
