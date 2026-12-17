@@ -16,7 +16,15 @@ const HISTORY_COLLECTION = 'DocumentReference_4_0_0_History';
 const MAX_DOCUMENT_BYTES = 16 * 1024 * 1024;
 // per attachment: field names, BSON string header and the `_blobMeta` sidecar, with room to spare
 const PER_ATTACHMENT_OVERHEAD_BYTES = 256;
-const PASSES = { live: ['live'], history: ['history'], both: ['live', 'history'] };
+const KIND_LIVE = 'live';
+const KIND_HISTORY = 'history';
+const PASSES = { live: [KIND_LIVE], history: [KIND_HISTORY], both: [KIND_LIVE, KIND_HISTORY] };
+// how long the server keeps a cursor of one pass open
+const CURSOR_MAX_TIME_MS = 20 * 60 * 60 * 1000;
+// the server expires an idle session after 30 minutes by default; refreshed on this interval while a batch runs
+const SESSION_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+// and refreshed between cursor reads when this many seconds have passed since the last refresh
+const CURSOR_LOOP_REFRESH_AFTER_SECONDS = 10 * 60;
 
 /**
  * Moves the DocumentReference attachments that still live in GridFS (`_file_id`) to the shape the write path of
@@ -120,7 +128,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         assertTypeEquals(configManager, ConfigManager);
 
         this.MAX_VERSION_CONFLICT_RETRIES = 3;
-        this.SESSION_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+        this.SESSION_REFRESH_INTERVAL_MS = SESSION_REFRESH_INTERVAL_MS;
         this.currentBatch = [];
         this.batchCount = 1;
         this.lastProcessedId = null;
@@ -173,7 +181,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
      */
     _buildQuery (kind) {
         // history versions saved in the old format keep the resource at the top level (no `resource` field)
-        const prefixes = kind === 'history' ? ['resource.', ''] : [''];
+        const prefixes = kind === KIND_HISTORY ? ['resource.', ''] : [''];
         const idFilter = {};
         if (this.startId) {
             idFilter.$gt = new ObjectId(this.startId);
@@ -234,7 +242,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
             collection,
             filesCollection: mainDb.collection('fs.files'),
             gridFsBucket: new GridFSBucket(mainDb),
-            cloudStorageClient: kind === 'history'
+            cloudStorageClient: kind === KIND_HISTORY
                 ? this.historyResourceCloudStorageClient
                 : this.base64FieldCloudStorageClient
         };
@@ -276,7 +284,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
      * history versions, which hold the resource at the top level, like a live document.
      */
     _layoutOf (doc, ctx) {
-        return ctx.kind === 'history' && doc.resource ? { root: doc.resource, prefix: 'resource.' } : { root: doc, prefix: '' };
+        return ctx.kind === KIND_HISTORY && doc.resource ? { root: doc.resource, prefix: 'resource.' } : { root: doc, prefix: '' };
     }
 
     /**
@@ -367,7 +375,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 }
                 if (item.big) {
                     const hash = await computeContentHashAsync(data);
-                    const key = ctx.kind === 'history' ? this._buildHistoryKey(uuid, hash) : this._buildLiveKey(uuid, lastUpdatedMs, hash);
+                    const key = ctx.kind === KIND_HISTORY ? this._buildHistoryKey(uuid, hash) : this._buildLiveKey(uuid, lastUpdatedMs, hash);
                     const uploaded = await this._ensureObjectAsync(ctx, key, data, hash, uuid, newLiveKeys, item.fileId);
                     if (!uploaded) {
                         await this._cleanupLiveKeysAsync(ctx, newLiveKeys, uuid);
@@ -383,7 +391,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 filter[`${item.path}._file_id`] = { $eq: item.attachment._file_id };
                 bytes += item.length;
             }
-            if (ctx.kind === 'live') {
+            if (ctx.kind === KIND_LIVE) {
                 filter['meta.versionId'] = { $eq: root.meta.versionId };
             }
             writeAttempted = true;
@@ -490,7 +498,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
     async _ensureObjectAsync (ctx, key, data, hash, uuid, newLiveKeys, fileId) {
         const response = await ctx.cloudStorageClient.uploadAsync({ filePath: key, data: Buffer.from(data, 'utf8'), ifNoneMatch: true });
         if (response !== null) {
-            if (ctx.kind === 'live') {
+            if (ctx.kind === KIND_LIVE) {
                 newLiveKeys.push(key);
             }
             return true;
@@ -604,14 +612,14 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         try {
             const sessionId = session.serverSession.id;
             const db = client.db(clientConfig.db_name);
-            const collection = db.collection(kind === 'history' ? HISTORY_COLLECTION : LIVE_COLLECTION);
+            const collection = db.collection(kind === KIND_HISTORY ? HISTORY_COLLECTION : LIVE_COLLECTION);
             const ctx = this.buildPassContext(kind, collection, mainDb);
             this.adminLogger.logInfo(`Starting the ${kind} pass over ${collection.collectionName}`, { session_id: sessionId });
 
             const foundUuids = this.uuids ? new Set() : null;
             let cursor = collection.find(this._buildQuery(kind), { session })
                 .sort({ _id: 1 })
-                .maxTimeMS(20 * 60 * 60 * 1000)
+                .maxTimeMS(CURSOR_MAX_TIME_MS)
                 .batchSize(this.batchSize)
                 .addCursorFlag('noCursorTimeout', true);
             const countIsSet = this.count !== undefined && this.count !== null;
@@ -619,9 +627,11 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 cursor = cursor.limit(this.count);
             }
 
+            // between cursor reads the session is refreshed here; the time spent on a batch is covered by the timer
+            // in `_keepSessionAliveAsync`
             let refreshTimestamp = moment();
             while (!(countIsSet && this.count === 0) && await cursor.hasNext()) {
-                if (moment().diff(refreshTimestamp, 'seconds') > 10 * 60) {
+                if (moment().diff(refreshTimestamp, 'seconds') > CURSOR_LOOP_REFRESH_AFTER_SECONDS) {
                     await db.admin().command({ refreshSessions: [sessionId] });
                     refreshTimestamp = moment();
                 }
@@ -632,7 +642,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 }
                 this.currentBatch.push(doc);
                 this.lastProcessedId = doc._id;
-                const uuid = kind === 'history' ? doc.resource && doc.resource._uuid : doc._uuid;
+                const uuid = kind === KIND_HISTORY ? doc.resource && doc.resource._uuid : doc._uuid;
                 this.lastProcessedUuid = uuid;
                 if (foundUuids) {
                     foundUuids.add(uuid);
@@ -683,7 +693,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                     'the server does not read the attachments this script moves to cloud storage. A dry run does not need them.'
                 );
             }
-            if (PASSES[this.collection].includes('history') && this._historyIsReadFromClickHouse()) {
+            if (PASSES[this.collection].includes(KIND_HISTORY) && this._historyIsReadFromClickHouse()) {
                 const message =
                     'DocumentReference history is read from ClickHouse (ENABLE_EVENTS_KAFKA_V2 is on and DocumentReference is in ' +
                     'RESOURCE_HISTORY_KAFKA_RESOURCES). This script rewrites only the MongoDB history, so the versions the server ' +
@@ -699,8 +709,8 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
             const mainDb = mainClient.db(clientConfig.db_name);
 
             for (const kind of PASSES[this.collection]) {
-                if (kind === 'live') {
-                    await this._runPassAsync('live', mainClient, clientConfig, mainDb);
+                if (kind === KIND_LIVE) {
+                    await this._runPassAsync(KIND_LIVE, mainClient, clientConfig, mainDb);
                 } else {
                     const historyConfig = await this.mongoDatabaseManager.getResourceHistoryConfigAsync();
                     // without a connection of its own the history lives in the main database, as the server reads it
@@ -709,7 +719,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                         historyClient = await this.mongoDatabaseManager.createClientAsync(historyConfig);
                         clients.push(historyClient);
                     }
-                    await this._runPassAsync('history', historyClient, historyConfig, mainDb);
+                    await this._runPassAsync(KIND_HISTORY, historyClient, historyConfig, mainDb);
                 }
             }
             this.adminLogger.logInfo('Finished script');
