@@ -575,6 +575,12 @@ class ResourceMerger {
         // incoming `data` with the same hash, so the array merge sees the two as equal.
         if (base64DataManager) {
             await base64DataManager.fillDataFromIncomingByHashAsync(currentResourceWithAttachmentData, resourceToMerge);
+            if (smartMerge) {
+                // a partial merge of an offloaded structure merges into the stored value
+                await base64DataManager.hydrateStoredJsonLeavesAsync(
+                    currentResourceWithAttachmentData, resourceToMerge, requestInfo
+                );
+            }
             resourceToMerge = base64DataManager.addStoredPointersToResentElements(
                 resourceToMerge, currentResourceWithAttachmentData
             );
@@ -617,7 +623,8 @@ class ResourceMerger {
         mergedObject = await dateColumnHandler.preSaveAsync({ resource: mergedObject });
 
         let mergedForLeaves = resourceToMerge;
-        if (keepMergedObject || (base64DataManager && base64DataManager.hasPointerInArray(currentResource))) {
+        if (keepMergedObject || (base64DataManager && (base64DataManager.hasPointerInArray(currentResource) ||
+            base64DataManager.hasExternalizedJsonLeaf(currentResource)))) {
             // reconcileLeavesAsync reads each leaf's value from here, and the `_blobMeta` that a
             // stored element keeps through the merge, so taken before the internal fields are removed
             mergedForLeaves = deepcopy(mergedObject);
