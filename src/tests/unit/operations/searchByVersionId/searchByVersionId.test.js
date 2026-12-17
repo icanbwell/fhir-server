@@ -255,6 +255,10 @@ describe('SearchByVersionIdOperation', () => {
 
         test('rehydrates externalized fields (as a history read) before enrichment', async () => {
             const callOrder = [];
+            mocks.databaseAttachmentManager.transformAttachments = jest.fn((doc) => {
+                callOrder.push('attachments');
+                return Promise.resolve(doc);
+            });
             mocks.base64DataManager.transformAsync = jest.fn((doc) => {
                 callOrder.push('base64');
                 return Promise.resolve(doc);
@@ -278,7 +282,7 @@ describe('SearchByVersionIdOperation', () => {
                 requestInfo, parsedArgs: mockParsedArgs, resourceType: 'Patient'
             });
 
-            expect(callOrder).toStrictEqual(['base64', 'enrich']);
+            expect(callOrder).toStrictEqual(['attachments', 'base64', 'enrich']);
             expect(mocks.base64DataManager.transformAsync).toHaveBeenCalledWith(
                 expect.anything(), expect.anything(), undefined, { historyRead: true }
             );
