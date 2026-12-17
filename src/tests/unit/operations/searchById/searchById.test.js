@@ -211,6 +211,10 @@ describe('SearchByIdOperation', () => {
 
         test('rehydrates externalized fields before enrichment so the section filters see the real data', async () => {
             const callOrder = [];
+            mocks.databaseAttachmentManager.transformAttachments = jest.fn((doc) => {
+                callOrder.push('attachments');
+                return Promise.resolve(doc);
+            });
             mocks.base64DataManager.transformAsync = jest.fn((doc) => {
                 callOrder.push('base64');
                 return Promise.resolve(doc);
@@ -235,7 +239,7 @@ describe('SearchByIdOperation', () => {
                 requestInfo, parsedArgs: mockParsedArgs, resourceType: 'Patient'
             });
 
-            expect(callOrder).toStrictEqual(['base64', 'enrich']);
+            expect(callOrder).toStrictEqual(['attachments', 'base64', 'enrich']);
         });
 
         test('does not add audit log for AuditEvent resourceType', async () => {

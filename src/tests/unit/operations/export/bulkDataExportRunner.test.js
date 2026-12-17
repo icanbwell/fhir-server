@@ -559,7 +559,7 @@ describe('BulkDataExportRunner', () => {
             expect(mocks.enrichmentManager.enrichAsync).toHaveBeenCalledTimes(expectedEnrichCalls);
         });
 
-        test('rehydrates base64 data before enrichment and attachments after it, before serializing', async () => {
+        test('rehydrates attachments then base64 data before enrichment, then serializes', async () => {
             await runner.serializeExportDoc({
                 doc: storedPatient(),
                 resourceType: 'Patient',
@@ -567,7 +567,7 @@ describe('BulkDataExportRunner', () => {
                 isProjected: false
             });
 
-            expect(callOrder).toStrictEqual(['base64', 'enrich', 'attachments']);
+            expect(callOrder).toStrictEqual(['attachments', 'base64', 'enrich']);
             expect(mocks.databaseAttachmentManager.transformAttachments).toHaveBeenCalledWith(
                 expect.objectContaining({ id: 'p1' }),
                 GRIDFS.RETRIEVE
