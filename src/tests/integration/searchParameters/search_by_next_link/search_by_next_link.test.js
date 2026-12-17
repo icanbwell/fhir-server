@@ -170,4 +170,42 @@ describe('Next link Tests', () => {
             process.env.DEFAULT_SORT_ID = defaultSortId;
         });
     });
+    describe('short page Tests', () => {
+        test.each([
+            ['non-streaming', ''],
+            ['streaming', '&_streamResponse=1']
+        ])('%s: next link only when the page is full, sorted by something other than _uuid', async (name, extra) => {
+            const defaultSortId = process.env.DEFAULT_SORT_ID;
+            process.env.DEFAULT_SORT_ID = '_uuid';
+            try {
+                await assertNextOnlyOnFullPage(extra);
+            } finally {
+                if (defaultSortId === undefined) {
+                    delete process.env.DEFAULT_SORT_ID;
+                } else {
+                    process.env.DEFAULT_SORT_ID = defaultSortId;
+                }
+            }
+        });
+
+        const assertNextOnlyOnFullPage = async (extra) => {
+            const request = await createTestRequest();
+            let resp = await request.post('/4_0_0/Person/1/$merge').send(person1Resource).set(getHeaders());
+            expect(resp).toHaveMergeResponse({ created: true });
+            resp = await request.post('/4_0_0/Person/2/$merge').send(person2Resource).set(getHeaders());
+            expect(resp).toHaveMergeResponse({ created: true });
+
+            const hasNext = (r) => (r.body.link || []).some(link => link.relation === 'next');
+
+            // 2 rows exist, _count=5: short page, no next
+            resp = await request.get(`/4_0_0/Person?_count=5&_bundle=1&_sort=-_lastUpdated${extra}`).set(getHeaders());
+            expect(resp.body.entry.length).toEqual(2);
+            expect(hasNext(resp)).toBe(false);
+
+            // full page still has next
+            resp = await request.get(`/4_0_0/Person?_count=2&_bundle=1&_sort=-_lastUpdated${extra}`).set(getHeaders());
+            expect(resp.body.entry.length).toEqual(2);
+            expect(hasNext(resp)).toBe(true);
+        };
+    });
 });

@@ -53,6 +53,11 @@ class BundleManager {
      * @param {string[]|undefined} [allCollectionsToSearch]
      * @param {import('../../queryRewriters/rewriters/queryRewriter').AdditionalRewriteQuery[]} [additionalRewriteQueries] queries query rewriters ran on their own, listed in the `_debug` / `_explain` tags
      * @param {string|undefined} [externalReqUrlPrefix]
+     * @param {boolean} [omitNextOnShortPage] when true, a page with fewer entries than the query limit
+     *   gets no `id:above` next link: the cursor ran out, and the last row's id is not a cursor
+     *   when the results are sorted by something other than that id
+     * @param {number} [resourceCount] rows in the page when `resources` does not hold them (streaming); defaults to resources.length
+     * @param {boolean} [storageHasMore] the storage layer's own signal that rows remain beyond this page; when true the next link is kept even if fewer rows came back
      * @return {Bundle}
      */
     createRawBundle({
@@ -78,7 +83,10 @@ class BundleManager {
         explanations,
         allCollectionsToSearch,
         additionalRewriteQueries,
-        externalReqUrlPrefix
+        externalReqUrlPrefix,
+        omitNextOnShortPage = false,
+        resourceCount,
+        storageHasMore = false
     }) {
         /**
          * @type {BundleEntry[]}
@@ -91,6 +99,23 @@ class BundleManager {
             };
         });
 
+        const rowCount = resourceCount ?? entries.length;
+        const isShortPage = omitNextOnShortPage && !storageHasMore &&
+            this.isShortPage(rowCount, originalOptions);
+        const nextCursorId = isShortPage ? null : last_id;
+        if (omitNextOnShortPage) {
+            // counts and booleans only: no ids, query or resource content
+            logDebug('Search page next link decision', {
+                args: {
+                    limit: this.getSingleQueryLimit(originalOptions) ?? null,
+                    rowCount,
+                    storageHasMore,
+                    nextOmitted: isShortPage,
+                    nextKept: !isShortPage && Boolean(last_id)
+                }
+            });
+        }
+
         return this.createRawBundleFromEntries(
             {
                 requestId,
@@ -98,7 +123,7 @@ class BundleManager {
                 originalUrl,
                 host,
                 protocol,
-                last_id,
+                last_id: nextCursorId,
                 entries,
                 base_version,
                 total_count,
@@ -118,6 +143,46 @@ class BundleManager {
                 externalReqUrlPrefix
             });
 
+    }
+
+    /**
+     * Whether a page returned fewer rows than the query asked for. Only a single query with a
+     * positive numeric limit can say so; without one this returns false (keep next). The search
+     * paths always pass a single options object here: the extra queries that query rewriters run
+     * on their own (for example the extended-group lookups) are appended to the options later,
+     * inside createRawBundleFromEntries for the `_debug` / `_explain` tags, so they never affect
+     * this decision. The several-queries guard only protects other callers.
+     * Relies on no row being dropped between the query and the bundle: a dropped row would make a
+     * full page look short and lose `next`. Where the storage layer can drop rows after it has
+     * applied the limit (the ClickHouse roster re-fetched from Mongo), callers pass the storage's
+     * own has-more signal to createRawBundle instead of relying on this row count.
+     * Known gap, not covered by that signal: when every id on a full ClickHouse page is missing
+     * from Mongo, the page has no rows, so there is no last id to build `next` from and the later
+     * pages are unreachable. The behaviour predates the short-page check.
+     * @param {number} count rows in the page
+     * @param {import('mongodb').FindOptions|import('mongodb').FindOptions[]|undefined} originalOptions
+     * @return {boolean}
+     */
+    isShortPage (count, originalOptions) {
+        const limit = this.getSingleQueryLimit(originalOptions);
+        if (limit === undefined) {
+            return false;
+        }
+        return count < limit;
+    }
+
+    /**
+     * The limit of a single query's options, or undefined when there are several queries or no
+     * positive numeric limit.
+     * @param {import('mongodb').FindOptions|import('mongodb').FindOptions[]|undefined} originalOptions
+     * @return {number|undefined}
+     */
+    getSingleQueryLimit (originalOptions) {
+        const options = Array.isArray(originalOptions) && originalOptions.length === 1
+            ? originalOptions[0]
+            : originalOptions;
+        const limit = Array.isArray(options) ? undefined : options?.limit;
+        return typeof limit === 'number' && limit > 0 ? limit : undefined;
     }
 
     /**
