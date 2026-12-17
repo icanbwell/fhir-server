@@ -261,10 +261,12 @@ describe('SearchByVersionIdOperation', () => {
             });
             mocks.base64DataManager.transformAsync = jest.fn((doc) => {
                 callOrder.push('base64');
-                return Promise.resolve(doc);
+                return Promise.resolve({ ...doc, hydrated: true });
             });
+            let enrichedInput;
             mocks.enrichmentManager.enrichAsync = jest.fn(({ resources }) => {
                 callOrder.push('enrich');
+                enrichedInput = resources[0];
                 return Promise.resolve(resources);
             });
             mocks.databaseHistoryFactory.createDatabaseHistoryManager.mockReturnValue({
@@ -286,6 +288,7 @@ describe('SearchByVersionIdOperation', () => {
             expect(mocks.base64DataManager.transformAsync).toHaveBeenCalledWith(
                 expect.anything(), expect.anything(), undefined, { historyRead: true }
             );
+            expect(enrichedInput.hydrated).toBe(true);
         });
 
         test.each([
