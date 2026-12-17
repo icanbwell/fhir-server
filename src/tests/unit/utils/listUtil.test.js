@@ -3,14 +3,10 @@
 const { describe, test, expect } = require('@jest/globals');
 const {
     findDuplicates,
-    findUniques,
-    findDuplicateResourcesByUuid,
     findDuplicateResourcesById,
-    findUniqueResourcesByUuid,
     groupBy,
     groupByLambda,
     getFirstElementOrNull,
-    removeEmptyEntriesAsync,
     removeDuplicatesWithLambda,
     sliceIntoChunks,
     sliceIntoChunksGenerator,
@@ -36,39 +32,6 @@ describe('list.util', () => {
         });
     });
 
-    describe('findUniques', () => {
-        test('finds items that appear only once', () => {
-            const list = [
-                { id: '1' },
-                { id: '2' },
-                { id: '1' }
-            ];
-            const uniques = findUniques(list, x => x.id);
-            expect(uniques).toHaveLength(1);
-            expect(uniques[0].id).toBe('2');
-        });
-    });
-
-    describe('findDuplicateResourcesByUuid', () => {
-        test('identifies duplicate resources by resourceType/_uuid', () => {
-            const list = [
-                { resourceType: 'Patient', _uuid: 'u1' },
-                { resourceType: 'Patient', _uuid: 'u1' },
-                { resourceType: 'Patient', _uuid: 'u2' }
-            ];
-            const dupes = findDuplicateResourcesByUuid(list);
-            expect(dupes).toHaveLength(2);
-        });
-
-        test('same uuid different resourceType is not a duplicate', () => {
-            const list = [
-                { resourceType: 'Patient', _uuid: 'u1' },
-                { resourceType: 'Observation', _uuid: 'u1' }
-            ];
-            expect(findDuplicateResourcesByUuid(list)).toHaveLength(0);
-        });
-    });
-
     describe('findDuplicateResourcesById', () => {
         test('identifies duplicate resources by resourceType/id', () => {
             const list = [
@@ -76,19 +39,6 @@ describe('list.util', () => {
                 { resourceType: 'Patient', id: 'p1' }
             ];
             expect(findDuplicateResourcesById(list)).toHaveLength(2);
-        });
-    });
-
-    describe('findUniqueResourcesByUuid', () => {
-        test('finds resources that appear only once by uuid', () => {
-            const list = [
-                { resourceType: 'Patient', _uuid: 'u1' },
-                { resourceType: 'Patient', _uuid: 'u1' },
-                { resourceType: 'Patient', _uuid: 'u2' }
-            ];
-            const uniques = findUniqueResourcesByUuid(list);
-            expect(uniques).toHaveLength(1);
-            expect(uniques[0]._uuid).toBe('u2');
         });
     });
 
@@ -125,18 +75,6 @@ describe('list.util', () => {
 
         test('returns null for empty array', () => {
             expect(getFirstElementOrNull([])).toBeNull();
-        });
-    });
-
-    describe('removeEmptyEntriesAsync', () => {
-        test('removes empty sub-arrays', async () => {
-            const result = await removeEmptyEntriesAsync([[1, 2], [], [3], []]);
-            expect(result).toEqual([[1, 2], [3]]);
-        });
-
-        test('returns empty array when all are empty', async () => {
-            const result = await removeEmptyEntriesAsync([[], [], []]);
-            expect(result).toEqual([]);
         });
     });
 

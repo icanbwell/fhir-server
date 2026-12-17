@@ -20,14 +20,7 @@ const {
     createTestRequest,
     parseNdjsonResponse
 } = require('../../../../common');
-const { MergeStream } = require('../../../../../../operations/writePipeline/operations/merge/mergeStream');
-const { WritePipeline } = require('../../../../../../operations/writePipeline/writePipeline');
-const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
-
-/**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
+const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
 /**
  * Builds `count` synthetic Patients with the ids `stream-0` onwards, owned by `client`.
@@ -66,37 +59,16 @@ const mergeResource = (request, resource) =>
     request.post('/4_0_0/Patient/$merge').send(resource).set(getHeaders());
 
 /**
- * Sends `$merge` to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'merge' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((path) => ({ ...testCase, path })));
-
-/**
  * Returns the id of each result line, with null for a line that has no id.
  */
 const resultIds = (results) => results.map((result) => result.id ?? null);
 
-describe('streaming $merge parity between the old and the new write path', () => {
-    const originalOperations = process.env.WRITE_PIPELINE_OPERATIONS;
-
+describe('streaming $merge', () => {
     beforeEach(async () => {
         await commonBeforeEach();
     });
 
     afterEach(async () => {
-        if (originalOperations === undefined) {
-            delete process.env.WRITE_PIPELINE_OPERATIONS;
-        } else {
-            process.env.WRITE_PIPELINE_OPERATIONS = originalOperations;
-        }
-        jest.restoreAllMocks();
         await commonAfterEach();
     });
 
@@ -147,8 +119,7 @@ describe('streaming $merge parity between the old and the new write path', () =>
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path', async ({
-        path,
+    test.each(cases)('$name', async ({
         previous,
         lines,
         headers,
@@ -156,11 +127,9 @@ describe('streaming $merge parity between the old and the new write path', () =>
         stored
     }) => {
         const request = await createTestRequest();
-        useWritePath('old');
         for (const resource of previous) {
             await mergeResource(request, resource).expect(200);
         }
-        useWritePath(path);
 
         const resp = await streamResources(request, lines, headers);
 
@@ -172,27 +141,5 @@ describe('streaming $merge parity between the old and the new write path', () =>
             expect(storedResp.status).toBe(200);
             expect(storedResp).toHaveResponse(stored.expected);
         }
-    });
-
-    test('routes streaming $merge to the new path when the switch is on', async () => {
-        const request = await createTestRequest();
-        const streamSpy = jest.spyOn(MergeStream.prototype, 'createStreamHandler');
-        const runSpy = jest.spyOn(WritePipeline.prototype, 'runAsync');
-        useWritePath('new');
-
-        await streamResources(request, [patientResource]).expect(200);
-
-        expect(streamSpy).toHaveBeenCalledTimes(1);
-        expect(runSpy).not.toHaveBeenCalled();
-    });
-
-    test('keeps streaming $merge on the old path when the switch is off', async () => {
-        const request = await createTestRequest();
-        const streamSpy = jest.spyOn(MergeStream.prototype, 'createStreamHandler');
-        useWritePath('old');
-
-        await streamResources(request, [patientResource]).expect(200);
-
-        expect(streamSpy).not.toHaveBeenCalled();
     });
 });

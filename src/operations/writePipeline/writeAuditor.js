@@ -3,6 +3,7 @@ const { AuditLogger } = require('../../utils/auditLogger');
 const { PostRequestProcessor } = require('../../utils/postRequestProcessor');
 const { RethrownError } = require('../../utils/rethrownError');
 const { groupByLambda } = require('../../utils/list.util');
+const { AUTH_USER_TYPES } = require('../../constants');
 
 /**
  * Writes the AuditEvents for one write request, the same way for every operation the pipeline
@@ -33,8 +34,8 @@ class WriteAuditor {
      * `_uuid`, `created`, `updated` and `issue`), in a post-request task for the request. Per
      * resource type, it logs one `create` audit with the `_uuid`s of the created entries and one
      * `update` audit with those of the updated entries, then one error audit per entry with an
-     * `issue`: 413 for a `too-long` issue and 400 otherwise. AuditEvent resources get error audits
-     * but no success audits. An error while queueing the task is rethrown as a `RethrownError`.
+     * `issue`: 413 for a `too-long` issue, 403 for a `forbidden` issue of a delegated request, and
+     * 400 otherwise. AuditEvent resources get error audits but no success audits. An error while queueing the task is rethrown as a `RethrownError`.
      * @param {import('./writeContext').WriteContext} context
      * @param {Object[]} results
      * @returns {Promise<void>}
@@ -72,7 +73,8 @@ class WriteAuditor {
 
     /**
      * Audits the result entries of one resource type: the `create` and `update` audits, unless the
-     * type is AuditEvent, then one error audit per entry with an `issue`.
+     * type is AuditEvent, then one error audit per entry with an `issue`: 403 `Forbidden` for a
+     * `forbidden` issue of a delegated request, 413 for `too-long`, 400 `Bad Request` otherwise.
      * @param {import('./writeContext').WriteContext} context
      * @param {string} resourceType
      * @param {Object[]} results
@@ -110,12 +112,14 @@ class WriteAuditor {
                 });
             }
         }
+        const isDelegated = requestInfo.userType === AUTH_USER_TYPES.delegatedUser;
         for (const entry of results.filter((r) => r.issue)) {
+            const isRefused = isDelegated && entry.issue?.code === 'forbidden';
             await this.auditLogger.logErrorAuditEntryAsync({
                 requestInfo,
                 resourceType,
-                errorCode: entry.issue?.code === 'too-long' ? 413 : 400,
-                errorMessage: `${resourceType}/${entry.id}: Bad Request`
+                errorCode: isRefused ? 403 : entry.issue?.code === 'too-long' ? 413 : 400,
+                errorMessage: `${resourceType}/${entry.id}: ${isRefused ? 'Forbidden' : 'Bad Request'}`
             });
         }
     }

@@ -8,8 +8,15 @@
  */
 const APPLY_DATA_VIEW_CONTROL_PARAM = '_applyDataViewControl';
 
+/**
+ * Default HTTP request payload limit, used when PAYLOAD_LIMIT is unset or can't be parsed.
+ * @type {string}
+ */
+const DEFAULT_PAYLOAD_LIMIT = '50mb';
+
 module.exports = {
     APPLY_DATA_VIEW_CONTROL_PARAM,
+    DEFAULT_PAYLOAD_LIMIT,
     CLIENT: 'client',
     CLIENT_DB: 'client_db',
     AUDIT_EVENT_CLIENT: 'auditEventClient',
@@ -267,6 +274,12 @@ module.exports = {
     MCP_REQUEST_INFO_CONTEXT_KEY: 'mcpFhirRequestInfo',
     ACCESS_LOGS_COLLECTION_NAME: 'access-logs',
     ACCESS_LOGS_ENTRY_DATA: 'access-logs-entry-data',
+    // Set to true on the request context to keep the request body out of the access log entry. It covers
+    // the access log only: other loggers (fhirLoggingManager arguments, the error handler) are not gated by it,
+    // and a request that ends before the code that sets it runs (401, 413, a JSON parse error) still logs its body.
+    // Metadata, status and operationResult are still logged, so a caller that sets it must keep request-derived
+    // values out of the operation outcome.
+    SKIP_ACCESS_LOG_BODY: 'skip-access-log-body',
     // Collection names are derived by ResourceLocator as `${resourceType}_${base_version}` --
     // these must stay in sync with GROUP_MEMBER_RESOURCE_TYPE, not be renamed independently.
     GROUP_MEMBER_RESOURCE_TYPE: 'GroupMember',
@@ -405,6 +418,11 @@ module.exports = {
             'graph'
         ],
         /**
+         * Operations a delegated access user may perform as writes when delegated writes are
+         * enabled. Each is still bounded by the delegate's scopes and the grantor's Consent.
+         */
+        WRITE_OPERATIONS: ['create', 'update', 'patch', 'merge'],
+        /**
          * Resource types a JWT `act` claim's `reference` may name as the delegated actor.
          * - RelatedPerson: a human delegate acting on a grantor's behalf (Health Circle / AoR flow).
          * - Organization: a backend/service-integration client acting on a Person it has itself
@@ -422,11 +440,17 @@ module.exports = {
          * access Consent.
          * - PERMISSION_SYSTEM: the c/r/u/d/s letters on the entry's `action`.
          * - RESOURCE_TYPE_SYSTEM: the resource type on the entry's `class`.
+         * - FILTER_EXTENSION_URL: the extension on an `action` that limits the letters it names
+         *   to the resources a FHIR query expression matches.
+         * - FILTER_EXPRESSION_LANGUAGE: the language the filter's `valueExpression` must declare.
          */
         CONSENT_RESOURCE_ACCESS: {
             PERMISSION_SYSTEM:
                 'https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission',
-            RESOURCE_TYPE_SYSTEM: 'http://hl7.org/fhir/resource-types'
+            RESOURCE_TYPE_SYSTEM: 'http://hl7.org/fhir/resource-types',
+            FILTER_EXTENSION_URL:
+                'https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter',
+            FILTER_EXPRESSION_LANGUAGE: 'application/x-fhir-query'
         }
     }
 };

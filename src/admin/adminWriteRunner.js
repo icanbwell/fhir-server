@@ -7,6 +7,7 @@ const {
 } = require('../operations/writePipeline/operations/admin/adminOperations');
 const {
     ADMIN_LINK_WRITE_PROFILE,
+    ADMIN_LINK_CLEANUP_WRITE_PROFILE,
     ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
 } = require('../operations/writePipeline/operations/admin/profile');
 const { ParsedArgs } = require('../operations/query/parsedArgs');
@@ -26,6 +27,7 @@ const BASE_VERSION = VERSIONS['4_0_0'];
  */
 const ADMIN_WRITE_PROFILES = Object.freeze({
     [ADMIN_LINK_WRITE_PROFILE.name]: ADMIN_LINK_WRITE_PROFILE,
+    [ADMIN_LINK_CLEANUP_WRITE_PROFILE.name]: ADMIN_LINK_CLEANUP_WRITE_PROFILE,
     [ADMIN_PATIENT_REFERENCE_WRITE_PROFILE.name]: ADMIN_PATIENT_REFERENCE_WRITE_PROFILE
 });
 
@@ -36,7 +38,7 @@ const CONDITIONAL_HEADERS = new Set(['if-match', 'if-none-match']);
 
 /**
  * Runs one admin write operation through the shared write pipeline as its own request, as
- * `AdminResourceWriter` runs an old admin write: under a fresh request id, so its request cache
+ * `AdminResourceWriter` runs an admin write: under a fresh request id, so its request cache
  * and post-request tasks are its own, with the post-request tasks (the audit) run once the write
  * succeeded and the request cache cleared on success and on error.
  */

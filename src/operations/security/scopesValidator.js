@@ -1,4 +1,5 @@
 const {ForbiddenError} = require('../../utils/httpErrors');
+const {ServerError} = require('../../middleware/fhir/utils/server.error');
 const {assertTypeEquals} = require('../../utils/assertType');
 const {ScopesManager} = require('./scopesManager');
 const {FhirLoggingManager} = require('../common/fhirLoggingManager');
@@ -10,12 +11,38 @@ const {RESOURCE_RESTRICTION_TAG, AUTH_USER_TYPES} = require('../../constants');
 const {DelegatedAccessScopeManager} = require('./delegatedAccessScopeManager');
 const {logInfo} = require('../common/logging');
 const {
+    refuseDecision,
+    allowDecision,
+    delegatedOperationKind,
+    DELEGATED_ACCESS_REASON
+} = require('../../utils/delegatedAccessDecision');
+const {recordDelegatedAccessDecision} = require('../../utils/delegatedAccessDecisionRecorder');
+const {
     parseScopeToken,
     getRequiredCrudsForAccessRequested,
     isCrudsRequirementSatisfied,
     isReadOnlyAccessRequested,
     isV2Suffix
 } = require('./smartScopeParser');
+
+const LOG_VALUE_MAX_LENGTH = 200;
+const LOG_ACCESS_CODES_MAX = 50;
+const LOG_NO_VALUE = 'none';
+
+/**
+ * Token claims are logged as plain text: a missing value becomes 'none' so it still groups,
+ * control characters are removed so a claim cannot add or split a log line, and the length is capped.
+ * @param {*} value
+ * @returns {string}
+ */
+function toLogSafeValue (value) {
+    const text = value === undefined || value === null ? '' : String(value);
+    const cleaned = Array.from(text)
+        .filter((character) => character.charCodeAt(0) > 31 && character.charCodeAt(0) !== 127)
+        .join('')
+        .slice(0, LOG_VALUE_MAX_LENGTH);
+    return cleaned.length > 0 ? cleaned : LOG_NO_VALUE;
+}
 
 class ScopesValidator {
     /**
@@ -119,13 +146,35 @@ class ScopesValidator {
     async isScopesValidAsync({requestInfo, resourceType, accessRequested, action, base_version}) {
         // eslint-disable-next-line no-useless-catch
         try {
-            if (this.configManager.enableDelegatedAccessDetection && requestInfo.userType === AUTH_USER_TYPES.delegatedUser) {
-                const isAllowed = await this.delegatedAccessScopeManager.isAccessAllowedAsync({
-                    actor: requestInfo.actor,
-                    personIdFromJwtToken: requestInfo.personIdFromJwtToken,
-                    base_version
-                });
-                if (!isAllowed) {
+            const isDelegatedRequest = !!(
+                this.configManager.enableDelegatedAccessDetection &&
+                requestInfo.userType === AUTH_USER_TYPES.delegatedUser
+            );
+            if (isDelegatedRequest) {
+                let decision;
+                try {
+                    decision = await this.delegatedAccessScopeManager.decideAccessAsync({
+                        actor: requestInfo.actor,
+                        personIdFromJwtToken: requestInfo.personIdFromJwtToken,
+                        base_version,
+                        resourceType,
+                        accessRequested
+                    });
+                } catch (error) {
+                    if (error instanceof ServerError && error.statusCode === 403) {
+                        recordDelegatedAccessDecision({
+                            decision: refuseDecision(DELEGATED_ACCESS_REASON.NO_CONSENT),
+                            resourceType,
+                            accessRequested,
+                            actor: requestInfo.actor
+                        });
+                    }
+                    throw error;
+                }
+                if (!decision.allowed) {
+                    recordDelegatedAccessDecision({
+                        decision, resourceType, accessRequested, actor: requestInfo.actor
+                    });
                     return new ForbiddenError(
                         'User does not have valid permission for delegated access'
                     );
@@ -148,9 +197,18 @@ class ScopesValidator {
                 let error, success;
                 if (accessViaPatientScopes) {
                     scopes = this.scopesManager.getPatientScopes({scope});
-                    ({error, success} = this.evaluateResourceTypeScopeMatch({
-                        scopes, resourceType, accessRequested
-                    }));
+                    if (
+                        isReadOnlyAccessRequested(accessRequested) ||
+                        this.scopesManager.canWriteResourceTypeWithPatientScope({resourceType})
+                    ) {
+                        ({error, success} = this.evaluateResourceTypeScopeMatch({
+                            scopes, resourceType, accessRequested
+                        }));
+                    } else {
+                        // a patient scope can read this type (e.g. Group) but never write it
+                        success = false;
+                        error = `Write not allowed for ${resourceType} using patient scope`;
+                    }
                 } else {
                     // `user/` and SMART on FHIR v2 `system/` are evaluated TOGETHER here,
                     // deliberately in the same branch rather than as a sibling
@@ -177,6 +235,29 @@ class ScopesValidator {
                     const accessCodes = this.scopesManager.getAccessCodesFromScopes(accessRequested, user, scope);
                     // check if atleast one access code with requested access is present or patient scope is present
                     if (accessCodes.length > 0 || accessViaPatientScopes) {
+                        if (isDelegatedRequest && delegatedOperationKind(accessRequested) === 'read') {
+                            recordDelegatedAccessDecision({
+                                decision: allowDecision(), resourceType, accessRequested, actor: requestInfo.actor
+                            });
+                        }
+                        if (
+                            !accessViaPatientScopes &&
+                            this.configManager.logPatientScopeNonPatientResourceReads &&
+                            this.scopesManager.hasPatientScope({scope})
+                        ) {
+                            // names the issuer, client and tenant access codes; never a user or the scope string
+                            logInfo('Patient scoped token read a resource type with no patient filter', {
+                                resourceType,
+                                accessRequested,
+                                action,
+                                userType: requestInfo.userType,
+                                issuer: toLogSafeValue(requestInfo.issuer),
+                                clientId: toLogSafeValue(requestInfo.clientId),
+                                accessCodes: accessCodes.slice(0, LOG_ACCESS_CODES_MAX).map(toLogSafeValue),
+                                hasWildcardAccess: accessCodes.includes('*'),
+                                hasPersonId: Boolean(requestInfo.personIdFromJwtToken)
+                            });
+                        }
                         return;
                     }
                 }
@@ -196,6 +277,14 @@ class ScopesValidator {
                 forbiddenError = new ForbiddenError(errorMessage);
             }
 
+            if (isDelegatedRequest) {
+                recordDelegatedAccessDecision({
+                    decision: refuseDecision(DELEGATED_ACCESS_REASON.SCOPE_MISSING),
+                    resourceType,
+                    accessRequested,
+                    actor: requestInfo.actor
+                });
+            }
             return forbiddenError;
         } catch (err) {
             throw err;
@@ -418,7 +507,7 @@ class ScopesValidator {
         // eslint-disable-next-line no-useless-catch
         try {
             // Run preSave to generate _uuid values for references and resource
-            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
+            const preSaveOptions = PreSaveOptions.forStoredCopy(requestInfo);
             resource = await this.preSaveManager.preSaveAsync({resource, options: preSaveOptions});
             // validate access scopes for resource
             this.isAccessToResourceAllowedByAccessScopes({requestInfo, resource, accessRequested});

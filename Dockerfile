@@ -1,4 +1,4 @@
-FROM public.ecr.aws/docker/library/node:24.22.1-alpine3.24 AS build
+FROM public.ecr.aws/docker/library/node:24.22.3-alpine AS build
 # set our node environment, either development or production
 # defaults to production, compose overrides this to development on build and run
 ARG NODE_ENV=production
@@ -13,7 +13,7 @@ COPY package.json yarn.lock .yarnrc.yml ./
 RUN echo "$NODE_ENV"
 RUN if [ "$NODE_ENV" = "development" ] ; then echo 'building development' && yarn install; else echo 'building production' && yarn workspaces focus --production; fi
 
-FROM public.ecr.aws/docker/library/node:24.22.1-alpine3.24
+FROM public.ecr.aws/docker/library/node:24.22.3-alpine
 # set our node environment, either development or production
 # defaults to production, compose overrides this to development on build and run
 ARG NODE_ENV=production

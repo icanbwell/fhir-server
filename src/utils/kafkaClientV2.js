@@ -144,7 +144,9 @@ class KafkaClientV2 {
         };
 
         this.client = new Kafka(config);
-        this.producer = this.client.producer();
+        this.producer = this.client.producer({
+            allowAutoTopicCreation: this.configManager.kafkaV2AllowAutoTopicCreation
+        });
         this.producerConnected = false;
         this.producerConnecting = null;
 

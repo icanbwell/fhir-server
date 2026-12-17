@@ -15,9 +15,9 @@ const CLOUD_EVENT_SOURCE = '/fhir-server';
 const FALLBACK_REASON_PRODUCE_FAILED = 'produce_failed';
 
 /**
- * Produces history records to Kafka, beside the MongoDB history write, or instead of it for resource
- * types listed in RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES (see produceWithMongoFallbackAsync, which
- * hands back the records that did not reach Kafka so the caller writes them to MongoDB).
+ * Produces history records to Kafka instead of the MongoDB history write for resource types listed in
+ * RESOURCE_HISTORY_KAFKA_RESOURCES (see produceWithMongoFallbackAsync, which hands back the records
+ * that did not reach Kafka so the caller writes them to MongoDB).
  *
  * Called from the history flush (a post-request task, or inline for delete).
  * Every failure is logged and counted but never thrown, so a Kafka problem cannot fail
@@ -63,15 +63,14 @@ class HistoryKafkaProducer {
     }
 
     /**
-     * True when the MongoDB history write is replaced by the Kafka produce for this resource type.
-     * Requires the produce itself to be enabled for the type, so the flag can never leave a type
-     * with no history destination.
+     * True when the MongoDB history write is replaced by the Kafka produce for this resource type,
+     * which is whenever the produce is enabled for it, so a type can never be left with no history
+     * destination.
      * @param {string} resourceType
      * @returns {boolean}
      */
     isMongoWriteDisabledFor (resourceType) {
-        return this.isEnabledFor(resourceType) &&
-            this.configManager.resourceHistoryMongoDisabledResources.includes(resourceType);
+        return this.isEnabledFor(resourceType);
     }
 
     /**

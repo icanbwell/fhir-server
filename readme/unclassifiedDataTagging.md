@@ -1,8 +1,8 @@
 # Unclassified Data Tagging
 
-Unclassified security tag will get added to the specific resources on every write operation when the resource type is in `UNCLASSIFIED_TAGGING_RESOURCES`.
+For a resource type in `UNCLASSIFIED_TAGGING_RESOURCES` (a "tagged type"), every create and every update, by any caller and through any route, is saved with exactly one sensitivity-category label: `unclassified`. This holds unless the suppress header is sent and honoured (see "Suppress Header").
 
-The tag added to `meta.security`:
+The tag in `meta.security`:
 
 ```json
 {
@@ -12,14 +12,22 @@ The tag added to `meta.security`:
 }
 ```
 
-> **Disclaimer:** 
-- The `id` for this tag is always a fixed deterministic UUID derived from `system|code`. Any user-supplied `id` is overwritten on every write. Also the unclassified tag cannot be removed via smart merge `-delete` directives unless the suppress header is set.
-- When sending a smart merge `-delete` directive for this tag, ensure we follow the standards by sending **only the `id`**. If we send additional fields like `system` or `code`, it will end up with adding `unclassified` tag.
-- If we try to manually add `unclassified` tag to a Resource (enabled via UNCLASSIFIED_TAGGING_RESOURCES) without any other change in Resource, it will ignore it resulting in no change. To override this, pass the `X-Suppress-Unclassified-Tag: true` header.
+## Rules for a tagged type
+
+- **Header not honoured (the default).** Whatever the body carries and whatever is already stored, every `meta.security` entry in the sensitivity-category system (the system is compared case-insensitively) is dropped and one `unclassified` tag is saved in their place. `meta` and `meta.security` are created when absent. Entries of other systems (owner, access, sourceAssigningAuthority, connectionType and so on) are kept as sent.
+- **Header honoured.** The labels are saved as sent and `unclassified` is not added. `unclassified` never sits next to another sensitivity label: when the saved document carries both (for example a smart `$merge` that combines a stored `unclassified` with a sent `HL-SENS-HIVST`), `unclassified` is dropped. Duplicate `unclassified` tags collapse into one.
+- **No-op.** A document whose only sensitivity label is already `unclassified` keeps its `meta.security` as it is, so a write that changes nothing stays a no-op and creates no version.
+- The rule applies to the document being saved only. An access check or a merge reads the stored document with its labels as stored, so an update that changes only the labels of a resource stored with other labels writes a new version with only `unclassified`, and a DELETE keeps the labels of the deleted version in its history copy.
+- The `id` of the tag is always the fixed deterministic UUID derived from `system|code`; a sent `id` is overwritten.
+- `$import` never honours the header: the import job runs without the request's headers, so every line of a tagged type is saved with only `unclassified`.
+
+## Types that are not tagged
+
+No tag is added. An update (PUT, PATCH, `$merge`) cannot add or remove the stored resource's `unclassified` tag, for any caller, unless the header is honoured: the stored tag is put back when the update drops it, and an `unclassified` the update adds is removed when the stored resource has none. When the header is honoured the update's tags are saved as sent. An `$import` line that updates a stored resource can never change its `unclassified` tag. A delegated update keeps every stored sensitivity label and a delegated create is saved with none; see [delegatedActorAccess.md](delegatedActorAccess.md#delegated-writes).
 
 ## Suppress Header
 
-To suppress this behaviour, send the `X-Suppress-Unclassified-Tag: true` header. When suppressed, the tag is not automatically added on write.
+Send `X-Suppress-Unclassified-Tag: true`. The header is honoured only when the token is not a user token, is not a delegated token, and carries the `access/*.*` scope (or its v2 form `access/*.cruds`). For every other caller, including a patient token, it is ignored: the write goes ahead under the rules for a header that is not honoured, and there is no 403.
 
 ## Interaction with Delegated Access
 

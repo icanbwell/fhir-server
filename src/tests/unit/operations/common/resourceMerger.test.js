@@ -10,6 +10,10 @@ const { ResourceMerger } = require('../../../../operations/common/resourceMerger
 const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
 const { GroupMemberMerger } = require('../../../../operations/common/groupMemberMerger');
 const { ConfigManager } = require('../../../../utils/configManager');
+const { PreSaveOptions } = require('../../../../preSaveHandlers/preSaveOptions');
+const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
+const { AUTH_USER_TYPES } = require('../../../../constants');
+const deepcopy = require('deepcopy');
 
 jest.mock('../../../../operations/common/logging', () => ({
     logError: jest.fn(),
@@ -227,6 +231,258 @@ describe('ResourceMerger', () => {
             const uuidIdentifier = result.identifier.find(i => i.system === 'https://www.icanbwell.com/uuid');
             expect(uuidIdentifier).toBeDefined();
             expect(uuidIdentifier.value).toBe('uuid-1');
+        });
+    });
+
+    describe('overWriteNonWritableFields sensitivity tags', () => {
+        const SENSITIVITY = 'https://www.icanbwell.com/sensitivity-category';
+        const OWNER = { system: 'https://www.icanbwell.com/owner', code: 'client-a' };
+        const AUTHORITY = { system: 'https://www.icanbwell.com/sourceAssigningAuthority', code: 'client-a' };
+        const ACCESS = { system: 'https://www.icanbwell.com/access', code: 'client-a' };
+        const OTHER = { system: 'https://example.org/other', code: 'other' };
+        const unclassified = { system: SENSITIVITY, code: 'unclassified' };
+        const mammo = { system: SENSITIVITY, code: 'BWELL-SENS-MAMMO' };
+        const sti = { system: SENSITIVITY, code: 'HL-SENS-STI' };
+        const defaultOptions = new PreSaveOptions();
+        const suppressOptions = new PreSaveOptions({ suppressUnclassifiedTag: true });
+        const delegatedOptions = new PreSaveOptions({ replaceSensitivityTags: true });
+
+        const stored = (security) => ({
+            id: 'r1',
+            _uuid: 'uuid-1',
+            resourceType: 'DiagnosticReport',
+            meta: { versionId: '1', lastUpdated: '2024-01-01', source: 'src', security }
+        });
+        const incoming = (security) => ({
+            id: 'r1',
+            _uuid: 'uuid-1',
+            resourceType: 'DiagnosticReport',
+            meta: security === undefined ? {} : { security }
+        });
+        const securityOf = (resource) => (resource.meta.security ?? []).map((s) => `${s.system}|${s.code}`).sort();
+        const keys = (...tags) => tags.map((s) => `${s.system}|${s.code}`).sort();
+
+        it.each([
+            ['no options', undefined],
+            ['default options', defaultOptions]
+        ])('keeps the stored unclassified tag when the update drops it (%s)', (_label, preSaveOptions) => {
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored([OWNER, AUTHORITY, ACCESS, unclassified]),
+                resourceToMerge: incoming([OWNER, AUTHORITY, ACCESS, OTHER]),
+                preSaveOptions
+            });
+
+            expect(securityOf(result)).toEqual(keys(OWNER, AUTHORITY, ACCESS, OTHER, unclassified));
+        });
+
+        it.each([
+            ['no options', undefined],
+            ['default options', defaultOptions]
+        ])('removes an unclassified tag the stored resource lacks (%s)', (_label, preSaveOptions) => {
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored([OWNER, AUTHORITY, mammo]),
+                resourceToMerge: incoming([OWNER, AUTHORITY, mammo, sti, unclassified]),
+                preSaveOptions
+            });
+
+            expect(securityOf(result)).toEqual(keys(OWNER, AUTHORITY, mammo, sti));
+        });
+
+        it('compares the unclassified system case-insensitively for any caller', () => {
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored([OWNER]),
+                resourceToMerge: incoming([OWNER, { system: SENSITIVITY.toUpperCase(), code: 'unclassified' }]),
+                preSaveOptions: defaultOptions
+            });
+
+            expect(securityOf(result)).toEqual(keys(OWNER));
+        });
+
+        it.each([
+            ['drops the stored unclassified tag', [OWNER, unclassified], [OWNER], [OWNER]],
+            ['adds unclassified', [OWNER], [OWNER, unclassified], [OWNER, unclassified]],
+            ['changes the labels', [OWNER, mammo], [OWNER, sti], [OWNER, sti]]
+        ])('keeps the incoming tags as sent when the suppress header is honoured and the update %s', (_label, storedTags, incomingTags, expected) => {
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored(storedTags),
+                resourceToMerge: incoming(incomingTags),
+                preSaveOptions: suppressOptions
+            });
+
+            expect(securityOf(result)).toEqual(keys(...expected));
+        });
+
+        it.each([
+            ['drops a stored label', [OWNER, AUTHORITY, ACCESS, OTHER, mammo, sti], [OWNER, AUTHORITY, ACCESS, OTHER, mammo]],
+            ['adds a label', [OWNER, AUTHORITY, ACCESS, OTHER, mammo], [OWNER, AUTHORITY, ACCESS, OTHER, mammo, sti, unclassified]],
+            ['replaces a label', [OWNER, AUTHORITY, ACCESS, OTHER, mammo], [OWNER, AUTHORITY, ACCESS, OTHER, sti]],
+            ['drops every label', [OWNER, AUTHORITY, ACCESS, OTHER, mammo, sti], [OWNER, AUTHORITY, ACCESS, OTHER]]
+        ])('forces the stored labels onto a delegated update that %s', (_label, storedTags, incomingTags) => {
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored(storedTags),
+                resourceToMerge: incoming(incomingTags),
+                preSaveOptions: delegatedOptions
+            });
+
+            expect(securityOf(result)).toEqual(keys(...storedTags));
+        });
+
+        it('keeps non-sensitivity tags of a delegated update as sent', () => {
+            const changedAccess = { system: 'https://www.icanbwell.com/access', code: 'client-b' };
+
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored([OWNER, ACCESS, mammo]),
+                resourceToMerge: incoming([OWNER, changedAccess, OTHER, sti]),
+                preSaveOptions: delegatedOptions
+            });
+
+            expect(securityOf(result)).toEqual(keys(OWNER, changedAccess, OTHER, mammo));
+        });
+
+        it.each([
+            ['default', defaultOptions, [unclassified]],
+            ['delegated', delegatedOptions, [mammo, unclassified]]
+        ])('creates meta.security from the stored tags when the %s update has none', (_label, preSaveOptions, expected) => {
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored([mammo, unclassified]),
+                resourceToMerge: incoming(undefined),
+                preSaveOptions
+            });
+
+            expect(securityOf(result)).toEqual(keys(...expected));
+        });
+
+        it.each([
+            ['default', defaultOptions, [OTHER, unclassified]],
+            ['delegated', delegatedOptions, [OTHER, unclassified, mammo]]
+        ])('removes the carried tags when the stored resource has no meta.security (%s)', (_label, preSaveOptions, incomingTags) => {
+            const resourceToMerge = incoming(incomingTags);
+
+            resourceMerger.updateSensitivityTags({
+                currentResource: { resourceType: 'DiagnosticReport', meta: {} },
+                resourceToMerge,
+                preSaveOptions
+            });
+
+            expect(resourceToMerge.meta.security).toEqual([OTHER]);
+        });
+
+        it('leaves meta.security absent when neither side has it', () => {
+            const resourceToMerge = incoming(undefined);
+
+            resourceMerger.updateSensitivityTags({
+                currentResource: { resourceType: 'DiagnosticReport' },
+                resourceToMerge,
+                preSaveOptions: delegatedOptions
+            });
+
+            expect(resourceToMerge.meta.security).toBeUndefined();
+        });
+
+        it('leaves a meta.security that is not an array as sent', () => {
+            const resourceToMerge = incoming('not-an-array');
+
+            resourceMerger.updateSensitivityTags({
+                currentResource: stored([mammo]),
+                resourceToMerge,
+                preSaveOptions: delegatedOptions
+            });
+
+            expect(resourceToMerge.meta.security).toBe('not-an-array');
+        });
+
+        it.each([
+            ['no options', undefined, [OWNER, unclassified, AUTHORITY, ACCESS]],
+            ['default options', defaultOptions, [OWNER, unclassified, mammo, AUTHORITY, ACCESS]],
+            ['delegated options', delegatedOptions, [OWNER, mammo, AUTHORITY, sti, ACCESS, OTHER]]
+        ])('leaves meta.security of an identical body in its order when stored tags are not last (%s)', (_label, preSaveOptions, security) => {
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored(security),
+                resourceToMerge: incoming(deepcopy(security)),
+                preSaveOptions
+            });
+
+            expect(result.meta.security).toEqual(security);
+        });
+
+        it.each([
+            [
+                'default, an unclassified tag with a differently cased system',
+                defaultOptions,
+                [OWNER, AUTHORITY, { system: SENSITIVITY.toUpperCase(), code: 'unclassified' }, ACCESS],
+                [OWNER, AUTHORITY, unclassified, ACCESS]
+            ],
+            [
+                'delegated, a different label',
+                delegatedOptions,
+                [OWNER, sti, AUTHORITY, ACCESS],
+                [OWNER, mammo, unclassified, AUTHORITY, ACCESS]
+            ]
+        ])('puts the stored tags at the place of the first removed incoming tag (%s)', (_label, preSaveOptions, incomingTags, expected) => {
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored([OWNER, mammo, unclassified, AUTHORITY, ACCESS]),
+                resourceToMerge: incoming(incomingTags),
+                preSaveOptions
+            });
+
+            expect(result.meta.security).toEqual(expected);
+        });
+
+        it.each([
+            ['default', defaultOptions, [OWNER]],
+            ['delegated', delegatedOptions, [OWNER, sti]]
+        ])('carries copies of the stored tags, not the stored objects (%s)', (_label, preSaveOptions, incomingTags) => {
+            const currentResource = stored([OWNER, mammo, unclassified]);
+
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource,
+                resourceToMerge: incoming(incomingTags),
+                preSaveOptions
+            });
+
+            const carried = result.meta.security.find((s) => s.code === 'unclassified');
+            expect(carried).toEqual(unclassified);
+            expect(carried).not.toBe(currentResource.meta.security[2]);
+        });
+
+        it.each([
+            ['a default caller', undefined],
+            ['a delegated caller', AUTH_USER_TYPES.delegatedUser]
+        ])('returns no update from fastMergeResourceAsync for an identical body from %s', async (_label, userType) => {
+            const currentResource = {
+                ...stored([OWNER, mammo, unclassified, AUTHORITY, ACCESS]),
+                status: 'final'
+            };
+            const requestInfo = new FhirRequestInfo({
+                user: 'synthetic-user',
+                scope: 'user/*.* access/*.*',
+                requestId: 'request-1',
+                method: 'PUT',
+                headers: {},
+                userType
+            });
+
+            const result = await resourceMerger.fastMergeResourceAsync({
+                requestInfo,
+                currentResource,
+                resourceToMerge: deepcopy(currentResource),
+                smartMerge: false
+            });
+
+            expect(result.updatedResource).toBeNull();
+        });
+
+        it('keeps entries with a non-string system on either side and carries only sensitivity tags', () => {
+            const numericSystem = { system: 42, code: 'x' };
+            const noSystem = { code: 'y' };
+
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored([numericSystem, mammo]),
+                resourceToMerge: incoming([noSystem, sti]),
+                preSaveOptions: delegatedOptions
+            });
+
+            expect(result.meta.security).toEqual([noSystem, mammo]);
         });
     });
 

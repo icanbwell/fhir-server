@@ -31,6 +31,7 @@
  */
 
 const { describe, test, expect, beforeEach, afterEach, jest: jestGlobal } = require('@jest/globals');
+const { CLUSTER_MESSAGE_TYPES } = require('../../utils/cluster/clusterDispatchConstants');
 
 /** Flushes the microtask/macrotask queue so the unawaited worker-path IIFE inside index.js settles. */
 async function flush () {
@@ -53,6 +54,7 @@ describe('index.js (process entry point)', () => {
     });
 
     afterEach(() => {
+        delete process.env.CLUSTER_SCHEDULING;
         if (originalWorkerCount === undefined) {
             delete process.env.WORKER_COUNT;
         } else {
@@ -65,11 +67,16 @@ describe('index.js (process entry point)', () => {
      * Loads src/index.js fresh with all its dependencies mocked.
      * @param {{isPrimary?: boolean, workerCount?: number, createServerImpl?: Function, cronImpl?: Function}} opts
      */
-    function loadIndex ({ isPrimary = false, workerCount, createServerImpl, cronImpl } = {}) {
+    function loadIndex ({ isPrimary = false, workerCount, createServerImpl, cronImpl, clusterScheduling, listenError, metricsMock } = {}) {
         if (workerCount === undefined) {
             delete process.env.WORKER_COUNT;
         } else {
             process.env.WORKER_COUNT = String(workerCount);
+        }
+        if (clusterScheduling === undefined) {
+            delete process.env.CLUSTER_SCHEDULING;
+        } else {
+            process.env.CLUSTER_SCHEDULING = clusterScheduling;
         }
 
         const order = [];
@@ -84,6 +91,34 @@ describe('index.js (process entry point)', () => {
             on: jestGlobal.fn(),
             workers: {}
         };
+        // The OS listening socket is an infrastructure boundary, like cluster's forking
+        const errorHandlers = [];
+        const netServer = {
+            listen: jestGlobal.fn((port, callback) => {
+                order.push('listen');
+                if (listenError) {
+                    errorHandlers.forEach((handler) => handler(listenError));
+                } else {
+                    callback();
+                }
+            }),
+            close: jestGlobal.fn((callback) => callback()),
+            once: jestGlobal.fn((event, handler) => {
+                if (event === 'error') {
+                    errorHandlers.push(handler);
+                }
+            }),
+            on: jestGlobal.fn(),
+            removeListener: jestGlobal.fn(),
+            address: jestGlobal.fn(() => ({ port: 3000 }))
+        };
+        const netMock = { createServer: jestGlobal.fn(() => netServer) };
+        clusterMock.fork.mockImplementation(() => {
+            order.push('fork');
+            const worker = { process: { kill: jestGlobal.fn() } };
+            forkedWorkers.push(worker);
+            return worker;
+        });
 
         const initSentryMock = jestGlobal.fn();
         const initializeMock = jestGlobal.fn(() => order.push('initialize'));
@@ -93,7 +128,8 @@ describe('index.js (process entry point)', () => {
         const kafkaClientV2 = {
             warmUpAsync: jestGlobal.fn(() => { order.push('warmUp'); return Promise.resolve(); })
         };
-        const container = { cronTasksProcessor, kafkaClientV2 };
+        const workerLoadReporter = { attach: jestGlobal.fn(), markDraining: jestGlobal.fn() };
+        const container = { cronTasksProcessor, kafkaClientV2, workerLoadReporter };
         const createContainerMock = jestGlobal.fn(() => { order.push('createContainer'); return container; });
         const preWarmMock = jestGlobal.fn(() => order.push('preWarm'));
         const createServerMock = jestGlobal.fn(
@@ -102,19 +138,28 @@ describe('index.js (process entry point)', () => {
         const getCircularReplacerMock = jestGlobal.fn(() => undefined);
 
         jestGlobal.doMock('cluster', () => clusterMock);
+        jestGlobal.doMock('net', () => netMock);
         jestGlobal.doMock('../../utils/initSentry', () => ({ initSentry: initSentryMock }));
         jestGlobal.doMock('../../server', () => ({ createServer: createServerMock }));
         jestGlobal.doMock('../../createContainer', () => ({ createContainer: createContainerMock }));
         jestGlobal.doMock('../../utils/getCircularReplacer', () => ({ getCircularReplacer: getCircularReplacerMock }));
-        jestGlobal.doMock('../../winstonInit', () => ({ initialize: initializeMock }));
+        jestGlobal.doMock('../../winstonInit', () => ({
+            initialize: initializeMock,
+            getLogger: () => ({ info: jestGlobal.fn(), error: jestGlobal.fn(), warn: jestGlobal.fn(), debug: jestGlobal.fn() })
+        }));
         jestGlobal.doMock('../../utils/fhirSchemaValidator', () => ({ fhirSchemaValidator: { preWarm: preWarmMock } }));
 
+        if (metricsMock) {
+            jestGlobal.doMock('../../utils/metrics', () => metricsMock);
+        }
         jestGlobal.isolateModules(() => {
             require('../../index');
         });
 
         return {
             clusterMock,
+            netMock,
+            netServer,
             forkedWorkers,
             initSentryMock,
             createServerMock,
@@ -261,5 +306,137 @@ describe('index.js (process entry point)', () => {
 
         expect(clusterMock.fork).not.toHaveBeenCalled();
         expect(initializeMock).toHaveBeenCalledTimes(1);
+    });
+
+    describe('CLUSTER_SCHEDULING=least_busy', () => {
+        const createMetricsMock = () => ({
+            recordClusterConnectionDispatched: jestGlobal.fn(),
+            recordClusterConnectionDropped: jestGlobal.fn(),
+            recordClusterConnectionRetried: jestGlobal.fn(),
+            recordClusterConnectionsUnconfirmed: jestGlobal.fn(),
+            observeClusterPrimary: jestGlobal.fn()
+        });
+        const exitHandlers = (clusterMock) =>
+            clusterMock.on.mock.calls.filter(([event]) => event === 'exit').map(([, handler]) => handler);
+        /** Forks a worker as the primary sees it and has it send its first load report */
+        const forkAndReportReady = (clusterMock, id) => {
+            const worker = { id, process: { pid: id, kill: jestGlobal.fn() } };
+            clusterMock.workers[id] = worker;
+            clusterMock.on.mock.calls.find(([event]) => event === 'fork')[1](worker);
+            clusterMock.on.mock.calls.find(([event]) => event === 'message')[1](worker, {
+                type: CLUSTER_MESSAGE_TYPES.LOAD_REPORT,
+                inFlight: 0,
+                connectionsReceived: 0
+            });
+        };
+
+        test('primary forks its workers first and listens on the service port itself once a worker is ready', async () => {
+            const { clusterMock, netMock, netServer, order } = loadIndex({
+                isPrimary: true,
+                workerCount: 2,
+                clusterScheduling: 'least_busy'
+            });
+            await flush();
+
+            expect(netMock.createServer).not.toHaveBeenCalled();
+            expect(order).toEqual(['fork', 'fork']);
+
+            forkAndReportReady(clusterMock, 1);
+            await flush();
+
+            expect(netMock.createServer).toHaveBeenCalledWith({ pauseOnConnect: true, noDelay: true }, expect.any(Function));
+            expect(netServer.listen).toHaveBeenCalledWith(3000, expect.any(Function));
+            expect(order).toEqual(['fork', 'fork', 'listen']);
+        });
+
+        test('primary closes its listener only after the last worker exits during shutdown', async () => {
+            const processOnSpy = jestGlobal.spyOn(process, 'on').mockImplementation(() => process);
+            const { clusterMock, netServer } = loadIndex({
+                isPrimary: true,
+                workerCount: 2,
+                clusterScheduling: 'least_busy'
+            });
+            await flush();
+            forkAndReportReady(clusterMock, 1);
+            forkAndReportReady(clusterMock, 2);
+            await flush();
+            processOnSpy.mock.calls.find(([event]) => event === 'SIGTERM')[1]();
+
+            const exitWorker = (id) => exitHandlers(clusterMock).forEach((handler) => handler({ id, process: { pid: id } }, 0, null));
+            exitWorker(1);
+            expect(netServer.close).not.toHaveBeenCalled();
+            exitWorker(2);
+            expect(netServer.close).toHaveBeenCalledTimes(1);
+        });
+
+        test('primary registers its gauges, reading each available worker\'s score by slot and its own loop delay', async () => {
+            const metricsMock = createMetricsMock();
+            const { clusterMock } = loadIndex({
+                isPrimary: true,
+                workerCount: 2,
+                clusterScheduling: 'least_busy',
+                metricsMock
+            });
+            await flush();
+            const worker = { id: 1, process: { pid: 4242 } };
+            clusterMock.workers[1] = worker;
+            clusterMock.on.mock.calls.find(([event]) => event === 'fork')[1](worker);
+            clusterMock.on.mock.calls.find(([event]) => event === 'message')[1](worker, {
+                type: 'fhir:cluster:load-report',
+                inFlight: 2,
+                connectionsReceived: 0
+            });
+
+            const [{ readAvailableWorkerScores, takeEventLoopDelaySample }] =
+                metricsMock.observeClusterPrimary.mock.calls[0];
+
+            expect(readAvailableWorkerScores()).toEqual([{ slot: 0, score: 2 }]);
+            expect(takeEventLoopDelaySample()).toEqual({
+                p99Seconds: expect.any(Number),
+                maxSeconds: expect.any(Number)
+            });
+        });
+
+        test('primary registers no cluster gauges under the default policy', async () => {
+            const metricsMock = createMetricsMock();
+            loadIndex({ isPrimary: true, workerCount: 2, metricsMock });
+            await flush();
+
+            expect(metricsMock.observeClusterPrimary).not.toHaveBeenCalled();
+        });
+
+        test('primary exits with code 1 when it cannot listen on the service port', async () => {
+            const listenError = Object.assign(new Error('address in use'), { code: 'EADDRINUSE' });
+            const { clusterMock } = loadIndex({ isPrimary: true, workerCount: 2, clusterScheduling: 'least_busy', listenError });
+            await flush();
+            forkAndReportReady(clusterMock, 1);
+            await flush();
+
+            expect(exitSpy).toHaveBeenCalledWith(1);
+        });
+
+        test('worker passes the container\'s load reporter to createServer', async () => {
+            const { createServerMock, container } = loadIndex({ workerCount: 2, clusterScheduling: 'least_busy' });
+            await flush();
+
+            expect(createServerMock.mock.calls[0][1].workerLoadReporter).toBe(container.workerLoadReporter);
+        });
+
+        test.each([
+            ['the default policy', { workerCount: 2 }],
+            ['a single worker, which has nothing to balance', { workerCount: 1, clusterScheduling: 'least_busy' }]
+        ])('worker keeps listening itself under %s', async (_name, options) => {
+            const { createServerMock } = loadIndex(options);
+            await flush();
+
+            expect(createServerMock.mock.calls[0][1]).toEqual({ workerLoadReporter: undefined });
+        });
+
+        test('primary keeps Node round-robin under the default policy', async () => {
+            const { netMock } = loadIndex({ isPrimary: true, workerCount: 2 });
+            await flush();
+
+            expect(netMock.createServer).not.toHaveBeenCalled();
+        });
     });
 });

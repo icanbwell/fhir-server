@@ -89,15 +89,15 @@ const buildLoader = ({ matchesByUuid = {}, searchError = null } = {}) => {
     const finds = [];
     const r4ArgsParser = Object.create(R4ArgsParser.prototype);
     r4ArgsParser.parseArgs = ({ resourceType, args }) => ({ parsedFor: resourceType, ...args });
-    const accessFilteredFinder = Object.create(AccessFilteredFinder.prototype);
-    accessFilteredFinder.findAsync = async (args) => {
+    const targetFinder = Object.create(AccessFilteredFinder.prototype);
+    targetFinder.findAsync = async (args) => {
         finds.push(args);
         if (searchError) {
             throw searchError;
         }
         return matchesByUuid[args.parsedArgs.id] ?? [];
     };
-    return { loader: new AdminTargetLoader({ accessFilteredFinder, r4ArgsParser }), finds };
+    return { loader: new AdminTargetLoader({ targetFinder, r4ArgsParser }), finds };
 };
 
 describe('AdminTargetLoader', () => {

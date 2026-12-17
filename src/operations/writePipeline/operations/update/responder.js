@@ -12,6 +12,7 @@ const { WriteContext } = require('../../writeContext');
 const { WRITE_FAILURE_STAGE } = require('../../writeFailure');
 const { UrlIdentityResolver } = require('../../steps/identify/urlIdentityResolver');
 const { WriteResponder } = require('../../writeResponder');
+const { PatientDataViewControlExclusion } = require('../../../../utils/patientDataViewControlExclusion');
 const { readSingleResourceBody } = require('../singleResource/singleResourceBody');
 const {
     throwIfItemFailed,
@@ -51,12 +52,14 @@ class UpdateResponder extends WriteResponder {
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {IdentifierEnrichmentProvider} identifierEnrichmentProvider
      * @param {GroupExtendedTagEnrichmentProvider} groupExtendedTagEnrichmentProvider
+     * @param {PatientDataViewControlExclusion} patientDataViewControlExclusion
      */
     constructor ({
         base64DataManager,
         databaseAttachmentManager,
         identifierEnrichmentProvider,
-        groupExtendedTagEnrichmentProvider
+        groupExtendedTagEnrichmentProvider,
+        patientDataViewControlExclusion
     }) {
         super();
         /**
@@ -79,6 +82,11 @@ class UpdateResponder extends WriteResponder {
          */
         this.groupExtendedTagEnrichmentProvider = groupExtendedTagEnrichmentProvider;
         assertTypeEquals(groupExtendedTagEnrichmentProvider, GroupExtendedTagEnrichmentProvider);
+        /**
+         * @type {PatientDataViewControlExclusion}
+         */
+        this.patientDataViewControlExclusion = patientDataViewControlExclusion;
+        assertTypeEquals(patientDataViewControlExclusion, PatientDataViewControlExclusion);
     }
 
     /**
@@ -175,7 +183,9 @@ class UpdateResponder extends WriteResponder {
             databaseAttachmentManager: this.databaseAttachmentManager,
             base64DataManager: this.base64DataManager,
             identifierEnrichmentProvider: this.identifierEnrichmentProvider,
-            groupExtendedTagEnrichmentProvider: this.groupExtendedTagEnrichmentProvider
+            groupExtendedTagEnrichmentProvider: this.groupExtendedTagEnrichmentProvider,
+            patientDataViewControlExclusion: this.patientDataViewControlExclusion,
+            base_version: context.base_version
         });
         return {
             id: context.parsedArgs.id,

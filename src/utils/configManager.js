@@ -2,12 +2,20 @@ const {isTrue, isTrueWithFallback} = require('./isTrue');
 const {
     DEFAULT_CACHE_EXPIRY_TIME,
     DEFAULT_EVERYTHING_BATCH_SIZE,
-    CONSENT_CATEGORY
+    CONSENT_CATEGORY,
+    DEFAULT_PAYLOAD_LIMIT
 } = require('../constants');
 const { DEFAULT_CLICKHOUSE } = require('../constants/groupConstants');
 const { DEFAULT_ASSURANCE_MINIMUM_LEVEL } = require('./personLinkAssuranceLevel');
+const { parseHistoryReplayConfig } = require('./historyReplayConfig');
 
 const env = process.env;
+
+/**
+ * Resource types never routed Kafka-first: a Group roster at a version is rebuilt from MongoDB
+ * GroupMember history, so neither type can lose its MongoDB history write or read from ClickHouse yet.
+ */
+const HISTORY_KAFKA_UNSUPPORTED_RESOURCES = ['Group', 'GroupMember'];
 
 class ConfigManager {
     /**
@@ -59,6 +67,15 @@ class ConfigManager {
 
     get doNotRequirePersonOrPatientIdForPatientScope() {
         return isTrue(env.DO_NOT_REQUIRE_PERSON_OR_PATIENT_FOR_PATIENT_SCOPE);
+    }
+
+    /**
+     * whether to log each read by a patient-scoped token of a resource type that has no patient
+     * or person filter. Changes no response; off by default.
+     * @return {boolean}
+     */
+    get logPatientScopeNonPatientResourceReads() {
+        return isTrue(env.LOG_PATIENT_SCOPE_NON_PATIENT_RESOURCE_READS);
     }
 
     /**
@@ -280,7 +297,7 @@ class ConfigManager {
     }
 
     /**
-     *  whether to send fhir person patient manual linking/unlinking events to kafka
+     *  whether to request composition regeneration on manual person patient link/unlink
      */
     get kafkaEnablePersonPatientManualLinkingEvents() {
         return isTrue(env.ENABLE_PERSON_PATIENT_MANUAL_LINKING_KAFKA_EVENTS);
@@ -369,18 +386,6 @@ class ConfigManager {
      */
     get replaceRetries() {
         return env.REPLACE_RETRIES || 10;
-    }
-
-    /**
-     * operations listed to use the shared write pipeline, read from the comma-separated
-     * WRITE_PIPELINE_OPERATIONS; empty by default
-     * @returns {string[]}
-     */
-    get writePipelineOperations() {
-        return (env.WRITE_PIPELINE_OPERATIONS || '')
-            .split(',')
-            .map((operation) => operation.trim())
-            .filter((operation) => operation.length > 0);
     }
 
     /**
@@ -539,7 +544,7 @@ class ConfigManager {
      * @returns {string}
      */
     get payloadLimit() {
-        return env.PAYLOAD_LIMIT || '50mb';
+        return env.PAYLOAD_LIMIT || DEFAULT_PAYLOAD_LIMIT;
     }
 
     /**
@@ -753,14 +758,6 @@ class ConfigManager {
      */
     get mergeParallelChunkSize() {
         return parseInt(env.MERGE_PARALLEL_CHUNK_SIZE) || 50;
-    }
-
-    /**
-     * whether to enable logging of validation errors in merge operation
-     * @returns {boolean}
-     */
-    get logUpdatedMergeValidations() {
-        return isTrueWithFallback(env.LOG_UPDATED_MERGE_VALIDATION_ERRORS, true);
     }
 
     /**
@@ -990,6 +987,25 @@ class ConfigManager {
     }
 
     /**
+     * Raw value of the flag that moves DocumentReference attachment `data` from GridFS to
+     * cloud storage. Use `enableBase64FieldCloudStorageForDocumentReference` to decide behavior.
+     * @returns {boolean}
+     */
+    get base64FieldCloudStorageDocumentReferenceFlag() {
+        return isTrue(env.BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED);
+    }
+
+    /**
+     * Whether DocumentReference attachment `data` is written and read through Base64DataManager
+     * instead of GridFS. Needs `enableBase64FieldCloudStorage` as well: without it
+     * Base64DataManager does nothing, so DocumentReference stays on GridFS.
+     * @returns {boolean}
+     */
+    get enableBase64FieldCloudStorageForDocumentReference() {
+        return this.enableBase64FieldCloudStorage && this.base64FieldCloudStorageDocumentReferenceFlag;
+    }
+
+    /**
      * Cloud storage client implementation for live base64 payloads
      * (e.g. CLOUD_STORAGE_CLIENTS.S3_CLIENT).
      * The history-side client reuses the existing `historyResourceCloudStorageClient`.
@@ -1159,6 +1175,50 @@ class ConfigManager {
      */
     get authAudienceWhitelist() {
         return this._parseCommaSeparatedList(env.AUTH_AUDIENCE_WHITELIST, []);
+    }
+
+    /**
+     * Issuers (iss claim) allowed to carry an all-tenant access scope (`access/*.*`, `access/*.read`, ...),
+     * parsed from AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS. When this and the client list are both
+     * empty the restriction is off; when either is set, a token with such a scope must match one of them.
+     * Values are compared by exact string match. An issuer on this list may hold the scope for any client.
+     * @returns {string[]}
+     */
+    get authAllTenantAccessAllowedIssuers() {
+        return this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_ISSUERS, []).filter(Boolean);
+    }
+
+    /**
+     * Clients allowed to carry an all-tenant access scope, parsed from
+     * AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS as comma-separated `issuer|clientId` pairs. A client id
+     * only counts together with the issuer that issued the token, because client ids are only unique
+     * within one issuer. The client id is the `client_id` claim, or the first claim named in
+     * AUTH_CUSTOM_CLIENT_ID (not `cid`). A malformed entry (no `|`, or an empty side) throws, so a typo
+     * cannot silently turn the restriction off.
+     * @returns {string[]} entries in `issuer|clientId` form
+     */
+    get authAllTenantAccessAllowedClients() {
+        const entries = this._parseCommaSeparatedList(env.AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS, []).filter(Boolean);
+        for (const entry of entries) {
+            const separatorAt = entry.indexOf('|');
+            if (separatorAt <= 0 || separatorAt === entry.length - 1) {
+                throw new Error('AUTH_ALL_TENANT_ACCESS_ALLOWED_CLIENTS entries must be issuer|clientId pairs');
+            }
+        }
+        return entries;
+    }
+
+    /**
+     * Allowlisted issuer (iss) claim values parsed from AUTH_ISSUER_WHITELIST env var.
+     * When empty, the issuer claim is not checked (backwards-compatible default), so trust is by
+     * signing key only. When set, a token whose iss is not listed is rejected even if its
+     * signature verifies against a trusted key. Values are compared to iss by exact string match, so
+     * they must match the token's iss byte for byte (including any trailing slash).
+     * @returns {string[]}
+     */
+    get authIssuerWhitelist() {
+        // drop empty entries so a blank value or trailing comma cannot enable a list that matches nothing
+        return this._parseCommaSeparatedList(env.AUTH_ISSUER_WHITELIST, []).filter(Boolean);
     }
 
     /**
@@ -1414,24 +1474,20 @@ class ConfigManager {
     }
 
     /**
-     * Resource types whose history records are also produced to Kafka (parallel write).
-     * Empty (default) turns the feature off. It never replaces the MongoDB history write,
-     * and requires the V2 Kafka cluster (ENABLE_EVENTS_KAFKA_V2).
+     * Resource types whose history is Kafka-first. For a listed type the history record is produced to
+     * Kafka instead of being written to MongoDB (a record whose produce fails is still written to
+     * MongoDB), and `_history`, vread and search by version id are served from ClickHouse. Add a type
+     * only after ClickHouse holds its complete history, because reads switch as soon as it is listed.
+     * Empty (default) leaves every type on MongoDB. Requires the V2 Kafka cluster (ENABLE_EVENTS_KAFKA_V2).
+     * Group and GroupMember are ignored here: a Group roster at a version is rebuilt from MongoDB
+     * GroupMember history, so both stay on MongoDB.
      * Configuration: RESOURCE_HISTORY_KAFKA_RESOURCES=Observation,Condition
      * @return {string[]}
      */
     get resourceHistoryKafkaResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_KAFKA_RESOURCES, []).filter(Boolean);
-    }
-
-    /**
-     * Resource types whose `_history` reads are served from ClickHouse instead of MongoDB.
-     * Empty (default) leaves every type on MongoDB.
-     * Configuration: RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES=Observation,Condition
-     * @return {string[]}
-     */
-    get resourceHistoryClickHouseReadResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES, []).filter(Boolean);
+        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_KAFKA_RESOURCES, [])
+            .filter(Boolean)
+            .filter((resourceType) => !HISTORY_KAFKA_UNSUPPORTED_RESOURCES.includes(resourceType));
     }
 
     /**
@@ -1446,16 +1502,14 @@ class ConfigManager {
     }
 
     /**
-     * Resource types whose MongoDB history write is replaced by the Kafka produce. Only takes effect
-     * for types also listed in RESOURCE_HISTORY_KAFKA_RESOURCES. A history document whose produce
-     * fails is still written to MongoDB. Enable a type only once its history reads are served
-     * from ClickHouse and the ClickHouse history table's TTL (13 months by default) matches the required
-     * history retention; MongoDB history has no expiry. Empty (default) keeps writing MongoDB history.
-     * Configuration: RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES=Observation,Condition
-     * @return {string[]}
+     * Settings of the job that replays MongoDB fallback history documents to Kafka, from one variable of
+     * comma-separated key=value pairs. Unset (default) means the job does nothing. Invalid input throws.
+     * Configuration: RESOURCE_HISTORY_REPLAY_CONFIG=enabled=true,lookbackDays=7,batchSize=100
+     * @return {{enabled: boolean, lookbackDays: number, batchSize: number, maxDocsPerRun: number,
+     *     maxRunSeconds: number, flushWaitSeconds: number}}
      */
-    get resourceHistoryMongoDisabledResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES, []).filter(Boolean);
+    get resourceHistoryReplayConfig() {
+        return parseHistoryReplayConfig(env.RESOURCE_HISTORY_REPLAY_CONFIG);
     }
 
     /**
@@ -1494,12 +1548,29 @@ class ConfigManager {
      * Maximum number of members an embedded Group's member[] may hold when ENABLE_EXTENDED_GROUP
      * is on. Above it, a PATCH promotes the Group to MongoDB-native extended member storage
      * (promoteExistingGroupIfNeeded), and a POST, PUT or $merge is rejected with too-costly,
-     * pointing to PATCH (getGroupMemberLimitError) -- see src/utils/groupPromotion.js.
+     * pointing to PATCH (getGroupMemberLimitError) -- see src/utils/groupPromotion.js. A Group with
+     * a member that has no entity.reference is exempt: it stays embedded past the limit, and the
+     * write is logged, up to groupNonPromotableMemberLimit.
      * Default: 50000.
      * @returns {number}
      */
     get groupMemberPromotionLimit() {
         return parseInt(env.GROUP_MEMBER_PROMOTION_LIMIT || '50000', 10);
+    }
+
+    /**
+     * Maximum number of members a Group may hold while it stays embedded past
+     * groupMemberPromotionLimit because a member has no entity.reference, so it cannot be promoted.
+     * Above it, a POST, PUT, $merge or PATCH is rejected with too-costly
+     * (getGroupMemberLimitError). It does not apply to a Group whose members all have an
+     * entity.reference, which is promoted or rejected at groupMemberPromotionLimit, nor when
+     * ENABLE_EXTENDED_GROUP is off. A value at or below groupMemberPromotionLimit leaves such a
+     * Group no room past that limit.
+     * Default: 50000.
+     * @returns {number}
+     */
+    get groupNonPromotableMemberLimit() {
+        return parseInt(env.GROUP_NON_PROMOTABLE_MEMBER_LIMIT || '50000', 10);
     }
 
     /**
@@ -1540,7 +1611,7 @@ class ConfigManager {
      * GroupMemberPatchStrategy.determineGroupMemberType, and the checks in
      * src/utils/groupPromotion.js: once member[] is over groupMemberPromotionLimit,
      * getGroupMemberLimitError rejects a POST/PUT/$merge and promoteExistingGroupIfNeeded promotes
-     * the Group to this storage on a PATCH.
+     * the Group to this storage on a PATCH, unless a member has no entity.reference.
      * Default: false -- when disabled, a Group already marked
      * `_extended: true` still has its member changes rejected on PUT/$merge (see
      * getExtendedGroupMemberWriteError) rather than silently falling back to the embedded regime
@@ -1649,6 +1720,44 @@ class ConfigManager {
      */
     get enableDelegatedConsentResourcePermissions() {
         return isTrue(env.ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS);
+    }
+
+    /**
+     * Lets a RelatedPerson delegated token create, update, patch and merge resources, bounded by
+     * the delegate's scopes and the grantor's data-sharing Consent. Ignored (false) while
+     * ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS is off, because there would be no per-resource
+     * Consent rules to check against. Default off: delegated tokens stay read-only.
+     * @return {boolean}
+     */
+    get enableDelegatedAccessWrites() {
+        return isTrue(env.ENABLE_DELEGATED_ACCESS_WRITES) && this.enableDelegatedConsentResourcePermissions;
+    }
+
+    /**
+     * Applies the read permissions of the grantor's data-sharing Consent to what a RelatedPerson
+     * delegated token may read. Ignored (false) while
+     * ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS is off. Default off.
+     * @return {boolean}
+     */
+    get enableDelegatedReadConsentResourcePermissions() {
+        return (
+            isTrue(env.ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS) &&
+            this.enableDelegatedConsentResourcePermissions
+        );
+    }
+
+    /**
+     * The names of the delegated flags that are turned on in the environment but ignored because
+     * ENABLE_DELEGATED_CONSENT_RESOURCE_PERMISSIONS is off. Empty when that flag is on.
+     * @return {string[]}
+     */
+    get delegatedFlagsIgnoredWithoutConsentResourcePermissions() {
+        if (this.enableDelegatedConsentResourcePermissions) {
+            return [];
+        }
+        return ['ENABLE_DELEGATED_ACCESS_WRITES', 'ENABLE_DELEGATED_READ_CONSENT_RESOURCE_PERMISSIONS'].filter(
+            (name) => isTrue(env[name])
+        );
     }
 
     /**
@@ -1887,6 +1996,19 @@ class ConfigManager {
      */
     get kafkaV2Brokers() {
         return env.KAFKA_V2_URLS ? env.KAFKA_V2_URLS.split(',') : [];
+    }
+
+    /**
+     * Whether the V2 producer asks the broker to auto-create a missing topic when it fetches topic
+     * metadata (kafkajs `allowAutoTopicCreation`). MSK IAM authorizes that request as
+     * `kafka-cluster:CreateTopic`, so a role that may only write to a topic must run with this off.
+     * Defaults to on (the kafkajs default) when unset or empty. Any other value is read like the other
+     * boolean flags: only '1' or 'true' keep it on, so set KAFKA_V2_ALLOW_AUTO_TOPIC_CREATION=0 to turn it off.
+     * @return {boolean}
+     */
+    get kafkaV2AllowAutoTopicCreation() {
+        const value = env.KAFKA_V2_ALLOW_AUTO_TOPIC_CREATION;
+        return isTrueWithFallback(value === '' ? undefined : value, true);
     }
 
     /**

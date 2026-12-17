@@ -32,31 +32,18 @@ const expectedStoredClientIdAndInternalFields = require('./fixtures/expected/sto
 const expectedLastUpdatedNotAnInstant = require('./fixtures/expected/lastUpdatedNotAnInstant.json');
 const expectedArrayBody = require('./fixtures/expected/arrayBody.json');
 const expectedTypeMismatch = require('./fixtures/expected/typeMismatch.json');
-const expectedTypeMismatchWithoutMetaSourceOldPath = require(
-    './fixtures/expected/typeMismatchWithoutMetaSourceOldPath.json'
-);
 const expectedTypeMismatchWithoutMetaSourceNewPath = require(
     './fixtures/expected/typeMismatchWithoutMetaSourceNewPath.json'
 );
-const expectedEmptyBodyOldPath = require('./fixtures/expected/emptyBodyOldPath.json');
 const expectedEmptyBodyNewPath = require('./fixtures/expected/emptyBodyNewPath.json');
 const expectedMissingOwner = require('./fixtures/expected/missingOwner.json');
 const expectedInvalidSchema = require('./fixtures/expected/invalidSchema.json');
-const expectedInvalidSchemaWithoutOwnerOldPath = require(
-    './fixtures/expected/invalidSchemaWithoutOwnerOldPath.json'
-);
 const expectedInvalidSchemaWithoutOwnerNewPath = require(
     './fixtures/expected/invalidSchemaWithoutOwnerNewPath.json'
 );
 const expectedAuditEventTooLarge = require('./fixtures/expected/auditEventTooLarge.json');
-const expectedAuditEventTooLargeWithoutMetaSourceOldPath = require(
-    './fixtures/expected/auditEventTooLargeWithoutMetaSourceOldPath.json'
-);
 const expectedAuditEventTooLargeWithoutMetaSourceNewPath = require(
     './fixtures/expected/auditEventTooLargeWithoutMetaSourceNewPath.json'
-);
-const expectedAuditEventTooLargeInvalidSchemaOldPath = require(
-    './fixtures/expected/auditEventTooLargeInvalidSchemaOldPath.json'
 );
 const expectedAuditEventTooLargeInvalidSchemaNewPath = require(
     './fixtures/expected/auditEventTooLargeInvalidSchemaNewPath.json'
@@ -66,9 +53,6 @@ const expectedNoScope = require('./fixtures/expected/noScope.json');
 const expectedOtherTenant = require('./fixtures/expected/otherTenant.json');
 const expectedAccessTagNotGrantable = require('./fixtures/expected/accessTagNotGrantable.json');
 const expectedPersonLinkOtherTenant = require('./fixtures/expected/personLinkOtherTenant.json');
-const expectedPersonLinkOtherTenantTagNotGrantableOldPath = require(
-    './fixtures/expected/personLinkOtherTenantTagNotGrantableOldPath.json'
-);
 const expectedPersonLinkOtherTenantTagNotGrantableNewPath = require(
     './fixtures/expected/personLinkOtherTenantTagNotGrantableNewPath.json'
 );
@@ -76,9 +60,6 @@ const expectedPatientScopeOwn = require('./fixtures/expected/patientScopeOwn.jso
 const expectedPatientScopeOther = require('./fixtures/expected/patientScopeOther.json');
 const expectedAttachmentStored = require('./fixtures/expected/attachmentStored.json');
 const expectedStoredAttachmentStored = require('./fixtures/expected/storedAttachmentStored.json');
-const expectedGroupOverLimitWithInvalidFieldOldPath = require(
-    './fixtures/expected/groupOverLimitWithInvalidFieldOldPath.json'
-);
 const expectedGroupOverLimitWithInvalidFieldNewPath = require(
     './fixtures/expected/groupOverLimitWithInvalidFieldNewPath.json'
 );
@@ -91,20 +72,13 @@ const {
     createTestRequest,
     getTestContainer
 } = require('../../../../common');
-const { WritePipeline } = require('../../../../../../operations/writePipeline/writePipeline');
 const { generateUUIDv5, isUuid } = require('../../../../../../utils/uid.util');
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-
-/**
- * The environment variables a case or a path switch may change, restored after every test.
+ * The environment variables a case may change, restored after every test.
  */
 const ENVIRONMENT_KEYS = [
-    'WRITE_PIPELINE_OPERATIONS',
     'AUDIT_EVENT_MAX_SIZE_BYTES',
     'ENABLE_EXTENDED_GROUP',
     'GROUP_MEMBER_PROMOTION_LIMIT'
@@ -127,35 +101,10 @@ const createResource = (request, resourceType, body, headers = getHeaders()) =>
     request.post(`/4_0_0/${resourceType}/`).send(body).set(headers);
 
 /**
- * Stores a resource that a case needs to exist already, through `$merge` on the old path.
+ * Stores a resource that a case needs to exist already, through `$merge`.
  */
 const storeResource = (request, resource) =>
     request.post(`/4_0_0/${resource.resourceType}/$merge`).send(resource).set(getHeaders());
-
-/**
- * Sends POST to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'create' : '';
-};
-
-/**
- * Expands each case into one run per path: both paths, or only the paths in its `paths` list.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => (testCase.paths ?? PATHS).map((path) => ({ ...testCase, path })));
-
-/**
- * Returns the golden a case's response is compared to on the given path: the case's
- * `goldenByPath` entry for that path when it has one, else its `expected` golden.
- */
-const goldenFor = ({ expected, goldenByPath, path }) => goldenByPath?.[path] ?? expected;
-
-/**
- * Returns the status a case's response must have on the given path: the case's `statusByPath`
- * entry for that path when it has one, else its `status`.
- */
-const statusFor = ({ status, statusByPath, path }) => statusByPath?.[path] ?? status;
 
 /**
  * Returns a copy of the body with every occurrence of the generated id replaced by the golden id.
@@ -220,7 +169,7 @@ const patientScopeHeaders = getHeadersWithCustomPayload({
  */
 const noBodyHeaders = { ...getHeaders(), 'Content-Type': 'application/fhir+ndjson' };
 
-describe('POST parity between the old and the new write path', () => {
+describe('POST', () => {
     const originalEnvironment = Object.fromEntries(
         ENVIRONMENT_KEYS.map((key) => [key, process.env[key]])
     );
@@ -309,18 +258,15 @@ describe('POST parity between the old and the new write path', () => {
             type: 'Patient',
             body: observationWithoutMetaSourceResource,
             status: 400,
-            goldenByPath: {
-                old: expectedTypeMismatchWithoutMetaSourceOldPath,
-                new: expectedTypeMismatchWithoutMetaSourceNewPath
-            }
+            expected: expectedTypeMismatchWithoutMetaSourceNewPath
         },
         {
             name: 'emptyBody',
             type: 'Patient',
             body: undefined,
             headers: noBodyHeaders,
-            statusByPath: { old: 500, new: 400 },
-            goldenByPath: { old: expectedEmptyBodyOldPath, new: expectedEmptyBodyNewPath }
+            status: 400,
+            expected: expectedEmptyBodyNewPath
         },
         {
             name: 'missingOwner',
@@ -341,10 +287,7 @@ describe('POST parity between the old and the new write path', () => {
             type: 'Patient',
             body: patientInvalidBirthDateWithoutOwnerResource,
             status: 400,
-            goldenByPath: {
-                old: expectedInvalidSchemaWithoutOwnerOldPath,
-                new: expectedInvalidSchemaWithoutOwnerNewPath
-            }
+            expected: expectedInvalidSchemaWithoutOwnerNewPath
         },
         {
             name: 'auditEventTooLarge',
@@ -359,22 +302,16 @@ describe('POST parity between the old and the new write path', () => {
             type: 'AuditEvent',
             env: { AUDIT_EVENT_MAX_SIZE_BYTES: '200' },
             body: auditEventWithoutMetaSourceResource,
-            statusByPath: { old: 400, new: 413 },
-            goldenByPath: {
-                old: expectedAuditEventTooLargeWithoutMetaSourceOldPath,
-                new: expectedAuditEventTooLargeWithoutMetaSourceNewPath
-            }
+            status: 413,
+            expected: expectedAuditEventTooLargeWithoutMetaSourceNewPath
         },
         {
             name: 'auditEventTooLargeInvalidSchema',
             type: 'AuditEvent',
             env: { AUDIT_EVENT_MAX_SIZE_BYTES: '200' },
             body: auditEventInvalidRecordedResource,
-            statusByPath: { old: 400, new: 413 },
-            goldenByPath: {
-                old: expectedAuditEventTooLargeInvalidSchemaOldPath,
-                new: expectedAuditEventTooLargeInvalidSchemaNewPath
-            }
+            status: 413,
+            expected: expectedAuditEventTooLargeInvalidSchemaNewPath
         },
         {
             name: 'auditEventTooLargeAccessTagNotGrantable',
@@ -391,10 +328,7 @@ describe('POST parity between the old and the new write path', () => {
             env: { ENABLE_EXTENDED_GROUP: '1', GROUP_MEMBER_PROMOTION_LIMIT: '3' },
             body: groupOverLimitWithInvalidFieldResource,
             status: 400,
-            goldenByPath: {
-                old: expectedGroupOverLimitWithInvalidFieldOldPath,
-                new: expectedGroupOverLimitWithInvalidFieldNewPath
-            }
+            expected: expectedGroupOverLimitWithInvalidFieldNewPath
         },
         {
             name: 'auditEventCreated',
@@ -445,11 +379,8 @@ describe('POST parity between the old and the new write path', () => {
             previous: [patientOtherTenantResource],
             body: personLinkOtherTenantTwoAccessTagsResource,
             headers: getHeaders('user/*.* access/client.*'),
-            statusByPath: { old: 400, new: 403 },
-            goldenByPath: {
-                old: expectedPersonLinkOtherTenantTagNotGrantableOldPath,
-                new: expectedPersonLinkOtherTenantTagNotGrantableNewPath
-            }
+            status: 403,
+            expected: expectedPersonLinkOtherTenantTagNotGrantableNewPath
         },
         {
             name: 'patientScopeOwn',
@@ -486,36 +417,29 @@ describe('POST parity between the old and the new write path', () => {
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path', async ({
-        path,
+    test.each(cases)('$name', async ({
         type,
         env = {},
         previous = [],
         body,
         headers = getHeaders(),
-        status: caseStatus,
-        statusByPath,
+        status,
         expected,
-        goldenByPath,
         stored,
         assertStoredDocuments
     }) => {
         const request = await createTestRequest();
-        useWritePath('old');
         for (const resource of previous) {
             await storeResource(request, resource).expect(200);
         }
         Object.assign(process.env, env);
-        useWritePath(path);
 
         const resp = await createResource(request, type, body, headers);
 
-        const status = statusFor({ status: caseStatus, statusByPath, path });
         expect(resp.status).toBe(status);
-        const golden = goldenFor({ expected, goldenByPath, path });
         if (status !== 201) {
             resp.body = withGoldenIdsMasked(resp.body);
-            expect(resp).toHaveResponse(golden);
+            expect(resp).toHaveResponse(expected);
             for (const resourceType of typesThatMustNotBeStored(type, body)) {
                 expect(await readStoredDocuments(resourceType)).toStrictEqual([]);
             }
@@ -533,7 +457,7 @@ describe('POST parity between the old and the new write path', () => {
             expect(resp.body.meta.lastUpdated).toMatch(INSTANT_PATTERN);
         }
         resp.body = withGoldenId(resp.body, id);
-        expect(resp).toHaveResponse(golden);
+        expect(resp).toHaveResponse(expected);
         if (stored) {
             const storedResp = await request.get(`/4_0_0/${type}/${id}`).set(getHeaders());
             expect(storedResp.status).toBe(200);
@@ -546,35 +470,6 @@ describe('POST parity between the old and the new write path', () => {
                 gridFsFileIds: await readGridFsFileIds(),
                 id
             });
-        }
-    });
-
-    test('routes POST to the write pipeline when the switch is on', async () => {
-        const request = await createTestRequest();
-        const runSpy = jest.spyOn(WritePipeline.prototype, 'runAsync');
-        try {
-            useWritePath('new');
-
-            await createResource(request, 'Patient', patientResource).expect(201);
-
-            expect(runSpy).toHaveBeenCalledTimes(1);
-            expect(runSpy.mock.calls[0][0].profile.name).toBe('create');
-        } finally {
-            runSpy.mockRestore();
-        }
-    });
-
-    test('keeps POST on the old path when the switch is off', async () => {
-        const request = await createTestRequest();
-        const runSpy = jest.spyOn(WritePipeline.prototype, 'runAsync');
-        try {
-            useWritePath('old');
-
-            await createResource(request, 'Patient', patientResource).expect(201);
-
-            expect(runSpy).not.toHaveBeenCalled();
-        } finally {
-            runSpy.mockRestore();
         }
     });
 });

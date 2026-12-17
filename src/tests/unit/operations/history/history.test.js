@@ -475,6 +475,40 @@ describe('HistoryOperation', () => {
         });
     });
 
+    describe('MongoDB path with a malformed cloud storage stub', () => {
+        const UUID = '0b6f1d2e-3c4a-4b5d-8e6f-7a8b9c0d1e2f';
+
+        test.each([
+            ['_uuid is not a uuid', { _uuid: 'not-a-uuid' }, 'file-1'],
+            ['_uuid holds a path', { _uuid: `../${UUID}` }, 'file-1'],
+            ['_ref is unsafe', { _uuid: UUID }, '../other']
+        ])('makes no download and serves the stub as it is when %s', async (_name, resource, ref) => {
+            const stub = {
+                id: 'p1',
+                _ref: ref,
+                resource: { id: 'p1', ...resource, meta: { lastUpdated: '2023-01-01T00:00:00Z' } }
+            };
+            mockCursor.hasNext.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+            mockCursor.next.mockResolvedValueOnce(stub);
+            getLastUpdatedISO.mockReturnValue('2023-01-01T00:00:00Z');
+            mockHistoryResourceCloudStorageClient = {
+                downloadInBatchAsync: jest.fn().mockResolvedValue({})
+            };
+            historyOp.historyResourceCloudStorageClient = mockHistoryResourceCloudStorageClient;
+            mockConfigManager.cloudStorageHistoryResources = ['Patient'];
+
+            await historyOp.fetchHistoryAsync({
+                requestInfo: makeRequestInfo(),
+                parsedArgs: mockParsedArgs,
+                resourceType: 'Patient'
+            });
+
+            expect(mockHistoryResourceCloudStorageClient.downloadInBatchAsync).not.toHaveBeenCalled();
+            const { entries } = mockBundleManager.createRawBundleFromEntries.mock.calls[0][0];
+            expect(entries[0].resource).toMatchObject({ id: 'p1', resourceType: 'Patient' });
+        });
+    });
+
     describe('pagination with _count', () => {
         test('respects _count parameter for limiting results', async () => {
             mockParsedArgs._count = '2';

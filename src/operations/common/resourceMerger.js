@@ -16,6 +16,7 @@ const deepcopy = require('deepcopy');
 const { logInfo } = require('./logging');
 const { FhirResourceWriteNormalizeSerializer } = require('../../fhir/fhirResourceWriteNormalizeSerializer');
 const { DELETE, RETRIEVE } = require('../../constants').GRIDFS;
+const { SENSITIVE_CATEGORY } = require('../../constants');
 
 /**
  * @typedef {Object} UpdateSecurityTagProps
@@ -28,7 +29,47 @@ const { DELETE, RETRIEVE } = require('../../constants').GRIDFS;
  * @typedef {Object} OverWriteNonWritableFieldsProp
  * @property {Object} currentResource
  * @property {Object} resourceToMerge
+ * @property {PreSaveOptions} [preSaveOptions]
  */
+
+/**
+ * @typedef {Object} UpdateSensitivityTagsProp
+ * @property {Object} currentResource
+ * @property {Object} resourceToMerge
+ * @property {PreSaveOptions} [preSaveOptions]
+ */
+
+/**
+ * Returns whether a `meta.security` entry is in the sensitivity-category system, comparing the
+ * system case-insensitively.
+ * @param {Object} entry
+ * @returns {boolean}
+ */
+const isSensitivityTag = (entry) =>
+    typeof entry?.system === 'string' &&
+    entry.system.toLowerCase() === SENSITIVE_CATEGORY.SYSTEM.toLowerCase();
+
+/**
+ * Returns whether a `meta.security` entry is the `unclassified` sensitivity-category tag.
+ * @param {Object} entry
+ * @returns {boolean}
+ */
+const isUnclassifiedTag = (entry) =>
+    isSensitivityTag(entry) && entry.code === SENSITIVE_CATEGORY.UNCLASSIFIED_CODE;
+
+/**
+ * Returns whether two lists of `meta.security` entries hold the same system and code pairs,
+ * compared exactly and as a set.
+ * @param {Object[]} left
+ * @param {Object[]} right
+ * @returns {boolean}
+ */
+const sameTagKeys = (left, right) => {
+    const keyOf = (entry) => `${entry.system}|${entry.code}`;
+    const leftKeys = new Set(left.map(keyOf));
+    const rightKeys = new Set(right.map(keyOf));
+    return leftKeys.size === rightKeys.size && [...leftKeys].every((key) => rightKeys.has(key));
+};
 
 /**
  * @typedef {Object} CompareObjectsProp
@@ -132,11 +173,65 @@ class ResourceMerger {
     }
 
     /**
-     * Overwrites resourceToMerge with currentResources fields which should not be updated
+     * Keeps the stored resource's sensitivity-category tags on an update. When the suppress header
+     * is sent and honoured the update's tags are kept as sent. For a delegated caller every
+     * sensitivity-category tag of the update is governed, for any other caller, or when no options
+     * are given, only the `unclassified` tag is. When the governed tags of the update already match
+     * the stored ones (same system and code, as a set) `meta.security` is left as sent, so an
+     * unchanged body stays unchanged. Otherwise the governed tags of the update are removed and
+     * copies of the stored ones are put where the first removed tag was, or at the end. Every
+     * other `meta.security` entry is kept as sent, and a `meta.security` that is present but not
+     * an array is left alone.
+     * @param {UpdateSensitivityTagsProp}
+     */
+    updateSensitivityTags ({ currentResource, resourceToMerge, preSaveOptions }) {
+        if (preSaveOptions?.suppressUnclassifiedTag === true) {
+            return;
+        }
+        const isCarried = preSaveOptions?.replaceSensitivityTags === true
+            ? isSensitivityTag
+            : isUnclassifiedTag;
+        const storedSecurity = currentResource.meta?.security;
+        const storedTags = Array.isArray(storedSecurity)
+            ? storedSecurity.filter(isCarried).map((s) => ({ ...s }))
+            : [];
+        const incomingSecurity = resourceToMerge.meta.security;
+        if (incomingSecurity === undefined || incomingSecurity === null) {
+            if (storedTags.length > 0) {
+                resourceToMerge.meta.security = storedTags;
+            }
+            return;
+        }
+        if (!Array.isArray(incomingSecurity)) {
+            return;
+        }
+        if (sameTagKeys(incomingSecurity.filter(isCarried), storedTags)) {
+            return;
+        }
+        const security = [];
+        let storedTagsPlaced = false;
+        for (const entry of incomingSecurity) {
+            if (!isCarried(entry)) {
+                security.push(entry);
+            } else if (!storedTagsPlaced) {
+                security.push(...storedTags);
+                storedTagsPlaced = true;
+            }
+        }
+        if (!storedTagsPlaced) {
+            security.push(...storedTags);
+        }
+        resourceToMerge.meta.security = security;
+    }
+
+    /**
+     * Overwrites resourceToMerge with currentResources fields which should not be updated,
+     * including the stored sensitivity-category tags the caller may not change
+     * (see `updateSensitivityTags`)
      * @param {OverWriteNonWritableFieldsProp}
      * @returns {Object}
      */
-    overWriteNonWritableFields ({ currentResource, resourceToMerge }) {
+    overWriteNonWritableFields ({ currentResource, resourceToMerge, preSaveOptions }) {
         // create metadata structure if not present
         if (!resourceToMerge.meta) {
             resourceToMerge.meta = {};
@@ -160,6 +255,7 @@ class ResourceMerger {
             currentResource,
             resourceToMerge
         });
+        this.updateSensitivityTags({ currentResource, resourceToMerge, preSaveOptions });
 
         // deduplicate meta.security by system+code
         if (resourceToMerge.meta && resourceToMerge.meta.security && Array.isArray(resourceToMerge.meta.security)) {
@@ -370,7 +466,9 @@ class ResourceMerger {
      * @param {DatabaseAttachmentManager|null} databaseAttachmentManager
      * @param {import('../../dataLayer/base64DataManager').Base64DataManager|null} [base64DataManager]
      * @param {boolean|undefined} [ignoreDateOnlyChange] treat a change to only the top-level date as no change (merge only)
-     * @returns {Promise<{updatedResource:Resource|null}>} the merged resource, or null if there were no changes
+     * @param {boolean|undefined} [keepMergedObject] also return `mergedObject`: the merge before the internal fields are
+     *        removed, so each array element still has its own `_blobMeta`
+     * @returns {Promise<{updatedResource:Resource|null, mergedObject?: Object}>} the merged resource, or null if there were no changes
      */
     async fastMergeResourceAsync (
         {
@@ -381,7 +479,8 @@ class ResourceMerger {
             incrementVersion = true,
             databaseAttachmentManager = null,
             base64DataManager = null,
-            ignoreDateOnlyChange = false
+            ignoreDateOnlyChange = false,
+            keepMergedObject = false
         }
     ) {
         assertTypeEquals(requestInfo, FhirRequestInfo);
@@ -397,7 +496,7 @@ class ResourceMerger {
         const original_source = resourceToMerge?.meta?.source;
 
         // overwrite fields that should not be changed once resource is created
-        resourceToMerge = this.overWriteNonWritableFields({ currentResource, resourceToMerge });
+        resourceToMerge = this.overWriteNonWritableFields({ currentResource, resourceToMerge, preSaveOptions });
 
         resourceToMerge = await this.preSaveManager.preSaveAsync({ resource: resourceToMerge, options: preSaveOptions });
 
@@ -407,13 +506,21 @@ class ResourceMerger {
         // explicit reconciliation below handles both directly regardless.
         const hasExternalizedLeaf = !!base64DataManager && base64DataManager.hasExternalizedLeaf(currentResource);
         if (!hasExternalizedLeaf && deepEqual(currentResource, resourceToMerge) === true) {
-            return { updatedResource: null };
+            return { updatedResource: null, mergedObject: keepMergedObject ? resourceToMerge : undefined };
         }
 
         let currentResourceWithAttachmentData = deepcopy(currentResource);
         if (databaseAttachmentManager) {
             await databaseAttachmentManager.transformAttachments(
                 currentResourceWithAttachmentData, RETRIEVE
+            );
+        }
+        // An attachment stored in the live bucket has only `_blobMeta` here; give the copy the
+        // incoming `data` with the same hash, so the array merge sees the two as equal.
+        if (base64DataManager) {
+            await base64DataManager.fillDataFromIncomingByHashAsync(currentResourceWithAttachmentData, resourceToMerge);
+            resourceToMerge = base64DataManager.addStoredPointersToResentElements(
+                resourceToMerge, currentResourceWithAttachmentData
             );
         }
 
@@ -453,6 +560,13 @@ class ResourceMerger {
         currentResourceWithAttachmentData = await dateColumnHandler.preSaveAsync({ resource: currentResourceWithAttachmentData });
         mergedObject = await dateColumnHandler.preSaveAsync({ resource: mergedObject });
 
+        let mergedForLeaves = resourceToMerge;
+        if (keepMergedObject || (base64DataManager && base64DataManager.hasPointerInArray(currentResource))) {
+            // reconcileLeavesAsync reads each leaf's value from here, and the `_blobMeta` that a
+            // stored element keeps through the merge, so taken before the internal fields are removed
+            mergedForLeaves = deepcopy(mergedObject);
+        }
+
         // serialize to remove internal fields
         FhirResourceWriteNormalizeSerializer.serialize({obj: currentResourceWithAttachmentData});
         FhirResourceWriteNormalizeSerializer.serialize({obj: mergedObject});
@@ -485,13 +599,13 @@ class ResourceMerger {
         let base64Patches = [];
         if (base64DataManager) {
             base64Patches = await base64DataManager.reconcileLeavesAsync(
-                patched_resource_incoming, currentResource, resourceToMerge, smartMerge, requestInfo
+                patched_resource_incoming, currentResource, mergedForLeaves, smartMerge, requestInfo
             );
         }
 
         // see if there are any changes (generic diff, or the base64 leaf reconciled above)
         if (patchContent.length === 0 && base64Patches.length === 0) {
-            return { updatedResource: null };
+            return { updatedResource: null, mergedObject: keepMergedObject ? mergedForLeaves : undefined };
         }
 
         patched_resource_incoming = this.fastUpdateMeta({
@@ -501,7 +615,7 @@ class ResourceMerger {
             incrementVersion
         });
 
-        return { updatedResource: patched_resource_incoming };
+        return { updatedResource: patched_resource_incoming, mergedObject: keepMergedObject ? mergedForLeaves : undefined };
     }
 }
 

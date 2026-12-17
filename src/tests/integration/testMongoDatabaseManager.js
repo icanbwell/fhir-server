@@ -1,12 +1,13 @@
 const { MongoDatabaseManager } = require('../../utils/mongoDatabaseManager');
 const { getMongoUrlAsync } = require('./mongoTestRunner');
+const { getWorkerDatabaseName } = require('./workerDatabaseName');
 
 class TestMongoDatabaseManager extends MongoDatabaseManager {
     async getClientConfigAsync () {
         const mongoUrl = await getMongoUrlAsync();
         return {
             connection: mongoUrl, // set by https://github.com/shelfio/jest-mongodb
-            db_name: 'fhir',
+            db_name: getWorkerDatabaseName('fhir'),
             options: {}
         };
     }
@@ -15,7 +16,7 @@ class TestMongoDatabaseManager extends MongoDatabaseManager {
         const mongoUrl = await getMongoUrlAsync();
         return {
             connection: mongoUrl,
-            db_name: 'audit-event',
+            db_name: getWorkerDatabaseName('audit-event'),
             options: {}
         };
     }
@@ -24,7 +25,7 @@ class TestMongoDatabaseManager extends MongoDatabaseManager {
         const mongoUrl = await getMongoUrlAsync();
         return {
             connection: mongoUrl,
-            db_name: 'audit-event',
+            db_name: getWorkerDatabaseName('audit-event'),
             options: {}
         };
     }
@@ -33,7 +34,7 @@ class TestMongoDatabaseManager extends MongoDatabaseManager {
         const mongoUrl = await getMongoUrlAsync();
         return {
             connection: mongoUrl,
-            db_name: 'access-logs',
+            db_name: getWorkerDatabaseName('access-logs'),
             options: {}
         };
     }

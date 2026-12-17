@@ -38,7 +38,6 @@ module.exports = {
         '<rootDir>/src/tests/unit/operations/graph/graph.test.js',
         '<rootDir>/src/tests/unit/operations/graph/graphHelpers.securityBugs.test.js',
         '<rootDir>/src/tests/unit/operations/history/history.test.js',
-        '<rootDir>/src/tests/unit/operations/merge/merge.nullSafety.test.js',
         '<rootDir>/src/tests/unit/operations/patch/strategies/groupMemberPatchStrategy.bugs.test.js',
         '<rootDir>/src/tests/unit/operations/remove/removeHelper.test.js',
         '<rootDir>/src/tests/unit/graphql/resolvers/graphqlResolver.crossTenant.test.js',

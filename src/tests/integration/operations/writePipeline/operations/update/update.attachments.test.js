@@ -24,11 +24,6 @@ const {
 } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-
-/**
  * How many times to take a storage snapshot while waiting for two in a row to agree.
  */
 const SETTLE_POLL_ATTEMPTS = 20;
@@ -37,11 +32,6 @@ const SETTLE_POLL_ATTEMPTS = 20;
  * How long to wait between two storage snapshots, in milliseconds.
  */
 const SETTLE_POLL_INTERVAL_MS = 100;
-
-/**
- * The environment variable the path switch changes, restored after every test.
- */
-const ENVIRONMENT_KEYS = ['WRITE_PIPELINE_OPERATIONS'];
 
 /**
  * The environment variables that externalize Binary.data to a mocked cloud storage bucket for the
@@ -122,19 +112,6 @@ const documentReferenceWithData = (data) =>
  */
 const withPatientReference = (resource, patientId) =>
     variant(resource, { subject: { reference: `Patient/${patientId}` } });
-
-/**
- * Sends PUT to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'update' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((path) => ({ ...testCase, path })));
 
 /**
  * Registers mocked cloud storage clients for the base64 live and history buckets.
@@ -268,30 +245,20 @@ const NO_STORAGE_CHANGE = Object.freeze({
     liveObjectsRemoved: 0
 });
 
-/**
- * Returns the change a case must make on the given path: the case's `expectedChangeByPath` entry
- * for that path when it has one, else its `expectedChange`.
- */
-const changeFor = ({ expectedChange, expectedChangeByPath, path }) =>
-    expectedChangeByPath?.[path] ?? expectedChange;
-
-describe('PUT attachments on the old and the new write path', () => {
+describe('PUT attachments', () => {
     const originalEnvironment = Object.fromEntries(
-        [...ENVIRONMENT_KEYS, ...Object.keys(BASE64_ENVIRONMENT)].map((key) => [
-            key,
-            process.env[key]
-        ])
+        Object.keys(BASE64_ENVIRONMENT).map((key) => [key, process.env[key]])
     );
 
     /**
      * Puts every environment variable this file changes back to its value before the file ran.
      */
-    const restoreEnvironment = (keys) => {
-        for (const key of keys) {
-            if (originalEnvironment[key] === undefined) {
+    const restoreEnvironment = () => {
+        for (const [key, value] of Object.entries(originalEnvironment)) {
+            if (value === undefined) {
                 delete process.env[key];
             } else {
-                process.env[key] = originalEnvironment[key];
+                process.env[key] = value;
             }
         }
     };
@@ -301,7 +268,7 @@ describe('PUT attachments on the old and the new write path', () => {
     });
 
     afterAll(() => {
-        restoreEnvironment(Object.keys(BASE64_ENVIRONMENT));
+        restoreEnvironment();
     });
 
     beforeEach(async () => {
@@ -309,7 +276,6 @@ describe('PUT attachments on the old and the new write path', () => {
     });
 
     afterEach(async () => {
-        restoreEnvironment(ENVIRONMENT_KEYS);
         await commonAfterEach();
     });
 
@@ -341,10 +307,7 @@ describe('PUT attachments on the old and the new write path', () => {
             body: withOtherClientAccessTag(documentReferenceWithoutData()),
             headers: clientOnlyHeaders,
             status: 403,
-            expectedChangeByPath: {
-                old: { ...NO_STORAGE_CHANGE, gridFsFilesDeactivated: 1 },
-                new: NO_STORAGE_CHANGE
-            }
+            expectedChange: NO_STORAGE_CHANGE
         },
         {
             name: 'patientReferenceChangedDroppingStoredGridFsAttachment returns 400',
@@ -396,8 +359,7 @@ describe('PUT attachments on the old and the new write path', () => {
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path', async ({
-        path,
+    test.each(cases)('$name', async ({
         type,
         id,
         previous = [],
@@ -405,11 +367,9 @@ describe('PUT attachments on the old and the new write path', () => {
         headers = getHeaders(),
         status,
         expectedChange,
-        expectedChangeByPath,
         expectUntouched = false
     }) => {
         const request = await createTestRequest(registerMockClients);
-        useWritePath('old');
         for (const resource of previous) {
             await storeResource(request, resource).expect(200);
         }
@@ -418,7 +378,6 @@ describe('PUT attachments on the old and the new write path', () => {
         });
         const storedBefore = await readStoredDocuments(type);
         const storageBefore = await snapshotStorage();
-        useWritePath(path);
 
         const resp = await request.put(`/4_0_0/${type}/${id}`).send(body).set(headers);
 
@@ -427,9 +386,7 @@ describe('PUT attachments on the old and the new write path', () => {
             timeoutInSeconds: 20
         });
         const storageAfter = await snapshotSettledStorage();
-        expect(describeStorageChange(storageBefore, storageAfter)).toStrictEqual(
-            changeFor({ expectedChange, expectedChangeByPath, path })
-        );
+        expect(describeStorageChange(storageBefore, storageAfter)).toStrictEqual(expectedChange);
         if (expectUntouched) {
             expect(storageAfter).toStrictEqual(storageBefore);
         }

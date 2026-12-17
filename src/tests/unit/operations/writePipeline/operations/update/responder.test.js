@@ -11,6 +11,9 @@ const {
     GroupExtendedTagEnrichmentProvider
 } = require('../../../../../../enrich/providers/groupExtendedTagEnrichmentProvider');
 const {
+    PatientDataViewControlExclusion
+} = require('../../../../../../utils/patientDataViewControlExclusion');
+const {
     WriteFailure,
     WRITE_FAILURE_STAGE
 } = require('../../../../../../operations/writePipeline/writeFailure');
@@ -197,11 +200,14 @@ const buildResponder = () => {
         GroupExtendedTagEnrichmentProvider.prototype
     );
     groupExtendedTagEnrichmentProvider.enrichAsync = jest.fn(async ({ resources }) => resources);
+    const patientDataViewControlExclusion = Object.create(PatientDataViewControlExclusion.prototype);
+    patientDataViewControlExclusion.hideBlockedReferencesInWriteResponseAsync = jest.fn(async () => undefined);
     return new UpdateResponder({
         base64DataManager,
         databaseAttachmentManager,
         identifierEnrichmentProvider,
-        groupExtendedTagEnrichmentProvider
+        groupExtendedTagEnrichmentProvider,
+        patientDataViewControlExclusion
     });
 };
 

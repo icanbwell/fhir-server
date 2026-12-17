@@ -51,21 +51,6 @@ function getExtendedGroupMemberWriteError({ currentResource, hasMemberField }) {
 }
 
 /**
- * Throwing form of getExtendedGroupMemberWriteError, for PUT.
- *
- * @param {Object} params
- * @param {Resource} params.currentResource
- * @param {boolean} params.hasMemberField
- * @throws {BadRequestError} too-costly, pointing the caller to PATCH
- */
-function rejectMemberOnExtendedGroupWrite({ currentResource, hasMemberField }) {
-    const error = getExtendedGroupMemberWriteError({ currentResource, hasMemberField });
-    if (error) {
-        throw error;
-    }
-}
-
-/**
  * The single regime check for a Group document: true when its roster lives in GroupMember_4_0_0.
  * Reads only the persisted marker; whether configManager.enableExtendedGroup is on is each
  * caller's own decision (serve, fall back, or fail).
@@ -97,7 +82,6 @@ function isExtendedGroupMemberPath({ resource, property }) {
 
 module.exports = {
     getExtendedGroupMemberWriteError,
-    rejectMemberOnExtendedGroupWrite,
     isExtendedGroup,
     isExtendedGroupMemberPath,
     MONGO_GROUP_EXTENDED_FIELD

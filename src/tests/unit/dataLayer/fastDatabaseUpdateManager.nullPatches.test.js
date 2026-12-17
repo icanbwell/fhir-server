@@ -77,6 +77,7 @@ function createFastDatabaseUpdateManager(overrides = {}) {
         async (mergeResult) => mergeResult
     );
     base64DataManager.deleteOwnUploadedLiveObjectsAsync = jestGlobal.fn().mockResolvedValue(undefined);
+    base64DataManager.snapshotOwnDocument = jestGlobal.fn().mockReturnValue(null);
 
     const inst = new FastDatabaseUpdateManager({
         resourceLocatorFactory,

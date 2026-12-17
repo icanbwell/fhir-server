@@ -19,7 +19,8 @@ jest.mock('@opentelemetry/api', () => {
                     histograms[name] = histograms[name] || { record: jest.fn() };
                     return histograms[name];
                 },
-                createUpDownCounter: () => ({ add: jest.fn() })
+                createUpDownCounter: () => ({ add: jest.fn() }),
+                ...require('../fixtures/otelObservableStubs').observableStubs()
             })
         },
         __counters: counters

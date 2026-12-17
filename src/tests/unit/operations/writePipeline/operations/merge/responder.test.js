@@ -9,6 +9,7 @@ const { BundleManager } = require('../../../../../../operations/common/bundleMan
 const { ResourceStructureChecker } = require('../../../../../../operations/writePipeline/resourceStructureChecker');
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../../../../../../operations/writePipeline/writeFailure');
 const { WriteItem } = require('../../../../../../operations/writePipeline/writeItem');
+const { createHiddenResourceForbiddenError } = require('../../../../../../utils/patientDataViewControlExclusion');
 
 /**
  * Builds a synthetic Patient failure subject numbered by `index`.
@@ -316,6 +317,17 @@ describe('MergeResponder', () => {
             operationOutcome
         }));
         expect(result.operationOutcome).toBe(operationOutcome);
+    });
+
+    test('toResult keeps the forbidden issue for a resource the Consent hides', () => {
+        const subject = buildSubject(9);
+        const error = createHiddenResourceForbiddenError('Access to CarePlan/item-9 is forbidden');
+        const failure = new WriteFailure({ stage: WRITE_FAILURE_STAGE.LOOKUP, subject, error });
+
+        const result = responder.toResult(failure);
+
+        expect(result.issue).toMatchObject({ severity: 'error', code: 'forbidden', diagnostics: error.message });
+        expect(result).toMatchObject({ id: 'item-9', created: false, updated: false });
     });
 
     test('toResult maps an error failure like createFromError on the subject', () => {

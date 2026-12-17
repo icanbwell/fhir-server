@@ -244,7 +244,7 @@ describe('PatchWriter', () => {
         expect(item.status).toBe(WRITE_ITEM_STATUS.QUEUED);
     });
 
-    test('write-serializes the candidate before it is queued, as the old path does', async () => {
+    test('queues the candidate as the builder left it, without serializing it again', async () => {
         const fakes = buildWriter();
         const item = buildItem({
             resourceType: 'Group',
@@ -268,13 +268,13 @@ describe('PatchWriter', () => {
 
         const [[{ doc }]] = fakes.databaseBulkInserter.replaceOneAsync.mock.calls;
         expect(doc).toBe(item.candidate);
-        expect(Object.keys(doc)).not.toContain('_extended');
-        expect(Object.keys(doc)).not.toContain('notAFhirField');
+        expect(Object.keys(doc)).toContain('_extended');
+        expect(Object.keys(doc)).toContain('notAFhirField');
         expect(doc.meta.security.map(({ system, code }) => ({ system, code }))).toStrictEqual([
             { system: 'https://www.icanbwell.com/owner', code: 'owner' },
             { system: 'https://www.icanbwell.com/access', code: 'other-owner' }
         ]);
-        expect(doc.meta.security.every((tag) => isUuid(tag.id))).toBe(true);
+        expect(doc.meta.security.some((tag) => tag.id !== undefined)).toBe(false);
     });
 
     test('marks the stored GridFS files inactive for the removed and replaced paths only, before the document is queued', async () => {

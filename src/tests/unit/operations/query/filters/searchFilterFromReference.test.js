@@ -223,16 +223,13 @@ describe('SearchFilterFromReference', () => {
     });
 
     describe('buildFilter with empty references', () => {
-        test('empty references array produces filters with empty $in arrays', () => {
-            const references = [];
+        test.each([
+            ['no property', null, '_uuid'],
+            ['a property', 'subject', 'subject._uuid']
+        ])('empty references array produces one _uuid filter with an empty $in (%s)', (_, property, key) => {
+            const filters = SearchFilterFromReference.buildFilter([], property);
 
-            const filters = SearchFilterFromReference.buildFilter(references, null);
-
-            const uuidFilter = filters.find(f => f._uuid);
-            expect(uuidFilter._uuid.$in).toEqual([]);
-
-            const sourceIdFilter = filters.find(f => f._sourceId);
-            expect(sourceIdFilter._sourceId.$in).toEqual([]);
+            expect(filters).toEqual([{ [key]: { $in: [] } }]);
         });
 
         test('no $and filters produced for empty references', () => {
@@ -286,39 +283,54 @@ describe('SearchFilterFromReference', () => {
         });
     });
 
-    describe('buildFilter property prefix behavior', () => {
-        test('no property means no prefix on filter keys', () => {
-            const references = [
-                { id: 'id1', resourceType: 'Patient', sourceAssigningAuthority: undefined }
-            ];
+    describe('buildFilter adds a branch only for the kinds of reference present', () => {
+        const uuid = 'bb7862e6-b7ac-470e-bde3-e85cee9d1ce6';
 
+        test.each([
+            [
+                'only uuid references',
+                [{ id: uuid, resourceType: 'Patient', sourceAssigningAuthority: undefined }],
+                [{ _uuid: { $in: [uuid] } }]
+            ],
+            [
+                'only non-uuid references without sourceAssigningAuthority',
+                [{ id: 'patientId1', resourceType: 'Patient', sourceAssigningAuthority: undefined }],
+                [{ _sourceId: { $in: ['patientId1'] } }]
+            ],
+            [
+                'only references with sourceAssigningAuthority',
+                [{ id: 'patientId1', resourceType: 'Patient', sourceAssigningAuthority: 'client-1' }],
+                [
+                    {
+                        $and: [
+                            { _sourceAssigningAuthority: 'client-1' },
+                            { _sourceId: { $in: ['patientId1'] } }
+                        ]
+                    }
+                ]
+            ]
+        ])('%s', (_, references, expected) => {
             const filters = SearchFilterFromReference.buildFilter(references, null);
 
-            expect(filters.some(f => f._uuid !== undefined)).toBe(true);
-            expect(filters.some(f => f._sourceId !== undefined)).toBe(true);
+            expect(filters).toEqual(expected);
         });
+    });
 
-        test('property adds prefix to all filter keys', () => {
-            const references = [
-                { id: 'id1', resourceType: 'Patient', sourceAssigningAuthority: undefined }
-            ];
+    describe('buildFilter property prefix behavior', () => {
+        const references = [
+            { id: 'bb7862e6-b7ac-470e-bde3-e85cee9d1ce6', resourceType: 'Patient', sourceAssigningAuthority: undefined },
+            { id: 'id1', resourceType: 'Patient', sourceAssigningAuthority: undefined }
+        ];
 
-            const filters = SearchFilterFromReference.buildFilter(references, 'subject');
-
-            expect(filters.some(f => f['subject._uuid'] !== undefined)).toBe(true);
-            expect(filters.some(f => f['subject._sourceId'] !== undefined)).toBe(true);
-        });
-
-        test('empty string property does not add prefix', () => {
-            const references = [
-                { id: 'id1', resourceType: 'Patient', sourceAssigningAuthority: undefined }
-            ];
-
+        test.each([
             // Empty string is falsy, so no prefix
-            const filters = SearchFilterFromReference.buildFilter(references, '');
+            ['no property', null, ['_uuid', '_sourceId']],
+            ['a property', 'subject', ['subject._uuid', 'subject._sourceId']],
+            ['an empty string property', '', ['_uuid', '_sourceId']]
+        ])('%s sets the filter key prefix', (_, property, expectedKeys) => {
+            const filters = SearchFilterFromReference.buildFilter(references, property);
 
-            expect(filters.some(f => f._uuid !== undefined)).toBe(true);
-            expect(filters.some(f => f._sourceId !== undefined)).toBe(true);
+            expect(filters.flatMap(f => Object.keys(f))).toEqual(expectedKeys);
         });
     });
 });

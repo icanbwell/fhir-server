@@ -23,24 +23,21 @@ const {
 const DELETE_OPERATIONS_THAT_SEARCH = ['deletePerson', 'deletePatientDataGraph', 'deletePersonDataGraph'];
 
 /**
- * Returns whether the admin POST operation is one of the admin writes in `ADMIN_OPERATIONS` and
- * the admin write pipeline switch is on. Only then do errors use the standard FHIR error format
- * instead of the old `exception` OperationOutcome.
- * @param {SimpleContainer} container
+ * Returns whether the admin POST operation is one of the admin writes in `ADMIN_OPERATIONS`. Only
+ * these use the standard FHIR error format instead of the `exception` OperationOutcome the other
+ * admin operations return.
  * @param {string} operation
  * @returns {boolean}
  */
-function usesWritePipelineErrorFormat ({ container, operation }) {
-    return Object.hasOwn(ADMIN_OPERATIONS, operation) &&
-        container.writePipelineSwitch.useNewPathFor('admin');
+function usesWritePipelineErrorFormat ({ operation }) {
+    return Object.hasOwn(ADMIN_OPERATIONS, operation);
 }
 
 /**
- * Throws the 400 `invalid` BadRequestError for a missing parameter of an admin link write,
- * whether or not the admin write pipeline switch is on. The error's message is the old response's
- * message, which the old error format returns as `diagnostics`. Its issue, which the standard
- * error format returns, names only the missing parameters, without the values the request sent.
- * @param {string} message the old response's message
+ * Throws the 400 `invalid` BadRequestError for a missing parameter of an admin link write. The
+ * error's message is the response's message. Its issue, which the standard error format returns,
+ * names only the missing parameters, without the values the request sent.
+ * @param {string} message the response's message
  * @param {Object<string, *>} parameters the required parameters with the values the request sent
  * @returns {never} always throws a BadRequestError
  */
@@ -461,7 +458,7 @@ async function handleAdminPost (
 
         // set up all the standard services in the container
         container = fnGetContainer();
-        useWritePipelineErrors = usesWritePipelineErrorFormat({ container, operation });
+        useWritePipelineErrors = usesWritePipelineErrorFormat({ operation });
         /**
          * @type {ScopesManager}
          */

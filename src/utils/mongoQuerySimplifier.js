@@ -7,6 +7,13 @@ const { removeDuplicatesByKey } = require('./list.util');
  */
 const filterKey = (clause) => JSON.stringify(clause);
 
+/**
+ * operators whose empty array Mongo rejects, so an empty one is dropped. An empty array under any
+ * other key, such as an empty $in, matches nothing and has to stay.
+ * @type {string[]}
+ */
+const LOGICAL_OPERATORS = ['$and', '$or', '$nor'];
+
 class MongoQuerySimplifier {
     /**
      * simplifies the filter by removing duplicate segments and $or statements with just one child
@@ -31,7 +38,7 @@ class MongoQuerySimplifier {
             filter.$or = filter.$or.map(f => this.simplifyFilter({ filter: f }));
             const indexesToSplice = [];
             for (const [subFilterIndex, subFilter] of filter.$or.entries()) {
-                if (this.isFilter(subFilter) && subFilter.$or) {
+                if (this.isFilter(subFilter) && subFilter.$or && Object.keys(subFilter).length === 1) {
                     const orFilters = subFilter.$or;
 
                     orFilters.forEach(af => filter.$or.push(af));
@@ -82,12 +89,11 @@ class MongoQuerySimplifier {
                 else if (Object.keys(valuesInSubFilters).length === 1) {
                     for (const [key, values] of Object.entries(valuesInSubFilters)) {
                         delete filter.$or;
-                        if (values.length === 1) {
-                            filter[key] = values[0];
+                        const condition = values.length === 1 ? values[0] : { $in: values };
+                        if (Object.hasOwn(filter, key)) {
+                            filter.$and = [...(filter.$and || []), { [key]: condition }];
                         } else {
-                            filter[key] = {
-                                $in: values
-                            };
+                            filter[key] = condition;
                         }
                     }
                 }
@@ -113,9 +119,12 @@ class MongoQuerySimplifier {
             const indexesToSplice = [];
             for (const [subFilterIndex, subFilter] of filter.$and.entries()) {
                 if (this.isFilter(subFilter) && subFilter.$and) {
-                    const andFilters = subFilter.$and;
+                    const { $and: andFilters, ...siblingFilter } = subFilter;
 
                     andFilters.forEach(af => filter.$and.push(af));
+                    if (Object.keys(siblingFilter).length > 0) {
+                        filter.$and.push(siblingFilter);
+                    }
                     indexesToSplice.push(subFilterIndex);
                 }
             }
@@ -151,7 +160,7 @@ class MongoQuerySimplifier {
                 if (Array.isArray(value)) {
                     filter[`${key}`] = value.map(v => this.simplifyFilter({ filter: v }))
                         .filter(v => !this.isEmpty(v));
-                    if (filter[`${key}`].length === 0) {
+                    if (filter[`${key}`].length === 0 && LOGICAL_OPERATORS.includes(key)) {
                         delete filter[`${key}`]; // remove empty clauses
                     }
                 } else if (this.isFilter(value)) {

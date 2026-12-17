@@ -242,6 +242,139 @@ describe('MongoQuerySimplifier', () => {
             });
         });
 
+        describe('keeps every predicate of the filter it rewrites', () => {
+            /**
+             * @param {Object} result
+             * @param {Object[]} clauses
+             */
+            const expectAndClauses = (result, clauses) => {
+                expect(result.$and).toHaveLength(clauses.length);
+                expect(result.$and).toEqual(expect.arrayContaining(clauses));
+            };
+
+            const restriction = { 'meta.security': { $not: { $elemMatch: { code: 'R' } } } };
+            const exclusion = { 'meta.security': { $not: { $elemMatch: { code: { $in: ['x', 'y'] } } } } };
+
+            test.each([
+                [
+                    'a nested $and with a sibling key',
+                    { $and: [{ a: 1, $and: [{ b: 2 }] }, { c: 3 }] },
+                    [{ a: 1 }, { b: 2 }, { c: 3 }]
+                ],
+                [
+                    'a nested $and whose sibling key is a patient predicate',
+                    { $and: [{ 'subject._uuid': { $in: ['p1', 'p2'] }, $and: [restriction] }, exclusion] },
+                    [{ 'subject._uuid': { $in: ['p1', 'p2'] } }, restriction, exclusion]
+                ],
+                [
+                    'a nested $and with several sibling keys',
+                    { $and: [{ a: 1, b: 2, $and: [{ c: 3 }, { d: 4 }] }, { e: 5 }] },
+                    [{ a: 1, b: 2 }, { c: 3 }, { d: 4 }, { e: 5 }]
+                ]
+            ])('flattening %s', (_name, filter, expectedClauses) => {
+                const result = MongoQuerySimplifier.simplifyFilter({ filter });
+
+                expectAndClauses(result, expectedClauses);
+            });
+
+            test.each([
+                [
+                    'a nested $or with a sibling key stays a branch of its own',
+                    { $or: [{ a: 1, $or: [{ b: 2 }, { c: 3 }] }, { d: 4 }] },
+                    { $or: [{ a: 1, $or: [{ b: 2 }, { c: 3 }] }, { d: 4 }] }
+                ],
+                [
+                    'a nested $or with no sibling key is merged into the parent',
+                    { $or: [{ $or: [{ b: 2 }, { c: 3 }] }, { d: 4 }] },
+                    { $or: [{ d: 4 }, { b: 2 }, { c: 3 }] }
+                ]
+            ])('flattening $or: %s', (_name, filter, expected) => {
+                const result = MongoQuerySimplifier.simplifyFilter({ filter });
+
+                expect(result).toEqual(expected);
+            });
+
+            test.each([
+                [
+                    'several values for the key a sibling already holds',
+                    { id: 'p1', $or: [{ id: 'a' }, { id: 'b' }] },
+                    { id: 'p1', $and: [{ id: { $in: ['a', 'b'] } }] }
+                ],
+                [
+                    'one value for the key a sibling already holds',
+                    { id: 'p1', $or: [{ id: 'a' }] },
+                    { id: 'p1', $and: [{ id: 'a' }] }
+                ],
+                [
+                    'a sibling that is itself an operator filter',
+                    { 'subject._uuid': { $in: ['p1', 'p2'] }, $or: [{ 'subject._uuid': 'x' }, { 'subject._uuid': 'y' }] },
+                    { 'subject._uuid': { $in: ['p1', 'p2'] }, $and: [{ 'subject._uuid': { $in: ['x', 'y'] } }] }
+                ]
+            ])('turning $or into $in does not overwrite %s', (_name, filter, expected) => {
+                const result = MongoQuerySimplifier.simplifyFilter({ filter });
+
+                expect(result).toEqual(expected);
+            });
+
+            test('turning $or into $in adds to an existing $and next to a sibling on the same key', () => {
+                const filter = { id: 'p1', $and: [{ x: 1 }], $or: [{ id: 'a' }, { id: 'b' }] };
+
+                const result = MongoQuerySimplifier.simplifyFilter({ filter });
+
+                expect(result.id).toBe('p1');
+                expectAndClauses(result, [{ x: 1 }, { id: { $in: ['a', 'b'] } }]);
+            });
+
+            test('turning $or into $in still replaces the $or when no sibling holds the key', () => {
+                const filter = { status: 'active', $or: [{ id: 'a' }, { id: 'b' }] };
+
+                const result = MongoQuerySimplifier.simplifyFilter({ filter });
+
+                expect(result).toEqual({ status: 'active', id: { $in: ['a', 'b'] } });
+            });
+        });
+
+        describe('keeps a clause that matches nothing', () => {
+            test.each([
+                ['an empty $in on a field', { _uuid: { $in: [] } }, { _uuid: { $in: [] } }],
+                [
+                    'an empty $in next to other predicates in an $and',
+                    { $and: [{ _uuid: { $in: [] } }, { status: 'active' }] },
+                    { $and: [{ _uuid: { $in: [] } }, { status: 'active' }] }
+                ],
+                [
+                    'an empty $in as the only branch of an $or',
+                    { $or: [{ _uuid: { $in: [] } }] },
+                    { _uuid: { $in: [] } }
+                ],
+                [
+                    'an empty $in inside an $elemMatch',
+                    { 'meta.security': { $elemMatch: { code: { $in: [] } } } },
+                    { 'meta.security': { $elemMatch: { code: { $in: [] } } } }
+                ],
+                [
+                    'an $in whose values all simplify away',
+                    { code: { $in: ['', null] } },
+                    { code: { $in: [] } }
+                ],
+                ['an empty $all', { tags: { $all: [] } }, { tags: { $all: [] } }]
+            ])('%s', (_name, filter, expected) => {
+                const result = MongoQuerySimplifier.simplifyFilter({ filter });
+
+                expect(result).toEqual(expected);
+            });
+
+            test.each([
+                ['$and', { name: 'test', $and: [] }],
+                ['$or', { name: 'test', $or: [] }],
+                ['$nor', { name: 'test', $nor: [] }]
+            ])('still removes an empty %s array, which Mongo rejects', (_operator, filter) => {
+                const result = MongoQuerySimplifier.simplifyFilter({ filter });
+
+                expect(result).toEqual({ name: 'test' });
+            });
+        });
+
         describe('recursive simplification', () => {
             test('recursively simplifies nested filter objects', () => {
                 const filter = {

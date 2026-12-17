@@ -1,7 +1,40 @@
 {
   "result": [
     {
-      "created": true,
+      "operationOutcome": {
+        "resourceType": "OperationOutcome",
+        "issue": [
+          {
+            "severity": "error",
+            "code": "exception",
+            "details": {
+              "text": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795"
+            },
+            "diagnostics": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795",
+            "extension": [
+              {
+                "url": "https://www.icanbwell.com/source-byte-offset",
+                "valueInteger": 0
+              }
+            ]
+          }
+        ]
+      },
+      "issue": {
+        "severity": "error",
+        "code": "exception",
+        "details": {
+          "text": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795"
+        },
+        "diagnostics": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795",
+        "extension": [
+          {
+            "url": "https://www.icanbwell.com/source-byte-offset",
+            "valueInteger": 0
+          }
+        ]
+      },
+      "created": false,
       "id": "import-duplicate",
       "uuid": "71a5e9d6-5f54-58fd-9568-d04508f75e3c",
       "resourceType": "Patient",
@@ -9,15 +42,131 @@
       "sourceAssigningAuthority": "client-a"
     },
     {
+      "operationOutcome": {
+        "resourceType": "OperationOutcome",
+        "issue": [
+          {
+            "severity": "error",
+            "code": "exception",
+            "details": {
+              "text": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795"
+            },
+            "diagnostics": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795",
+            "extension": [
+              {
+                "url": "https://www.icanbwell.com/source-byte-offset",
+                "valueInteger": 100
+              }
+            ]
+          }
+        ]
+      },
+      "issue": {
+        "severity": "error",
+        "code": "exception",
+        "details": {
+          "text": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795"
+        },
+        "diagnostics": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795",
+        "extension": [
+          {
+            "url": "https://www.icanbwell.com/source-byte-offset",
+            "valueInteger": 100
+          }
+        ]
+      },
       "created": false,
       "id": "import-duplicate",
       "uuid": "71a5e9d6-5f54-58fd-9568-d04508f75e3c",
       "resourceType": "Patient",
-      "updated": true,
+      "updated": false,
       "sourceAssigningAuthority": "client-a"
     }
   ],
-  "errors": [],
+  "errors": [
+    {
+      "operationOutcome": {
+        "resourceType": "OperationOutcome",
+        "issue": [
+          {
+            "severity": "error",
+            "code": "exception",
+            "details": {
+              "text": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795"
+            },
+            "diagnostics": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795",
+            "extension": [
+              {
+                "url": "https://www.icanbwell.com/source-byte-offset",
+                "valueInteger": 0
+              }
+            ]
+          }
+        ]
+      },
+      "issue": {
+        "severity": "error",
+        "code": "exception",
+        "details": {
+          "text": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795"
+        },
+        "diagnostics": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795",
+        "extension": [
+          {
+            "url": "https://www.icanbwell.com/source-byte-offset",
+            "valueInteger": 0
+          }
+        ]
+      },
+      "created": false,
+      "id": "import-duplicate",
+      "uuid": "71a5e9d6-5f54-58fd-9568-d04508f75e3c",
+      "resourceType": "Patient",
+      "updated": false,
+      "sourceAssigningAuthority": "client-a"
+    },
+    {
+      "operationOutcome": {
+        "resourceType": "OperationOutcome",
+        "issue": [
+          {
+            "severity": "error",
+            "code": "exception",
+            "details": {
+              "text": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795"
+            },
+            "diagnostics": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795",
+            "extension": [
+              {
+                "url": "https://www.icanbwell.com/source-byte-offset",
+                "valueInteger": 100
+              }
+            ]
+          }
+        ]
+      },
+      "issue": {
+        "severity": "error",
+        "code": "exception",
+        "details": {
+          "text": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795"
+        },
+        "diagnostics": "Error in one of the resources of Patient: RangeError [ERR_OUT_OF_RANGE]: The value of \"offset\" is out of range. It must be >= 0 && <= 17825792. Received 17825795",
+        "extension": [
+          {
+            "url": "https://www.icanbwell.com/source-byte-offset",
+            "valueInteger": 100
+          }
+        ]
+      },
+      "created": false,
+      "id": "import-duplicate",
+      "uuid": "71a5e9d6-5f54-58fd-9568-d04508f75e3c",
+      "resourceType": "Patient",
+      "updated": false,
+      "sourceAssigningAuthority": "client-a"
+    }
+  ],
   "task": {
     "status": "completed",
     "output": [
@@ -27,14 +176,21 @@
           "text": "result"
         },
         "valueUri": "s3://allowed-bucket/output/Patient-001.ndjson"
+      },
+      {
+        "id": "bulk-import-range:s3://allowed-bucket/Patient.ndjson#0-error",
+        "type": {
+          "text": "error"
+        },
+        "valueUri": "s3://allowed-bucket/output/errors/Patient-001-errors.ndjson"
       }
     ]
   },
   "spanAttributes": [
     {
-      "fhir_import.resources_created": 1,
-      "fhir_import.resources_updated": 1,
-      "fhir_import.resources_failed": 0
+      "fhir_import.resources_created": 0,
+      "fhir_import.resources_updated": 0,
+      "fhir_import.resources_failed": 2
     }
   ],
   "readAttempts": 1,
@@ -91,20 +247,16 @@
         }
       },
       "type": {
-        "system": "http://dicom.nema.org/resources/ontology/DCM",
-        "code": "110112",
-        "display": "Query",
-        "id": "e896a34e-1806-5b5a-9b10-3ca6e97d6ccf"
+        "system": "http://terminology.hl7.org/CodeSystem/audit-event-type",
+        "code": "rest",
+        "display": "RESTful Operation",
+        "id": "79ed374f-3461-54db-bba1-a6aaa1f06ca0"
       },
-      "action": "C",
+      "action": "E",
+      "outcome": "4",
+      "outcomeDesc": "Patient/import-duplicate: bulk import failure",
       "entity": [
         {
-          "what": {
-            "reference": "Patient/71a5e9d6-5f54-58fd-9568-d04508f75e3c",
-            "_uuid": "Patient/71a5e9d6-5f54-58fd-9568-d04508f75e3c",
-            "_sourceId": "Patient/71a5e9d6-5f54-58fd-9568-d04508f75e3c",
-            "_sourceAssigningAuthority": "bwell"
-          },
           "detail": [
             {
               "type": "requestUrl",
@@ -113,14 +265,6 @@
             {
               "type": "requestId",
               "valueString": "<uuid>"
-            },
-            {
-              "type": "taskId",
-              "valueString": "import-parity"
-            },
-            {
-              "type": "filepath",
-              "valueString": "s3://allowed-bucket/Patient.ndjson"
             }
           ]
         }
@@ -182,20 +326,16 @@
         }
       },
       "type": {
-        "system": "http://dicom.nema.org/resources/ontology/DCM",
-        "code": "110112",
-        "display": "Query",
-        "id": "e896a34e-1806-5b5a-9b10-3ca6e97d6ccf"
+        "system": "http://terminology.hl7.org/CodeSystem/audit-event-type",
+        "code": "rest",
+        "display": "RESTful Operation",
+        "id": "79ed374f-3461-54db-bba1-a6aaa1f06ca0"
       },
-      "action": "U",
+      "action": "E",
+      "outcome": "4",
+      "outcomeDesc": "Patient/import-duplicate: bulk import failure",
       "entity": [
         {
-          "what": {
-            "reference": "Patient/71a5e9d6-5f54-58fd-9568-d04508f75e3c",
-            "_uuid": "Patient/71a5e9d6-5f54-58fd-9568-d04508f75e3c",
-            "_sourceId": "Patient/71a5e9d6-5f54-58fd-9568-d04508f75e3c",
-            "_sourceAssigningAuthority": "bwell"
-          },
           "detail": [
             {
               "type": "requestUrl",
@@ -204,14 +344,6 @@
             {
               "type": "requestId",
               "valueString": "<uuid>"
-            },
-            {
-              "type": "taskId",
-              "valueString": "import-parity"
-            },
-            {
-              "type": "filepath",
-              "valueString": "s3://allowed-bucket/Patient.ndjson"
             }
           ]
         }

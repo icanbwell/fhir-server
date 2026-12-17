@@ -83,6 +83,40 @@ describe('QueryExecutor', () => {
             expect(result).toBe(emptyResult);
         });
 
+        test('re-applies one $elemMatch per tag clause to the MongoDB fetch, since id is not unique across tenants', async () => {
+            mockClickHouseManager.queryAsync.mockResolvedValue([{ group_id: 'group-1' }]);
+            mockMongoProvider.findAsync.mockResolvedValue({});
+
+            await QueryExecutor.executeGroupMemberSearch({
+                clickHouseManager: mockClickHouseManager,
+                mongoProvider: mockMongoProvider,
+                queryDef,
+                securityTagClauses: {
+                    accessTagClauses: [['scope-a'], ['caller-b', 'caller-c']],
+                    ownerTagClauses: [['owner-1']]
+                },
+                limit: 10,
+                options: {},
+                extraInfo: {}
+            });
+
+            const tagMatch = (system, codes) => ({
+                'meta.security': { $elemMatch: { system: `https://www.icanbwell.com/${system}`, code: { $in: codes } } }
+            });
+            expect(mockMongoProvider.findAsync).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    query: {
+                        $and: [
+                            { id: { $in: ['group-1'] } },
+                            tagMatch('access', ['scope-a']),
+                            tagMatch('access', ['caller-b', 'caller-c']),
+                            tagMatch('owner', ['owner-1'])
+                        ]
+                    }
+                })
+            );
+        });
+
         test('fetches groups from MongoDB for found IDs', async () => {
             mockClickHouseManager.queryAsync.mockResolvedValue([
                 { group_id: 'group-1' },

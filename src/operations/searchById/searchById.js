@@ -259,7 +259,7 @@ class SearchByIdOperation {
                             resources: [resource],
                             parsedArgs,
                             enrichmentContext: {
-                                userType, actor, viewControlExcludeMap: parsedArgs.viewControlExcludeMap
+                                userType, actor, viewControlExcludeMap: parsedArgs.viewControlExcludeMap, requestInfo
                             }
                         }
                     )
@@ -297,7 +297,8 @@ class SearchByIdOperation {
                 resource = await this.base64DataManager.transformAsync(resource, BLOB_OP.RETRIEVE);
                 FhirResourceSerializer.serializeByResourceType(resource, resourceType);
 
-                if (isExtendedGroupRead && res) {
+                // a patient-scoped caller gets no roster (the enrichment chain removed member)
+                if (isExtendedGroupRead && res && requestInfo.isUser !== true) {
                     const memberCursor = await this.mongoGroupMemberRepository.getMemberCursorAsync({
                         base_version,
                         groupUuid: resourceUuid

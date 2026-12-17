@@ -262,7 +262,7 @@ describe('Owner tags (doc §2)', () => {
                     configManager: { authEnabled: true },
                     patientScopeManager: { canWriteResourceAsync: jestGlobal.fn().mockResolvedValue(true) },
                     preSaveManager: { preSaveAsync: jestGlobal.fn(async ({ resource }) => resource) },
-                    delegatedAccessScopeManager: { isAccessAllowedAsync: jestGlobal.fn().mockResolvedValue(true) }
+                    delegatedAccessScopeManager: { decideAccessAsync: jestGlobal.fn().mockResolvedValue({ allowed: true, reason: null }) }
                 });
             });
 

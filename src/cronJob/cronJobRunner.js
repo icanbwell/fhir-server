@@ -10,6 +10,10 @@ const { ConfigManager } = require('../utils/configManager');
 const { PostSaveProcessor } = require('../dataLayer/postSaveProcessor');
 const { BulkExportEventProducer } = require('../utils/bulkExportEventProducer');
 const { K8sClient } = require('../utils/k8sClient');
+const { MongoDatabaseManager } = require('../utils/mongoDatabaseManager');
+const { HistoryKafkaProducer } = require('../dataLayer/historyKafkaProducer');
+const { historyCloudStoragePrefix } = require('../operations/history/historyCloudStorageStubs');
+const { runReplayAsync } = require('./replayHistoryFallback');
 
 class CronJobRunner {
     /**
@@ -21,6 +25,9 @@ class CronJobRunner {
      * @property {ConfigManager} configManager
      * @property {PostSaveProcessor} postSaveProcessor
      * @property {BulkExportEventProducer} bulkExportEventProducer
+     * @property {K8sClient} k8sClient
+     * @property {MongoDatabaseManager} mongoDatabaseManager
+     * @property {HistoryKafkaProducer} historyKafkaProducer
      * @param {ConstructorParams}
      */
     constructor({
@@ -30,7 +37,9 @@ class CronJobRunner {
         configManager,
         postSaveProcessor,
         bulkExportEventProducer,
-        k8sClient
+        k8sClient,
+        mongoDatabaseManager,
+        historyKafkaProducer
     }) {
         /**
          * @type {DatabaseQueryFactory}
@@ -73,6 +82,18 @@ class CronJobRunner {
          */
         this.k8sClient = k8sClient;
         assertTypeEquals(k8sClient, K8sClient);
+
+        /**
+         * @type {MongoDatabaseManager}
+         */
+        this.mongoDatabaseManager = mongoDatabaseManager;
+        assertTypeEquals(mongoDatabaseManager, MongoDatabaseManager);
+
+        /**
+         * @type {HistoryKafkaProducer}
+         */
+        this.historyKafkaProducer = historyKafkaProducer;
+        assertTypeEquals(historyKafkaProducer, HistoryKafkaProducer);
     }
 
     /**
@@ -92,6 +113,41 @@ class CronJobRunner {
             logError(`Error in processAsync: ${err.message}`, {
                 error: err.stack
             });
+        }
+        // independent of the export steps above, so a failure there does not hold back the replay
+        try {
+            await this.replayHistoryFallbackAsync();
+        } catch (err) {
+            logError(`Error in history fallback replay: ${err.message}`, {
+                error: err.stack
+            });
+        }
+    }
+
+    /**
+     * Moves the history documents a failed Kafka produce left in MongoDB to Kafka, and deletes them after the
+     * broker acknowledged them. Does nothing unless RESOURCE_HISTORY_REPLAY_CONFIG has enabled=true.
+     * @return {Promise<void>}
+     */
+    async replayHistoryFallbackAsync() {
+        const config = this.configManager.resourceHistoryReplayConfig;
+        if (!config.enabled) {
+            logInfo(
+                'History fallback replay is disabled (RESOURCE_HISTORY_REPLAY_CONFIG enabled=true to turn it on), skipping.'
+            );
+            return;
+        }
+        const historyDb = await this.mongoDatabaseManager.getResourceHistoryDbAsync();
+        const exitCode = await runReplayAsync({
+            config,
+            resourceTypes: this.configManager.resourceHistoryKafkaResources,
+            // the history-bucket prefix of a type equals its MongoDB history collection name
+            getCollectionAsync: async (resourceType) =>
+                historyDb.collection(historyCloudStoragePrefix(resourceType)),
+            historyKafkaProducer: this.historyKafkaProducer
+        });
+        if (exitCode !== 0) {
+            logError('History fallback replay finished with failures; the failed documents stay in MongoDB');
         }
     }
 

@@ -11,7 +11,9 @@ const GUIDANCE = {
  * @param {Object} params
  * @param {number} params.actual - Actual count that exceeded limit
  * @param {number} params.limit - Configured limit
- * @param {string} params.operation - Operation type ('PUT' or 'PATCH')
+ * @param {string} [params.operation] - 'PATCH' when the limit is on the number of patch operations;
+ *   anything else, or omitted, when it is on the number of members. It only picks the wording of
+ *   the message and does not have to be the request's HTTP method.
  * @param {string} [params.customGuidance] - Optional custom guidance for alternative 1
  * @returns {Object} Error parameters for BadRequestError constructor
  */

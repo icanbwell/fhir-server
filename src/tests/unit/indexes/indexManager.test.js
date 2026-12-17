@@ -19,6 +19,7 @@ jest.mock('../../../utils/mongoDBUtils', () => ({
 }));
 
 const { IndexManager } = require('../../../indexes/indexManager');
+const { logSystemErrorAsync } = require('../../../operations/common/systemEventLogging');
 
 describe('IndexManager', () => {
     let indexManager;
@@ -345,12 +346,87 @@ describe('IndexManager', () => {
     });
 
     describe('deleteIndexesInCollectionAsync', () => {
+        beforeEach(() => {
+            logSystemErrorAsync.mockClear();
+        });
+
         test('drops all indexes in collection', async () => {
             await indexManager.deleteIndexesInCollectionAsync({
                 collection_name: 'Patient_4_0_0',
                 db: mockDb
             });
             expect(mockCollection.dropIndexes).toHaveBeenCalled();
+            expect(logSystemErrorAsync).not.toHaveBeenCalled();
+        });
+
+        test('logs the error with the collection name and does not throw when dropIndexes fails', async () => {
+            const error = new Error('not authorized to drop indexes');
+            mockCollection.dropIndexes.mockRejectedValue(error);
+
+            await expect(
+                indexManager.deleteIndexesInCollectionAsync({
+                    collection_name: 'Patient_4_0_0',
+                    db: mockDb
+                })
+            ).resolves.toBeUndefined();
+
+            expect(logSystemErrorAsync).toHaveBeenCalledWith({
+                event: 'dropIndexes',
+                message: 'Error dropping indexes for collection Patient_4_0_0',
+                args: { collection: 'Patient_4_0_0' },
+                error
+            });
+        });
+    });
+
+    describe('deleteIndexesInAllCollectionsInDatabaseAsync', () => {
+        beforeEach(() => {
+            logSystemErrorAsync.mockClear();
+            mockDb.listCollections = jest.fn().mockReturnValue({
+                [Symbol.asyncIterator]: function* () {
+                    yield { name: 'Patient_4_0_0' };
+                    yield { name: 'Observation_4_0_0' };
+                    yield { name: 'system.views' };
+                }
+            });
+        });
+
+        test('lists only non-view collections, by name only', async () => {
+            await indexManager.deleteIndexesInAllCollectionsInDatabaseAsync({ db: mockDb });
+
+            expect(mockDb.listCollections).toHaveBeenCalledWith(
+                { type: { $ne: 'view' } },
+                { nameOnly: true }
+            );
+        });
+
+        test.each([
+            ['no collection filter', undefined, ['Patient_4_0_0', 'Observation_4_0_0']],
+            ['a collection regex', 'Patient', ['Patient_4_0_0']],
+            ['a collection regex that matches nothing', 'Encounter', []]
+        ])('drops indexes on the matching non-system collections with %s', async (_label, collectionRegex, expected) => {
+            await indexManager.deleteIndexesInAllCollectionsInDatabaseAsync({ db: mockDb, collectionRegex });
+
+            expect(mockDb.collection.mock.calls.map(([name]) => name)).toStrictEqual(expected);
+            expect(mockCollection.dropIndexes).toHaveBeenCalledTimes(expected.length);
+        });
+
+        test('continues with the next collection when dropping indexes on one fails', async () => {
+            const error = new Error('not authorized to drop indexes');
+            mockCollection.dropIndexes.mockRejectedValueOnce(error);
+
+            await expect(
+                indexManager.deleteIndexesInAllCollectionsInDatabaseAsync({ db: mockDb })
+            ).resolves.toBeUndefined();
+
+            expect(mockDb.collection.mock.calls.map(([name]) => name)).toStrictEqual(
+                ['Patient_4_0_0', 'Observation_4_0_0']
+            );
+            expect(mockCollection.dropIndexes).toHaveBeenCalledTimes(2);
+            expect(logSystemErrorAsync).toHaveBeenCalledTimes(1);
+            expect(logSystemErrorAsync).toHaveBeenCalledWith(
+                expect.objectContaining({ args: { collection: 'Patient_4_0_0' }, error })
+            );
         });
     });
 

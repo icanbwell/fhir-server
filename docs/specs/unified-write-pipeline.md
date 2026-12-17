@@ -1,5 +1,11 @@
 # Unified write pipeline
 
+> **Update:** the old write flows and the `WRITE_PIPELINE_OPERATIONS` rollout switch have been
+> removed. Every operation below runs only on the write pipeline, and the environment variable is
+> ignored. This document keeps the design and rollout as they were decided, so it still describes
+> the switch, the old path and the `oldWrite` test copies. The link cleanup the admin deletes do
+> also runs on the pipeline now (the `adminLinkCleanup` profile), and `AdminResourceWriter` is gone.
+
 ## Why
 
 POST, PUT, PATCH, `$merge`, the `$import` worker and the admin resource writer each run their own
@@ -172,11 +178,24 @@ Every operation runs these steps in this order:
    check, for every operation, then the schema check
 5. **Find existing**: load the stored doc
 6. **Validate new resource**: the meta check for an item with no stored doc
+6a. **Delegated access check** (`delegatedAccessCheck`): for a request from a delegated user, once for
+   the batch, refuse an item whose stored doc carries a sensitivity label the actor's Consent does
+   not permit, or `unclassified`, with a 403 at the access stage. A create has no stored doc and
+   passes, with the sensitivity labels the delegate sent removed from its body first. It does
+   nothing for any other caller. No profile can turn it off: a profile that lists
+   it in `off` stops the boot
+6b. **Serialize**: write-serialize each body, in place, and give every reference its `_uuid`,
+   `_sourceId` and `_sourceAssigningAuthority`. A body with no `_sourceAssigningAuthority` yet (an
+   item with a UUID id) first gets it from the owner and source assigning authority handlers.
+   PATCH and the admin operations turn it off: PATCH has no body, and the admin builders build
+   their own documents
 7. **Access before build** (stored doc, and for PUT, POST, merge and import also the incoming
    body: its access and its access-tag change)
 7a. **Validate against stored** (PUT only, and temporary): `validateResourceAsync` on the body
    with the stored doc, before the build. Every other operation turns it off
-8. **Build new doc**
+8. **Build new doc**: the candidate of an update is write-serialized again once it is built, with
+   its references enriched, because the merge and the patch apply only the FHIR fields of the body
+   to the stored doc, so a reference they add has no `_uuid` and one they change keeps the old one
 9. **Validate result**: checks on the built doc, including `validateResourceAsync` (the Group
    member limit, the schema of the write-serialized doc, and Person.link)
 10. **Access on result** (`accessOnResult`): the access-tag change from the stored doc to the
@@ -194,6 +213,11 @@ Every operation runs these steps in this order:
   authority, and `WriteAllowedByScopesValidator` rethrows anything that isn't a 403. With the access
   check first, a `$merge` create with a UUID id and no owner tag would fail the whole request with a
   500 instead of getting today's per-resource 400 from the meta check.
+- **"Serialize" comes after "validate new resource" and before "access before build".** The access
+  check's patient-scope check reads the enriched reference `_uuid`, so the body is enriched first.
+  The enrichment asserts a missing source assigning authority, and the meta check has to give its
+  per-resource error before that, so it runs after step 6. The body's schema check (step 4) has
+  already run on the raw body, so serializing afterwards cannot hide a validation error.
 - **"Validate incoming" means checks on the body alone.** Checks that compare the body with the
   stored doc belong to "validate result", after the access check, so nothing about a stored doc
   reaches a caller who can't access it. Examples: the patient-reference check, and the Person.link
@@ -225,6 +249,11 @@ Every operation runs these steps in this order:
   error instead of the pipe-in-id or size error.
 - **"Validate new resource" comes after "find existing".** The meta check (owner tag) applies only to
   a resource that isn't stored yet, so it needs the load. That is also where the old path runs it.
+- **"Delegated access check" comes after "find existing" and before "access before build".** It
+  needs the stored doc, which the scope check cannot see, and it is its own step so that the one
+  check runs in the one place every operation passes through, not copied into the two access
+  checkers. It runs before the build, so a refused item never reaches the merger. See
+  `docs/specs/delegated-writes.md`.
 
 **Batches.** The pipeline works on a batch of items. POST, PUT and PATCH are a batch of one. Steps
 run per item, except "find existing" and "write", which run once for the batch: `$merge` and
@@ -410,7 +439,7 @@ The build prepares a Group's member writes and the write commits them:
 
 | Group type | Build | Write |
 |---|---|---|
-| embedded (not extended, no external storage) | the JSON Patch, then one entry per member; no member write | promotes the Group when it is over the promotion limit (member rows written, `_extended` set), then the Group |
+| embedded (not extended, no external storage) | the JSON Patch, then one entry per member; no member write | promotes the Group when it is over the promotion limit and every member has an `entity.reference` (member rows written, `_extended` set), then the Group; a Group with a member that has none is written embedded, up to the non-promotable member cap |
 | extended (`_extended`) | the member operations become pending member writes; the Group is bumped even when only members change | commits the member rows with the candidate's version, last-updated and security tags, then the Group |
 | external storage (ClickHouse) | the member operations are parsed and enriched into events; the candidate is the stored Group with its version bumped, plus the non-member patch | the Group; after the flush, the events, for an item the flush updated |
 
@@ -1187,6 +1216,13 @@ today.
 - **Echoed ids.** Response bodies echo each id as sent without its prefix, as today, except that
   `updatePatientReference`'s message echoes an `id|authority` `resourceId` as sent where today it
   echoes the `_uuid` it computed, and a `<uuid>|authority` as sent where today it echoes the uuid.
+
+**Reference enrichment (every write operation)**
+- **`Immunization.education[].reference`.** The reference fields `_uuid`, `_sourceId` and
+  `_sourceAssigningAuthority` are added by the write serializer, to objects the schema types as
+  `Reference`. `Immunization.education[].reference` is a URI string, not a `Reference`, so it no
+  longer gets those three fields, which the old walk added to each `education` entry from its URL.
+  A stored `education` entry that has them loses them at its next write.
 
 ## Delivery
 

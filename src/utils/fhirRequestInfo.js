@@ -9,6 +9,7 @@ const { isTrue } = require('./isTrue');
  * @property {string|null} [consentPolicy] - Consent policy URI, set after consent validation
  * @property {string[]} [allowedConnectionTypes] - connectionType codes from the entitlement Consent's
  *   provision.securityLabel; unset = no connection-type restriction
+ * @property {string[]} [entitlements] - the JWT `entitlements` claim of a RelatedPerson actor; set at authentication
  * @property {import('./delegatedAccessRulesManager').DelegatedAccessFilteringRules|null} [_filteringRules] - Cached filtering rules (request-scoped)
  */
 
@@ -33,6 +34,8 @@ class FhirRequestInfo {
      * @param {string | string[] | null} params.accept
      * @param {boolean | null} params.isUser
      * @param {string | null} params.userType
+     * @param {string | null} [params.issuer] - JWT `iss`; for logging only
+     * @param {string | null} [params.clientId] - client id of the token; for logging only
      * @param {string | null} params.personIdFromJwtToken
      * @param {string | null} params.masterPersonIdFromJwtToken
      * @param {string | null} params.managingOrganizationId
@@ -57,6 +60,8 @@ class FhirRequestInfo {
             accept,
             isUser,
             userType,
+            issuer,
+            clientId,
             personIdFromJwtToken,
             masterPersonIdFromJwtToken,
             managingOrganizationId,
@@ -121,6 +126,14 @@ class FhirRequestInfo {
          * @type {string | null}
          */
         this.userType = userType;
+        /**
+         * @type {string | null}
+         */
+        this.issuer = issuer ?? null;
+        /**
+         * @type {string | null}
+         */
+        this.clientId = clientId ?? null;
         /**
          * @type {string | null}
          */

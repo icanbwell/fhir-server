@@ -544,7 +544,7 @@ describe('VULNERABILITY 5: No automatic cache invalidation when Consent status c
         });
 
         // A revoked consent resource, as it would appear post-save (patient reference
-        // enriched with _uuid, mirroring referenceGlobalIdHandler's output shape)
+        // enriched with _uuid, mirroring the reference enrichment's output shape)
         const revokedConsent = {
             resourceType: 'Consent',
             id: 'consent-uuid-1',

@@ -85,32 +85,12 @@ const ndjsonHeaders = () => ({
     Accept: 'application/fhir+ndjson'
 });
 
-/**
- * Sends `$merge` to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'merge' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => ['new', 'old'].map((path) => ({ ...testCase, path })));
-
 describe('streaming $merge AuditEvents', () => {
-    const originalOperations = process.env.WRITE_PIPELINE_OPERATIONS;
-
     beforeEach(async () => {
         await commonBeforeEach();
     });
 
     afterEach(async () => {
-        if (originalOperations === undefined) {
-            delete process.env.WRITE_PIPELINE_OPERATIONS;
-        } else {
-            process.env.WRITE_PIPELINE_OPERATIONS = originalOperations;
-        }
         jest.restoreAllMocks();
         await commonAfterEach();
     });
@@ -152,15 +132,13 @@ describe('streaming $merge AuditEvents', () => {
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path', async ({
-        path,
+    test.each(cases)('$name', async ({
         resources,
         throws,
         createEntitiesPerEvent,
         errorEvents
     }) => {
         const request = await createTestRequest(registerRealAuditLogger);
-        useWritePath(path);
         if (throws) {
             throwOnLookupOfThrowingId();
         }

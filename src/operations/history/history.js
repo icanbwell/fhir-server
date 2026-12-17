@@ -2,8 +2,12 @@ const { NotFoundError, ForbiddenError, BadRequestError } = require('../../utils/
 const { HistoryReadRouter } = require('./historyReadRouter');
 const { TABLES } = require('../../constants/clickHouseConstants');
 const {
-    assertSupportedHistoryArgs, resolveHistoryUuid, resolveHistoryUuids, assertNotDelegatedUser, assertNoCloudStorageStubs, parseSinceArg
+    assertSupportedHistoryArgs, resolveHistoryUuid, resolveHistoryUuids, assertNotDelegatedUser, parseSinceArg
 } = require('./historyClickHouseGuards');
+const {
+    historyCloudStoragePrefix, cloudStorageStubPath, downloadCloudStorageStubsAsync,
+    isCloudStorageHistoryEnabled
+} = require('./historyCloudStorageStubs');
 const { assertTypeEquals, assertIsValid } = require('../../utils/assertType');
 const { DatabaseHistoryFactory } = require('../../dataLayer/databaseHistoryFactory');
 const { FhirLoggingManager } = require('../common/fhirLoggingManager');
@@ -18,7 +22,7 @@ const { ParsedArgs } = require('../query/parsedArgs');
 const { QueryItem } = require('../graph/queryItem');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
-const { GRIDFS: { RETRIEVE }, BLOB_OP, OPERATIONS: { READ }, RESOURCE_CLOUD_STORAGE_PATH_KEY, DB_SEARCH_LIMIT } = require('../../constants');
+const { GRIDFS: { RETRIEVE }, BLOB_OP, OPERATIONS: { READ }, DB_SEARCH_LIMIT } = require('../../constants');
 const { CloudStorageClient } = require('../../utils/cloudStorageClient');
 const { ScopesManager } = require('../security/scopesManager');
 const { FhirResourceSerializer } = require('../../fhir/fhirResourceSerializer');
@@ -407,10 +411,12 @@ class BaseHistoryOperationProcessor {
                 break;
             } else {
                 // save paths for cloud storage data to fetch in batch
-                if (historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]) {
-                    resourcesCloudStoragePaths.push(
-                        `${collectionName}/${historyResource?.resource?._uuid}/${historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]}.json`
-                    );
+                const stubPath = cloudStorageStubPath({
+                    cloudStoragePrefix: collectionName,
+                    entry: historyResource
+                });
+                if (stubPath) {
+                    resourcesCloudStoragePaths.push(stubPath);
                 }
                 historyResources.push(historyResource);
 
@@ -426,7 +432,7 @@ class BaseHistoryOperationProcessor {
 
         if (
             this.historyResourceCloudStorageClient &&
-            this.configManager.cloudStorageHistoryResources.includes(resourceType) &&
+            isCloudStorageHistoryEnabled({ configManager: this.configManager, resourceType }) &&
             resourcesCloudStoragePaths.length > 0
         ) {
             downloadedData = await this.historyResourceCloudStorageClient.downloadInBatchAsync({
@@ -500,15 +506,23 @@ class BaseHistoryOperationProcessor {
             if (entries.length === 0 && !cursor) {
                 throw new NotFoundError('History not found ' + this.errorMessagePostfix);
             }
-            assertNoCloudStorageStubs(entries);
+            const cloudStoragePrefix = historyCloudStoragePrefix(resourceType);
+            const downloadedData = await downloadCloudStorageStubsAsync({
+                cloudStorageClient: this.historyResourceCloudStorageClient,
+                batchSize: this.configManager.cloudStorageBatchDownloadSize,
+                resourceType,
+                cloudStoragePrefix,
+                entries
+            });
             return await this.buildHistoryBundleAsync({
                 requestInfo,
                 parsedArgs,
                 resourceType,
                 startTime,
                 historyResources: entries,
-                downloadedData: {},
+                downloadedData,
                 collectionName: TABLES.RESOURCE_HISTORY,
+                cloudStoragePrefix,
                 query: { resource_type: resourceType, ...(uuid ? { _uuid: uuid } : {}), ...(uuids ? { _uuid: { $in: uuids } } : {}) },
                 options: {},
                 explanations: [],
@@ -538,6 +552,8 @@ class BaseHistoryOperationProcessor {
      * @param {object[]} params.historyResources
      * @param {Object} params.downloadedData history documents fetched from cloud storage, by path
      * @param {string} params.collectionName
+     * @param {string} [params.cloudStoragePrefix] history-bucket prefix the stubs' cloud storage paths
+     *     start with; defaults to collectionName
      * @param {import('mongodb').Document} params.query
      * @param {import('mongodb').FindOptions} params.options
      * @param {import('mongodb').Document[]} params.explanations
@@ -553,6 +569,7 @@ class BaseHistoryOperationProcessor {
         historyResources,
         downloadedData,
         collectionName,
+        cloudStoragePrefix = collectionName,
         query,
         options,
         explanations,
@@ -568,10 +585,11 @@ class BaseHistoryOperationProcessor {
         // order set by the Mongo query is preserved even when S3 fetches finish out of order.
         const entries = await Promise.all(
             historyResources.map(async (historyResource) => {
-                const downloadedResourceData =
-                    downloadedData[
-                        `${collectionName}/${historyResource?.resource?._uuid}/${historyResource[RESOURCE_CLOUD_STORAGE_PATH_KEY]}.json`
-                    ];
+                const stubPath = cloudStorageStubPath({
+                    cloudStoragePrefix,
+                    entry: historyResource
+                });
+                const downloadedResourceData = stubPath ? downloadedData[stubPath] : undefined;
                 if (downloadedResourceData) {
                     historyResource = JSON.parse(downloadedResourceData);
                 }

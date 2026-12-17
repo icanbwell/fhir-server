@@ -22,6 +22,8 @@ function freezeDeep (value) {
  * @property {string} [resourceType]
  * @property {string} [resourceTypeParameter]
  * @property {boolean} [stripsAnyTypePrefix]
+ * @property {string} [idsParameter] names the request parameter that holds a list of ids of the
+ *   resource type instead of one id (`idParameter`); only a link target may name one
  */
 
 /**
@@ -45,7 +47,7 @@ function freezeDeep (value) {
  * @typedef {Object} AdminOperation
  * @property {string} name
  * @property {string} profile
- * @property {'addLink'|'removeLink'|'rewritePatientReference'} kind
+ * @property {'addLink'|'removeLink'|'removeLinks'|'rewritePatientReference'} kind
  * @property {AdminResourceDefinition} target
  * @property {AdminResourceDefinition} linkTarget
  * @property {'whenTargetMissing'|'never'} linkTargetLookup
@@ -57,7 +59,7 @@ function freezeDeep (value) {
  */
 
 /**
- * The five admin operations that write a resource, keyed by name. The messages are the ones
+ * The seven admin operations that write a resource, keyed by name. The messages are the ones
  * `AdminPersonPatientLinkManager` answers with today. A sixth operation is a new entry here.
  * @type {Readonly<Object<string, AdminOperation>>}
  */
@@ -125,6 +127,41 @@ const ADMIN_OPERATIONS = freezeDeep({
         messages: {
             success: 'Removed link from Person/{personId} to Patient/{patientId}',
             noOp: 'No Link exists from Person/{personId} to Patient/{patientId}'
+        }
+    },
+    removeLinkToDeletedPerson: {
+        name: 'removeLinkToDeletedPerson',
+        profile: 'adminLinkCleanup',
+        kind: 'removeLink',
+        target: { idParameter: 'personId', resourceType: 'Person' },
+        linkTarget: { idParameter: 'deletedPersonId', resourceType: 'Person' },
+        linkTargetLookup: 'never',
+        createsMissingTarget: false,
+        smartMerge: false,
+        manualLinkEvent: null,
+        responseParameters: ['personId', 'deletedPersonId'],
+        messages: {
+            success: 'Removed link from Person/{personId} to Person/{deletedPersonId}',
+            noOp: 'No Link exists from Person/{personId} to Person/{deletedPersonId}'
+        }
+    },
+    removeLinksToResources: {
+        name: 'removeLinksToResources',
+        profile: 'adminLinkCleanup',
+        kind: 'removeLinks',
+        target: { idParameter: 'personId', resourceType: 'Person' },
+        linkTarget: {
+            idsParameter: 'linkTargetIds',
+            resourceTypeParameter: 'linkTargetResourceType'
+        },
+        linkTargetLookup: 'never',
+        createsMissingTarget: false,
+        smartMerge: false,
+        manualLinkEvent: null,
+        responseParameters: ['personId'],
+        messages: {
+            success: 'Removed links from Person/{personId}',
+            noOp: 'No Link exists from Person/{personId} to the given resources'
         }
     },
     updatePatientReference: {

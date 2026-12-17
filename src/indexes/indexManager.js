@@ -438,7 +438,22 @@ args: {
      * @return {Promise<{indexes:IndexConfig[], name}>}
      */
     async deleteIndexesInCollectionAsync ({ collection_name, db }) {
-        await db.collection(collection_name).dropIndexes();
+        try {
+            await db.collection(collection_name).dropIndexes();
+        } catch (e) {
+            // Logged and skipped, so a failure on one collection does not stop the rest.
+            // A failed dropIndexes() drops nothing, so the collection keeps its indexes.
+            await logSystemErrorAsync(
+                {
+                    event: 'dropIndexes',
+                    message: `Error dropping indexes for collection ${collection_name}`,
+                    args: {
+                        collection: collection_name
+                    },
+                    error: e
+                }
+            );
+        }
     }
 
     /**
@@ -477,52 +492,6 @@ args: {
                     error: e
                 }
             );
-        }
-    }
-
-    /**
-     * Gets indexes on all the collections
-     * @return {Promise<{collectionName: string, indexes: IndexConfig[]}[]>}
-     */
-    async getIndexesInAllCollectionsAsync () {
-        /**
-         * @type {import('mongodb').MongoClient}
-         */
-        const client = await this.mongoDatabaseManager.createClientAsync(
-            await this.mongoDatabaseManager.getClientConfigAsync()
-        );
-        try {
-            /**
-             * @type {import('mongodb').Db}
-             */
-            const db = await this.mongoDatabaseManager.getClientDbAsync();
-            const resourceHistoryDb = await this.mongoDatabaseManager.getResourceHistoryDbAsync();
-            const collection_names = new Set();
-
-            for await (const collection of db.listCollections()) {
-                if (isNotSystemCollection(collection.name)) {
-                    collection_names.add(collection.name);
-                }
-            }
-            for await (const collection of resourceHistoryDb.listCollections()) {
-                if (isNotSystemCollection(collection.name)) {
-                    collection_names.add(collection.name);
-                }
-            }
-            // now add indices on id column for every collection
-            /**
-             * @type {{indexes: IndexConfig[], collectionName: string}[]}
-             */
-            const collectionIndexes = await async.map(
-                collection_names,
-                async collectionName => await this.getIndexesInCollectionAsync({ collectionName, db })
-            );
-            return collectionIndexes
-                .sort(
-                    (a, b) =>
-                        a.collectionName.localeCompare(b.collectionName));
-        } finally {
-            await this.mongoDatabaseManager.disconnectClientAsync(client);
         }
     }
 
@@ -639,7 +608,9 @@ args: {
          */
         let collectionNames = [];
 
-        for await (const collection of db.listCollections()) {
+        // Views have no indexes of their own, and dropIndexes() on a view throws
+        // CommandNotSupportedOnView, so views are left out here.
+        for await (const collection of db.listCollections({ type: { $ne: 'view' } }, { nameOnly: true })) {
             if (isNotSystemCollection(collection.name)) {
                 collectionNames.push(collection.name);
             }

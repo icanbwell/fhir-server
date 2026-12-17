@@ -1,4 +1,5 @@
 const { logInfo, logError } = require('../../../operations/common/logging');
+const { SECURITY_TAG_SYSTEMS } = require('../../../constants/securityTagSystems');
 
 /**
  * Executor for ClickHouse Group member queries
@@ -18,6 +19,8 @@ class QueryExecutor {
      * @param {Object} params.queryDef - Query definition from QueryBuilder
      * @param {string} params.queryDef.query - SQL query string
      * @param {Object} params.queryDef.query_params - Query parameters
+     * @param {{accessTagClauses: string[][], ownerTagClauses: string[][]}} [params.securityTagClauses]
+     *     The query's AND-ed tag clauses (QueryParser.extractSecurityTags)
      * @param {number} params.limit - Page size
      * @param {Object} params.options - Original query options
      * @param {Object} params.extraInfo - Extra info for MongoDB query
@@ -27,6 +30,7 @@ class QueryExecutor {
         clickHouseManager,
         mongoProvider,
         queryDef,
+        securityTagClauses = { accessTagClauses: [], ownerTagClauses: [] },
         limit,
         options,
         extraInfo
@@ -51,6 +55,7 @@ class QueryExecutor {
         const mongoResult = await this._fetchGroupsFromMongo({
             mongoProvider,
             groupIds,
+            securityTagClauses,
             options,
             extraInfo
         });
@@ -95,6 +100,8 @@ class QueryExecutor {
      * @param {Object} params
      * @param {Object} params.mongoProvider - MongoDB storage provider
      * @param {string[]} params.groupIds - Group IDs from ClickHouse
+     * @param {{accessTagClauses: string[][], ownerTagClauses: string[][]}} params.securityTagClauses
+     *     Tag clauses re-applied in MongoDB
      * @param {Object} params.options - Original query options
      * @param {Object} params.extraInfo - Extra info for MongoDB query
      * @returns {Promise<import('../../databaseCursor').DatabaseCursor>}
@@ -103,11 +110,22 @@ class QueryExecutor {
     static async _fetchGroupsFromMongo({
         mongoProvider,
         groupIds,
+        securityTagClauses,
         options,
         extraInfo
     }) {
-        // MongoDB fetches ONLY this page (no skip/limit/sort - ClickHouse handled pagination)
-        const mongoQuery = { id: { $in: groupIds } };
+        // MongoDB fetches ONLY this page (no skip/limit/sort - ClickHouse handled pagination).
+        // `id` is not unique across tenants, so re-apply each of the caller's tag clauses.
+        const conditions = [{ id: { $in: groupIds } }];
+        for (const [system, clauses] of [
+            [SECURITY_TAG_SYSTEMS.ACCESS, securityTagClauses.accessTagClauses],
+            [SECURITY_TAG_SYSTEMS.OWNER, securityTagClauses.ownerTagClauses]
+        ]) {
+            for (const codes of clauses) {
+                conditions.push({ 'meta.security': { $elemMatch: { system, code: { $in: codes } } } });
+            }
+        }
+        const mongoQuery = conditions.length === 1 ? conditions[0] : { $and: conditions };
         const mongoOptions = {
             ...options,
             limit: groupIds.length,  // Limit to this page size

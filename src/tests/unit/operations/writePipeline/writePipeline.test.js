@@ -6,6 +6,8 @@ jest.mock('../../../../operations/common/logging', () => ({
     logError: jest.fn()
 }));
 
+const fs = require('fs');
+const path = require('path');
 const httpContext = require('express-http-context');
 const { logInfo, logError } = require('../../../../operations/common/logging');
 const { ACCESS_LOGS_ENTRY_DATA } = require('../../../../constants');
@@ -20,7 +22,14 @@ const { FhirLoggingManager } = require('../../../../operations/common/fhirLoggin
 const { ParsedArgs } = require('../../../../operations/query/parsedArgs');
 const { CustomTracer } = require('../../../../utils/customTracer');
 const { WritePipeline, WRITE_STEP_NAMES } = require('../../../../operations/writePipeline/writePipeline');
-const { MERGE_WRITE_PROFILE } = require('../../../../operations/writePipeline/operations/merge/profile');
+const { MERGE_WRITE_PROFILE: MERGE_PROFILE_WITH_VARIANTS } = require('../../../../operations/writePipeline/operations/merge/profile');
+
+/**
+ * The `$merge` profile without its variants, so these tests run the default step of every name
+ * without registering the variant registry the container builds.
+ */
+const { variants: _variants, ...MERGE_PROFILE_FIELDS } = MERGE_PROFILE_WITH_VARIANTS;
+const MERGE_WRITE_PROFILE = Object.freeze(MERGE_PROFILE_FIELDS);
 const { CREATE_WRITE_PROFILE } = require('../../../../operations/writePipeline/operations/create/profile');
 const { UPDATE_WRITE_PROFILE } = require('../../../../operations/writePipeline/operations/update/profile');
 const { WriteItem, WRITE_ITEM_STATUS } = require('../../../../operations/writePipeline/writeItem');
@@ -32,6 +41,8 @@ const { PrepareBodyStep } = require('../../../../operations/writePipeline/steps/
 const { ValidateIncomingStep } = require('../../../../operations/writePipeline/steps/validateIncomingStep');
 const { FindExistingStep } = require('../../../../operations/writePipeline/steps/findExistingStep');
 const { ValidateNewResourceStep } = require('../../../../operations/writePipeline/steps/validateNewResourceStep');
+const { DelegatedAccessCheckStep } = require('../../../../operations/writePipeline/steps/delegatedAccessCheckStep');
+const { SerializeStep } = require('../../../../operations/writePipeline/steps/serializeStep');
 const { AccessCheckStep } = require('../../../../operations/writePipeline/steps/accessCheckStep');
 const { ValidateAgainstStoredStep } = require('../../../../operations/writePipeline/steps/validateAgainstStoredStep');
 const { BuildDocumentStep } = require('../../../../operations/writePipeline/steps/buildDocumentStep');
@@ -55,6 +66,8 @@ const STEP_DEFINITIONS = Object.freeze([
     { name: 'validateIncoming', key: 'validateIncomingStep', type: ValidateIncomingStep },
     { name: 'findExisting', key: 'findExistingStep', type: FindExistingStep },
     { name: 'validateNewResource', key: 'validateNewResourceStep', type: ValidateNewResourceStep },
+    { name: 'delegatedAccessCheck', key: 'delegatedAccessCheckStep', type: DelegatedAccessCheckStep },
+    { name: 'serialize', key: 'serializeStep', type: SerializeStep },
     { name: 'accessBeforeBuild', key: 'accessCheckStep', type: AccessCheckStep },
     { name: 'validateAgainstStored', key: 'validateAgainstStoredStep', type: ValidateAgainstStoredStep },
     { name: 'buildDocument', key: 'buildDocumentStep', type: BuildDocumentStep },
@@ -125,13 +138,13 @@ const buildStepVariants = (registered, calls = []) => Object.fromEntries(
  * each call in `calls`. Each step runs its function in `behaviors`, if any, and `received` keeps
  * the items each step got. The default write step also has a fake `afterFlushAsync` hook that
  * records `afterFlushAsync`. `stepVariants` is the pipeline's variant registry, none by default, and
- * `profiles` are the profiles it can run, `FAKE_PROFILE` and the merge profile by default.
+ * `profiles` are the profiles it can run, `FAKE_PROFILE` by default.
  */
 const buildPipeline = ({
     behaviors = {},
     calls = [],
     stepVariants = {},
-    profiles = [FAKE_PROFILE, MERGE_WRITE_PROFILE]
+    profiles = [FAKE_PROFILE]
 } = {}) => {
     const received = {};
     const steps = {};
@@ -270,15 +283,15 @@ describe('WritePipeline', () => {
     test.each([
         { name: 'a fake profile', profile: FAKE_PROFILE, stepsOff: [] },
         {
-            name: 'the merge profile',
-            profile: MERGE_WRITE_PROFILE,
+            name: 'a profile that turns off two steps',
+            profile: buildProfile({ off: ['validateAgainstStored', 'accessOnResult'] }),
             stepsOff: ['validateAgainstStored', 'accessOnResult']
         }
-    ])('processAsync runs the fourteen steps in WRITE_STEP_NAMES order, less the steps off, for $name', async ({
+    ])('processAsync runs the fifteen steps in WRITE_STEP_NAMES order, less the steps off, for $name', async ({
         profile,
         stepsOff
     }) => {
-        const { pipeline, calls } = buildPipeline();
+        const { pipeline, calls } = buildPipeline({ profiles: [profile] });
 
         await pipeline.processAsync({ profile, context: buildContext(), items: buildItems(2) });
 
@@ -289,6 +302,8 @@ describe('WritePipeline', () => {
             'validateIncoming',
             'findExisting',
             'validateNewResource',
+            'delegatedAccessCheck',
+            'serialize',
             'accessBeforeBuild',
             'validateAgainstStored',
             'buildDocument',
@@ -302,12 +317,29 @@ describe('WritePipeline', () => {
         expect(calls).toStrictEqual(WRITE_STEP_NAMES.filter((name) => !stepsOff.includes(name)));
     });
 
+    test('no registered write profile turns the delegatedAccessCheck step off', () => {
+        const operationsDirectory = path.join(__dirname, '../../../../operations/writePipeline/operations');
+        const profiles = fs.readdirSync(operationsDirectory)
+            .map((directory) => path.join(operationsDirectory, directory, 'profile.js'))
+            .filter((profilePath) => fs.existsSync(profilePath))
+            .flatMap((profilePath) => Object.values(require(profilePath)));
+
+        expect(profiles.length).toBeGreaterThanOrEqual(7);
+        for (const profile of profiles) {
+            expect(profile.off ?? []).not.toContain('delegatedAccessCheck');
+        }
+    });
+
     test.each([
         { profile: CREATE_WRITE_PROFILE },
-        { profile: UPDATE_WRITE_PROFILE },
-        { profile: MERGE_WRITE_PROFILE }
+        { profile: UPDATE_WRITE_PROFILE }
     ])('the $profile.name profile turns the accessOnResult step off', ({ profile }) => {
         expect(profile.off).toContain('accessOnResult');
+    });
+
+    test('the merge profile runs the delegated variant of the accessOnResult step', () => {
+        expect(MERGE_WRITE_PROFILE.off).not.toContain('accessOnResult');
+        expect(MERGE_PROFILE_WITH_VARIANTS.variants.accessOnResult).toBe('delegated');
     });
 
     test('runs the accessOnResult step on the active items after validateResult and before attachments', async () => {
@@ -575,7 +607,7 @@ describe('WritePipeline', () => {
         expect(Object.keys(pipeline.stepVariants.buildDocument)).toStrictEqual(['copy']);
     });
 
-    test.each(WRITE_STEP_NAMES.map((name) => ({ name })))(
+    test.each(WRITE_STEP_NAMES.filter((name) => name !== 'delegatedAccessCheck').map((name) => ({ name })))(
         'does not run $name when the profile turns it off',
         async ({ name }) => {
             const profile = buildProfile({ off: [name] });
@@ -701,11 +733,22 @@ describe('WritePipeline', () => {
             name: 'an itemErrorsFailItem setting that is not a boolean',
             profile: buildProfile({ itemErrorsFailItem: 'yes' }),
             message: 'Write profile "fake" setting "itemErrorsFailItem" must be a boolean'
+        },
+        {
+            name: 'the delegatedAccessCheck step in off',
+            profile: buildProfile({ off: ['validateIncoming', 'delegatedAccessCheck'] }),
+            message: 'Write profile "fake" cannot turn off the delegatedAccessCheck step'
         }
     ];
 
     test.each(invalidProfiles)('throws when constructed with a profile that has $name', ({ profile, message }) => {
         expect(() => buildPipeline({ profiles: [profile] })).toThrow(new Error(message));
+    });
+
+    test('accepts a profile that turns off other steps but not delegatedAccessCheck', () => {
+        const profile = buildProfile({ off: ['validateIncoming', 'accessOnResult'] });
+
+        expect(() => buildPipeline({ profiles: [profile] })).not.toThrow();
     });
 
     test('throws when constructed with profiles that are not an array', () => {

@@ -69,7 +69,14 @@ request examples. Stop the stack with `make down`.
 
 - Tests use Jest with MongoDB Memory Server (no external DB required)
 - Logs are `SILENT` by default; change `LOGLEVEL` in `jest/setEnvVars.js` to `DEBUG` or `SILLY` for troubleshooting
-- Tests run with `--runInBand` (serial) due to shared in-memory MongoDB
+- Local runs use `--runInBand` (serial). Workers share one in-memory MongoDB but each gets its own
+  databases (`fhir-w<JEST_WORKER_ID>`, set in `TestMongoDatabaseManager`), so CI runs the integration
+  tests with `--maxWorkers=3`. Tests must not share files or other global state across test files.
+- Tests that need the real ClickHouse container are listed in `jest/testGroups.js`. CI runs them
+  in chunks 15 and 16 (`JEST_TEST_GROUP=clickhouse`, one process each, shared tables) and everything
+  else in chunks 1 to 14 with `JEST_TEST_GROUP=default`, where no container starts. A new test that enables ClickHouse
+  (`ENABLE_CLICKHOUSE=1`, `CLICKHOUSE_HOST`, a real `ClickHouseClientManager`) must be added to that list.
+  Unset, `JEST_TEST_GROUP` runs everything.
 - `make tests`/`yarn test` runs the full suite in one Node process with `--max-old-space-size=20240`
   (20GB), tuned for CI/large machines since a long single-process `--runInBand` run across ~1000+
   files accumulates heap. On a memory-constrained dev machine, override with e.g.
@@ -133,7 +140,7 @@ All dependency wiring is in `src/createContainer.js` (~130+ services registered 
 
 - Prettier: 100 char width, semicolons, single quotes, 4-space indent, ES5 trailing commas
 - Pre-commit hook runs lint
-- Node >= 24.22.1 (see `.nvmrc`)
+- Node >= 24.22.3 (see `.nvmrc`)
 - CommonJS modules (`require`/`module.exports`)
 - Logging via Winston: use `logInfo`, `logDebug`, `logError`, `logWarn` from `src/operations/common/logging.js`
 - New `.js` files and folders under `src/` are camelCase (e.g. `manageKafkaV2Topic.js`), never snake_case or kebab-case, and go in the folder for their role; admin scripts go in `src/admin/scripts/`, not a top-level `src/scripts/`. Don't rename existing or generated files. See `.claude/rules/file-naming.md`.

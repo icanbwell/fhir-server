@@ -296,14 +296,6 @@
     {
       "target": [
         {
-          "type": "Group",
-          "params": "member={ref}"
-        }
-      ]
-    },
-    {
-      "target": [
-        {
           "type": "GuidanceResponse",
           "params": "patient={ref}"
         }

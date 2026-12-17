@@ -65,7 +65,7 @@ describe('Merge write authorization with patient-scoped tokens', () => {
         });
 
         const mockDelegatedAccessScopeManager = createMockInstance(DelegatedAccessScopeManager);
-        mockDelegatedAccessScopeManager.isAccessAllowedAsync = jestGlobal.fn().mockResolvedValue(true);
+        mockDelegatedAccessScopeManager.decideAccessAsync = jestGlobal.fn().mockResolvedValue({ allowed: true, reason: null });
 
         scopesValidator = new ScopesValidator({
             scopesManager,

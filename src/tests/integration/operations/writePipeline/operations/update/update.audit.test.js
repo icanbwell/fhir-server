@@ -15,16 +15,6 @@ const { isUuid } = require('../../../../../../utils/uid.util');
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 /**
- * The two write paths each case runs on.
- */
-const PATHS = ['old', 'new'];
-
-/**
- * The environment variable the path switch changes, restored after every test.
- */
-const ENVIRONMENT_KEYS = ['WRITE_PIPELINE_OPERATIONS'];
-
-/**
  * The fewest rounds of waiting for post-request tasks and flushing the AuditEvent queue before the
  * audit database is read, so that an AuditEvent queued late is still found.
  */
@@ -92,19 +82,6 @@ const putResource = (request, { id, body, headers }) =>
  */
 const storeResource = (request, resource) =>
     request.post(`/4_0_0/${resource.resourceType}/$merge`).send(resource).set(getHeaders());
-
-/**
- * Sends PUT to the new write pipeline or the old path by setting `WRITE_PIPELINE_OPERATIONS`.
- */
-const useWritePath = (path) => {
-    process.env.WRITE_PIPELINE_OPERATIONS = path === 'new' ? 'update' : '';
-};
-
-/**
- * Expands each case into one run per path.
- */
-const withEachPath = (cases) =>
-    cases.flatMap((testCase) => PATHS.map((path) => ({ ...testCase, path })));
 
 /**
  * Replaces the test container's mock audit logger with the real `AuditLogger`, so AuditEvents are
@@ -240,23 +217,12 @@ const errorEvent = ({ outcomeDesc, type, id = patientResource.id, scope }) => ({
     ]
 });
 
-describe('PUT AuditEvents on the old and the new write path', () => {
-    const originalEnvironment = Object.fromEntries(
-        ENVIRONMENT_KEYS.map((key) => [key, process.env[key]])
-    );
-
+describe('PUT AuditEvents', () => {
     beforeEach(async () => {
         await commonBeforeEach();
     });
 
     afterEach(async () => {
-        for (const [key, value] of Object.entries(originalEnvironment)) {
-            if (value === undefined) {
-                delete process.env[key];
-            } else {
-                process.env[key] = value;
-            }
-        }
         jest.restoreAllMocks();
         await commonAfterEach();
     });
@@ -352,8 +318,7 @@ describe('PUT AuditEvents on the old and the new write path', () => {
         }
     ];
 
-    test.each(withEachPath(cases))('$name on the $path path', async ({
-        path,
+    test.each(cases)('$name', async ({
         id = patientResource.id,
         previous = [],
         body,
@@ -362,13 +327,11 @@ describe('PUT AuditEvents on the old and the new write path', () => {
         expectedEvents
     }) => {
         const request = await createTestRequest(registerRealAuditLogger);
-        useWritePath('old');
         for (const resource of previous) {
             await storeResource(request, resource).expect(200);
         }
         const auditEventsBefore = await readAuditEventsAsync(previous.length);
         const auditEventIdsBefore = new Set(auditEventsBefore.map((auditEvent) => auditEvent.id));
-        useWritePath(path);
 
         const resp = await putResource(request, { id, body, headers });
 

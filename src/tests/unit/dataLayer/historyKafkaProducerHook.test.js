@@ -39,13 +39,13 @@ describe('FastDatabaseBulkInserter history Kafka hook', () => {
         requestInfo: { requestId: 'r1' }
     });
 
-    test('produces after the Mongo history write', async () => {
-        const { inserter, historyKafkaProducer, order } = build();
+    test('a type whose Mongo history write is not disabled is written to Mongo and never produced', async () => {
+        const { inserter, executor, historyKafkaProducer, order } = build();
         const result = await call(inserter, true);
-        expect(order).toEqual(['mongo', 'kafka']);
-        expect(historyKafkaProducer.produceAsync).toHaveBeenCalledWith({
-            resourceType: 'Observation', operations: [{ uuid: 'u1' }], requestId: 'r1'
-        });
+        expect(order).toEqual(['mongo']);
+        expect(executor.executeBulkAsync).toHaveBeenCalledTimes(1);
+        expect(historyKafkaProducer.produceAsync).not.toHaveBeenCalled();
+        expect(historyKafkaProducer.produceWithMongoFallbackAsync).not.toHaveBeenCalled();
         expect(result).toEqual({ mergeResultEntries: [], error: null });
     });
 
@@ -53,21 +53,6 @@ describe('FastDatabaseBulkInserter history Kafka hook', () => {
         const { inserter, executor, historyKafkaProducer } = build();
         await call(inserter, flag);
         expect(executor.executeBulkAsync).toHaveBeenCalledTimes(1);
-        expect(historyKafkaProducer.produceAsync).not.toHaveBeenCalled();
-    });
-
-    test('skips the produce when the Mongo history write reported an error', async () => {
-        const { inserter, executor, historyKafkaProducer } = build();
-        executor.executeBulkAsync.mockResolvedValue({ mergeResultEntries: [], error: new Error('size') });
-        await call(inserter, true);
-        expect(historyKafkaProducer.produceAsync).not.toHaveBeenCalled();
-    });
-
-    test('nothing is produced for a type that is not enabled', async () => {
-        const { inserter, historyKafkaProducer } = build();
-        historyKafkaProducer.isEnabledFor.mockReturnValue(false);
-        await call(inserter, true);
-        expect(historyKafkaProducer.isEnabledFor).toHaveBeenCalledWith('Observation');
         expect(historyKafkaProducer.produceAsync).not.toHaveBeenCalled();
     });
 

@@ -1,8 +1,9 @@
 /**
  * The FHIR patch (PATCH) profile: it asks for the `u` scope letter with the `patch` action. The
  * body is a JSON Patch, not a resource, so it turns off the steps that read a resource body
- * (`identify`, `prepareBody`, `validateIncoming`, `validateNewResource`) and the one that compares
- * a body with the stored document (`validateAgainstStored`). It finds the stored document through
+ * (`identify`, `prepareBody`, `validateIncoming`, `validateNewResource`, `serialize`) and the one
+ * that compares a body with the stored document (`validateAgainstStored`). Its builder serializes
+ * the patched document itself. It finds the stored document through
  * the access-filtered search (`findExisting: 'search'`), checks that the caller may update it
  * (`accessBeforeBuild: 'stored'`), applies the patch to it (`buildDocument: 'patch'`), always
  * stores a fresh live base64 object (`attachments: 'alwaysCreateNew'`) and writes by `_uuid` alone
@@ -18,6 +19,7 @@ const PATCH_WRITE_PROFILE = Object.freeze({
         'prepareBody',
         'validateIncoming',
         'validateNewResource',
+        'serialize',
         'validateAgainstStored'
     ]),
     variants: Object.freeze({
