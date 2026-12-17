@@ -2,26 +2,20 @@ const {isTrue, isTrueWithFallback} = require('./isTrue');
 const {
     DEFAULT_CACHE_EXPIRY_TIME,
     DEFAULT_EVERYTHING_BATCH_SIZE,
-    CONSENT_CATEGORY
+    CONSENT_CATEGORY,
+    DEFAULT_PAYLOAD_LIMIT
 } = require('../constants');
 const { DEFAULT_CLICKHOUSE } = require('../constants/groupConstants');
 const { DEFAULT_ASSURANCE_MINIMUM_LEVEL } = require('./personLinkAssuranceLevel');
+const { parseHistoryReplayConfig } = require('./historyReplayConfig');
 
 const env = process.env;
 
-/** Largest value each ATTACHMENT_SCAN_* number may take, so a typo cannot disable a limit. */
-const ATTACHMENT_SCAN_UPPER_BOUNDS = Object.freeze({
-    timeoutMs: 120000,
-    maxBytes: 104857600,
-    maxLeaves: 100,
-    maxResourceBytes: 209715200,
-    maxConcurrent: 64,
-    maxConcurrentPerUser: 64,
-    maxQueued: 1000,
-    maxQueuedPerUser: 1000,
-    breakerFailures: 1000,
-    breakerOpenMs: 3600000
-});
+/**
+ * Resource types never routed Kafka-first: a Group roster at a version is rebuilt from MongoDB
+ * GroupMember history, so neither type can lose its MongoDB history write or read from ClickHouse yet.
+ */
+const HISTORY_KAFKA_UNSUPPORTED_RESOURCES = ['Group', 'GroupMember'];
 
 class ConfigManager {
     /**
@@ -395,18 +389,6 @@ class ConfigManager {
     }
 
     /**
-     * operations listed to use the shared write pipeline, read from the comma-separated
-     * WRITE_PIPELINE_OPERATIONS; empty by default
-     * @returns {string[]}
-     */
-    get writePipelineOperations() {
-        return (env.WRITE_PIPELINE_OPERATIONS || '')
-            .split(',')
-            .map((operation) => operation.trim())
-            .filter((operation) => operation.length > 0);
-    }
-
-    /**
      * whether to return data as bundle
      * @return {boolean}
      */
@@ -562,7 +544,7 @@ class ConfigManager {
      * @returns {string}
      */
     get payloadLimit() {
-        return env.PAYLOAD_LIMIT || '50mb';
+        return env.PAYLOAD_LIMIT || DEFAULT_PAYLOAD_LIMIT;
     }
 
     /**
@@ -776,14 +758,6 @@ class ConfigManager {
      */
     get mergeParallelChunkSize() {
         return parseInt(env.MERGE_PARALLEL_CHUNK_SIZE) || 50;
-    }
-
-    /**
-     * whether to enable logging of validation errors in merge operation
-     * @returns {boolean}
-     */
-    get logUpdatedMergeValidations() {
-        return isTrueWithFallback(env.LOG_UPDATED_MERGE_VALIDATION_ERRORS, true);
     }
 
     /**
@@ -1010,6 +984,25 @@ class ConfigManager {
      */
     get enableBase64FieldCloudStorage() {
         return isTrue(env.BASE64_FIELD_CLOUD_STORAGE_ENABLED);
+    }
+
+    /**
+     * Raw value of the flag that moves DocumentReference attachment `data` from GridFS to
+     * cloud storage. Use `enableBase64FieldCloudStorageForDocumentReference` to decide behavior.
+     * @returns {boolean}
+     */
+    get base64FieldCloudStorageDocumentReferenceFlag() {
+        return isTrue(env.BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED);
+    }
+
+    /**
+     * Whether DocumentReference attachment `data` is written and read through Base64DataManager
+     * instead of GridFS. Needs `enableBase64FieldCloudStorage` as well: without it
+     * Base64DataManager does nothing, so DocumentReference stays on GridFS.
+     * @returns {boolean}
+     */
+    get enableBase64FieldCloudStorageForDocumentReference() {
+        return this.enableBase64FieldCloudStorage && this.base64FieldCloudStorageDocumentReferenceFlag;
     }
 
     /**
@@ -1481,24 +1474,20 @@ class ConfigManager {
     }
 
     /**
-     * Resource types whose history records are also produced to Kafka (parallel write).
-     * Empty (default) turns the feature off. It never replaces the MongoDB history write,
-     * and requires the V2 Kafka cluster (ENABLE_EVENTS_KAFKA_V2).
+     * Resource types whose history is Kafka-first. For a listed type the history record is produced to
+     * Kafka instead of being written to MongoDB (a record whose produce fails is still written to
+     * MongoDB), and `_history`, vread and search by version id are served from ClickHouse. Add a type
+     * only after ClickHouse holds its complete history, because reads switch as soon as it is listed.
+     * Empty (default) leaves every type on MongoDB. Requires the V2 Kafka cluster (ENABLE_EVENTS_KAFKA_V2).
+     * Group and GroupMember are ignored here: a Group roster at a version is rebuilt from MongoDB
+     * GroupMember history, so both stay on MongoDB.
      * Configuration: RESOURCE_HISTORY_KAFKA_RESOURCES=Observation,Condition
      * @return {string[]}
      */
     get resourceHistoryKafkaResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_KAFKA_RESOURCES, []).filter(Boolean);
-    }
-
-    /**
-     * Resource types whose `_history` reads are served from ClickHouse instead of MongoDB.
-     * Empty (default) leaves every type on MongoDB.
-     * Configuration: RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES=Observation,Condition
-     * @return {string[]}
-     */
-    get resourceHistoryClickHouseReadResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_CLICKHOUSE_READ_RESOURCES, []).filter(Boolean);
+        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_KAFKA_RESOURCES, [])
+            .filter(Boolean)
+            .filter((resourceType) => !HISTORY_KAFKA_UNSUPPORTED_RESOURCES.includes(resourceType));
     }
 
     /**
@@ -1513,16 +1502,14 @@ class ConfigManager {
     }
 
     /**
-     * Resource types whose MongoDB history write is replaced by the Kafka produce. Only takes effect
-     * for types also listed in RESOURCE_HISTORY_KAFKA_RESOURCES. A history document whose produce
-     * fails is still written to MongoDB. Enable a type only once its history reads are served
-     * from ClickHouse. Neither MongoDB history nor the ClickHouse history table expires rows.
-     * Empty (default) keeps writing MongoDB history.
-     * Configuration: RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES=Observation,Condition
-     * @return {string[]}
+     * Settings of the job that replays MongoDB fallback history documents to Kafka, from one variable of
+     * comma-separated key=value pairs. Unset (default) means the job does nothing. Invalid input throws.
+     * Configuration: RESOURCE_HISTORY_REPLAY_CONFIG=enabled=true,lookbackDays=7,batchSize=100
+     * @return {{enabled: boolean, lookbackDays: number, batchSize: number, maxDocsPerRun: number,
+     *     maxRunSeconds: number, flushWaitSeconds: number}}
      */
-    get resourceHistoryMongoDisabledResources() {
-        return this._parseCommaSeparatedList(env.RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES, []).filter(Boolean);
+    get resourceHistoryReplayConfig() {
+        return parseHistoryReplayConfig(env.RESOURCE_HISTORY_REPLAY_CONFIG);
     }
 
     /**
@@ -1561,12 +1548,29 @@ class ConfigManager {
      * Maximum number of members an embedded Group's member[] may hold when ENABLE_EXTENDED_GROUP
      * is on. Above it, a PATCH promotes the Group to MongoDB-native extended member storage
      * (promoteExistingGroupIfNeeded), and a POST, PUT or $merge is rejected with too-costly,
-     * pointing to PATCH (getGroupMemberLimitError) -- see src/utils/groupPromotion.js.
+     * pointing to PATCH (getGroupMemberLimitError) -- see src/utils/groupPromotion.js. A Group with
+     * a member that has no entity.reference is exempt: it stays embedded past the limit, and the
+     * write is logged, up to groupNonPromotableMemberLimit.
      * Default: 50000.
      * @returns {number}
      */
     get groupMemberPromotionLimit() {
         return parseInt(env.GROUP_MEMBER_PROMOTION_LIMIT || '50000', 10);
+    }
+
+    /**
+     * Maximum number of members a Group may hold while it stays embedded past
+     * groupMemberPromotionLimit because a member has no entity.reference, so it cannot be promoted.
+     * Above it, a POST, PUT, $merge or PATCH is rejected with too-costly
+     * (getGroupMemberLimitError). It does not apply to a Group whose members all have an
+     * entity.reference, which is promoted or rejected at groupMemberPromotionLimit, nor when
+     * ENABLE_EXTENDED_GROUP is off. A value at or below groupMemberPromotionLimit leaves such a
+     * Group no room past that limit.
+     * Default: 50000.
+     * @returns {number}
+     */
+    get groupNonPromotableMemberLimit() {
+        return parseInt(env.GROUP_NON_PROMOTABLE_MEMBER_LIMIT || '50000', 10);
     }
 
     /**
@@ -1578,169 +1582,6 @@ class ConfigManager {
      */
     get groupMemberMaxEntriesPerMember() {
         return parseInt(env.GROUP_MEMBER_MAX_ENTRIES_PER_MEMBER || '100', 10);
-    }
-
-    /**
-     * Attachment malware scanning: off, shadow (scan in the background, never reject) or
-     * enforce (reject anything the scanner does not clear). ATTACHMENT_SCAN_MODE, default off.
-     * @returns {'off'|'shadow'|'enforce'}
-     */
-    get attachmentScanMode() {
-        // an invalid value is returned as is; attachmentScanConfig rejects it by name
-        return (env.ATTACHMENT_SCAN_MODE || 'off').trim().toLowerCase();
-    }
-
-    /**
-     * Whose writes are scanned: patient (patient-token writes) or all. ATTACHMENT_SCAN_SCOPE, default patient.
-     * @returns {'patient'|'all'}
-     */
-    get attachmentScanScope() {
-        return (env.ATTACHMENT_SCAN_SCOPE || 'patient').trim().toLowerCase();
-    }
-
-    /**
-     * Base URL of document-scanner. ATTACHMENT_SCAN_URL.
-     * @returns {string|undefined}
-     */
-    get attachmentScanUrl() {
-        return env.ATTACHMENT_SCAN_URL ? env.ATTACHMENT_SCAN_URL.trim() : undefined;
-    }
-
-    /** @returns {number} ATTACHMENT_SCAN_TIMEOUT_MS, default 25000 */
-    get attachmentScanTimeoutMs() {
-        return this._attachmentScanNumber('ATTACHMENT_SCAN_TIMEOUT_MS', 25000);
-    }
-
-    /** @returns {number} ATTACHMENT_SCAN_MAX_BYTES (decoded, per attachment), default 25 MiB */
-    get attachmentScanMaxBytes() {
-        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_BYTES', 26214400);
-    }
-
-    /** @returns {number} ATTACHMENT_SCAN_MAX_LEAVES (attachments per resource), default 20 */
-    get attachmentScanMaxLeaves() {
-        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_LEAVES', 20);
-    }
-
-    /** @returns {number} ATTACHMENT_SCAN_MAX_RESOURCE_BYTES (decoded, per resource), default 50 MiB */
-    get attachmentScanMaxResourceBytes() {
-        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_RESOURCE_BYTES', 52428800);
-    }
-
-    /** @returns {number} ATTACHMENT_SCAN_MAX_CONCURRENT (scans in flight per process), default 4 */
-    get attachmentScanMaxConcurrent() {
-        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_CONCURRENT', 4);
-    }
-
-    /** @returns {number} ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER (scans in flight per user per process), default 2 */
-    get attachmentScanMaxConcurrentPerUser() {
-        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER', 2);
-    }
-
-    /** @returns {number} ATTACHMENT_SCAN_MAX_QUEUED (scans that may wait for a slot per process), default 100 */
-    get attachmentScanMaxQueued() {
-        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_QUEUED', 100);
-    }
-
-    /** @returns {number} ATTACHMENT_SCAN_MAX_QUEUED_PER_USER (scans one user may have waiting per process), default 20 */
-    get attachmentScanMaxQueuedPerUser() {
-        return this._attachmentScanNumber('ATTACHMENT_SCAN_MAX_QUEUED_PER_USER', 20);
-    }
-
-    /** @returns {number} ATTACHMENT_SCAN_BREAKER_FAILURES, default 5 */
-    get attachmentScanBreakerFailures() {
-        return this._attachmentScanNumber('ATTACHMENT_SCAN_BREAKER_FAILURES', 5);
-    }
-
-    /** @returns {number} ATTACHMENT_SCAN_BREAKER_OPEN_MS, default 30000 */
-    get attachmentScanBreakerOpenMs() {
-        return this._attachmentScanNumber('ATTACHMENT_SCAN_BREAKER_OPEN_MS', 30000);
-    }
-
-    /**
-     * Reads a positive integer from the environment, or returns NaN for an invalid value so
-     * attachmentScanConfig can name the variable.
-     * @param {string} name
-     * @param {number} fallback
-     * @returns {number}
-     */
-    _attachmentScanNumber(name, fallback) {
-        const raw = env[name];
-        if (raw === undefined || raw === '') {
-            return fallback;
-        }
-        return /^[1-9][0-9]*$/.test(String(raw).trim()) ? parseInt(raw, 10) : Number.NaN;
-    }
-
-    /**
-     * All attachment scan settings, validated. Throws an Error that names the offending
-     * variable (never its value) when a setting is invalid, or when the mode is not off and the
-     * scanner URL is missing, not a URL, or not https (http is allowed only for localhost and
-     * loopback addresses).
-     * @returns {Readonly<{mode: string, scope: string, url: string|undefined, timeoutMs: number,
-     *     maxBytes: number, maxLeaves: number, maxResourceBytes: number, maxConcurrent: number,
-     *     maxConcurrentPerUser: number, maxQueued: number, maxQueuedPerUser: number,
-     *     breakerFailures: number, breakerOpenMs: number}>}
-     */
-    get attachmentScanConfig() {
-        const mode = this.attachmentScanMode;
-        if (!['off', 'shadow', 'enforce'].includes(mode)) {
-            throw new Error('ATTACHMENT_SCAN_MODE must be off, shadow or enforce');
-        }
-        const scope = this.attachmentScanScope;
-        if (!['patient', 'all'].includes(scope)) {
-            throw new Error('ATTACHMENT_SCAN_SCOPE must be patient or all');
-        }
-        const numbers = {
-            timeoutMs: ['ATTACHMENT_SCAN_TIMEOUT_MS', this.attachmentScanTimeoutMs],
-            maxBytes: ['ATTACHMENT_SCAN_MAX_BYTES', this.attachmentScanMaxBytes],
-            maxLeaves: ['ATTACHMENT_SCAN_MAX_LEAVES', this.attachmentScanMaxLeaves],
-            maxResourceBytes: ['ATTACHMENT_SCAN_MAX_RESOURCE_BYTES', this.attachmentScanMaxResourceBytes],
-            maxConcurrent: ['ATTACHMENT_SCAN_MAX_CONCURRENT', this.attachmentScanMaxConcurrent],
-            maxConcurrentPerUser: [
-                'ATTACHMENT_SCAN_MAX_CONCURRENT_PER_USER', this.attachmentScanMaxConcurrentPerUser
-            ],
-            maxQueued: ['ATTACHMENT_SCAN_MAX_QUEUED', this.attachmentScanMaxQueued],
-            maxQueuedPerUser: ['ATTACHMENT_SCAN_MAX_QUEUED_PER_USER', this.attachmentScanMaxQueuedPerUser],
-            breakerFailures: ['ATTACHMENT_SCAN_BREAKER_FAILURES', this.attachmentScanBreakerFailures],
-            breakerOpenMs: ['ATTACHMENT_SCAN_BREAKER_OPEN_MS', this.attachmentScanBreakerOpenMs]
-        };
-        const values = {};
-        for (const [key, [name, value]] of Object.entries(numbers)) {
-            if (!Number.isInteger(value) || value <= 0) {
-                throw new Error(`${name} must be a positive integer`);
-            }
-            if (value > ATTACHMENT_SCAN_UPPER_BOUNDS[key]) {
-                throw new Error(`${name} must not be more than ${ATTACHMENT_SCAN_UPPER_BOUNDS[key]}`);
-            }
-            values[key] = value;
-        }
-        let url;
-        if (mode !== 'off') {
-            url = this._validatedAttachmentScanUrl();
-        }
-        return Object.freeze({ mode, scope, url, ...values });
-    }
-
-    /**
-     * @returns {string} the scanner URL without a trailing slash
-     */
-    _validatedAttachmentScanUrl() {
-        const raw = this.attachmentScanUrl;
-        let parsed;
-        try {
-            parsed = new URL(raw);
-        } catch {
-            throw new Error('ATTACHMENT_SCAN_URL must be set to the document scanner URL');
-        }
-        if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-            throw new Error('ATTACHMENT_SCAN_URL must not contain credentials, a query or a fragment');
-        }
-        const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
-        const allowed = parsed.protocol === 'https:' || (parsed.protocol === 'http:' && loopback);
-        if (!allowed) {
-            throw new Error('ATTACHMENT_SCAN_URL must use https (http only for localhost)');
-        }
-        return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
     }
 
     /**
@@ -1770,7 +1611,7 @@ class ConfigManager {
      * GroupMemberPatchStrategy.determineGroupMemberType, and the checks in
      * src/utils/groupPromotion.js: once member[] is over groupMemberPromotionLimit,
      * getGroupMemberLimitError rejects a POST/PUT/$merge and promoteExistingGroupIfNeeded promotes
-     * the Group to this storage on a PATCH.
+     * the Group to this storage on a PATCH, unless a member has no entity.reference.
      * Default: false -- when disabled, a Group already marked
      * `_extended: true` still has its member changes rejected on PUT/$merge (see
      * getExtendedGroupMemberWriteError) rather than silently falling back to the embedded regime
