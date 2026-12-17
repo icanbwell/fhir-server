@@ -39,7 +39,9 @@ describe('DelegatedAccessScopeManager', () => {
             databaseQueryFactory: {},
             customTracer: {}
         });
-        configManager = { enableDelegatedReadConsentResourcePermissions: false };
+        configManager = {
+            enableDelegatedReadConsentResourcePermissions: false
+        };
         manager = new DelegatedAccessScopeManager({
             delegatedAccessRulesManager: rulesManager,
             configManager

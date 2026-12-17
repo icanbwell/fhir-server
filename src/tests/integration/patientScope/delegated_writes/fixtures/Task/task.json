@@ -1,6 +1,6 @@
 {
-    "resourceType": "Observation",
-    "id": "d1000000-0000-4000-8000-000000000001",
+    "resourceType": "Task",
+    "id": "d8000000-0000-4000-8000-000000000001",
     "meta": {
         "source": "https://www.icanbwell.com/synthetic",
         "security": [
@@ -14,12 +14,10 @@
             }
         ]
     },
-    "status": "final",
-    "code": {
-        "text": "synthetic measurement"
-    },
-    "subject": {
+    "status": "requested",
+    "intent": "order",
+    "description": "synthetic task",
+    "for": {
         "reference": "Patient/a2000000-0000-4000-8000-000000000001"
-    },
-    "valueString": "synthetic value"
+    }
 }

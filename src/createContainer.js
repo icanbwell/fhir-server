@@ -184,7 +184,8 @@ const { DelegatedAccessCheckStep } = require('./operations/writePipeline/steps/d
 const { AccessCheckStep } = require('./operations/writePipeline/steps/accessCheckStep');
 const { IncomingAndStoredAccessChecker } = require('./operations/writePipeline/steps/access/incomingAndStoredAccessChecker');
 const { AccessTagChangeChecker } = require('./operations/writePipeline/steps/access/accessTagChangeChecker');
-const { DelegatedOwnConsentResultChecker } = require('./operations/writePipeline/steps/access/delegatedOwnConsentResultChecker');
+const { DelegatedResultAccessChecker } = require('./operations/writePipeline/steps/access/delegatedResultAccessChecker');
+const { DelegatedWriteFilterGate } = require('./operations/writePipeline/steps/access/delegatedWriteFilterGate');
 const { StoredAccessChecker } = require('./operations/writePipeline/steps/access/storedAccessChecker');
 const { AdminTargetsAccessChecker } = require('./operations/writePipeline/steps/access/adminTargetsAccessChecker');
 const { AdminResultAccessChecker } = require('./operations/writePipeline/steps/access/adminResultAccessChecker');
@@ -384,6 +385,10 @@ const createContainer = function () {
         configManager: c.configManager,
         databaseQueryFactory: c.databaseQueryFactory,
         customTracer: c.customTracer
+    }));
+    container.register('delegatedWriteFilterGate', (c) => new DelegatedWriteFilterGate({
+        delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+        preSaveManager: c.preSaveManager
     }));
     container.register('delegatedAccessScopeManager', (c) => new DelegatedAccessScopeManager({
         delegatedAccessRulesManager: c.delegatedAccessRulesManager,
@@ -827,7 +832,8 @@ const createContainer = function () {
         }),
         delegatedAccessCheckStep: new DelegatedAccessCheckStep({
             delegatedAccessRulesManager: c.delegatedAccessRulesManager,
-            scopesValidator: c.scopesValidator
+            scopesValidator: c.scopesValidator,
+            delegatedWriteFilterGate: c.delegatedWriteFilterGate
         }),
         serializeStep: new SerializeStep({
             ownerColumnHandler: c.ownerColumnHandler,
@@ -858,8 +864,9 @@ const createContainer = function () {
             configManager: c.configManager
         }),
         accessOnResultStep: new AccessCheckStep({
-            accessChecker: new DelegatedOwnConsentResultChecker({
+            accessChecker: new DelegatedResultAccessChecker({
                 delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+                delegatedWriteFilterGate: c.delegatedWriteFilterGate,
                 accessTagChangeChecker: new AccessTagChangeChecker({ scopesValidator: c.scopesValidator })
             })
         }),
@@ -964,9 +971,10 @@ const createContainer = function () {
             },
             accessOnResult: {
                 admin: new AccessCheckStep({ accessChecker: c.adminResultAccessChecker }),
-                delegatedOwnConsent: new AccessCheckStep({
-                    accessChecker: new DelegatedOwnConsentResultChecker({
-                        delegatedAccessRulesManager: c.delegatedAccessRulesManager
+                delegated: new AccessCheckStep({
+                    accessChecker: new DelegatedResultAccessChecker({
+                        delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+                        delegatedWriteFilterGate: c.delegatedWriteFilterGate
                     })
                 })
             },

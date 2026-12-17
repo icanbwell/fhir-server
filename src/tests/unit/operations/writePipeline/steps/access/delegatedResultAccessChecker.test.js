@@ -13,19 +13,28 @@ const { DelegatedAccessRulesManager } = require('../../../../../../utils/delegat
 const { DELEGATED_ACCESS_REASON } = require('../../../../../../utils/delegatedAccessDecision');
 const { AccessTagChangeChecker } = require('../../../../../../operations/writePipeline/steps/access/accessTagChangeChecker');
 const {
-    DelegatedOwnConsentResultChecker
-} = require('../../../../../../operations/writePipeline/steps/access/delegatedOwnConsentResultChecker');
+    DelegatedResultAccessChecker
+} = require('../../../../../../operations/writePipeline/steps/access/delegatedResultAccessChecker');
+const {
+    DelegatedWriteFilterGate
+} = require('../../../../../../operations/writePipeline/steps/access/delegatedWriteFilterGate');
 const { WriteItem } = require('../../../../../../operations/writePipeline/writeItem');
 const { WriteContext } = require('../../../../../../operations/writePipeline/writeContext');
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../../../../../../operations/writePipeline/writeFailure');
 
 const ACTOR = Object.freeze({ reference: 'RelatedPerson/synthetic-actor' });
+const FILTERING_RULES = Object.freeze({ consentId: 'synthetic-consent' });
+const ALLOWED = Object.freeze({ allowed: true, reason: null });
+const FILTER_REFUSED = Object.freeze({
+    allowed: false,
+    reason: DELEGATED_ACCESS_REASON.WRITE_FILTER_NOT_SATISFIED
+});
 
 /**
  * Builds a context for a request of the given user type.
  */
 const buildContext = (userType) => new WriteContext({
-    requestInfo: { requestId: 'request-1', userType, actor: ACTOR },
+    requestInfo: { requestId: 'request-1', userType, actor: ACTOR, personIdFromJwtToken: 'synthetic-person' },
     base_version: '4_0_0',
     parsedArgs: {},
     smartMerge: false
@@ -61,24 +70,36 @@ const buildRulesManager = () => {
     Object.defineProperty(configManager, 'dataSharingAccessCodes', { get: () => [SHARING] });
     const manager = Object.create(DelegatedAccessRulesManager.prototype);
     manager.configManager = configManager;
+    manager.getFilteringRulesAsync = jest.fn(async () => ({ filteringRules: FILTERING_RULES }));
     return manager;
 };
 
 /**
- * Builds the checker over the real rules manager and an access-tag checker that records the
- * items it is given and allows them.
+ * Builds a patient filter gate that gives the same decision to every item.
  */
-const buildChecker = () => {
-    const accessTagChangeChecker = Object.create(AccessTagChangeChecker.prototype);
-    accessTagChangeChecker.checkAsync = jest.fn(async ({ items }) => items.map(() => null));
-    const checker = new DelegatedOwnConsentResultChecker({
-        delegatedAccessRulesManager: buildRulesManager(),
-        accessTagChangeChecker
-    });
-    return { checker, accessTagChangeChecker };
+const buildFilterGate = (decision = ALLOWED) => {
+    const gate = Object.create(DelegatedWriteFilterGate.prototype);
+    gate.decideAsync = jest.fn(async () => decision);
+    return gate;
 };
 
-describe('DelegatedOwnConsentResultChecker', () => {
+/**
+ * Builds the checker over the real rules manager, a patient filter gate and an access-tag checker
+ * that records the items it is given and allows them.
+ */
+const buildChecker = (filterDecision = ALLOWED) => {
+    const accessTagChangeChecker = Object.create(AccessTagChangeChecker.prototype);
+    accessTagChangeChecker.checkAsync = jest.fn(async ({ items }) => items.map(() => null));
+    const delegatedWriteFilterGate = buildFilterGate(filterDecision);
+    const checker = new DelegatedResultAccessChecker({
+        delegatedAccessRulesManager: buildRulesManager(),
+        delegatedWriteFilterGate,
+        accessTagChangeChecker
+    });
+    return { checker, accessTagChangeChecker, delegatedWriteFilterGate };
+};
+
+describe('DelegatedResultAccessChecker', () => {
     beforeEach(() => {
         recordDelegatedAccessDecision.mockClear();
     });
@@ -169,8 +190,9 @@ describe('DelegatedOwnConsentResultChecker', () => {
     });
 
     test('allows every item it does not refuse when it has no access-tag checker', async () => {
-        const checker = new DelegatedOwnConsentResultChecker({
-            delegatedAccessRulesManager: buildRulesManager()
+        const checker = new DelegatedResultAccessChecker({
+            delegatedAccessRulesManager: buildRulesManager(),
+            delegatedWriteFilterGate: buildFilterGate()
         });
         const items = [
             buildItem({ index: 0, candidate: consentOf(OTHER) }),
@@ -192,7 +214,7 @@ describe('DelegatedOwnConsentResultChecker', () => {
         { userType: 'user' },
         { userType: AUTH_USER_TYPES.cmsPartnerUser }
     ])('leaves a request whose user type is $userType to the access-tag checker', async ({ userType }) => {
-        const { checker, accessTagChangeChecker } = buildChecker();
+        const { checker, accessTagChangeChecker, delegatedWriteFilterGate } = buildChecker();
         const items = [buildItem({ candidate: consentOf(SHARING) })];
 
         const failures = await checker.checkAsync({ items, context: buildContext(userType), accessRequested: 'u' });
@@ -201,6 +223,86 @@ describe('DelegatedOwnConsentResultChecker', () => {
         expect(accessTagChangeChecker.checkAsync).toHaveBeenCalledWith(
             expect.objectContaining({ items })
         );
+        expect(delegatedWriteFilterGate.decideAsync).not.toHaveBeenCalled();
         expect(recordDelegatedAccessDecision).not.toHaveBeenCalled();
+    });
+
+    describe('patient filter on the built document', () => {
+        test.each([
+            { name: 'an update', stored: { resourceType: 'Observation' }, isCreate: false },
+            { name: 'a create', stored: null, isCreate: true }
+        ])('checks the built document of $name against the filter', async ({ stored, isCreate }) => {
+            const { checker, delegatedWriteFilterGate } = buildChecker();
+            const candidate = { resourceType: 'Observation', id: 'synthetic-observation' };
+
+            const failures = await checker.checkAsync({
+                items: [buildItem({ stored, candidate })],
+                context: buildContext(AUTH_USER_TYPES.delegatedUser),
+                accessRequested: 'u'
+            });
+
+            expect(failures).toStrictEqual([null]);
+            expect(delegatedWriteFilterGate.decideAsync).toHaveBeenCalledWith({
+                filteringRules: FILTERING_RULES,
+                requestInfo: expect.objectContaining({ actor: ACTOR }),
+                resource: candidate,
+                accessRequested: 'u',
+                isCreate,
+                preSave: false
+            });
+        });
+
+        test('fails an item whose built document does not satisfy the filter and records the reason', async () => {
+            const { checker, accessTagChangeChecker } = buildChecker(FILTER_REFUSED);
+
+            const failures = await checker.checkAsync({
+                items: [buildItem({ candidate: { resourceType: 'Observation' } })],
+                context: buildContext(AUTH_USER_TYPES.delegatedUser),
+                accessRequested: 'u'
+            });
+
+            expect(failures[0]).toBeInstanceOf(WriteFailure);
+            expect(failures[0].stage).toBe(WRITE_FAILURE_STAGE.ACCESS);
+            expect(failures[0].operationOutcome.issue[0].code).toBe('forbidden');
+            expect(recordDelegatedAccessDecision).toHaveBeenCalledWith({
+                decision: FILTER_REFUSED,
+                resourceType: 'Consent',
+                accessRequested: 'u',
+                actor: ACTOR
+            });
+            expect(accessTagChangeChecker.checkAsync).toHaveBeenCalledWith(
+                expect.objectContaining({ items: [] })
+            );
+        });
+
+        test('does not check the filter of an item it refuses as an own-Consent write', async () => {
+            const { checker, delegatedWriteFilterGate } = buildChecker(FILTER_REFUSED);
+
+            await checker.checkAsync({
+                items: [buildItem({ candidate: consentOf(SHARING) })],
+                context: buildContext(AUTH_USER_TYPES.delegatedUser),
+                accessRequested: 'u'
+            });
+
+            expect(delegatedWriteFilterGate.decideAsync).not.toHaveBeenCalled();
+            expect(recordDelegatedAccessDecision).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    decision: { allowed: false, reason: DELEGATED_ACCESS_REASON.OWN_CONSENT_WRITE }
+                })
+            );
+        });
+
+        test('does not check the filter of a no-op', async () => {
+            const { checker, delegatedWriteFilterGate } = buildChecker(FILTER_REFUSED);
+
+            const failures = await checker.checkAsync({
+                items: [buildItem({ stored: { resourceType: 'Observation' }, candidate: null })],
+                context: buildContext(AUTH_USER_TYPES.delegatedUser),
+                accessRequested: 'u'
+            });
+
+            expect(failures).toStrictEqual([null]);
+            expect(delegatedWriteFilterGate.decideAsync).not.toHaveBeenCalled();
+        });
     });
 });

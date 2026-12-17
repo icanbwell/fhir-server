@@ -337,9 +337,9 @@ describe('WritePipeline', () => {
         expect(profile.off).toContain('accessOnResult');
     });
 
-    test('the merge profile runs the delegatedOwnConsent variant of the accessOnResult step', () => {
+    test('the merge profile runs the delegated variant of the accessOnResult step', () => {
         expect(MERGE_WRITE_PROFILE.off).not.toContain('accessOnResult');
-        expect(MERGE_PROFILE_WITH_VARIANTS.variants.accessOnResult).toBe('delegatedOwnConsent');
+        expect(MERGE_PROFILE_WITH_VARIANTS.variants.accessOnResult).toBe('delegated');
     });
 
     test('runs the accessOnResult step on the active items after validateResult and before attachments', async () => {

@@ -470,7 +470,13 @@ sequenceDiagram
    must also contain the requested letters (write letters always, read letters only with the
    delegated read Consent flag on); an Organization actor is exempt. Both come from one function,
    `DelegatedAccessRulesManager.decideResourceAccess`, so a read and a write cannot drift apart. A
-   resource type the Consent does not list is `resource_type_not_permitted`.
+   resource type the Consent does not list is `resource_type_not_permitted`. The Consent's `d`
+   letter is not read at all, so a delete can never be granted. A write letter is also dropped as
+   the Consent is read when the resource type is not in the delegated write allow mapping
+   (`src/utils/delegatedWriteFilterParams.json`, today `Appointment`, `CareTeam`,
+   `DocumentReference`, `Patient`, `Person`, `QuestionnaireResponse`, `RelatedPerson` and `Task`),
+   whatever the Consent grants. The write is then `resource_type_not_permitted`;
+   reads of those types are unaffected.
 4. **Query path** — because the actor holds a `patient/` scope, `SearchManager.constructQueryAsync`
    routes the request through the ordinary patient-scope/identity-graph branch (§5), **not** the
    access-tag branch (§1); reachability is decided exactly as it would be for the grantor Person.
@@ -515,7 +521,9 @@ sequenceDiagram
    (`sensitive_label_not_permitted`). A create has no stored resource and skips it, and the step
    removes the labels the delegate sent on it. A write of the data-sharing access Consent that
    grants the delegate its permissions is refused (`own_consent_write`) whatever letters the
-   Consent grants for `Consent`. A delegate cannot choose the labels it saves: on a
+   Consent grants for `Consent`. A write letter (`c`, `u`) the Consent filters by patient is also
+   checked: the stored and the incoming resource, or the built document of a patch or `$merge`, must
+   name only the patients the filter lists (`write_filter_not_satisfied`). A delegate cannot choose the labels it saves: on a
    tagged type `UnclassifiedSensitivityTagHandler` saves only `unclassified`, as for every caller
    whose suppress header is not honoured; on any other type an update keeps the stored labels
    (`ResourceMerger.overWriteNonWritableFields`). The result is that a resource a delegate writes on a

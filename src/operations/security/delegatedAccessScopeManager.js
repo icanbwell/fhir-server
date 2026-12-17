@@ -29,7 +29,7 @@ class DelegatedAccessScopeManager {
     }
 
     /**
-     * Decides whether the delegated actor may make this request. It needs a valid Consent
+     * Decides whether the delegated actor may make this request. The request needs a valid Consent
      * (no Consent is refused with no_consent). An Organization actor has no per-person Consent
      * and is allowed without the letters check. For any other actor a request that names no letter
      * is refused with resource_type_not_permitted, and otherwise the Consent's letters for
