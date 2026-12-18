@@ -229,6 +229,7 @@ module.exports = {
     NOT_MERGE,
     DR,
     OBS,
+    label,
     resourceWithLabels,
     headersOf,
     readStoredAsync,
