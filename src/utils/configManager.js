@@ -31,6 +31,13 @@ const ATTACHMENT_SCAN_UPPER_BOUNDS = Object.freeze({
  */
 const HISTORY_KAFKA_UNSUPPORTED_RESOURCES = ['Group', 'GroupMember'];
 
+const DEFAULT_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES = 14 * 1024 * 1024;
+// 16 MiB BSON limit minus room for the sidecar and the history wrapper
+const MAX_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES = 15 * 1024 * 1024;
+const DEFAULT_COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES = 1024 * 1024 * 1024;
+const DEFAULT_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR = 4;
+const COMPOSITION_SECTION_HYDRATE_HEAP_SHARE = 0.25;
+
 class ConfigManager {
     /**
      * Helper method to parse comma-separated environment variables
@@ -1050,6 +1057,95 @@ class ConfigManager {
         return env.BASE64_FIELD_DATA_THRESHOLD_KB
             ? parseInt(env.BASE64_FIELD_DATA_THRESHOLD_KB)
             : 64;
+    }
+
+    /**
+     * Whether new `Composition.section` offloads to cloud storage are allowed. It gates only new
+     * offloads: reads and writes of a Composition that is already offloaded stay active when off.
+     * Needs `enableBase64FieldCloudStorage` as well (same clients and buckets).
+     * @returns {boolean}
+     */
+    get enableCompositionSectionOffload() {
+        return this.enableBase64FieldCloudStorage && isTrue(env.COMPOSITION_SECTION_OFFLOAD_ENABLED);
+    }
+
+    /**
+     * BSON size of `Composition.section` at which it is moved to cloud storage. The default leaves
+     * about 2 MiB of the 16 MiB MongoDB limit for the rest of the document, the sidecar and the history
+     * wrapper. Fails fast on an invalid value instead of falling back to the default.
+     * @returns {number}
+     */
+    get compositionSectionOffloadThresholdBytes() {
+        return this._parseBoundedInteger({
+            name: 'COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES',
+            defaultValue: DEFAULT_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES,
+            min: 1,
+            max: MAX_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES
+        });
+    }
+
+    /**
+     * Per-request hydrate budget in estimated heap bytes (see `compositionSectionHydrateHeapFactor`).
+     * The effective budget is the smaller of this value and 25% of the worker V8 heap limit.
+     * @returns {number}
+     */
+    get compositionSectionHydrateBudgetBytes() {
+        const configured = this._parseBoundedInteger({
+            name: 'COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES',
+            defaultValue: DEFAULT_COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES,
+            min: 1
+        });
+        const heapLimit = require('v8').getHeapStatistics().heap_size_limit;
+        return Math.min(configured, Math.floor(heapLimit * COMPOSITION_SECTION_HYDRATE_HEAP_SHARE));
+    }
+
+    /**
+     * How many heap bytes one stored byte of a hydrated section is assumed to cost: the S3 buffer, the
+     * decoded string, the parsed object graph and the serialized response can all be alive at once.
+     * @returns {number}
+     */
+    get compositionSectionHydrateHeapFactor() {
+        return this._parseBoundedInteger({
+            name: 'COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR',
+            defaultValue: DEFAULT_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR,
+            min: 1
+        });
+    }
+
+    /**
+     * Throws if any Composition section offload setting is invalid. Called once at startup so a bad
+     * value stops the process instead of silently changing behavior.
+     */
+    assertCompositionSectionOffloadConfig() {
+        return {
+            thresholdBytes: this.compositionSectionOffloadThresholdBytes,
+            hydrateBudgetBytes: this.compositionSectionHydrateBudgetBytes,
+            hydrateHeapFactor: this.compositionSectionHydrateHeapFactor
+        };
+    }
+
+    /**
+     * Parses a positive integer environment variable. Unset or empty returns the default; anything
+     * else that is not an integer in range throws.
+     * @param {Object} params
+     * @param {string} params.name
+     * @param {number} params.defaultValue
+     * @param {number} params.min
+     * @param {number} [params.max]
+     * @returns {number}
+     * @private
+     */
+    _parseBoundedInteger({ name, defaultValue, min, max = Number.MAX_SAFE_INTEGER }) {
+        const raw = env[name];
+        if (raw === undefined || raw === null || String(raw).trim() === '') {
+            return defaultValue;
+        }
+        const text = String(raw).trim();
+        const value = Number(text);
+        if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < min || value > max) {
+            throw new Error(`${name} must be an integer between ${min} and ${max}, got "${raw}"`);
+        }
+        return value;
     }
 
     /**
