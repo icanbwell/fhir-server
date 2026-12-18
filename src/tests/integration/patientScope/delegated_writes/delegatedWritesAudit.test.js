@@ -7,6 +7,7 @@ const {
     getTestContainer,
     parseNdjsonResponse
 } = require('../../common');
+const deepcopy = require('deepcopy');
 const { DatabaseCursor } = require('../../../../dataLayer/databaseCursor');
 const { AuditLogger } = require('../../../../utils/auditLogger');
 const {
@@ -194,7 +195,13 @@ describe('Delegated write AuditEvents, writes flag on', () => {
     ])(
         'an Organization actor write refused at the gate %s writes a Security Alert AuditEvent with the two delegated agents',
         async (_name, overrides, policy) => {
-            await seedAsync(request, { consent: CONSENTS.write, resources: [] });
+            // The Consent must name the Organization, or authentication refuses the token first.
+            const consent = deepcopy(CONSENTS.write);
+            consent.provision.actor.push({
+                ...consent.provision.actor[0],
+                reference: { reference: ORGANIZATION_ACTOR_REFERENCE }
+            });
+            await seedAsync(request, { consent, resources: [] });
 
             const resp = await ALL_WRITES.create(
                 request,
