@@ -96,23 +96,6 @@ const withoutSensitivityTags = (resource) => ({
 });
 
 /**
- * Returns whether saving the merged resource gives the stored one back for a caller whose labels
- * are replaced by only `unclassified` on save: the stored labels are exactly `unclassified` and
- * nothing but the sensitivity labels differs.
- * @param {Object} currentResource
- * @param {Object} mergedResource
- * @returns {boolean}
- */
-const savesAsStored = (currentResource, mergedResource) => {
-    const storedTags = sensitivityTagsOf(currentResource.meta?.security);
-    return (
-        storedTags.length === 1 &&
-        isUnclassifiedTag(storedTags[0]) &&
-        deepEqual(withoutSensitivityTags(currentResource), withoutSensitivityTags(mergedResource))
-    );
-};
-
-/**
  * @typedef {Object} CompareObjectsProp
  * @property {Object} currentObject
  * @property {Object} mergedObject
@@ -437,6 +420,32 @@ class ResourceMerger {
     }
 
     /**
+     * Returns whether saving the merged resource gives the stored one back for a caller whose labels
+     * are replaced by only `unclassified` on save: the stored labels are exactly `unclassified` and,
+     * leaving the sensitivity labels out, `compareObjects` finds no change. A change to only the
+     * top-level date counts as none when `ignoreDateOnlyChange` asks for it, as in the main
+     * comparison, so a body that changes the date and its labels writes nothing either.
+     * @param {Object} params
+     * @param {Object} params.currentResource
+     * @param {Object} params.mergedResource
+     * @param {boolean} [params.ignoreDateOnlyChange]
+     * @returns {boolean}
+     */
+    savesAsStored ({ currentResource, mergedResource, ignoreDateOnlyChange = false }) {
+        const storedTags = sensitivityTagsOf(currentResource.meta?.security);
+        if (storedTags.length !== 1 || !isUnclassifiedTag(storedTags[0])) {
+            return false;
+        }
+        return (
+            this.compareObjects({
+                currentObject: withoutSensitivityTags(currentResource),
+                mergedObject: withoutSensitivityTags(mergedResource),
+                ignoreDateOnlyChange
+            }).length === 0
+        );
+    }
+
+    /**
      * Updated meta of the resource with meta of current resource
      * @param {UpdateMetaProp}
      * @returns {Object}
@@ -662,7 +671,11 @@ class ResourceMerger {
         const savesStoredBack =
             compareSentSensitivityLabels &&
             base64Patches.length === 0 &&
-            savesAsStored(currentResource, patched_resource_incoming);
+            this.savesAsStored({
+                currentResource,
+                mergedResource: patched_resource_incoming,
+                ignoreDateOnlyChange
+            });
         if (noChange || savesStoredBack) {
             return { updatedResource: null, mergedObject: keepMergedObject ? mergedForLeaves : undefined };
         }

@@ -806,5 +806,48 @@ describe('ResourceMerger', () => {
 
             expect(patches.map(p => p.path)).toEqual(['/date']);
         });
+
+        const SENSITIVITY = 'https://www.icanbwell.com/sensitivity-category';
+        const OWNER = { system: 'https://www.icanbwell.com/owner', code: 'client-a' };
+        const unclassified = { system: SENSITIVITY, code: 'unclassified' };
+        const sti = { system: SENSITIVITY, code: 'HL-SENS-STI' };
+
+        it.each([
+            ['only a new date', ['Composition'], { date: '2026-02-02T00:00:00.000Z' }, [OWNER], false],
+            ['a new date and a label', ['Composition'], { date: '2026-02-02T00:00:00.000Z' }, [OWNER, sti], false],
+            ['a new date and a new title', ['Composition'], { date: '2026-02-02T00:00:00.000Z', title: 'Other' }, [OWNER], true],
+            ['a new date and a label, for a type whose date changes count', [], { date: '2026-02-02T00:00:00.000Z' }, [OWNER, sti], true]
+        ])(
+            'comparing labels as sent onto a Composition stored with only unclassified, %s',
+            async (_name, resourceTypes, change, security, written) => {
+                const currentResource = {
+                    ...composition(),
+                    _uuid: 'uuid-c1',
+                    meta: { versionId: '1', lastUpdated: '2026-01-01', source: 'src', security: [OWNER, unclassified] }
+                };
+                const resourceToMerge = {
+                    ...composition(change),
+                    _uuid: 'uuid-c1',
+                    meta: { source: 'src', security }
+                };
+
+                const { updatedResource } = await mergerIgnoring(resourceTypes).fastMergeResourceAsync({
+                    requestInfo: new FhirRequestInfo({
+                        user: 'synthetic-user',
+                        scope: 'user/*.* access/*.*',
+                        requestId: 'request-1',
+                        method: 'POST',
+                        headers: {}
+                    }),
+                    currentResource,
+                    resourceToMerge,
+                    smartMerge: true,
+                    ignoreDateOnlyChange: true,
+                    compareSentSensitivityLabels: true
+                });
+
+                expect(updatedResource !== null).toBe(written);
+            }
+        );
     });
 });

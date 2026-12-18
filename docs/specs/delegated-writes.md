@@ -244,7 +244,9 @@ equal content or by `id`, so a label sent without the stored `id` is a differenc
 and keeps the stored labels, and one that differs in any field or label is saved with only
 `unclassified`. Under smart merge a stored label the body leaves out is kept, so it is not a
 difference; with `smartMerge=false` it is. A body that differs only in its labels from a resource
-stored with only `unclassified` writes no version, because the save would put `unclassified` back.
+stored with only `unclassified` writes no version, because the save would put `unclassified` back;
+for a type whose date-only changes are ignored, a new top-level `date` with those labels writes none
+either.
 
 Other types. An update by any caller cannot add or remove the stored resource's `unclassified`
 tag unless the header is honoured: `ResourceMerger.overWriteNonWritableFields` removes an
