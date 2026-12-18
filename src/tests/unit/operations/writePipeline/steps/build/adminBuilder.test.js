@@ -25,6 +25,7 @@ const { WriteItem } = require('../../../../../../operations/writePipeline/writeI
 const { WriteContext } = require('../../../../../../operations/writePipeline/writeContext');
 const { WRITE_FAILURE_STAGE } = require('../../../../../../operations/writePipeline/writeFailure');
 const { generateUUIDv5, isUuid } = require('../../../../../../utils/uid.util');
+const { buildDisabledAttachmentScanManager } = require('../../../../attachmentScan/disabledAttachmentScanManager');
 
 const OWNER_SYSTEM = 'https://www.icanbwell.com/owner';
 const SAA_SYSTEM = 'https://www.icanbwell.com/sourceAssigningAuthority';
@@ -166,12 +167,14 @@ const buildAdminBuilder = (patientFilterManager = new PatientFilterManager(), hy
         configManager,
         databaseAttachmentManager,
         base64DataManager,
+        attachmentScanManager: buildDisabledAttachmentScanManager(),
         groupMemberMerger
     });
     const replaceBuilder = new ReplaceBuilder({
         resourceMerger,
         databaseAttachmentManager,
         base64DataManager,
+        attachmentScanManager: buildDisabledAttachmentScanManager(),
         postSaveHandlerFactory,
         insertBuilder: new InsertBuilder({ groupMemberMerger }),
         groupMemberMerger

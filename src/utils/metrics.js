@@ -469,6 +469,54 @@ const mongoPoolCheckoutDurationHistogram = meter.createHistogram('fhir_mongo_poo
     }
 });
 
+const attachmentScanCounter = meter.createCounter('fhir_attachment_scan_total', {
+    description: 'Attachment malware scans by outcome (clean|infected|unsupported|unavailable|timeout|too_large|invalid|skipped|dropped|not_applicable|error), mode (shadow|enforce), resource type and, for unavailable/timeout/error, a reason (saturated|breaker_open|budget_exhausted|connection|timeout|unexpected_status|unusable_body|unknown_verdict|unexpected_error|collect_failed|no_token).'
+});
+
+const attachmentScanDurationHistogram = meter.createHistogram('fhir_attachment_scan_duration_seconds', {
+    description: 'Time to scan the attachments of one resource, by outcome.',
+    unit: 's',
+    // a scan takes 1 to 3 s and the budget is 25 s, so the boundaries are dense across that range
+    advice: { explicitBucketBoundaries: [0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 10, 15, 25, 30, 60, 120] }
+});
+
+const attachmentScanBytesHistogram = meter.createHistogram('fhir_attachment_scan_bytes', {
+    description: 'Decoded bytes sent to the attachment scanner per resource.',
+    unit: 'By',
+    // 1 KiB to 200 MiB, with the 11.25 MB upload cap and the 25 MiB attachment cap in the range
+    advice: { explicitBucketBoundaries: [1024, 10240, 102400, 1048576, 5242880, 11796480, 26214400, 52428800, 104857600, 209715200] }
+});
+
+const attachmentScanRejectedCounter = meter.createCounter('fhir_attachment_scan_rejected_total', {
+    description: 'Writes rejected in enforce mode because an attachment was not cleared, by reason code.'
+});
+
+const attachmentScanShadowWouldRejectCounter = meter.createCounter('fhir_attachment_scan_shadow_would_reject_total', {
+    description: 'Shadow-mode scans whose outcome would have rejected the write in enforce mode, by outcome.'
+});
+
+const attachmentScanModeUpDownCounter = meter.createUpDownCounter('fhir_attachment_scan_mode_info', {
+    description: 'Processes by effective attachment scanning mode and scope, counted once at startup, so a deployment left at off shows up.'
+});
+
+const attachmentScanBearingWriteCounter = meter.createCounter('fhir_attachment_scan_bearing_write_total', {
+    description: 'Writes of a scanned resource type that carry inline attachment bytes, by mode and resource type; the rate the scan has to keep up with.'
+});
+
+const attachmentScanStageDurationHistogram = meter.createHistogram('fhir_attachment_scan_stage_duration_seconds', {
+    description: 'Time spent in one stage of an attachment scan (collect|decode|scan).',
+    unit: 's',
+    advice: { explicitBucketBoundaries: [0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 3, 5, 10, 25, 60] }
+});
+
+const attachmentScannerResponseCounter = meter.createCounter('fhir_attachment_scanner_response_total', {
+    description: 'document-scanner responses by HTTP status, so a scanner that rejects member tokens (401|403) is told apart from an outage.'
+});
+
+const attachmentScanBreakerTransitionCounter = meter.createCounter('fhir_attachment_scan_breaker_transition_total', {
+    description: 'Attachment scanner circuit breaker transitions by new state (open|closed); half-open is time-based and not a transition.'
+});
+
 const mongoPoolCheckoutFailedCounter = meter.createCounter('fhir_mongo_pool_checkout_failed_total', {
     description: 'MongoDB connection checkout failures by pool and reason (timeout|poolClosed|connectionError|unknown).'
 });
@@ -1104,6 +1152,67 @@ function recordGraphQlPartialResponse ({ endpoint, operationType }) {
 }
 
 /**
+ * @param {{outcome: string, mode: string, resourceType: string, durationMs: number, bytes: number, reason?: string}} params
+ */
+function recordAttachmentScan ({ outcome, mode, resourceType, durationMs, bytes, reason }) {
+    attachmentScanCounter.add(1, {
+        [LABEL.OUTCOME]: outcome, mode, [LABEL.RESOURCE_TYPE]: resourceType,
+        ...(reason ? { [LABEL.REASON]: reason } : {})
+    });
+    attachmentScanDurationHistogram.record(durationMs / 1000, { [LABEL.OUTCOME]: outcome });
+    attachmentScanBytesHistogram.record(bytes, { mode });
+}
+
+/**
+ * @param {string} code
+ */
+function recordAttachmentScanRejected (code) {
+    attachmentScanRejectedCounter.add(1, { [LABEL.REASON]: code });
+}
+
+/**
+ * @param {string} outcome
+ */
+function recordAttachmentScanShadowWouldReject (outcome) {
+    attachmentScanShadowWouldRejectCounter.add(1, { [LABEL.OUTCOME]: outcome });
+}
+
+/**
+ * @param {{mode: string, resourceType: string}} params
+ */
+function recordAttachmentScanBearingWrite ({ mode, resourceType }) {
+    attachmentScanBearingWriteCounter.add(1, { mode, [LABEL.RESOURCE_TYPE]: resourceType });
+}
+
+/**
+ * @param {{stage: string, durationMs: number}} params
+ */
+function recordAttachmentScanStage ({ stage, durationMs }) {
+    attachmentScanStageDurationHistogram.record(durationMs / 1000, { stage });
+}
+
+/**
+ * @param {number} status HTTP status of a document-scanner response
+ */
+function recordAttachmentScannerResponse (status) {
+    attachmentScannerResponseCounter.add(1, { status: String(status) });
+}
+
+/**
+ * @param {string} state the breaker's new state
+ */
+function recordAttachmentScanBreakerTransition (state) {
+    attachmentScanBreakerTransitionCounter.add(1, { state });
+}
+
+/**
+ * @param {{mode: string, scope: string}} params
+ */
+function setAttachmentScanMode ({ mode, scope }) {
+    attachmentScanModeUpDownCounter.add(1, { mode, scope });
+}
+
+/**
  * Emit fhir_cluster_connections_dispatched_total and fhir_cluster_dispatch_worker_score for one
  * connection the cluster primary handed to a worker.
  * @param {number} workerScore load score of the chosen worker
@@ -1173,6 +1282,24 @@ function recordClusterConnectionsUnconfirmed (count) {
 module.exports = {
     // Instruments — exported so integration tests can spy on `.add` / `.record`.
     mergeOutcomeCounter,
+    attachmentScanCounter,
+    attachmentScanDurationHistogram,
+    attachmentScanBytesHistogram,
+    attachmentScanRejectedCounter,
+    attachmentScanShadowWouldRejectCounter,
+    attachmentScanModeUpDownCounter,
+    attachmentScanBearingWriteCounter,
+    attachmentScanStageDurationHistogram,
+    attachmentScannerResponseCounter,
+    attachmentScanBreakerTransitionCounter,
+    recordAttachmentScanBearingWrite,
+    recordAttachmentScanStage,
+    recordAttachmentScannerResponse,
+    recordAttachmentScanBreakerTransition,
+    recordAttachmentScan,
+    recordAttachmentScanRejected,
+    recordAttachmentScanShadowWouldReject,
+    setAttachmentScanMode,
     validationFailureCounter,
     bundleSizeHistogram,
     everythingEmptyCounter,

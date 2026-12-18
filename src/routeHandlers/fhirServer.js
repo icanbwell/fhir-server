@@ -14,6 +14,7 @@ const contentType = require('content-type');
 const httpContext = require('express-http-context');
 const { REQUEST_ID_TYPE } = require('../constants');
 const { convertErrorToOperationOutcome } = require('../utils/convertErrorToOperationOutcome');
+const { responseHeadersForError } = require('../attachmentScan/attachmentScanError');
 const { buildOperationOutcome } = require('../utils/operationOutcomeBuilder');
 const { ConfigManager } = require('../utils/configManager');
 const { FhirRequestInfoBuilder } = require('../utils/fhirRequestInfoBuilder');
@@ -254,6 +255,10 @@ class MyFHIRServer {
                             });
                             if (status >= 400) {
                                 self.logErrorAuditEvent(req, status, err);
+                            }
+                            const errorHeaders = responseHeadersForError(err);
+                            if (Object.keys(errorHeaders).length > 0) {
+                                res1.set(errorHeaders);
                             }
                             res1.status(status).json(operationOutcome);
                         } else {

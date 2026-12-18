@@ -3,6 +3,7 @@ const { ResourceMerger } = require('../../../common/resourceMerger');
 const { GroupMemberMerger } = require('../../../common/groupMemberMerger');
 const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../../../dataLayer/base64DataManager');
+const { AttachmentScanManager } = require('../../../../attachmentScan/attachmentScanManager');
 const { PostSaveHandlerFactory } = require('../../../../dataLayer/postSaveHandlers/postSaveHandlerFactory');
 const { PreconditionFailedError } = require('../../../../utils/httpErrors');
 const { normalizeETag } = require('../../../../utils/ifMatchHelper');
@@ -24,6 +25,7 @@ class ReplaceBuilder {
      * @param {ResourceMerger} resourceMerger
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
+     * @param {AttachmentScanManager} attachmentScanManager
      * @param {PostSaveHandlerFactory} postSaveHandlerFactory
      * @param {InsertBuilder} insertBuilder
      * @param {GroupMemberMerger} groupMemberMerger
@@ -32,6 +34,7 @@ class ReplaceBuilder {
         resourceMerger,
         databaseAttachmentManager,
         base64DataManager,
+        attachmentScanManager,
         postSaveHandlerFactory,
         insertBuilder,
         groupMemberMerger
@@ -51,6 +54,11 @@ class ReplaceBuilder {
          */
         this.base64DataManager = base64DataManager;
         assertTypeEquals(base64DataManager, Base64DataManager);
+        /**
+         * @type {AttachmentScanManager}
+         */
+        this.attachmentScanManager = attachmentScanManager;
+        assertTypeEquals(attachmentScanManager, AttachmentScanManager);
         /**
          * @type {PostSaveHandlerFactory}
          */
@@ -119,6 +127,12 @@ class ReplaceBuilder {
         if (preconditionMessage) {
             return this.preconditionFailure({ item, message: preconditionMessage });
         }
+        // Scan before the merge: it deactivates the stored files the body replaces, which a rejected
+        // write must not do.
+        await this.attachmentScanManager.scanAsync({
+            resource: incoming, storedResource: item.stored, requestInfo: context.requestInfo
+        });
+        item.attachmentsScanned = true;
         const { updatedResource } = await this.resourceMerger.fastMergeResourceAsync({
             requestInfo: context.requestInfo,
             currentResource: item.stored,

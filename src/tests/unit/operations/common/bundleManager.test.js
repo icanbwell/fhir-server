@@ -10,15 +10,17 @@
 
 const { describe, beforeEach, afterEach, it, expect, jest } = require('@jest/globals');
 
-const { BundleManager } = require('../../../../operations/common/bundleManager');
-const { ResourceManager } = require('../../../../operations/common/resourceManager');
-const { QueryItem } = require('../../../../operations/graph/queryItem');
-
+// registered before BundleManager is required: this config does not hoist jest.mock
 jest.mock('../../../../operations/common/logging', () => ({
     logError: jest.fn(),
     logInfo: jest.fn(),
     logDebug: jest.fn()
 }));
+
+const { BundleManager } = require('../../../../operations/common/bundleManager');
+const { ResourceManager } = require('../../../../operations/common/resourceManager');
+const { QueryItem } = require('../../../../operations/graph/queryItem');
+const { logDebug } = require('../../../../operations/common/logging');
 
 describe('BundleManager', () => {
     let bundleManager;
@@ -127,6 +129,81 @@ describe('BundleManager', () => {
             });
 
             expect(result.total).toBe(1);
+        });
+    });
+
+    describe('createRawBundle omitNextOnShortPage', () => {
+        const buildBundle = ({ count, originalOptions, omitNextOnShortPage, resourceCount, storageHasMore }) => {
+            const resources = Array.from({ length: count }, (_, i) => (
+                { id: `obs-${i}`, resourceType: 'Observation', _uuid: `uuid-${i}` }
+            ));
+            return bundleManager.createRawBundle({
+                requestId: 'req-1',
+                type: 'searchset',
+                originalUrl: '/4_0_0/Observation?_count=3&_sort=-meta.lastUpdated',
+                host: 'localhost:3000',
+                protocol: 'http',
+                last_id: count > 0 || resourceCount ? `uuid-${(resourceCount ?? count) - 1}` : null,
+                resources,
+                base_version: '4_0_0',
+                total_count: count,
+                parsedArgs: { _explain: false, _debug: false },
+                originalQuery: new QueryItem({ query: {}, resourceType: 'Observation', collectionName: 'Observation_4_0_0' }),
+                originalOptions,
+                columns: new Set(),
+                stopTime: 100,
+                startTime: 0,
+                user: null,
+                explanations: [],
+                omitNextOnShortPage,
+                resourceCount,
+                storageHasMore
+            });
+        };
+        const hasNext = (bundle) => (bundle.link || []).some(l => l.relation === 'next');
+
+        it.each([
+            ['short page, flag on', 2, { limit: 3 }, true, undefined, false, false],
+            ['empty page, flag on', 0, { limit: 3 }, true, undefined, false, false],
+            ['full page, flag on', 3, { limit: 3 }, true, undefined, true, false],
+            ['short page, flag off keeps old behavior', 2, { limit: 3 }, false, undefined, true, false],
+            ['short page, options in a one element array', 2, [{ limit: 3 }], true, undefined, false, false],
+            ['no limit in options keeps next', 2, {}, true, undefined, true, false],
+            ['limit 0 keeps next', 2, { limit: 0 }, true, undefined, true, false],
+            ['non numeric limit keeps next', 2, { limit: NaN }, true, undefined, true, false],
+            ['undefined options keep next', 2, undefined, true, undefined, true, false],
+            ['several queries keep next', 2, [{ limit: 3 }, { limit: 3 }], true, undefined, true, false],
+            ['streamed count overrides entries (short)', 0, { limit: 3 }, true, 2, false, false],
+            ['streamed count overrides entries (full)', 0, { limit: 3 }, true, 3, true, false],
+            ['short page but storage reports more rows keeps next', 2, { limit: 3 }, true, undefined, true, true],
+            ['streamed short page but storage reports more rows keeps next', 0, { limit: 3 }, true, 2, true, true],
+            ['short page, storage reports no more rows', 2, { limit: 3 }, true, undefined, false, false]
+        ])('%s', (name, count, originalOptions, omitNextOnShortPage, resourceCount, expectNext, storageHasMore) => {
+            const bundle = buildBundle({ count, originalOptions, omitNextOnShortPage, resourceCount, storageHasMore });
+            expect(hasNext(bundle)).toBe(expectNext);
+        });
+
+        it.each([
+            ['short page omits next', 2, { limit: 3 }, false,
+                { limit: 3, rowCount: 2, storageHasMore: false, nextOmitted: true, nextKept: false }],
+            ['full page keeps next', 3, { limit: 3 }, false,
+                { limit: 3, rowCount: 3, storageHasMore: false, nextOmitted: false, nextKept: true }],
+            ['short page with storage reporting more keeps next', 2, { limit: 3 }, true,
+                { limit: 3, rowCount: 2, storageHasMore: true, nextOmitted: false, nextKept: true }],
+            ['empty page has no next to keep', 0, { limit: 3 }, false,
+                { limit: 3, rowCount: 0, storageHasMore: false, nextOmitted: true, nextKept: false }],
+            ['no limit logs a null limit', 2, {}, false,
+                { limit: null, rowCount: 2, storageHasMore: false, nextOmitted: false, nextKept: true }]
+        ])('logs the next link decision: %s', (name, count, originalOptions, storageHasMore, expectedArgs) => {
+            buildBundle({ count, originalOptions, omitNextOnShortPage: true, resourceCount: undefined, storageHasMore });
+
+            expect(logDebug).toHaveBeenCalledWith('Search page next link decision', { args: expectedArgs });
+        });
+
+        it('does not log the next link decision when the short-page check is off', () => {
+            buildBundle({ count: 2, originalOptions: { limit: 3 }, omitNextOnShortPage: false, resourceCount: undefined, storageHasMore: false });
+
+            expect(logDebug).not.toHaveBeenCalledWith('Search page next link decision', expect.anything());
         });
     });
 
