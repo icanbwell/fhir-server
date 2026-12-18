@@ -1538,6 +1538,20 @@ class ConfigManager {
     }
 
     /**
+     * Max uncompressed bytes of history messages per Kafka produce call. A produce call is also closed by
+     * RESOURCE_HISTORY_KAFKA_BATCH_SIZE, whichever limit is reached first. A single message larger than
+     * this is still sent, alone. The consumer (ClickPipes) stops reading a partition when one batch
+     * decompresses past its limit, so batches are bounded by size, not only by message count.
+     * Configuration: RESOURCE_HISTORY_KAFKA_BATCH_MAX_BYTES (default 4194304, 4 MiB). Anything that is
+     * not a positive integer falls back to the default.
+     * @return {number}
+     */
+    get resourceHistoryKafkaBatchMaxBytes() {
+        const value = parseInt(env.RESOURCE_HISTORY_KAFKA_BATCH_MAX_BYTES, 10);
+        return Number.isInteger(value) && value > 0 ? value : 4 * 1024 * 1024;
+    }
+
+    /**
      * Per-attempt timeout, in ms, for one Kafka produce call on the V2 cluster (AuditEvent ClickPipe path
      * and history). A timed-out send is not retried, because it may still deliver.
      * Configuration: KAFKA_PRODUCER_TIMEOUT_MS (default 10000). Anything that is not a positive
