@@ -7,6 +7,7 @@ const { MockS3Client } = require('../../../integration/export/mocks/s3Client');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { RequestSpecificCache } = require('../../../../utils/requestSpecificCache');
 const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
+const { HistoryKafkaProducer } = require('../../../../dataLayer/historyKafkaProducer');
 
 const COMPOSITION_CONFIG = [{ dataPath: '/section', blobMetaPath: '/_blobMeta' }];
 const THRESHOLD_BYTES = 2000;
@@ -243,5 +244,99 @@ describe('Base64DataManager: Composition section offload', () => {
 
         expect(binary.data).toBe('QQ==');
         expect(Object.keys(client.uploadedData)).toHaveLength(0);
+    });
+    describe('write paths', () => {
+        const offloaded = async (mgr, section) => {
+            const resource = makeComposition(section);
+            await mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r0' });
+            return resource;
+        };
+
+        test.each([
+            ['identical content reports no change', (section) => section, 0],
+            ['changed content reports one replace without the value', (section) => [...section, { title: 'extra' }], 1]
+        ])('reconcile with a merged section: %s', async (_name, change, patchCount) => {
+            const { mgr } = makeManager();
+            const section = bigSection();
+            const stored = await offloaded(mgr, section);
+            const finalResource = { ...stored };
+            const merged = { ...stored, section: change(section) };
+
+            const patches = await mgr.reconcileLeavesAsync(finalResource, stored, merged, true, { requestId: 'r1' });
+
+            expect(patches).toHaveLength(patchCount);
+            expect(finalResource.section).toStrictEqual(merged.section);
+            patches.forEach((patch) => expect(patch).toStrictEqual(
+                { op: 'replace', path: '/section', value: '<data_value>' }
+            ));
+        });
+
+        test('a PUT without a section removes the offloaded one', async () => {
+            const { mgr } = makeManager();
+            const stored = await offloaded(mgr, bigSection());
+            const finalResource = { ...stored };
+
+            const patches = await mgr.reconcileLeavesAsync(
+                finalResource, stored, { ...stored, section: undefined }, false, { requestId: 'r1' }
+            );
+
+            expect(patches).toStrictEqual([{ op: 'remove', path: '/section' }]);
+            expect(finalResource._blobMeta).toBeUndefined();
+        });
+
+        test('a partial merge hydrates the stored section only when the request brings one', async () => {
+            const { mgr, client } = makeManager();
+            const section = bigSection();
+            const stored = await offloaded(mgr, section);
+            const downloads = [];
+            const download = client.downloadAsync.bind(client);
+            client.downloadAsync = (key) => { downloads.push(key); return download(key); };
+
+            const omitted = { ...stored };
+            await mgr.hydrateStoredJsonLeavesAsync(omitted, { resourceType: 'Composition' }, { requestId: 'r1' });
+            expect(downloads).toHaveLength(0);
+            expect(omitted.section).toBeUndefined();
+
+            const brought = { ...stored };
+            await mgr.hydrateStoredJsonLeavesAsync(
+                brought, { resourceType: 'Composition', section: smallSection() }, { requestId: 'r1' }
+            );
+            expect(downloads).toHaveLength(1);
+            expect(brought.section).toStrictEqual(section);
+        });
+
+        test('the objects this request uploaded are deleted when the write fails', async () => {
+            const { mgr, client } = makeManager();
+            const requestInfo = { requestId: 'r-fail' };
+            const resource = makeComposition(bigSection());
+            await mgr.transformAsync(resource, BLOB_OP.INSERT, requestInfo);
+            expect(Object.keys(client.uploadedData)).toHaveLength(1);
+
+            await mgr.deleteOwnUploadedLiveObjectsAsync(resource, requestInfo, null);
+
+            expect(Object.keys(client.uploadedData)).toHaveLength(0);
+        });
+
+        test('the history document keeps the sidecar and no section, in the ClickHouse payload too', async () => {
+            const { mgr, client } = makeManager();
+            const requestInfo = { requestId: 'r-hist' };
+            const section = bigSection();
+            const resource = makeComposition(section, { meta: { versionId: '1', security: [] } });
+            await mgr.transformAsync(resource, BLOB_OP.INSERT, requestInfo);
+            const historyDocument = { id: resource._uuid, resource: { ...resource }, _recorded: new Date() };
+
+            await mgr.transformHistoryAsync(historyDocument, requestInfo);
+
+            const historyKey = `Composition_4_0_0_History/uuid-c1/${resource._blobMeta.hash}`;
+            expect(client.uploadedData[historyKey]).toBe(canonicalStringify(section));
+            const message = HistoryKafkaProducer.prototype._toMessage.call({}, {
+                resourceType: 'Composition', uuid: resource._uuid,
+                operation: { insertOne: { document: historyDocument } }
+            });
+            const row = JSON.parse(message.value);
+            expect(row.raw.resource.section).toBeUndefined();
+            expect(row.raw.resource._blobMeta.hash).toBe(resource._blobMeta.hash);
+            expect(message.value.length).toBeLessThan(2000);
+        });
     });
 });
