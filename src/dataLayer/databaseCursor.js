@@ -50,6 +50,12 @@ class DatabaseCursor {
          * @type {boolean}
          */
         this._empty = false;
+
+        /**
+         * set by a storage layer that knows rows remain beyond this page
+         * @type {boolean}
+         */
+        this._hasMore = false;
     }
 
     /**
@@ -234,6 +240,22 @@ class DatabaseCursor {
 
     setEmpty() {
         this._empty = true;
+    }
+
+    /**
+     * Records that the storage layer has rows beyond this page, even if fewer rows come back
+     * from this cursor (for example a ClickHouse page of ids re-fetched from Mongo)
+     */
+    setHasMore() {
+        this._hasMore = true;
+    }
+
+    /**
+     * Whether the storage layer reported rows beyond this page; false unless setHasMore was called
+     * @return {boolean}
+     */
+    hasMore() {
+        return this._hasMore;
     }
 
     /**

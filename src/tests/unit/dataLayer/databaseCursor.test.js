@@ -101,6 +101,17 @@ describe('DatabaseCursor', () => {
         });
     });
 
+    describe('hasMore', () => {
+        test('is false until the storage layer reports more rows', () => {
+            expect(dbCursor.hasMore()).toBe(false);
+        });
+
+        test('is true after setHasMore', () => {
+            dbCursor.setHasMore();
+            expect(dbCursor.hasMore()).toBe(true);
+        });
+    });
+
     describe('next', () => {
         test('returns document with resourceType added if missing', async () => {
             const cursorWithoutType = createMockCursor([

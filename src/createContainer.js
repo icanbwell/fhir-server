@@ -8,6 +8,11 @@ const {FastDatabaseBulkInserter} = require('./dataLayer/fastDatabaseBulkInserter
 const {DatabaseBulkLoader} = require('./dataLayer/databaseBulkLoader');
 const {DatabaseAttachmentManager} = require('./dataLayer/databaseAttachmentManager');
 const {Base64DataManager} = require('./dataLayer/base64DataManager');
+const {AttachmentScanManager} = require('./attachmentScan/attachmentScanManager');
+const {GuardedAttachmentScanner} = require('./attachmentScan/guardedAttachmentScanner');
+const {DocumentScannerClient} = require('./attachmentScan/documentScannerClient');
+const {ConcurrencyLimiter} = require('./attachmentScan/concurrencyLimiter');
+const {ScannerCircuitBreaker} = require('./attachmentScan/scannerCircuitBreaker');
 const {PostRequestProcessor} = require('./utils/postRequestProcessor');
 const {AuditLogger} = require('./utils/auditLogger');
 const {IndexManager} = require('./indexes/indexManager');
@@ -788,6 +793,7 @@ const createContainer = function () {
     container.register('adminBuilder', (c) => new AdminBuilder({
         insertBuilder: new InsertBuilder({ groupMemberMerger: c.groupMemberMerger }),
         smartMergeBuilder: new SmartMergeBuilder({
+            attachmentScanManager: c.attachmentScanManager,
             preSaveManager: c.preSaveManager,
             resourceMerger: c.resourceMerger,
             configManager: c.configManager,
@@ -796,6 +802,7 @@ const createContainer = function () {
             groupMemberMerger: c.groupMemberMerger
         }),
         replaceBuilder: new ReplaceBuilder({
+            attachmentScanManager: c.attachmentScanManager,
             resourceMerger: c.resourceMerger,
             databaseAttachmentManager: c.databaseAttachmentManager,
             base64DataManager: c.base64DataManager,
@@ -850,6 +857,7 @@ const createContainer = function () {
         }),
         buildDocumentStep: new BuildDocumentStep({
             builder: new SmartMergeBuilder({
+                attachmentScanManager: c.attachmentScanManager,
                 preSaveManager: c.preSaveManager,
                 resourceMerger: c.resourceMerger,
                 configManager: c.configManager,
@@ -871,6 +879,7 @@ const createContainer = function () {
             })
         }),
         attachmentsStep: new AttachmentsStep({
+            attachmentScanManager: c.attachmentScanManager,
             preSaveManager: c.preSaveManager,
             databaseAttachmentManager: c.databaseAttachmentManager,
             base64DataManager: c.base64DataManager,
@@ -933,6 +942,7 @@ const createContainer = function () {
                 }),
                 replace: new BuildDocumentStep({
                     builder: new ReplaceBuilder({
+                        attachmentScanManager: c.attachmentScanManager,
                         resourceMerger: c.resourceMerger,
                         databaseAttachmentManager: c.databaseAttachmentManager,
                         base64DataManager: c.base64DataManager,
@@ -980,6 +990,7 @@ const createContainer = function () {
             },
             attachments: {
                 alwaysCreateNew: new AttachmentsStep({
+                    attachmentScanManager: c.attachmentScanManager,
                     preSaveManager: c.preSaveManager,
                     databaseAttachmentManager: c.databaseAttachmentManager,
                     base64DataManager: c.base64DataManager,
@@ -1840,6 +1851,33 @@ const createContainer = function () {
         configManager: c.configManager,
         requestSpecificCache: c.requestSpecificCache,
         preSaveManager: c.preSaveManager
+    }));
+
+    container.register('attachmentScanner', (c) => {
+        const config = c.configManager.attachmentScanMode === 'off' ? null : c.configManager.attachmentScanConfig;
+        if (!config) {
+            // Scanning is off: the manager never calls a scanner, so none is built.
+            return { scanAsync: async () => ({ outcome: 'unavailable', signal: 'neutral' }) };
+        }
+        return new GuardedAttachmentScanner({
+            scanner: new DocumentScannerClient({ config }),
+            limiter: new ConcurrencyLimiter({
+                max: config.maxConcurrent,
+                maxPerKey: Math.min(config.maxConcurrentPerUser, config.maxConcurrent),
+                maxQueued: config.maxQueued,
+                maxQueuedPerKey: Math.min(config.maxQueuedPerUser, config.maxQueued)
+            }),
+            breaker: new ScannerCircuitBreaker({
+                failures: config.breakerFailures,
+                openMs: config.breakerOpenMs
+            })
+        });
+    });
+
+    container.register('attachmentScanManager', (c) => new AttachmentScanManager({
+        configManager: c.configManager,
+        attachmentScanner: c.attachmentScanner,
+        databaseAttachmentManager: c.databaseAttachmentManager
     }));
 
     container.register('customTracer', () => new CustomTracer());
