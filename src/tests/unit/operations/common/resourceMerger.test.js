@@ -512,7 +512,7 @@ describe('ResourceMerger', () => {
          * @param {function(Object): void} changeBody
          * @returns {Promise<{updatedResource: Object|null}>}
          */
-        const mergeComparingSentLabelsAsync = async (userType, changeBody) => {
+        const mergeComparingSentLabelsAsync = async (userType, changeBody, { taggedTypes = ['DiagnosticReport'], headers = {} } = {}) => {
             const currentResource = { ...stored([OWNER, AUTHORITY, ACCESS]), status: 'final' };
             const resourceToMerge = deepcopy(currentResource);
             changeBody(resourceToMerge);
@@ -521,10 +521,16 @@ describe('ResourceMerger', () => {
                 scope: 'user/*.* access/*.*',
                 requestId: 'request-1',
                 method: 'POST',
-                headers: {},
+                headers,
+                isUser: false,
                 userType
             });
-            return await resourceMerger.fastMergeResourceAsync({
+            const merger = new ResourceMerger({
+                preSaveManager: mockPreSaveManager,
+                configManager: { resourceTypesForUnclassifiedTagging: new Set(taggedTypes) },
+                groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
+            });
+            return await merger.fastMergeResourceAsync({
                 requestInfo,
                 currentResource,
                 resourceToMerge,
@@ -565,6 +571,17 @@ describe('ResourceMerger', () => {
                 expect(result.updatedResource).toBeNull();
             }
         );
+
+        it.each([
+            ['the type is not tagged', { taggedTypes: [] }],
+            ['the suppress header is honoured', { headers: { 'x-suppress-unclassified-tag': 'true' } }]
+        ])('does not compare labels as sent from fastMergeResourceAsync when %s', async (_name, options) => {
+            await mergeComparingSentLabelsAsync(undefined, () => {}, options);
+
+            const preSaveOptions = mockPreSaveManager.preSaveAsync.mock.calls.map(([args]) => args.options);
+            expect(preSaveOptions.length).toBeGreaterThan(0);
+            expect(preSaveOptions.every((o) => o.leaveSensitivityTags === false)).toBe(true);
+        });
     });
 
     describe('compareObjects', () => {
@@ -737,7 +754,10 @@ describe('ResourceMerger', () => {
         });
         const mergerIgnoring = (resourceTypes) => new ResourceMerger({
             preSaveManager: mockPreSaveManager,
-            configManager: { mergeIgnoreDateOnlyChangeResourceTypes: resourceTypes },
+            configManager: {
+                mergeIgnoreDateOnlyChangeResourceTypes: resourceTypes,
+                resourceTypesForUnclassifiedTagging: new Set(['Composition'])
+            },
             groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
         });
 

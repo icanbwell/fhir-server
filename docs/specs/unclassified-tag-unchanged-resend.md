@@ -38,9 +38,8 @@ that are saved are still decided in one place, `UnclassifiedSensitivityTagHandle
 
 ## Design
 
-- `SmartMergeBuilder.sensitivityLabelsReplacedOnSave` returns whether the type is tagged and the
-  suppress header is not honoured, and passes it to `fastMergeResourceAsync` as
-  `compareSentSensitivityLabels`.
+- `SmartMergeBuilder` passes `compareSentSensitivityLabels` to `fastMergeResourceAsync`, which
+  applies it when the type is tagged and the suppress header is not honoured.
 - `ResourceMerger.updateSensitivityTags` returns without changing anything when
   `preSaveOptions.leaveSensitivityTags` is true, as it does when `suppressUnclassifiedTag` is.
 - With `compareSentSensitivityLabels`, `fastMergeResourceAsync` uses
@@ -55,9 +54,6 @@ that are saved are still decided in one place, `UnclassifiedSensitivityTagHandle
   stored `meta.lastUpdated`) as changed.
 - Nothing else sets `leaveSensitivityTags` on `overWriteNonWritableFields`, so the early return
   changes no other flow.
-
-Change from the current branch: `sentTags`, `restoreSentSensitivityTags` and `sensitivityKeyOf` are
-removed.
 
 ## Cases
 
@@ -80,14 +76,14 @@ Same content, no header, unless the row says otherwise.
 
 - Unit: `updateSensitivityTags` leaves the labels as sent with `leaveSensitivityTags`, for a default
   and a delegated caller; `fastMergeResourceAsync` with `compareSentSensitivityLabels` returns an
-  update for a body that only adds a label and none for an identical body, for both callers. The
-  `restoreSentSensitivityTags` tests are removed with the method.
+  update for a body that only adds a label and none for an identical body, for both callers, and
+  does not compare labels as sent for an untagged type or an honoured header.
 - Unit: `fastMergeResourceAsync`, comparing labels as sent onto a Composition stored with only
-  `unclassified` and a Date `meta.lastUpdated`: only a new date, or a new date and a label, returns no update; a new date and a new title, or a new date
-  and a label for a type whose date changes count, return one.
+  `unclassified` and a Date `meta.lastUpdated`: only a new date, or a new date and a label, returns
+  no update; a new date and a new title, or a new date and a label for a type whose date changes
+  count, return one.
 - Integration (`unclassifiedTagOnUpdate`): rows for a label sent without the stored `id` and for a
-  delegate's label-only resend, both writing a version with `unclassified`; a Composition stored with
-  only `unclassified` resent with only a new date, or a new date and a label, writes no version and
-  keeps the stored date,
-  and one with a new date and a new title writes a version.
+  delegate's label-only resend, both writing a version with `unclassified`; a Composition stored
+  with only `unclassified` resent with only a new date, or a new date and a label, writes no version
+  and keeps the stored date, and one with a new date and a new title writes a version.
 - `delegated-writes.md` and `readme/unclassifiedDataTagging.md` describe the rule above.

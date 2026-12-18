@@ -420,6 +420,22 @@ class ResourceMerger {
     }
 
     /**
+     * Returns whether the sensitivity labels of a document of this type are replaced with only
+     * `unclassified` on save for the request: the type is tagged `unclassified` on write and the
+     * suppress header is not honoured.
+     * @param {Object} params
+     * @param {string} params.resourceType
+     * @param {PreSaveOptions} params.preSaveOptions the request's options
+     * @returns {boolean}
+     */
+    sensitivityLabelsReplacedOnSave ({ resourceType, preSaveOptions }) {
+        return (
+            this.configManager?.resourceTypesForUnclassifiedTagging?.has(resourceType) === true &&
+            preSaveOptions.suppressUnclassifiedTag !== true
+        );
+    }
+
+    /**
      * Returns whether saving the merged resource gives the stored one back for a caller whose labels
      * are replaced by only `unclassified` on save: the stored labels are exactly `unclassified` and,
      * leaving the sensitivity labels out, `compareObjects` finds no change between the same
@@ -525,9 +541,9 @@ class ResourceMerger {
      * @param {boolean|undefined} [keepMergedObject] also return `mergedObject`: the merge before the internal fields are
      *        removed, so each array element still has its own `_blobMeta`
      * @param {boolean|undefined} [compareSentSensitivityLabels] compare the update with its sensitivity labels as
-     *        sent, for a caller whose labels are replaced on save: the preSave runs and `overWriteNonWritableFields`
-     *        get `PreSaveOptions.forStoredCopy`, whose `leaveSensitivityTags` leaves the labels alone. The document
-     *        that is saved still gets its labels from the preSave the write runs on it
+     *        sent when they are replaced on save (a tagged type, suppress header not honoured): the preSave runs and
+     *        `overWriteNonWritableFields` get `PreSaveOptions.forStoredCopy`, whose `leaveSensitivityTags` leaves the
+     *        labels alone. The document that is saved still gets its labels from the preSave the write runs on it
      * @returns {Promise<{updatedResource:Resource|null, mergedObject?: Object}>} the merged resource, or null if there were no changes
      */
     async fastMergeResourceAsync (
@@ -545,9 +561,12 @@ class ResourceMerger {
         }
     ) {
         assertTypeEquals(requestInfo, FhirRequestInfo);
-        const preSaveOptions = compareSentSensitivityLabels
-            ? PreSaveOptions.forStoredCopy(requestInfo)
-            : PreSaveOptions.fromRequestInfo(requestInfo);
+        const requestOptions = PreSaveOptions.fromRequestInfo(requestInfo);
+        const comparingSentLabels = compareSentSensitivityLabels === true && this.sensitivityLabelsReplacedOnSave({
+            resourceType: resourceToMerge.resourceType,
+            preSaveOptions: requestOptions
+        });
+        const preSaveOptions = comparingSentLabels ? PreSaveOptions.forStoredCopy(requestInfo) : requestOptions;
         // confirm the resource has been run through preSave
         if (!resourceToMerge._uuid) {
             resourceToMerge = await this.preSaveManager.preSaveAsync({ resource: resourceToMerge, options: preSaveOptions });
@@ -671,7 +690,7 @@ class ResourceMerger {
         // replaces them with `unclassified` again.
         const noChange = patchContent.length === 0 && base64Patches.length === 0;
         const savesStoredBack =
-            compareSentSensitivityLabels &&
+            comparingSentLabels &&
             base64Patches.length === 0 &&
             this.savesAsStored({
                 currentObject: currentResourceWithAttachmentData,
