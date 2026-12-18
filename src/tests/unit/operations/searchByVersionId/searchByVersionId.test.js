@@ -253,6 +253,44 @@ describe('SearchByVersionIdOperation', () => {
             expect(result.id).toBe('test-id');
         });
 
+        test('rehydrates externalized fields (as a history read) before enrichment', async () => {
+            const callOrder = [];
+            mocks.databaseAttachmentManager.transformAttachments = jest.fn((doc) => {
+                callOrder.push('attachments');
+                return Promise.resolve(doc);
+            });
+            mocks.base64DataManager.transformAsync = jest.fn((doc) => {
+                callOrder.push('base64');
+                return Promise.resolve({ ...doc, hydrated: true });
+            });
+            let enrichedInput;
+            mocks.enrichmentManager.enrichAsync = jest.fn(({ resources }) => {
+                callOrder.push('enrich');
+                enrichedInput = resources[0];
+                return Promise.resolve(resources);
+            });
+            mocks.databaseHistoryFactory.createDatabaseHistoryManager.mockReturnValue({
+                findOneAsync: jest.fn().mockResolvedValue({
+                    resource: { id: 'test-id', _uuid: 'uuid-1', resourceType: 'Patient', meta: { versionId: '2' } },
+                    collectionName: 'Patient_4_0_0_History'
+                })
+            });
+            const requestInfo = {
+                user: 'admin', scope: 'user/*.read', requestId: 'r1', isUser: false,
+                personIdFromJwtToken: null, actor: null, userType: 'user'
+            };
+
+            await searchByVersionIdOp.searchByVersionIdAsync({
+                requestInfo, parsedArgs: mockParsedArgs, resourceType: 'Patient'
+            });
+
+            expect(callOrder).toStrictEqual(['attachments', 'base64', 'enrich']);
+            expect(mocks.base64DataManager.transformAsync).toHaveBeenCalledWith(
+                expect.anything(), expect.anything(), undefined, { historyRead: true }
+            );
+            expect(enrichedInput.hydrated).toBe(true);
+        });
+
         test.each([
             ['Patient', 1],
             ['AuditEvent', 0]

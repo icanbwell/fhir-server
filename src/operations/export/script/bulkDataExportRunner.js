@@ -603,12 +603,12 @@ class BulkDataExportRunner {
      * @returns {Promise<Object>}
      */
     async serializeExportDoc({ doc, resourceType, parsedArgs, isProjected }) {
-        let resource = doc;
+        // Rehydrate externalized fields first so enrichment sees the real field value.
+        let resource = await this.databaseAttachmentManager.transformAttachments(doc, GRIDFS.RETRIEVE);
+        resource = await this.base64DataManager.transformAsync(resource, BLOB_OP.RETRIEVE);
         if (!isProjected) {
             await this.enrichmentManager.enrichAsync({ resources: [resource], parsedArgs });
         }
-        resource = await this.databaseAttachmentManager.transformAttachments(resource, GRIDFS.RETRIEVE);
-        resource = await this.base64DataManager.transformAsync(resource, BLOB_OP.RETRIEVE);
         return FhirResourceSerializer.serializeByResourceType(resource, resourceType);
     }
 
