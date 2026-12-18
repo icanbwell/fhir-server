@@ -912,6 +912,20 @@ describe('ConfigManager — env var matrix (set / unset / empty / malformed)', (
         });
     });
 
+    describe('omitNextOnShortPage', () => {
+        test.each([
+            [undefined, false],
+            ['', false],
+            ['0', false],
+            ['false', false],
+            ['1', true],
+            ['true', true]
+        ])('OMIT_NEXT_ON_SHORT_PAGE=%s gives %s', (value, expected) => {
+            setEnv('OMIT_NEXT_ON_SHORT_PAGE', value);
+            expect(new ConfigManager().omitNextOnShortPage).toBe(expected);
+        });
+    });
+
     describe('isAtlasSearchEnabled(resourceType)', () => {
         test('is gated independently per resource type and is false for every unsupported type', () => {
             setEnv('ATLAS_SEARCH_ENABLED_PATIENT', '1');
