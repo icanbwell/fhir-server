@@ -15,6 +15,7 @@ const { logWarn, logError } = require('../operations/common/logging');
 const { SecurityTagSystem } = require('./securityTagSystem');
 const { CRUDS_LETTERS } = require('../operations/security/smartScopeParser');
 const { allowDecision, refuseDecision, DELEGATED_ACCESS_REASON } = require('./delegatedAccessDecision');
+const { ForbiddenError } = require('./httpErrors');
 const {
     parseWriteFilter,
     mergeWriteFilterParses,
@@ -250,7 +251,8 @@ class DelegatedAccessRulesManager {
         }
 
         // An Organization actor's Consent is org-level (no `patient` field), so it can never
-        // pass the grantor check below. Skip the lookup and trust the login-time check.
+        // pass the grantor check below. Skip the lookup: authentication already read and checked
+        // it for this request (resolvePurposeOfEventCodesAsync).
         if (actor.isOrganizationActor === true) {
             const filteringRules = {
                 consentId: null,
@@ -392,21 +394,13 @@ class DelegatedAccessRulesManager {
         if (!hasAllowedCategory) {
             return deny(DELEGATED_CONSENT_REFUSAL_REASON.CATEGORY_NOT_ALLOWED);
         }
-        // A present but empty or unparseable date fails its check, as the old `$exists` query did.
-        const { start, end } = consent.provision.period || {};
-        if (start === undefined && end === undefined) {
-            return deny(DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_MISSING);
-        }
-        const startTime = start === undefined ? undefined : Date.parse(start);
-        const endTime = end === undefined ? undefined : Date.parse(end);
-        if (Number.isNaN(startTime) || Number.isNaN(endTime)) {
-            return deny(DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_INVALID);
-        }
-        if (startTime !== undefined && startTime > now.getTime()) {
-            return deny(DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_NOT_STARTED);
-        }
-        if (endTime !== undefined && endTime < now.getTime()) {
-            return deny(DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_ENDED);
+        const periodRefusalReason = DelegatedAccessRulesManager.getPeriodRefusalReason({
+            period: consent.provision.period,
+            now,
+            isPeriodRequired: true
+        });
+        if (periodRefusalReason) {
+            return deny(periodRefusalReason);
         }
         if (!DelegatedAccessRulesManager.referenceMatches(
             consent.patient,
@@ -421,6 +415,70 @@ class DelegatedAccessRulesManager {
             return deny(DELEGATED_CONSENT_REFUSAL_REASON.ACTOR_MISMATCH);
         }
         return true;
+    }
+
+    /**
+     * Why a Consent's `provision.period` does not cover `now`, or null when it does. A present but
+     * empty or unparseable date fails, as the old `$exists` query did. A missing period is refused
+     * only when `isPeriodRequired`; otherwise it is unbounded.
+     * @param {Object} params
+     * @param {{start?: string, end?: string}|undefined} params.period
+     * @param {Date} params.now
+     * @param {boolean} params.isPeriodRequired
+     * @return {string|null}
+     */
+    static getPeriodRefusalReason({ period, now, isPeriodRequired }) {
+        const { start, end } = period || {};
+        if (start === undefined && end === undefined) {
+            return isPeriodRequired ? DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_MISSING : null;
+        }
+        const startTime = start === undefined ? undefined : Date.parse(start);
+        const endTime = end === undefined ? undefined : Date.parse(end);
+        if (Number.isNaN(startTime) || Number.isNaN(endTime)) {
+            return DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_INVALID;
+        }
+        if (startTime !== undefined && startTime > now.getTime()) {
+            return DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_NOT_STARTED;
+        }
+        if (endTime !== undefined && endTime < now.getTime()) {
+            return DELEGATED_CONSENT_REFUSAL_REASON.PERIOD_ENDED;
+        }
+        return null;
+    }
+
+    /**
+     * Why an Organization actor's attestation Consent no longer grants access, or null when it
+     * does. The token was minted against this Consent, so this re-checks only what can change
+     * after minting. There is no grantor check: the attestation is org-level and has no `patient`.
+     * A missing period is unbounded, as the identity gateway treats it.
+     * @param {Object} params
+     * @param {Object} params.consent
+     * @param {string} params.actorReference - `act.reference` from the token
+     * @param {Date} params.now
+     * @return {string|null}
+     */
+    getOrganizationConsentRefusalReason({ consent, actorReference, now }) {
+        if (consent.status !== 'active') {
+            return DELEGATED_CONSENT_REFUSAL_REASON.CONSENT_NOT_ACTIVE;
+        }
+        if (consent.provision?.type !== 'permit') {
+            return DELEGATED_CONSENT_REFUSAL_REASON.PROVISION_NOT_PERMIT;
+        }
+        const periodRefusalReason = DelegatedAccessRulesManager.getPeriodRefusalReason({
+            period: consent.provision.period,
+            now,
+            isPeriodRequired: false
+        });
+        if (periodRefusalReason) {
+            return periodRefusalReason;
+        }
+        const consentActors = Array.isArray(consent.provision.actor) ? consent.provision.actor : [];
+        if (!consentActors.some(
+            (consentActor) => DelegatedAccessRulesManager.referenceMatches(consentActor?.reference, actorReference)
+        )) {
+            return DELEGATED_CONSENT_REFUSAL_REASON.ACTOR_MISMATCH;
+        }
+        return null;
     }
 
     /**
@@ -742,13 +800,16 @@ class DelegatedAccessRulesManager {
      *
      * When `actor` is an Organization actor and a Consent is resolved, sets `actor.allowedConnectionTypes` to the
      * union of the Consents' `connectionType` securityLabel codes. It is `[]` (no data) when no
-     * Consent lists a connection type or any label is malformed.
+     * Consent lists a connection type or any label is malformed. Each Consent must also still
+     * grant the Organization access (see getOrganizationConsentRefusalReason); otherwise rejects
+     * with a ForbiddenError whose `reason` is the refusal reason.
      *
      * @param {Object} params
      * @param {string[]|null} [params.entitlements]
      * @param {string} [params.base_version]
      * @param {import('./fhirRequestInfo').JwtActor} [params.actor]
      * @return {Promise<string[]|null>}
+     * @throws {ForbiddenError} when an Organization actor's Consent no longer grants access
      */
     async resolvePurposeOfEventCodesAsync({ entitlements, base_version = '4_0_0', actor }) {
         if (!Array.isArray(entitlements) || entitlements.length === 0) {
@@ -763,10 +824,16 @@ class DelegatedAccessRulesManager {
             if (DelegatedAccessRulesManager.isConsentReference(entitlement)) {
                 const resolved = await this.resolveEntitlementConsentAsync({
                     consentReference: entitlement,
-                    base_version
+                    base_version,
+                    actor
                 });
                 if (resolved === null) {
                     return null;
+                }
+                if (resolved.refusalReason) {
+                    throw new ForbiddenError('User does not have valid permission for delegated access', {
+                        reason: resolved.refusalReason
+                    });
                 }
                 resolvedCodes.push(...resolved.purposeCodes);
                 allowedConnectionTypes ??= new Set();
@@ -823,7 +890,8 @@ class DelegatedAccessRulesManager {
 
     /**
      * Dereferences a `Consent/<id>` reference and returns its `provision.purpose` codes and
-     * `connectionType` securityLabels.
+     * `connectionType` securityLabels. For an Organization actor, `refusalReason` says why the
+     * Consent no longer grants access (logged here), or is null when it does.
      *
      * `null` = can't resolve (not found, or ambiguous bare-id match) -- distinct from empty
      * `purposeCodes` (found, no purpose codes). Rethrows transient lookup errors (isTransient/503
@@ -832,9 +900,14 @@ class DelegatedAccessRulesManager {
      * @param {Object} params
      * @param {string} params.consentReference
      * @param {string} params.base_version
-     * @return {Promise<{ purposeCodes: string[], connectionTypes: { codes: string[], malformed: boolean } | null } | null>}
+     * @param {import('./fhirRequestInfo').JwtActor} [params.actor]
+     * @return {Promise<{
+     *  purposeCodes: string[],
+     *  connectionTypes: { codes: string[], malformed: boolean } | null,
+     *  refusalReason: string|null
+     * } | null>}
      */
-    async resolveEntitlementConsentAsync({ consentReference, base_version }) {
+    async resolveEntitlementConsentAsync({ consentReference, base_version, actor }) {
         return await this.customTracer.trace({
             name: 'DelegatedAccessRulesManager.resolveEntitlementConsentAsync',
             func: async () => {
@@ -860,12 +933,27 @@ class DelegatedAccessRulesManager {
                 }
 
                 const [consent] = consents;
+                const refusalReason = actor?.isOrganizationActor === true
+                    ? this.getOrganizationConsentRefusalReason({
+                        consent,
+                        actorReference: actor.reference,
+                        now: new Date()
+                    })
+                    : null;
+                if (refusalReason) {
+                    logWarn('Delegated Consent refused', {
+                        source: 'DelegatedAccessRulesManager.resolveEntitlementConsentAsync',
+                        reason: refusalReason,
+                        args: { consentReference }
+                    });
+                }
                 const purposeCodings = consent.provision?.purpose;
                 return {
                     purposeCodes: Array.isArray(purposeCodings)
                         ? purposeCodings.map(coding => coding?.code).filter(Boolean)
                         : [],
-                    connectionTypes: this.parseConnectionTypeLabels({ consent })
+                    connectionTypes: this.parseConnectionTypeLabels({ consent }),
+                    refusalReason
                 };
             }
         });

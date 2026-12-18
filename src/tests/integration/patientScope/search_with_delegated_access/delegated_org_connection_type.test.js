@@ -5,7 +5,8 @@ const {
     commonAfterEach,
     getHeaders,
     createTestRequest,
-    getHeadersWithCustomPayload
+    getHeadersWithCustomPayload,
+    getTestContainer
 } = require('../../common');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { DatabaseCursor } = require('../../../../dataLayer/databaseCursor');
@@ -268,6 +269,103 @@ describe('Delegated Organization actor connection-type filtering', () => {
 
         expect(resp.status).toBe(403);
         expect(resp.body.issue[0].details.text).toBe('delegatedOrganizationActor does not have access to this endpoint');
+    });
+});
+
+describe('Delegated Organization actor attestation is checked on each request', () => {
+    const OTHER_ORG_ID = '2a1f0e9d-8c7b-4a65-9432-10fedcba9876';
+
+    beforeEach(async () => {
+        await commonBeforeEach();
+    });
+
+    afterEach(async () => {
+        await commonAfterEach();
+        jest.restoreAllMocks();
+    });
+
+    // PUT replaces the Consent; $merge would merge provision.actor instead of replacing it.
+    const putConsent = async (request, consent) => {
+        const resp = await request.put(`/4_0_0/Consent/${CONSENT_ID}`).send(consent).set(getHeaders());
+        expect([200, 201]).toContain(resp.status);
+    };
+
+    const getEverything = (request) => request
+        .get(`/4_0_0/Person/${CLIENT_PERSON_ID}/$everything`)
+        .set(getHeadersWithCustomPayload(delegatedOrgPayload));
+
+    test.each([
+        ['revoked', (c) => { c.status = 'inactive'; }, 'consent_not_active'],
+        ['expired', (c) => { c.provision.period.end = '2025-06-01T00:00:00.000Z'; }, 'period_ended'],
+        ['not yet started', (c) => { c.provision.period.start = '2099-01-01T00:00:00.000Z'; }, 'period_not_started'],
+        ['changed to deny', (c) => { c.provision.type = 'deny'; }, 'provision_not_permit'],
+        [
+            'moved to another Organization',
+            (c) => { c.provision.actor[0].reference.reference = `Organization/${OTHER_ORG_ID}`; },
+            'actor_mismatch'
+        ]
+    ])('a token served while the attestation was valid is refused with 403 once it is %s', async (_label, mutate, reason) => {
+        const request = await createTestRequest((c) => {
+            c.register('configManager', () => new MockConfigManager());
+            return c;
+        });
+        const consent = clientConsent([{ system: connectionTypeSystem, code: 'treatment' }]);
+        const fixtures = [
+            ['Person', clientPerson],
+            ['Patient', patient(TREATMENT_PATIENT_ID, 'client', 'treatment')],
+            ['Observation', observation(OBS_TREATMENT_ID, TREATMENT_PATIENT_ID, 'client', 'treatment')]
+        ];
+        for (const [resourceType, body] of fixtures) {
+            const resp = await request.post(`/4_0_0/${resourceType}/1/$merge?validate=true`).send(body).set(getHeaders());
+            // noinspection JSUnresolvedFunction
+            expect(resp).toHaveMergeResponse({ created: true });
+        }
+        await putConsent(request, consent);
+
+        const servedResp = await getEverything(request);
+        expect(servedResp.status).toBe(200);
+        expect(servedResp.body.entry.map((e) => e.resource.id)).toContain(OBS_TREATMENT_ID);
+
+        mutate(consent);
+        await putConsent(request, consent);
+        const errorAuditSpy = jest.spyOn(getTestContainer().auditLogger, 'logErrorAuditEntryAsync');
+
+        const refusedResp = await getEverything(request);
+        // The app-level audit runs when the response finishes, which can be after it is received.
+        for (let i = 0; i < 50 && errorAuditSpy.mock.calls.length === 0; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+
+        expect(refusedResp.status).toBe(403);
+        expect(refusedResp.body.resourceType).toBe('OperationOutcome');
+        expect(JSON.stringify(refusedResp.body)).not.toContain(reason);
+        expect(errorAuditSpy).toHaveBeenCalledTimes(1);
+        expect(errorAuditSpy).toHaveBeenCalledWith(expect.objectContaining({
+            errorCode: 403,
+            errorMessage: `Forbidden: ${reason}`
+        }));
+    });
+
+    test('an attestation with no provision.period is served, as the identity gateway accepts it', async () => {
+        const request = await createTestRequest((c) => {
+            c.register('configManager', () => new MockConfigManager());
+            return c;
+        });
+        const consent = clientConsent([{ system: connectionTypeSystem, code: 'treatment' }]);
+        delete consent.provision.period;
+        for (const [resourceType, body] of [
+            ['Person', clientPerson],
+            ['Patient', patient(TREATMENT_PATIENT_ID, 'client', 'treatment')],
+            ['Consent', consent]
+        ]) {
+            const resp = await request.post(`/4_0_0/${resourceType}/1/$merge?validate=true`).send(body).set(getHeaders());
+            // noinspection JSUnresolvedFunction
+            expect(resp).toHaveMergeResponse({ created: true });
+        }
+
+        const resp = await getEverything(request);
+
+        expect(resp.status).toBe(200);
     });
 });
 
