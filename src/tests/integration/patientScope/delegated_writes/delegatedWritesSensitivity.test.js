@@ -24,6 +24,7 @@ const {
     seedAsync,
     readStoredAsync,
     sensitivityCodes,
+    singleMergeEntry,
     UPDATE_WRITES,
     ALL_WRITES,
     writeOutcome
@@ -265,6 +266,25 @@ describe('Delegated writes and sensitivity labels, writes flag on', () => {
             const saved = await readStoredAsync('QuestionnaireResponse', stored.id);
             expect(saved.status).toBe('amended');
             expect(sensitivityCodes(saved)).toEqual([UNCLASSIFIED]);
+        });
+
+        test.each([
+            ['the same body', [], false, []],
+            ['the same body with a label', [LABEL.HIVST], true, [UNCLASSIFIED]]
+        ])('$merge that resends %s onto a resource stored with no label', async (_name, labels, written, codes) => {
+            const stored = questionnaireResponse();
+            await seedAsync(request, { resources: [stored] });
+
+            const resp = await request
+                .post('/4_0_0/QuestionnaireResponse/$merge')
+                .send(questionnaireResponse({ labels }))
+                .set(delegatedHeaders());
+
+            expect(writeOutcome('merge', resp)).toEqual(ALLOWED);
+            expect(singleMergeEntry(resp).updated).toBe(written);
+            const saved = await readStoredAsync('QuestionnaireResponse', stored.id);
+            expect(saved.meta.versionId).toBe(written ? '2' : '1');
+            expect(sensitivityCodes(saved)).toEqual(codes);
         });
     });
 
