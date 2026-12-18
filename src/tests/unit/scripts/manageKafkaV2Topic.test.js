@@ -29,6 +29,8 @@ function buildFakeAdmin (overrides = {}) {
         describeConfigs: jest.fn().mockResolvedValue({ resources: [{ configEntries: [] }] }),
         alterConfigs: jest.fn().mockResolvedValue(undefined),
         createPartitions: jest.fn().mockResolvedValue(true),
+        fetchTopicOffsets: jest.fn().mockResolvedValue([]),
+        fetchOffsets: jest.fn().mockResolvedValue([]),
         ...overrides
     };
 }
@@ -373,6 +375,98 @@ describe('scripts/manageKafkaV2Topic.js', () => {
         });
     });
 
+    describe('showKafkaTopicOffsets', () => {
+        const topicOffsets = [
+            { partition: 1, offset: '120', high: '120', low: '10' },
+            { partition: 0, offset: '100', high: '100', low: '0' },
+            { partition: 2, offset: '50', high: '50', low: '5' }
+        ];
+        const offsetsLog = (logMocks) => logMocks.logInfo.mock.calls.find((call) => call[0].includes('Topic offsets'))[1];
+
+        test('reports earliest and latest offset per partition, sorted, without a group', async () => {
+            const fakeAdmin = buildFakeAdmin({ fetchTopicOffsets: jest.fn().mockResolvedValue(topicOffsets) });
+            const { scriptModule, MockConfigManager, logMocks } = loadScript(fakeAdmin);
+
+            await scriptModule.showKafkaTopicOffsets(new MockConfigManager(), 'fhir_server.x');
+
+            expect(fakeAdmin.fetchTopicOffsets).toHaveBeenCalledWith('fhir_server.x');
+            expect(fakeAdmin.fetchOffsets).not.toHaveBeenCalled();
+            const logged = offsetsLog(logMocks);
+            expect(logged.partitions.map((p) => p.partitionId)).toEqual([0, 1, 2]);
+            expect(logged.partitions[0]).toEqual({
+                partitionId: 0, earliestOffset: 0, latestOffset: 100, committedOffset: null, lag: null
+            });
+            expect(logged.totalLag).toBeUndefined();
+            expect(fakeAdmin.disconnect).toHaveBeenCalledTimes(1);
+        });
+
+        test.each([
+            ['committed behind latest', '90', 10],
+            ['fully caught up', '100', 0],
+            ['no committed offset (-1)', '-1', null]
+        ])('computes lag for partition 0 when %s', async (_name, committed, expectedLag) => {
+            const fakeAdmin = buildFakeAdmin({
+                fetchTopicOffsets: jest.fn().mockResolvedValue([topicOffsets[1]]),
+                fetchOffsets: jest.fn().mockResolvedValue([{ topic: 'fhir_server.x', partitions: [{ partition: 0, offset: committed }] }])
+            });
+            const { scriptModule, MockConfigManager, logMocks } = loadScript(fakeAdmin);
+
+            await scriptModule.showKafkaTopicOffsets(new MockConfigManager(), 'fhir_server.x', 'group-1');
+
+            expect(fakeAdmin.fetchOffsets).toHaveBeenCalledWith({ groupId: 'group-1', topics: ['fhir_server.x'] });
+            expect(offsetsLog(logMocks).partitions[0].lag).toBe(expectedLag);
+        });
+
+        test('sums lag across partitions into totalLag', async () => {
+            const fakeAdmin = buildFakeAdmin({
+                fetchTopicOffsets: jest.fn().mockResolvedValue(topicOffsets),
+                fetchOffsets: jest.fn().mockResolvedValue([{
+                    topic: 'fhir_server.x',
+                    partitions: [{ partition: 0, offset: '100' }, { partition: 1, offset: '20' }, { partition: 2, offset: '-1' }]
+                }])
+            });
+            const { scriptModule, MockConfigManager, logMocks } = loadScript(fakeAdmin);
+
+            await scriptModule.showKafkaTopicOffsets(new MockConfigManager(), 'fhir_server.x', 'group-1');
+
+            expect(offsetsLog(logMocks).totalLag).toBe(100);
+        });
+
+        test('still reports topic offsets when the committed offsets cannot be read', async () => {
+            const fakeAdmin = buildFakeAdmin({
+                fetchTopicOffsets: jest.fn().mockResolvedValue(topicOffsets),
+                fetchOffsets: jest.fn().mockRejectedValue(new Error('not authorized'))
+            });
+            const { scriptModule, MockConfigManager, logMocks } = loadScript(fakeAdmin);
+
+            await scriptModule.showKafkaTopicOffsets(new MockConfigManager(), 'fhir_server.x', 'group-1');
+
+            const logged = offsetsLog(logMocks);
+            expect(logged.groupError).toBe('not authorized');
+            expect(logged.totalLag).toBeUndefined();
+            expect(logged.partitions).toHaveLength(3);
+            expect(logMocks.logWarn).toHaveBeenCalled();
+        });
+
+        test('treats UNKNOWN_TOPIC_OR_PARTITION as "does not exist" and does not rethrow', async () => {
+            const notFoundError = Object.assign(new Error('not found'), { type: 'UNKNOWN_TOPIC_OR_PARTITION' });
+            const fakeAdmin = buildFakeAdmin({ fetchTopicOffsets: jest.fn().mockRejectedValue(notFoundError) });
+            const { scriptModule, MockConfigManager, logMocks } = loadScript(fakeAdmin);
+
+            await expect(scriptModule.showKafkaTopicOffsets(new MockConfigManager(), 'fhir_server.x')).resolves.toBeUndefined();
+            expect(logMocks.logWarn).toHaveBeenCalled();
+            expect(fakeAdmin.disconnect).toHaveBeenCalledTimes(1);
+        });
+
+        test('rethrows other errors and still disconnects', async () => {
+            const fakeAdmin = buildFakeAdmin({ fetchTopicOffsets: jest.fn().mockRejectedValue(new Error('boom')) });
+            const { scriptModule, MockConfigManager } = loadScript(fakeAdmin);
+
+            await expect(scriptModule.showKafkaTopicOffsets(new MockConfigManager(), 'fhir_server.x')).rejects.toThrow('boom');
+            expect(fakeAdmin.disconnect).toHaveBeenCalledTimes(1);
+        });
+    });
+
     describe('deleteKafkaTopic', () => {
         test('deletes the topic and disconnects', async () => {
             const fakeAdmin = buildFakeAdmin();
@@ -430,6 +524,19 @@ describe('scripts/manageKafkaV2Topic.js', () => {
 
             expect(fakeAdmin.deleteTopics).toHaveBeenCalledWith({ topics: ['fhir_server.auditevents'], timeout: 30_000 });
             expect(fakeAdmin.createTopics).not.toHaveBeenCalled();
+        });
+
+        test('routes to showKafkaTopicOffsets with the prefixed topic and the --group when --offsets is set', async () => {
+            process.argv = ['node', 'manageKafkaV2Topic.js', '--topic', 'resource-history.events', '--offsets', '--group', 'group-1'];
+            const fakeAdmin = buildFakeAdmin();
+            const { scriptModule } = loadScript(fakeAdmin);
+
+            await scriptModule.main();
+
+            expect(fakeAdmin.fetchTopicOffsets).toHaveBeenCalledWith('fhir_server.resource-history.events');
+            expect(fakeAdmin.fetchOffsets).toHaveBeenCalledWith({ groupId: 'group-1', topics: ['fhir_server.resource-history.events'] });
+            expect(fakeAdmin.createTopics).not.toHaveBeenCalled();
+            expect(fakeAdmin.fetchTopicMetadata).not.toHaveBeenCalled();
         });
 
         test('routes to describeKafkaTopic when --describe is set', async () => {

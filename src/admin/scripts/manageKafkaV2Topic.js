@@ -14,7 +14,7 @@
  *   KAFKA_V2_AUTH_TYPE       'iam' for MSK IAM, plus KAFKA_V2_AWS_REGION
  *
  * Usage:
- *   node src/admin/scripts/manageKafkaV2Topic.js --topic <name> [--describe | --delete | --update]
+ *   node src/admin/scripts/manageKafkaV2Topic.js --topic <name> [--describe | --offsets | --delete | --update]
  *
  * All topics are namespaced under the `fhir_server.` prefix. You may pass the
  * short name (`auditevents`) or the fully-qualified name
@@ -24,6 +24,11 @@
  *   --topic       (required) topic name to manage (prefixed with fhir_server.)
  *   --describe     describe the topic's partition metadata and its retention.ms /
  *                  max.message.bytes (value and source) instead of creating
+ *   --offsets      show, per partition, the earliest and latest offset and, with --group, the
+ *                  consumer group's committed offset and lag (latest - committed). Read-only; logs
+ *                  offsets only, never message contents. Needs kafka-cluster:DescribeGroup on the
+ *                  group for the committed offsets; without it the topic offsets are still shown.
+ *   --group        consumer group id to read committed offsets for (used with --offsets)
  *   --delete       delete the topic instead of creating
  *   --update       update retention.ms and/or max.message.bytes on an existing topic, keeping its
  *                  other overrides. Only the flags you pass are changed; with neither flag,
@@ -44,6 +49,7 @@
  * Examples:
  *   node src/admin/scripts/manageKafkaV2Topic.js --topic auditevents            # fhir_server.auditevents
  *   node src/admin/scripts/manageKafkaV2Topic.js --topic auditevents --describe
+ *   node src/admin/scripts/manageKafkaV2Topic.js --topic resource-history.events --offsets --group fhir_server-resource-history
  *   node src/admin/scripts/manageKafkaV2Topic.js --topic auditevents --delete
  *   node src/admin/scripts/manageKafkaV2Topic.js --topic auditevents --update --max-message-bytes 4194304
  *   node src/admin/scripts/manageKafkaV2Topic.js --topic resource-history.events --update --retention-ms 1209600000
@@ -419,6 +425,70 @@ async function describeKafkaTopic(configManager, topicName) {
 }
 
 /**
+ * Reads, per partition, the earliest and latest offset of a topic and, when a consumer group is
+ * given, the group's committed offset and its lag (latest - committed). A partition the group has
+ * not committed to (kafka reports -1) has a null committed offset and lag. Read-only; only
+ * offsets are logged. If the committed offsets cannot be read (e.g. the role lacks DescribeGroup)
+ * the topic offsets are still reported, with the reason in groupError.
+ * @param {ConfigManager} configManager
+ * @param {string} topicName
+ * @param {string} [groupId]
+ */
+async function showKafkaTopicOffsets(configManager, topicName, groupId) {
+    const admin = await connectAdmin(configManager);
+    try {
+        log.info('Reading Kafka topic offsets', { topicName, groupId });
+        const topicOffsets = await admin.fetchTopicOffsets(topicName);
+
+        const committedByPartition = new Map();
+        let groupError;
+        if (groupId) {
+            try {
+                const [groupTopic] = await admin.fetchOffsets({ groupId, topics: [topicName] });
+                for (const p of groupTopic ? groupTopic.partitions : []) {
+                    committedByPartition.set(p.partition, Number(p.offset));
+                }
+            } catch (err) {
+                groupError = err.message;
+                log.warn('Could not read committed offsets', { topicName, groupId, error: err.message });
+            }
+        }
+
+        const partitions = topicOffsets
+            .map((p) => {
+                const latestOffset = Number(p.high);
+                const committed = committedByPartition.get(p.partition);
+                const hasCommitted = committed !== undefined && committed >= 0;
+                return {
+                    partitionId: p.partition,
+                    earliestOffset: Number(p.low),
+                    latestOffset,
+                    committedOffset: hasCommitted ? committed : null,
+                    lag: hasCommitted ? latestOffset - committed : null
+                };
+            })
+            .sort((a, b) => a.partitionId - b.partitionId);
+
+        log.info('Topic offsets', {
+            topicName,
+            groupId,
+            partitionCount: partitions.length,
+            totalLag: groupId && !groupError ? partitions.reduce((sum, p) => sum + (p.lag ?? 0), 0) : undefined,
+            groupError,
+            partitions
+        });
+    } catch (err) {
+        if (err && err.type === 'UNKNOWN_TOPIC_OR_PARTITION') {
+            log.warn('Topic does not exist', { topicName });
+            return;
+        }
+        throw err;
+    } finally {
+        await admin.disconnect();
+    }
+}
+
+/**
  * @param {ConfigManager} configManager
  * @param {string} topicName
  */
@@ -444,6 +514,8 @@ async function main() {
         options: {
             topic: { type: 'string' },
             describe: { type: 'boolean', default: false },
+            offsets: { type: 'boolean', default: false },
+            group: { type: 'string' },
             delete: { type: 'boolean', default: false },
             update: { type: 'boolean', default: false },
             grow: { type: 'boolean', default: false },
@@ -455,7 +527,7 @@ async function main() {
 
     if (!values.topic) {
         log.error('--topic is required', {
-            usage: 'node src/admin/scripts/manageKafkaV2Topic.js --topic <name> [--describe | --delete | --update | --grow] [--partitions N] [--retention-ms N] [--max-message-bytes N]'
+            usage: 'node src/admin/scripts/manageKafkaV2Topic.js --topic <name> [--describe | --offsets [--group <id>] | --delete | --update | --grow] [--partitions N] [--retention-ms N] [--max-message-bytes N]'
         });
         process.exit(1);
     }
@@ -493,6 +565,8 @@ async function main() {
         await deleteKafkaTopic(configManager, topicName);
     } else if (values.describe) {
         await describeKafkaTopic(configManager, topicName);
+    } else if (values.offsets) {
+        await showKafkaTopicOffsets(configManager, topicName, values.group);
     } else if (values.update) {
         // Only change the configs the caller passed. With neither flag, keep the
         // original behaviour of resetting max.message.bytes to its default.
@@ -526,6 +600,7 @@ if (require.main === module) {
 module.exports = {
     createKafkaTopic,
     describeKafkaTopic,
+    showKafkaTopicOffsets,
     growKafkaTopic,
     deleteKafkaTopic,
     updateKafkaTopicMaxMessageBytes,
