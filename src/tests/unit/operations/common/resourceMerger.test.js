@@ -246,6 +246,8 @@ describe('ResourceMerger', () => {
         const defaultOptions = new PreSaveOptions();
         const suppressOptions = new PreSaveOptions({ suppressUnclassifiedTag: true });
         const delegatedOptions = new PreSaveOptions({ replaceSensitivityTags: true });
+        const leaveOptions = PreSaveOptions.forStoredCopy();
+        const leaveDelegatedOptions = new PreSaveOptions({ replaceSensitivityTags: true, leaveSensitivityTags: true });
 
         const stored = (security) => ({
             id: 'r1',
@@ -484,6 +486,102 @@ describe('ResourceMerger', () => {
 
             expect(result.meta.security).toEqual([noSystem, mammo]);
         });
+
+        it.each([
+            ['default', leaveOptions],
+            ['delegated', leaveDelegatedOptions]
+        ])('leaves the sent labels as they are with leaveSensitivityTags for a %s caller', (_label, preSaveOptions) => {
+            const result = resourceMerger.overWriteNonWritableFields({
+                currentResource: stored([OWNER, mammo, unclassified]),
+                resourceToMerge: incoming([OWNER, sti]),
+                preSaveOptions
+            });
+
+            expect(result.meta.security).toEqual([OWNER, sti]);
+        });
+
+        const callers = [
+            ['a default caller', undefined],
+            ['a delegated caller', AUTH_USER_TYPES.delegatedUser]
+        ];
+
+        /**
+         * Merges the body into a resource stored with no sensitivity label, comparing the labels as
+         * sent, for a request from a caller of the given type.
+         * @param {string|undefined} userType
+         * @param {function(Object): void} changeBody
+         * @returns {Promise<{updatedResource: Object|null}>}
+         */
+        const mergeComparingSentLabelsAsync = async (userType, changeBody, { taggedTypes = ['DiagnosticReport'], headers = {} } = {}) => {
+            const currentResource = { ...stored([OWNER, AUTHORITY, ACCESS]), status: 'final' };
+            const resourceToMerge = deepcopy(currentResource);
+            changeBody(resourceToMerge);
+            const requestInfo = new FhirRequestInfo({
+                user: 'synthetic-user',
+                scope: 'user/*.* access/*.*',
+                requestId: 'request-1',
+                method: 'POST',
+                headers,
+                isUser: false,
+                userType
+            });
+            const merger = new ResourceMerger({
+                preSaveManager: mockPreSaveManager,
+                configManager: { resourceTypesForUnclassifiedTagging: new Set(taggedTypes) },
+                groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
+            });
+            return await merger.fastMergeResourceAsync({
+                requestInfo,
+                currentResource,
+                resourceToMerge,
+                smartMerge: true,
+                compareSentSensitivityLabels: true
+            });
+        };
+
+        // Without comparing labels as sent, `updateSensitivityTags` would remove an `unclassified`
+        // the stored resource lacks (and a delegate's every label), so the body would match.
+        it.each(callers)(
+            'returns an update from fastMergeResourceAsync, comparing labels as sent, for a body that only adds unclassified from %s',
+            async (_label, userType) => {
+                const result = await mergeComparingSentLabelsAsync(userType, (body) =>
+                    body.meta.security.push({ ...unclassified })
+                );
+
+                expect(result.updatedResource).not.toBeNull();
+            }
+        );
+
+        it.each(callers)(
+            'runs preSave with leaveSensitivityTags from fastMergeResourceAsync, comparing labels as sent, from %s',
+            async (_label, userType) => {
+                await mergeComparingSentLabelsAsync(userType, () => {});
+
+                const options = mockPreSaveManager.preSaveAsync.mock.calls.map(([args]) => args.options);
+                expect(options.length).toBeGreaterThan(0);
+                expect(options.every((o) => o.leaveSensitivityTags === true)).toBe(true);
+            }
+        );
+
+        it.each(callers)(
+            'returns no update from fastMergeResourceAsync, comparing labels as sent, for an identical body from %s',
+            async (_label, userType) => {
+                const result = await mergeComparingSentLabelsAsync(userType, () => {});
+
+                expect(result.updatedResource).toBeNull();
+            }
+        );
+
+        it.each([
+            ['the type is not tagged', { taggedTypes: [] }],
+            ['the suppress header is honoured', { headers: { 'x-suppress-unclassified-tag': 'true' } }]
+        ])('does not compare labels as sent from fastMergeResourceAsync when %s', async (_name, options) => {
+            await mergeComparingSentLabelsAsync(undefined, () => {}, options);
+
+            const preSaveOptions = mockPreSaveManager.preSaveAsync.mock.calls.map(([args]) => args.options);
+            expect(preSaveOptions.length).toBeGreaterThan(0);
+            expect(preSaveOptions.every((o) => o.leaveSensitivityTags === false)).toBe(true);
+        });
     });
 
     describe('compareObjects', () => {
@@ -656,7 +754,10 @@ describe('ResourceMerger', () => {
         });
         const mergerIgnoring = (resourceTypes) => new ResourceMerger({
             preSaveManager: mockPreSaveManager,
-            configManager: { mergeIgnoreDateOnlyChangeResourceTypes: resourceTypes },
+            configManager: {
+                mergeIgnoreDateOnlyChangeResourceTypes: resourceTypes,
+                resourceTypesForUnclassifiedTagging: new Set(['Composition'])
+            },
             groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
         });
 
@@ -725,5 +826,54 @@ describe('ResourceMerger', () => {
 
             expect(patches.map(p => p.path)).toEqual(['/date']);
         });
+
+        const SENSITIVITY = 'https://www.icanbwell.com/sensitivity-category';
+        const OWNER = { system: 'https://www.icanbwell.com/owner', code: 'client-a' };
+        const unclassified = { system: SENSITIVITY, code: 'unclassified' };
+        const sti = { system: SENSITIVITY, code: 'HL-SENS-STI' };
+
+        // The stored `meta.lastUpdated` is a Date, as a document read from the database has it.
+        it.each([
+            ['only a new date', ['Composition'], { date: '2026-02-02T00:00:00.000Z' }, [OWNER], false],
+            ['a new date and a label', ['Composition'], { date: '2026-02-02T00:00:00.000Z' }, [OWNER, sti], false],
+            ['a new date and a new title', ['Composition'], { date: '2026-02-02T00:00:00.000Z', title: 'Other' }, [OWNER], true],
+            ['a new date and a label, for a type whose date changes count', [], { date: '2026-02-02T00:00:00.000Z' }, [OWNER, sti], true]
+        ])(
+            'comparing labels as sent onto a Composition stored with only unclassified, %s',
+            async (_name, resourceTypes, change, security, written) => {
+                const currentResource = {
+                    ...composition(),
+                    _uuid: 'uuid-c1',
+                    meta: {
+                        versionId: '1',
+                        lastUpdated: new Date('2026-01-01T00:00:00.000Z'),
+                        source: 'src',
+                        security: [OWNER, unclassified]
+                    }
+                };
+                const resourceToMerge = {
+                    ...composition(change),
+                    _uuid: 'uuid-c1',
+                    meta: { source: 'src', security }
+                };
+
+                const { updatedResource } = await mergerIgnoring(resourceTypes).fastMergeResourceAsync({
+                    requestInfo: new FhirRequestInfo({
+                        user: 'synthetic-user',
+                        scope: 'user/*.* access/*.*',
+                        requestId: 'request-1',
+                        method: 'POST',
+                        headers: {}
+                    }),
+                    currentResource,
+                    resourceToMerge,
+                    smartMerge: true,
+                    ignoreDateOnlyChange: true,
+                    compareSentSensitivityLabels: true
+                });
+
+                expect(updatedResource !== null).toBe(written);
+            }
+        );
     });
 });
