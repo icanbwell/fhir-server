@@ -400,7 +400,7 @@ class SearchBundleOperation {
                     additionalRewriteQueries,
                     parsedArgs,
                     externalReqUrlPrefix,
-                    omitNextOnShortPage: true,
+                    omitNextOnShortPage: this.configManager.omitNextOnShortPage,
                     storageHasMore: cursor?.hasMore() === true
                 }
             );

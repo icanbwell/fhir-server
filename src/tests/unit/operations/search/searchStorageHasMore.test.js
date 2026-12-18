@@ -14,7 +14,7 @@
  * own hasMore() is what keeps or drops `next`.
  */
 
-const { describe, beforeEach, test, expect, jest } = require('@jest/globals');
+const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 
 jest.mock('../../../../operations/common/logging', () => ({
     logError: jest.fn(),
@@ -201,6 +201,20 @@ describe('search paths keep next when the ClickHouse storage reports more rows',
         };
     });
 
+    // The flag is read from the real ConfigManager getter (OMIT_NEXT_ON_SHORT_PAGE); unset is the default.
+    const originalOmitNext = process.env.OMIT_NEXT_ON_SHORT_PAGE;
+    const setOmitNextOnShortPage = (value) => {
+        if (value === undefined) {
+            delete process.env.OMIT_NEXT_ON_SHORT_PAGE;
+        } else {
+            process.env.OMIT_NEXT_ON_SHORT_PAGE = value;
+        }
+    };
+
+    afterEach(() => {
+        setOmitNextOnShortPage(originalOmitNext);
+    });
+
     const cursorResult = (cursor) => ({
         columns: new Set(),
         originalQuery: new QueryItem({ query: {}, resourceType: 'Group', collectionName: 'Group_4_0_0' }),
@@ -253,14 +267,19 @@ describe('search paths keep next when the ClickHouse storage reports more rows',
     const wrappings = { unwrapped: (c) => c, wrapped: wrapCursor };
 
     test.each([
-        ['buffered', 'unwrapped', ['g-1', 'g-2', 'g-3'], ['g-1', 'g-3'], true],
-        ['buffered', 'wrapped', ['g-1', 'g-2', 'g-3'], ['g-1', 'g-3'], true],
-        ['streaming', 'unwrapped', ['g-1', 'g-2', 'g-3'], ['g-1', 'g-3'], true],
-        ['streaming', 'wrapped', ['g-1', 'g-2', 'g-3'], ['g-1', 'g-3'], true],
-        ['buffered', 'wrapped', ['g-1', 'g-2'], ['g-1', 'g-2'], false],
-        ['streaming', 'wrapped', ['g-1', 'g-2'], ['g-1', 'g-2'], false]
-    ])('%s path, %s cursor, ClickHouse ids %j, Mongo rows %j: next link present is %s',
-        async (pathName, wrapping, groupIdsFromClickHouse, groupIdsInMongo, expectNext) => {
+        ['buffered', 'unwrapped', ['g-1', 'g-2', 'g-3'], ['g-1', 'g-3'], '1', true],
+        ['buffered', 'wrapped', ['g-1', 'g-2', 'g-3'], ['g-1', 'g-3'], '1', true],
+        ['streaming', 'unwrapped', ['g-1', 'g-2', 'g-3'], ['g-1', 'g-3'], '1', true],
+        ['streaming', 'wrapped', ['g-1', 'g-2', 'g-3'], ['g-1', 'g-3'], '1', true],
+        ['buffered', 'wrapped', ['g-1', 'g-2'], ['g-1', 'g-2'], '1', false],
+        ['streaming', 'wrapped', ['g-1', 'g-2'], ['g-1', 'g-2'], '1', false],
+        ['buffered', 'wrapped', ['g-1', 'g-2'], ['g-1', 'g-2'], undefined, true],
+        ['streaming', 'wrapped', ['g-1', 'g-2'], ['g-1', 'g-2'], undefined, true],
+        ['buffered', 'wrapped', ['g-1', 'g-2', 'g-3'], ['g-1', 'g-3'], undefined, true],
+        ['streaming', 'wrapped', ['g-1', 'g-2', 'g-3'], ['g-1', 'g-3'], undefined, true]
+    ])('%s path, %s cursor, ClickHouse ids %j, Mongo rows %j, OMIT_NEXT_ON_SHORT_PAGE %s: next link present is %s',
+        async (pathName, wrapping, groupIdsFromClickHouse, groupIdsInMongo, omitNextEnv, expectNext) => {
+            setOmitNextOnShortPage(omitNextEnv);
             const cursor = await executeGroupMemberSearchAsync({ groupIdsFromClickHouse, groupIdsInMongo });
 
             const { bundle, ids } = await paths[pathName](wrappings[wrapping](cursor));
@@ -286,14 +305,17 @@ describe('search paths keep next when the ClickHouse storage reports more rows',
     });
 
     test.each([
-        ['buffered', ['g-1', 'g-2'], true, true],
-        ['streaming', ['g-1', 'g-2'], true, true],
-        ['buffered', ['g-1', 'g-2', 'g-3'], true, true],
-        ['streaming', ['g-1', 'g-2', 'g-3'], true, true],
-        ['buffered', ['g-1', 'g-2'], false, false],
-        ['streaming', ['g-1', 'g-2'], false, false]
-    ])('%s path, ClickHouse cursor with rows %j and hasMore %s: next link present is %s',
-        async (pathName, groupIds, hasMore, expectNext) => {
+        ['buffered', ['g-1', 'g-2'], true, '1', true],
+        ['streaming', ['g-1', 'g-2'], true, '1', true],
+        ['buffered', ['g-1', 'g-2', 'g-3'], true, '1', true],
+        ['streaming', ['g-1', 'g-2', 'g-3'], true, '1', true],
+        ['buffered', ['g-1', 'g-2'], false, '1', false],
+        ['streaming', ['g-1', 'g-2'], false, '1', false],
+        ['buffered', ['g-1', 'g-2'], false, undefined, true],
+        ['streaming', ['g-1', 'g-2'], false, undefined, true]
+    ])('%s path, ClickHouse cursor with rows %j and hasMore %s, OMIT_NEXT_ON_SHORT_PAGE %s: next link present is %s',
+        async (pathName, groupIds, hasMore, omitNextEnv, expectNext) => {
+            setOmitNextOnShortPage(omitNextEnv);
             const cursor = createClickHouseCursor({ groupIds, hasMore });
 
             const { bundle, ids } = await paths[pathName](cursor);
