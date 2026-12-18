@@ -11,6 +11,11 @@ const { logError, logInfo, logWarn } = require('../operations/common/logging');
 const base64DataResources = require('./base64DataResources.json');
 const { CloudStorageClient } = require('../utils/cloudStorageClient');
 const { computeContentHashAsync } = require('../utils/contentHash');
+const { BSON } = require('mongodb');
+const { codecFor } = require('./leafCodec');
+const { HydrateBudget } = require('./hydrateBudget');
+const { ServiceUnavailableError } = require('../utils/httpErrors');
+const { ServerError } = require('../middleware/fhir/utils/server.error');
 
 // Request-scoped stash of the bytes uploaded by INSERT, so transformHistoryAsync can mirror them to
 // the history bucket without re-fetching from S3. `changed` marks whether this write uploaded new
@@ -90,6 +95,10 @@ class Base64DataManager {
         this.enableBase64FieldCloudStorage = configManager.enableBase64FieldCloudStorage;
         this.base64FieldDataThresholdKB = configManager.base64FieldDataThresholdKB;
         this.enableForDocumentReference = configManager.enableBase64FieldCloudStorageForDocumentReference;
+        this.enableCompositionSectionOffload = configManager.enableCompositionSectionOffload;
+        this.compositionSectionOffloadThresholdBytes = configManager.compositionSectionOffloadThresholdBytes;
+        this.compositionSectionHydrateBudgetBytes = configManager.compositionSectionHydrateBudgetBytes;
+        this.compositionSectionHydrateHeapFactor = configManager.compositionSectionHydrateHeapFactor;
         if (configManager.base64FieldCloudStorageDocumentReferenceFlag && !this.enableBase64FieldCloudStorage) {
             logWarn(
                 'BASE64_FIELD_CLOUD_STORAGE_DOCUMENT_REFERENCE_ENABLED is ignored because ' +
@@ -125,12 +134,14 @@ class Base64DataManager {
      *        other value is a no-op.
      * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} [requestInfo] - enables the preSave
      *        `_uuid` step (INSERT) and the per-request stashes; RETRIEVE still works without it.
-     * @param {{alwaysCreateNew?: boolean, historyRead?: boolean}} [options] - `alwaysCreateNew: true`
+     * @param {{alwaysCreateNew?: boolean, historyRead?: boolean, hydrateBudget?: HydrateBudget}} [options] - `alwaysCreateNew: true`
      *        (INSERT; PUT/PATCH, which have no version check) always uploads a fresh live object
      *        instead of skipping on unchanged content (superseded-key cleanup is recorded on any
      *        rotation). `historyRead: true` (RETRIEVE; history/version reads) hydrates each version's
      *        bytes from the history bucket keyed by `_blobMeta.hash`, bypassing the live bucket and
-     *        the per-request stash.
+     *        the per-request stash. `hydrateBudget` (RETRIEVE): the request-scoped memory budget the caller
+     *        owns; a leaf that holds a structure is charged to it before it is downloaded. Without one,
+     *        each call gets its own budget, which still bounds a single document.
      * @returns {Promise<Object>} the same `resource`.
      */
     async transformAsync (resource, operation, requestInfo, options = {}) {
@@ -171,8 +182,11 @@ class Base64DataManager {
             if (options.historyRead !== true) {
                 this._stashFirstRead(requestInfo, resource);
             }
+            const hydrateBudget = options.hydrateBudget || this.newHydrateBudget();
             for (const entry of entries) {
-                await this._processRetrieveEntry(resource, entry, requestInfo, options.historyRead === true);
+                await this._processRetrieveEntry(
+                    resource, entry, requestInfo, options.historyRead === true, hydrateBudget
+                );
             }
         } else if (operation === BLOB_OP.DELETE) {
             for (const entry of entries) {
@@ -180,6 +194,17 @@ class Base64DataManager {
             }
         }
         return resource;
+    }
+
+    /**
+     * A new request-scoped hydrate budget from the configured limit and heap factor.
+     * @returns {HydrateBudget}
+     */
+    newHydrateBudget () {
+        return new HydrateBudget({
+            limitBytes: this.compositionSectionHydrateBudgetBytes,
+            heapFactor: this.compositionSectionHydrateHeapFactor
+        });
     }
 
     /**
@@ -770,14 +795,40 @@ class Base64DataManager {
         const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
         const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
         const thresholdBytes = this.base64FieldDataThresholdKB * 1024;
+        const codec = codecFor(resource.resourceType, entry.dataPath);
 
-        await this._processPaths(resource, dataSegments, [], async ({ parent, key, value, indices }) => {
+        await this._processPaths(resource, dataSegments, [], async ({ parent, key, value: leafValue, indices }) => {
             if (this._readUnchangedLeafMarker(requestInfo, resource._uuid, dataSegments, indices)) {
                 return; // explicitly marked untouched this request — see reconcileLeavesAsync /
                          // prepareForPatchAsync. No value to act on, and none needed.
             }
-            const byteLength = typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0;
-            const exceedsThreshold = byteLength > thresholdBytes;
+            /**
+             * The bytes of the leaf as stored: the string itself, or the canonical JSON of a structure.
+             * @type {string|undefined}
+             */
+            let value;
+            let byteLength = 0;
+            let exceedsThreshold = false;
+            if (codec.sticky) {
+                if (leafValue !== undefined && leafValue !== null) {
+                    const priorPointer = parent[blobMetaLeaf];
+                    const alreadyExternalized = Boolean(priorPointer && priorPointer.hash);
+                    // A leaf already in cloud storage stays there whatever its size. Otherwise only a
+                    // new offload is subject to the flag and the BSON size gate (what MongoDB counts).
+                    exceedsThreshold = alreadyExternalized || (
+                        this.enableCompositionSectionOffload &&
+                        BSON.calculateObjectSize({ [key]: leafValue }) >= this.compositionSectionOffloadThresholdBytes
+                    );
+                    if (exceedsThreshold) {
+                        value = codec.serialize(leafValue);
+                        byteLength = Buffer.byteLength(value, 'utf8');
+                    }
+                }
+            } else {
+                value = leafValue;
+                byteLength = typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0;
+                exceedsThreshold = byteLength > thresholdBytes;
+            }
             if (!exceedsThreshold) {
                 // Below threshold: keep inline, clear any stale sidecar. If a prior version was
                 // externalized, its live object is now orphaned — stash the prior key for the
@@ -1664,10 +1715,16 @@ class Base64DataManager {
      * @returns {Promise<void>}
      * @private
      */
-    async _processRetrieveEntry (resource, entry, requestInfo, historyRead = false) {
+    async _processRetrieveEntry (resource, entry, requestInfo, historyRead = false, hydrateBudget = undefined) {
         const dataSegments = this._parseJsonPointer(entry.dataPath);
         const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
         const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+        const codec = codecFor(resource.resourceType, entry.dataPath);
+        if (codec.kind === 'json') {
+            return await this._processRetrieveJsonEntry(
+                resource, entry, requestInfo, historyRead, hydrateBudget, codec
+            );
+        }
 
         await this._processPaths(resource, dataSegments, [], async ({ parent, key, indices }) => {
             const blobMeta = parent[blobMetaLeaf];
@@ -1757,6 +1814,87 @@ class Base64DataManager {
             this._stashCurrentData(requestInfo, resource._uuid, dataSegments, indices, {
                 content, hash: blobMeta.hash
             });
+        });
+    }
+
+    /**
+     * RETRIEVE for a leaf that holds a structure (`Composition.section`). The cloud storage copy is
+     * the source of truth: it replaces any inline value found beside the sidecar. A resource is never
+     * returned without the leaf: a missing object fails the request with a 500, a download failure or
+     * timeout with a retryable 503, and a request over its hydrate budget with a 413.
+     * @param {Object} resource - mutated in place.
+     * @param {{dataPath: string, blobMetaPath: string}} entry
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} [requestInfo]
+     * @param {boolean} historyRead
+     * @param {HydrateBudget} [hydrateBudget]
+     * @param {{deserialize: function(string): *}} codec
+     * @returns {Promise<void>}
+     * @private
+     */
+    async _processRetrieveJsonEntry (resource, entry, requestInfo, historyRead, hydrateBudget, codec) {
+        const dataSegments = this._parseJsonPointer(entry.dataPath);
+        const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
+        const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
+
+        await this._processPaths(resource, dataSegments, [], async ({ parent, key, indices }) => {
+            const blobMeta = parent[blobMetaLeaf];
+            if (!blobMeta || !blobMeta.hash) {
+                return;
+            }
+            const cached = historyRead
+                ? null
+                : this._readRequestContent(requestInfo, resource._uuid, dataSegments, indices);
+            let content = cached;
+            if (!content) {
+                if (Array.isArray(parent[key]) && parent[key].length > 0) {
+                    // the state "inline value beside a sidecar" is not supposed to exist
+                    logError('Inline value found beside an externalized pointer; the cloud storage copy wins', {
+                        source: 'Base64DataManager', resourceType: resource.resourceType,
+                        uuid: resource._uuid, dataPath: entry.dataPath
+                    });
+                }
+                (hydrateBudget || this.newHydrateBudget()).charge((blobMeta.rawSize || 0) * 1024);
+                const s3Key = historyRead
+                    ? this._buildHistoryKey(resource.resourceType, resource._uuid, blobMeta.hash)
+                    : this._buildLiveKey(
+                        resource.resourceType, resource._uuid, this._toEpochMs(blobMeta.lastUpdated),
+                        this._liveKeyHash(dataSegments, blobMeta.hash)
+                    );
+                const client = historyRead
+                    ? this.historyResourceCloudStorageClient
+                    : this.base64FieldCloudStorageClient;
+                logInfo('S3 download', {
+                    source: 'Base64DataManager', resourceType: resource.resourceType,
+                    uuid: resource._uuid, key: s3Key
+                });
+                let downloaded;
+                try {
+                    downloaded = await client.downloadAsync(s3Key);
+                } catch (err) {
+                    logError(`Failed to download externalized ${entry.dataPath} for ${resource.resourceType}/${resource.id}`, {
+                        source: 'Base64DataManager', error: err.message, args: { key: s3Key }
+                    });
+                    throw new ServiceUnavailableError(
+                        'The resource could not be read right now. Please retry.', { cause: err }
+                    );
+                }
+                if (downloaded === null || downloaded === undefined) {
+                    logError(`Externalized ${entry.dataPath} is missing in cloud storage for ${resource.resourceType}/${resource.id}`, {
+                        source: 'Base64DataManager', args: { key: s3Key, dataPath: entry.dataPath }
+                    });
+                    throw new ServerError('The resource could not be read.', {
+                        statusCode: 500,
+                        issue: [{ severity: 'error', code: 'exception', details: { text: 'The resource could not be read.' } }]
+                    });
+                }
+                content = downloaded;
+            }
+            parent[key] = codec.deserialize(content);
+            if (!historyRead) {
+                this._stashCurrentData(requestInfo, resource._uuid, dataSegments, indices, {
+                    content, hash: blobMeta.hash
+                });
+            }
         });
     }
 
