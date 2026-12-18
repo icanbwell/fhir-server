@@ -373,7 +373,7 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
             expect(S.formsOf((await storedHistory(version._id)).resource).content).toEqual(['gridfs', 'gridfs']);
         });
 
-        test('is skipped when an attachment of the version changed meanwhile', async () => {
+        test('retries on a changed _file_id and migrates the other attachments', async () => {
             const [version] = await twoVersionsOfOneFile();
             await (await S.historyDb()).collection(S.HISTORY).updateOne({ _id: version._id }, {
                 $set: { 'resource.content.0.attachment._file_id': '65f1a2b3c4d5e6f708192a3b' }

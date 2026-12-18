@@ -1,7 +1,9 @@
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
-const { Admin } = require('mongodb');
+const { Admin, ObjectId } = require('mongodb');
 const { AdminLogger } = require('../../../../admin/adminLogger');
 const { commonBeforeEach, commonAfterEach, createTestRequest } = require('../../common');
+const { computeContentHashAsync } = require('../../../../utils/contentHash');
+const { exitCodeOf } = require('../../../../admin/runners/migrateDocumentReferenceGridFsAttachmentsRunner');
 const S = require('./gridFsMigrationSetup');
 
 const BIG = 'A'.repeat(2000);
@@ -99,6 +101,19 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processAsync', () => {
         expect(S.formsOf(await db.findOne({ _id: old._id })).content).toEqual(['cloud']);
         expect(S.formsOf((await db.findOne({ _id: wrapped._id })).resource).content).toEqual(['cloud']);
         expect(runner).toMatchObject({ documentsMigrated: 2, documentsFailed: 0 });
+    });
+
+    test('ids finds a history version in the old format alone and does not report it as unmatched', async () => {
+        const fileId = await S.putGridFsFile(BIG);
+        await S.insertHistoryOldFormat(S.buildDocument({ uuid: uuidOf(1), fileIds: { content: [fileId] } }));
+        const runner = S.buildRunner(clients, { collection: 'history', uuids: [uuidOf(1)] });
+        const errors = [];
+        runner.adminLogger.logError = (message) => errors.push(message);
+
+        await runner.processAsync();
+
+        expect(errors.some((m) => m.includes('had nothing to migrate'))).toBe(false);
+        expect(runner).toMatchObject({ documentsMigrated: 1, documentsFailed: 0 });
     });
 
     test('ids restricts both collections and reports the ones that matched nothing', async () => {
@@ -287,6 +302,67 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processAsync', () => {
 
         expect(command.mock.calls.filter(([c]) => c && c.refreshSessions).length).toBeGreaterThan(0);
         expect(await pending('live')).toBe(0);
+    });
+
+    test('returns the counts that decide the exit code: a clean run is 0', async () => {
+        await seed(1);
+        const runner = S.buildRunner(clients, { collection: 'live' });
+        const errors = [];
+        runner.adminLogger.logError = (message) => errors.push(message);
+
+        const result = await runner.processAsync();
+
+        expect(errors.some((m) => m.includes('stay as they are'))).toBe(false);
+        expect(result).toEqual({ documentsFailed: 0, documentsSkippedKeyCollision: 0, documentsTooLarge: 0 });
+        expect(exitCodeOf(result)).toBe(0);
+    });
+
+    test('a key collision is in the result and the exit code stays 0', async () => {
+        await seed(1);
+        const hash = await computeContentHashAsync(BIG);
+        const key = `DocumentReference_4_0_0/${uuidOf(1)}/${hash}/${new Date('2024-01-01T00:00:00Z').getTime()}`;
+        await clients.live.uploadAsync({ filePath: key, data: Buffer.from('other bytes') });
+        const runner = S.buildRunner(clients, { collection: 'live' });
+        const errors = [];
+        runner.adminLogger.logError = (message) => errors.push(message);
+
+        const result = await runner.processAsync();
+
+        expect(result).toMatchObject({ documentsFailed: 0, documentsSkippedKeyCollision: 1, documentsTooLarge: 0 });
+        expect(exitCodeOf(result)).toBe(0);
+        expect(errors.some((m) => m.includes('1 documents or attachments stay as they are'))).toBe(true);
+    });
+
+    test('looks for every DocumentReference attachment path that the server reads from its configuration', () => {
+        const configured = require('../../../../dataLayer/base64DataResources.json').DocumentReference.map((r) => r.dataPath);
+        const nest = (segments, leaf) => {
+            if (segments.length === 0) {
+                return leaf;
+            }
+            return segments[0] === '[]' ? [nest(segments.slice(1), leaf)] : { [segments[0]]: nest(segments.slice(1), leaf) };
+        };
+        const runner = S.buildRunner(clients);
+        const query = JSON.stringify(runner._buildQuery('live'));
+
+        for (const dataPath of configured) {
+            // '/content/[]/attachment/data' is the attachment at content.0.attachment
+            const segments = dataPath.split('/').slice(1, -1);
+            const document = nest(segments, { _file_id: 'x' });
+            expect(runner._attachmentsOf(document, '').map((a) => a.path)).toEqual([segments.map((s) => (s === '[]' ? '0' : s)).join('.')]);
+            expect(query).toContain(`${segments.filter((s) => s !== '[]').join('.')}._file_id`);
+        }
+    });
+
+    test.each([
+        ['startId is later than fromDate: startId wins', '2024-06-01T00:00:00Z', '2024-01-01', '2024-06-01T00:00:00.000Z'],
+        ['fromDate is later than startId: fromDate wins', '2024-01-01T00:00:00Z', '2024-06-01', '2024-06-01T00:00:00.000Z']
+    ])('%s', (_name, startTime, fromDate, expectedTime) => {
+        const startId = ObjectId.createFromTime(Math.floor(new Date(startTime).getTime() / 1000)).toHexString();
+        const runner = S.buildRunner(clients, { collection: 'live', startId, fromDate });
+
+        const filter = runner._buildQuery('live')._id;
+
+        expect(filter.$gt.getTimestamp().toISOString()).toBe(expectedTime);
     });
 
     describe('history that is read from ClickHouse', () => {

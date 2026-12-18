@@ -3,7 +3,8 @@ const { hideBin } = require('yargs/helpers');
 const { createContainer } = require('../../createContainer');
 const { AdminLogger } = require('../adminLogger');
 const {
-    MigrateDocumentReferenceGridFsAttachmentsRunner
+    MigrateDocumentReferenceGridFsAttachmentsRunner,
+    exitCodeOf
 } = require('../runners/migrateDocumentReferenceGridFsAttachmentsRunner');
 
 /**
@@ -48,7 +49,7 @@ async function main () {
             mongoDatabaseManager: c.mongoDatabaseManager,
             adminLogger,
             batchSize: parameters.batchSize ?? 1000,
-            concurrency: parameters.concurrency ?? 10,
+            concurrency: parameters.concurrency ?? 3,
             thresholdKB,
             startId: parameters.startId,
             endId: parameters.endId,
@@ -64,9 +65,16 @@ async function main () {
         })
     );
 
-    await container.migrateDocumentReferenceGridFsAttachmentsRunner.processAsync();
-    adminLogger.logInfo('Exiting process');
-    process.exit(0);
+    const result = await container.migrateDocumentReferenceGridFsAttachmentsRunner.processAsync();
+    const exitCode = exitCodeOf(result);
+    if (exitCode === 0) {
+        adminLogger.logInfo('Exiting process');
+    } else {
+        adminLogger.logError(
+            'Exiting process with code 1: some documents failed. Run the same command again, without --startId if it was used. See the closing line above.'
+        );
+    }
+    process.exit(exitCode);
 }
 
 /**
@@ -85,6 +93,10 @@ async function main () {
  * To resume after a stop, run the same command again: attachments already moved have no `_file_id` and are skipped. The
  * `--startId` from the last `Processed ... batch` line only saves the scan of the part that is done.
  * `--thresholdKB` defaults to the server setting; pass the value of the environment that is being migrated.
+ * `--concurrency` defaults to 3: an attachment of 100 MB takes about 0.4 GB while it moves.
+ * The exit code is 1 when a document failed, and 0 otherwise. Documents that stay in GridFS for another reason
+ * (key collision, too large, GridFS file missing, invalid lastUpdated, mixed attachment) are on the closing lines
+ * and do not change it.
  */
 if (require.main === module) {
     main().catch((reason) => {

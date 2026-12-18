@@ -188,7 +188,8 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         }
         if (this.fromDate) {
             const fromId = ObjectId.createFromTime(Math.floor(new Date(this.fromDate).getTime() / 1000));
-            idFilter.$gt = idFilter.$gt && idFilter.$gt > fromId ? idFilter.$gt : fromId;
+            // the hex forms have the same length, so they compare in the byte order of the ids
+            idFilter.$gt = idFilter.$gt && idFilter.$gt.toHexString() > fromId.toHexString() ? idFilter.$gt : fromId;
         }
         if (this.endId) {
             idFilter.$lte = new ObjectId(this.endId);
@@ -642,7 +643,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 }
                 this.currentBatch.push(doc);
                 this.lastProcessedId = doc._id;
-                const uuid = kind === KIND_HISTORY ? doc.resource && doc.resource._uuid : doc._uuid;
+                const uuid = kind === KIND_HISTORY && doc.resource ? doc.resource._uuid : doc._uuid;
                 this.lastProcessedUuid = uuid;
                 if (foundUuids) {
                     foundUuids.add(uuid);
@@ -740,7 +741,25 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                     'pick them up again: run the same command once more without --startId.'
                 );
             }
+            const staying =
+                this.documentsSkippedKeyCollision +
+                this.documentsTooLarge +
+                this.documentsSkippedInvalidLastUpdated +
+                this.attachmentsSkippedMixed +
+                this.attachmentsGridFsMissing;
+            if (!this.dryRun && staying > 0) {
+                this.adminLogger.logError(
+                    `${staying} documents or attachments stay as they are and a run again does not move them (key collision, ` +
+                    'too large, gridfs missing, invalid lastUpdated, mixed attachments: see the lines above). The exit code does ' +
+                    'not show them. Look at them by hand before the GridFS data is removed.'
+                );
+            }
             await this.shutdown();
+            return {
+                documentsFailed: this.documentsFailed,
+                documentsSkippedKeyCollision: this.documentsSkippedKeyCollision,
+                documentsTooLarge: this.documentsTooLarge
+            };
         } catch (e) {
             this.adminLogger.logError(`ERROR: ${e}`);
             throw new RethrownError({
@@ -760,4 +779,15 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
     }
 }
 
-module.exports = { MigrateDocumentReferenceGridFsAttachmentsRunner };
+/**
+ * The exit code of a script run: 1 when a document failed, so a job that shows success has had no failure.
+ * A failed document keeps its _file_id and moves on a run again. A key collision or a document that is too
+ * large does not clear on a run again; both are counted on the closing line, and neither changes the exit code.
+ * @param {{documentsFailed: number, documentsSkippedKeyCollision: number, documentsTooLarge: number}} result
+ * @returns {number}
+ */
+function exitCodeOf (result) {
+    return result.documentsFailed > 0 ? 1 : 0;
+}
+
+module.exports = { MigrateDocumentReferenceGridFsAttachmentsRunner, exitCodeOf };

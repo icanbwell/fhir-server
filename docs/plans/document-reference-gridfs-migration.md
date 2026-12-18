@@ -86,11 +86,13 @@ through the real manager, so a difference between the copy and the manager fails
 | `--collection` | `live`, `history` or `both` (default, live first) |
 | `--thresholdKB` | a number of 0 or more; default is the server setting `BASE64_FIELD_DATA_THRESHOLD_KB`; pass the value of the environment that is migrated |
 | `--dryRun` | counts attachments above and below the threshold and the bytes (from `fs.files.length`), reports documents that would pass 16 MB, writes nothing, downloads nothing; the closing line reads `Would migrate ...` |
-| `--batchSize`, `--concurrency` | whole numbers of 1 or more, defaults 1000 and 10 |
+| `--batchSize`, `--concurrency` | whole numbers of 1 or more, defaults 1000 and 3 |
 | `--startId`, `--endId` | `_id` range of the collection that is walked; `startId` is exclusive, `endId` inclusive; need `--collection live` or `history` |
 | `--fromDate`, `--toDate` | range by the time encoded in `_id` |
 | `--count` | a whole number of 0 or more; stop after that many documents of each collection that is walked |
 | `--ids` | only these resource `_uuid`s; ids that matched nothing are reported |
+
+The script exits with code 1 when a document failed, and with 0 otherwise. A run that exits with 1 still moved what it could: read the closing line and run the same command again, without `--startId` if it was used, because the failed documents lie before the start id. Code 0 does not mean that nothing is left in GridFS. A key collision, a document that is too large, a GridFS file that is missing, an invalid `meta.lastUpdated` and an attachment that holds `_file_id` next to `data` or `_blobMeta` do not clear on a run again and do not change the exit code. The summary counts each of them (`key collision`, `too large`, `gridfs missing`, `invalid lastUpdated`, `mixed attachments`), the log names every document, and a real run ends with one error line when any of them is above zero. Look at them by hand before the GridFS data is removed.
 
 An option that is given without a value (`--ids`, `--startId=`) is refused: read as "no filter" it would turn
 a targeted run into one over the whole collection.
@@ -142,7 +144,7 @@ the upload, so a file needs several times its own size, times `--concurrency`. T
 API accepts is 100 MB (the HTTP payload limit); measured locally, a 100 MB attachment took roughly 0.4 GB
 of process memory on the upload path. On dev the largest GridFS file is about 17 MB. Choose
 `--concurrency` so that the number of files in flight times about 0.4 GB fits the memory of the pod
-(for example `--concurrency 3` on environments that may hold files near 100 MB). A pod killed for memory
+(the default of 3 is for environments that may hold files near 100 MB; raise it where the files are small). A pod killed for memory
 loses nothing: run the same command again.
 
 ## Restarting after a stop
