@@ -9,14 +9,6 @@ jestObj.mock('../../../../../operations/common/logging', () => ({
 }));
 
 const { QueryExecutor } = require('../../../../../dataLayer/providers/mongoWithClickHouse/queryExecutor');
-const { DatabaseCursor } = require('../../../../../dataLayer/databaseCursor');
-
-const createGroupCursor = () => new DatabaseCursor({
-    base_version: '4_0_0',
-    resourceType: 'Group',
-    cursor: {},
-    query: {}
-});
 
 describe('QueryExecutor', () => {
     let mockClickHouseManager;
@@ -148,13 +140,14 @@ describe('QueryExecutor', () => {
             expect(result).toBe(mongoResult);
         });
 
-        test('reports hasMore when result count equals limit', async () => {
+        test('sets _hasMore flag when result count equals limit', async () => {
             mockClickHouseManager.queryAsync.mockResolvedValue([
                 { group_id: 'group-1' },
                 { group_id: 'group-2' }
             ]);
 
-            mockMongoProvider.findAsync.mockResolvedValue(createGroupCursor());
+            const mongoResult = {};
+            mockMongoProvider.findAsync.mockResolvedValue(mongoResult);
 
             const result = await QueryExecutor.executeGroupMemberSearch({
                 clickHouseManager: mockClickHouseManager,
@@ -165,15 +158,16 @@ describe('QueryExecutor', () => {
                 extraInfo: {}
             });
 
-            expect(result.hasMore()).toBe(true);
+            expect(result._hasMore).toBe(true);
         });
 
-        test('does not report hasMore when result count is less than limit', async () => {
+        test('does not set _hasMore when result count is less than limit', async () => {
             mockClickHouseManager.queryAsync.mockResolvedValue([
                 { group_id: 'group-1' }
             ]);
 
-            mockMongoProvider.findAsync.mockResolvedValue(createGroupCursor());
+            const mongoResult = {};
+            mockMongoProvider.findAsync.mockResolvedValue(mongoResult);
 
             const result = await QueryExecutor.executeGroupMemberSearch({
                 clickHouseManager: mockClickHouseManager,
@@ -184,7 +178,7 @@ describe('QueryExecutor', () => {
                 extraInfo: {}
             });
 
-            expect(result.hasMore()).toBe(false);
+            expect(result._hasMore).toBeUndefined();
         });
 
         test('handles null result from ClickHouse', async () => {

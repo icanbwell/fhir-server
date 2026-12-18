@@ -273,8 +273,7 @@ describe('SearchBundleOperation', () => {
             const mockCursor = {
                 getCollection: jest.fn().mockReturnValue('Patient_4_0_0'),
                 explainAsync: jest.fn().mockResolvedValue([]),
-                setEmpty: jest.fn(),
-                hasMore: jest.fn().mockReturnValue(false)
+                setEmpty: jest.fn()
             };
 
             // Resources that are returned from readResourcesFromCursorAsync
@@ -331,8 +330,7 @@ describe('SearchBundleOperation', () => {
             const mockCursor = {
                 getCollection: jest.fn().mockReturnValue('Patient_4_0_0'),
                 explainAsync: jest.fn().mockResolvedValue([]),
-                setEmpty: jest.fn(),
-                hasMore: jest.fn().mockReturnValue(false)
+                setEmpty: jest.fn()
             };
 
             const mockResources = [
@@ -410,8 +408,7 @@ describe('SearchBundleOperation', () => {
             const mockCursor = {
                 getCollection: jest.fn().mockReturnValue('AuditEvent_4_0_0'),
                 explainAsync: jest.fn().mockResolvedValue([]),
-                setEmpty: jest.fn(),
-                hasMore: jest.fn().mockReturnValue(false)
+                setEmpty: jest.fn()
             };
 
             const mockResources = [

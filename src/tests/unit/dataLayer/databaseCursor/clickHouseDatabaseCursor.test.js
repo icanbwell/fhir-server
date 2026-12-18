@@ -203,15 +203,15 @@ describe('ClickHouseDatabaseCursor', () => {
         });
     });
 
-    describe('hasMore', () => {
+    describe('_hasMore flag', () => {
         test('hasMore is set from constructor', () => {
             const cursor = createCursor([], RESOURCE_COLUMN_TYPES.STRING, { hasMore: true });
-            expect(cursor.hasMore()).toBe(true);
+            expect(cursor._hasMore).toBe(true);
         });
 
         test('hasMore defaults to false', () => {
             const cursor = createCursor([]);
-            expect(cursor.hasMore()).toBe(false);
+            expect(cursor._hasMore).toBe(false);
         });
     });
 });

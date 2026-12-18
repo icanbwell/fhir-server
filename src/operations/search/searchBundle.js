@@ -399,9 +399,7 @@ class SearchBundleOperation {
                     allCollectionsToSearch,
                     additionalRewriteQueries,
                     parsedArgs,
-                    externalReqUrlPrefix,
-                    omitNextOnShortPage: true,
-                    storageHasMore: cursor?.hasMore() === true
+                    externalReqUrlPrefix
                 }
             );
             await this.fhirLoggingManager.logOperationSuccessAsync({
