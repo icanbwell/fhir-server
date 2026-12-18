@@ -1,3 +1,4 @@
+const { buildCompositionSectionSearchWarning } = require('./compositionSectionSearchWarning');
 const { isTrue } = require('../../utils/isTrue');
 const { logDebug, logError, logInfo, logWarn } = require('../common/logging');
 const deepcopy = require('deepcopy');
@@ -1334,6 +1335,15 @@ class SearchManager {
                 response: res
             }
         );
+
+        if (typeof fhirWriter.setSearchOutcome === 'function') {
+            const searchWarning = buildCompositionSectionSearchWarning({
+                resourceType, parsedArgs, configManager: this.configManager
+            });
+            if (searchWarning) {
+                fhirWriter.setSearchOutcome(searchWarning);
+            }
+        }
 
         /**
          * @type {HttpResponseWriter}
