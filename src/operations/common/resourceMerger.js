@@ -422,24 +422,26 @@ class ResourceMerger {
     /**
      * Returns whether saving the merged resource gives the stored one back for a caller whose labels
      * are replaced by only `unclassified` on save: the stored labels are exactly `unclassified` and,
-     * leaving the sensitivity labels out, `compareObjects` finds no change. A change to only the
-     * top-level date counts as none when `ignoreDateOnlyChange` asks for it, as in the main
-     * comparison, so a body that changes the date and its labels writes nothing either.
+     * leaving the sensitivity labels out, `compareObjects` finds no change between the same
+     * serialized copies the main comparison uses (a raw document's Date values would each look
+     * changed to `compareObjects`). A change to only the top-level date counts as none when
+     * `ignoreDateOnlyChange` asks for it, as in the main comparison, so a body that changes the
+     * date and its labels writes nothing either.
      * @param {Object} params
-     * @param {Object} params.currentResource
-     * @param {Object} params.mergedResource
+     * @param {Object} params.currentObject the serialized stored document
+     * @param {Object} params.mergedObject the serialized merged document
      * @param {boolean} [params.ignoreDateOnlyChange]
      * @returns {boolean}
      */
-    savesAsStored ({ currentResource, mergedResource, ignoreDateOnlyChange = false }) {
-        const storedTags = sensitivityTagsOf(currentResource.meta?.security);
+    savesAsStored ({ currentObject, mergedObject, ignoreDateOnlyChange = false }) {
+        const storedTags = sensitivityTagsOf(currentObject.meta?.security);
         if (storedTags.length !== 1 || !isUnclassifiedTag(storedTags[0])) {
             return false;
         }
         return (
             this.compareObjects({
-                currentObject: withoutSensitivityTags(currentResource),
-                mergedObject: withoutSensitivityTags(mergedResource),
+                currentObject: withoutSensitivityTags(currentObject),
+                mergedObject: withoutSensitivityTags(mergedObject),
                 ignoreDateOnlyChange
             }).length === 0
         );
@@ -672,8 +674,8 @@ class ResourceMerger {
             compareSentSensitivityLabels &&
             base64Patches.length === 0 &&
             this.savesAsStored({
-                currentResource,
-                mergedResource: patched_resource_incoming,
+                currentObject: currentResourceWithAttachmentData,
+                mergedObject,
                 ignoreDateOnlyChange
             });
         if (noChange || savesStoredBack) {

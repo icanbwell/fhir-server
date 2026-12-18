@@ -812,6 +812,7 @@ describe('ResourceMerger', () => {
         const unclassified = { system: SENSITIVITY, code: 'unclassified' };
         const sti = { system: SENSITIVITY, code: 'HL-SENS-STI' };
 
+        // The stored `meta.lastUpdated` is a Date, as a document read from the database has it.
         it.each([
             ['only a new date', ['Composition'], { date: '2026-02-02T00:00:00.000Z' }, [OWNER], false],
             ['a new date and a label', ['Composition'], { date: '2026-02-02T00:00:00.000Z' }, [OWNER, sti], false],
@@ -823,7 +824,12 @@ describe('ResourceMerger', () => {
                 const currentResource = {
                     ...composition(),
                     _uuid: 'uuid-c1',
-                    meta: { versionId: '1', lastUpdated: '2026-01-01', source: 'src', security: [OWNER, unclassified] }
+                    meta: {
+                        versionId: '1',
+                        lastUpdated: new Date('2026-01-01T00:00:00.000Z'),
+                        source: 'src',
+                        security: [OWNER, unclassified]
+                    }
                 };
                 const resourceToMerge = {
                     ...composition(change),

@@ -49,8 +49,10 @@ that are saved are still decided in one place, `UnclassifiedSensitivityTagHandle
   delegate's labels for the stored ones is skipped.
 - The end check writes nothing when there is no patch, or when the labels were compared as sent, no
   base64 leaf changed and `savesAsStored` holds. `savesAsStored` is a `ResourceMerger` method that
-  runs `compareObjects` on both documents without their sensitivity labels, with the same
-  `ignoreDateOnlyChange`, so the date-only rule applies to it too.
+  runs `compareObjects` on the serialized copies the main comparison uses, without their
+  sensitivity labels and with the same `ignoreDateOnlyChange`, so the date-only rule applies to it
+  too. The raw documents are not used: `compareObjects` sees each of their Date values (such as a
+  stored `meta.lastUpdated`) as changed.
 - Nothing else sets `leaveSensitivityTags` on `overWriteNonWritableFields`, so the early return
   changes no other flow.
 
@@ -81,7 +83,7 @@ Same content, no header, unless the row says otherwise.
   update for a body that only adds a label and none for an identical body, for both callers. The
   `restoreSentSensitivityTags` tests are removed with the method.
 - Unit: `fastMergeResourceAsync`, comparing labels as sent onto a Composition stored with only
-  `unclassified`: only a new date, or a new date and a label, returns no update; a new date and a new title, or a new date
+  `unclassified` and a Date `meta.lastUpdated`: only a new date, or a new date and a label, returns no update; a new date and a new title, or a new date
   and a label for a type whose date changes count, return one.
 - Integration (`unclassifiedTagOnUpdate`): rows for a label sent without the stored `id` and for a
   delegate's label-only resend, both writing a version with `unclassified`; a Composition stored with
