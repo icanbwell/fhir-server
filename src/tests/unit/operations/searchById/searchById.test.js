@@ -266,6 +266,28 @@ describe('SearchByIdOperation', () => {
             expect(mocks.enrichmentManager.enrichAsync).not.toHaveBeenCalled();
         });
 
+        test('returns not found when enrichment returns no resource after hydration', async () => {
+            mocks.base64DataManager.transformAsync = jest.fn((doc) => Promise.resolve(doc));
+            mocks.enrichmentManager.enrichAsync = jest.fn().mockResolvedValue([undefined]);
+            mocks.databaseQueryFactory.createQuery.mockReturnValue({
+                findAsync: jest.fn().mockResolvedValue({
+                    toArrayAsync: jest.fn().mockResolvedValue([
+                        { id: 'test-id', _uuid: 'uuid-1', resourceType: 'Patient', meta: { versionId: '1', security: [] } }
+                    ])
+                })
+            });
+            const requestInfo = {
+                user: 'admin', scope: 'user/*.read', requestId: 'r1', isUser: false,
+                personIdFromJwtToken: null, headers: {}, actor: null, userType: 'user'
+            };
+
+            await expect(searchByIdOp.searchByIdAsync({
+                requestInfo, parsedArgs: mockParsedArgs, resourceType: 'Patient'
+            })).rejects.toThrow('Resource not found: Patient/');
+            expect(mocks.base64DataManager.transformAsync).toHaveBeenCalledTimes(1);
+            expect(mocks.postRequestProcessor.add).not.toHaveBeenCalled();
+        });
+
         test('does not add audit log for AuditEvent resourceType', async () => {
             const foundResource = {
                 id: 'test-id',

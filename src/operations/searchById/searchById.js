@@ -254,9 +254,9 @@ class SearchByIdOperation {
                 // remove any nulls or empty objects or arrays
                 resource = removeNull(resource);
 
-                // Rehydrate externalized fields before enrichment. Enrichment providers that filter a
-                // field (for example Composition section filters, once that field is offloaded) must
-                // see the real value, not an empty one that is restored unfiltered afterwards.
+                // Rehydrate externalized fields before enrichment so providers that filter a field
+                // see its real value. Enrichment must not drop a resource: this fetch runs before
+                // the not-found check below.
                 resource = await this.databaseAttachmentManager.transformAttachments(resource, RETRIEVE);
                 resource = await this.base64DataManager.transformAsync(resource, BLOB_OP.RETRIEVE);
 

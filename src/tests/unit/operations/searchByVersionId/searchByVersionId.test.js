@@ -291,6 +291,26 @@ describe('SearchByVersionIdOperation', () => {
             expect(enrichedInput.hydrated).toBe(true);
         });
 
+        test('does not enrich or return the version when hydration fails', async () => {
+            mocks.base64DataManager.transformAsync = jest.fn().mockRejectedValue(new Error('download failed'));
+            mocks.enrichmentManager.enrichAsync = jest.fn();
+            mocks.databaseHistoryFactory.createDatabaseHistoryManager.mockReturnValue({
+                findOneAsync: jest.fn().mockResolvedValue({
+                    resource: { id: 'test-id', _uuid: 'uuid-1', resourceType: 'Patient', meta: { versionId: '2' } },
+                    collectionName: 'Patient_4_0_0_History'
+                })
+            });
+            const requestInfo = {
+                user: 'admin', scope: 'user/*.read', requestId: 'r1', isUser: false,
+                personIdFromJwtToken: null, actor: null, userType: 'user'
+            };
+
+            await expect(searchByVersionIdOp.searchByVersionIdAsync({
+                requestInfo, parsedArgs: mockParsedArgs, resourceType: 'Patient'
+            })).rejects.toThrow('download failed');
+            expect(mocks.enrichmentManager.enrichAsync).not.toHaveBeenCalled();
+        });
+
         test.each([
             ['Patient', 1],
             ['AuditEvent', 0]
