@@ -21,9 +21,12 @@ async function hydrateExternalizedFieldsAsync({
     historyRead = false
 }) {
     const withAttachments = await databaseAttachmentManager.transformAttachments(resource, GRIDFS.RETRIEVE);
-    return historyRead
-        ? await base64DataManager.transformAsync(withAttachments, BLOB_OP.RETRIEVE, undefined, { historyRead: true })
-        : await base64DataManager.transformAsync(withAttachments, BLOB_OP.RETRIEVE);
+    if (historyRead) {
+        return await base64DataManager.transformAsync(
+            withAttachments, BLOB_OP.RETRIEVE, undefined, { historyRead: true }
+        );
+    }
+    return await base64DataManager.transformAsync(withAttachments, BLOB_OP.RETRIEVE);
 }
 
 module.exports = {
