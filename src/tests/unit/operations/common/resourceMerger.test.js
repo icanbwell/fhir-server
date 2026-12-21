@@ -13,7 +13,26 @@ const { ConfigManager } = require('../../../../utils/configManager');
 const { PreSaveOptions } = require('../../../../preSaveHandlers/preSaveOptions');
 const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
 const { AUTH_USER_TYPES } = require('../../../../constants');
+const { UnclassifiedSensitivityTagHandler } = require('../../../../preSaveHandlers/handlers/unclassifiedSensitivityTagHandler');
 const deepcopy = require('deepcopy');
+
+/**
+ * Returns a PreSaveManager stand-in that gives a resource a `_uuid` when it has none and then runs
+ * the real `UnclassifiedSensitivityTagHandler` with the given config.
+ * @param {Object} configManager
+ * @returns {PreSaveManager}
+ */
+const preSaveManagerRunningLabelRule = (configManager) => {
+    const handler = new UnclassifiedSensitivityTagHandler({ configManager });
+    const preSaveManager = Object.create(PreSaveManager.prototype);
+    preSaveManager.preSaveAsync = jest.fn().mockImplementation(async ({ resource, options }) => {
+        if (!resource._uuid) {
+            resource._uuid = 'generated-uuid';
+        }
+        return await handler.preSaveAsync({ resource, options });
+    });
+    return preSaveManager;
+};
 
 jest.mock('../../../../operations/common/logging', () => ({
     logError: jest.fn(),
@@ -246,8 +265,6 @@ describe('ResourceMerger', () => {
         const defaultOptions = new PreSaveOptions();
         const suppressOptions = new PreSaveOptions({ suppressUnclassifiedTag: true });
         const delegatedOptions = new PreSaveOptions({ replaceSensitivityTags: true });
-        const leaveOptions = PreSaveOptions.forStoredCopy();
-        const leaveDelegatedOptions = new PreSaveOptions({ replaceSensitivityTags: true, leaveSensitivityTags: true });
 
         const stored = (security) => ({
             id: 'r1',
@@ -487,100 +504,116 @@ describe('ResourceMerger', () => {
             expect(result.meta.security).toEqual([noSystem, mammo]);
         });
 
-        it.each([
-            ['default', leaveOptions],
-            ['delegated', leaveDelegatedOptions]
-        ])('leaves the sent labels as they are with leaveSensitivityTags for a %s caller', (_label, preSaveOptions) => {
-            const result = resourceMerger.overWriteNonWritableFields({
-                currentResource: stored([OWNER, mammo, unclassified]),
-                resourceToMerge: incoming([OWNER, sti]),
-                preSaveOptions
+        describe('fastMergeResourceAsync with the labels saving gives the stored copy', () => {
+            const codesOf = (resource) => (resource.meta.security ?? [])
+                .filter((s) => s.system === SENSITIVITY)
+                .map((s) => s.code)
+                .sort();
+
+            /**
+             * Merges a copy of a DiagnosticReport stored with the `sti` label, changed by
+             * `changeBody`, with preSave running the real label handler, for a request from a
+             * caller of the given type. Returns the merge result and the stored document passed in.
+             * @param {Object} params
+             * @param {function(Object): void} params.changeBody
+             * @param {string|undefined} [params.userType]
+             * @param {string[]} [params.taggedTypes]
+             * @param {Object} [params.headers]
+             * @param {Object[]} [params.security] the stored `meta.security`
+             * @param {boolean} [params.smartMerge]
+             * @returns {Promise<{updatedResource: Object|null, currentResource: Object}>}
+             */
+            const mergeOntoClassifiedAsync = async ({
+                changeBody,
+                userType,
+                taggedTypes = ['DiagnosticReport'],
+                headers = {},
+                security = [OWNER, AUTHORITY, ACCESS, sti],
+                smartMerge = true
+            }) => {
+                const currentResource = { ...stored(deepcopy(security)), status: 'final' };
+                currentResource.meta.lastUpdated = new Date('2024-01-01T00:00:00.000Z');
+                const resourceToMerge = deepcopy(currentResource);
+                changeBody(resourceToMerge);
+                const configManager = { resourceTypesForUnclassifiedTagging: new Set(taggedTypes) };
+                const merger = new ResourceMerger({
+                    preSaveManager: preSaveManagerRunningLabelRule(configManager),
+                    configManager,
+                    groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
+                });
+                const { updatedResource } = await merger.fastMergeResourceAsync({
+                    requestInfo: new FhirRequestInfo({
+                        user: 'synthetic-user',
+                        scope: 'user/*.* access/*.*',
+                        requestId: 'request-1',
+                        method: 'POST',
+                        headers,
+                        isUser: false,
+                        userType
+                    }),
+                    currentResource,
+                    resourceToMerge,
+                    smartMerge
+                });
+                return { updatedResource, currentResource };
+            };
+
+            const otherLabel = (body) => body.meta.security.splice(3, 1, { ...mammo });
+
+            it.each([
+                ['an identical body', () => {}, undefined, null],
+                ['a body with another label', otherLabel, undefined, null],
+                ['a body with no label', (body) => body.meta.security.splice(3, 1), undefined, null],
+                ['a body with a changed field', (body) => { body.status = 'amended'; }, undefined, ['unclassified']],
+                [
+                    'a body with a changed field, from a delegate',
+                    (body) => { body.status = 'amended'; },
+                    AUTH_USER_TYPES.delegatedUser,
+                    ['unclassified']
+                ],
+                ['a body with another label, from a delegate', otherLabel, AUTH_USER_TYPES.delegatedUser, null]
+            ])('%s onto a classified stored document', async (_name, changeBody, userType, savedCodes) => {
+                const { updatedResource } = await mergeOntoClassifiedAsync({ changeBody, userType });
+
+                expect(updatedResource === null).toBe(savedCodes === null);
+                if (savedCodes !== null) {
+                    expect(codesOf(updatedResource)).toEqual(savedCodes);
+                }
             });
 
-            expect(result.meta.security).toEqual([OWNER, sti]);
-        });
+            it.each([
+                ['the type is not tagged', { taggedTypes: [] }],
+                ['the suppress header is honoured', { headers: { 'x-suppress-unclassified-tag': 'true' } }]
+            ])('a body with another label returns an update when %s', async (_name, options) => {
+                const { updatedResource } = await mergeOntoClassifiedAsync({ changeBody: otherLabel, ...options });
 
-        const callers = [
-            ['a default caller', undefined],
-            ['a delegated caller', AUTH_USER_TYPES.delegatedUser]
-        ];
-
-        /**
-         * Merges the body into a resource stored with no sensitivity label, comparing the labels as
-         * sent, for a request from a caller of the given type.
-         * @param {string|undefined} userType
-         * @param {function(Object): void} changeBody
-         * @returns {Promise<{updatedResource: Object|null}>}
-         */
-        const mergeComparingSentLabelsAsync = async (userType, changeBody, { taggedTypes = ['DiagnosticReport'], headers = {} } = {}) => {
-            const currentResource = { ...stored([OWNER, AUTHORITY, ACCESS]), status: 'final' };
-            const resourceToMerge = deepcopy(currentResource);
-            changeBody(resourceToMerge);
-            const requestInfo = new FhirRequestInfo({
-                user: 'synthetic-user',
-                scope: 'user/*.* access/*.*',
-                requestId: 'request-1',
-                method: 'POST',
-                headers,
-                isUser: false,
-                userType
+                expect(updatedResource).not.toBeNull();
             });
-            const merger = new ResourceMerger({
-                preSaveManager: mockPreSaveManager,
-                configManager: { resourceTypesForUnclassifiedTagging: new Set(taggedTypes) },
-                groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
+
+            it.each([
+                ['a default caller', undefined],
+                ['a delegated caller', AUTH_USER_TYPES.delegatedUser]
+            ])(
+                'an identical body without smart merge onto a document whose label is its first entry returns no update, from %s',
+                async (_name, userType) => {
+                    const { updatedResource } = await mergeOntoClassifiedAsync({
+                        changeBody: () => {},
+                        userType,
+                        security: [sti, OWNER, AUTHORITY, ACCESS],
+                        smartMerge: false
+                    });
+
+                    expect(updatedResource).toBeNull();
+                }
+            );
+
+            it('leaves the stored document passed in with its labels as stored', async () => {
+                const { currentResource } = await mergeOntoClassifiedAsync({
+                    changeBody: (body) => { body.status = 'amended'; }
+                });
+
+                expect(codesOf(currentResource)).toEqual(['HL-SENS-STI']);
             });
-            return await merger.fastMergeResourceAsync({
-                requestInfo,
-                currentResource,
-                resourceToMerge,
-                smartMerge: true,
-                compareSentSensitivityLabels: true
-            });
-        };
-
-        // Without comparing labels as sent, `updateSensitivityTags` would remove an `unclassified`
-        // the stored resource lacks (and a delegate's every label), so the body would match.
-        it.each(callers)(
-            'returns an update from fastMergeResourceAsync, comparing labels as sent, for a body that only adds unclassified from %s',
-            async (_label, userType) => {
-                const result = await mergeComparingSentLabelsAsync(userType, (body) =>
-                    body.meta.security.push({ ...unclassified })
-                );
-
-                expect(result.updatedResource).not.toBeNull();
-            }
-        );
-
-        it.each(callers)(
-            'runs preSave with leaveSensitivityTags from fastMergeResourceAsync, comparing labels as sent, from %s',
-            async (_label, userType) => {
-                await mergeComparingSentLabelsAsync(userType, () => {});
-
-                const options = mockPreSaveManager.preSaveAsync.mock.calls.map(([args]) => args.options);
-                expect(options.length).toBeGreaterThan(0);
-                expect(options.every((o) => o.leaveSensitivityTags === true)).toBe(true);
-            }
-        );
-
-        it.each(callers)(
-            'returns no update from fastMergeResourceAsync, comparing labels as sent, for an identical body from %s',
-            async (_label, userType) => {
-                const result = await mergeComparingSentLabelsAsync(userType, () => {});
-
-                expect(result.updatedResource).toBeNull();
-            }
-        );
-
-        it.each([
-            ['the type is not tagged', { taggedTypes: [] }],
-            ['the suppress header is honoured', { headers: { 'x-suppress-unclassified-tag': 'true' } }]
-        ])('does not compare labels as sent from fastMergeResourceAsync when %s', async (_name, options) => {
-            await mergeComparingSentLabelsAsync(undefined, () => {}, options);
-
-            const preSaveOptions = mockPreSaveManager.preSaveAsync.mock.calls.map(([args]) => args.options);
-            expect(preSaveOptions.length).toBeGreaterThan(0);
-            expect(preSaveOptions.every((o) => o.leaveSensitivityTags === false)).toBe(true);
         });
     });
 
@@ -752,14 +785,17 @@ describe('ResourceMerger', () => {
             date: '2026-01-01T00:00:00.000Z',
             ...overrides
         });
-        const mergerIgnoring = (resourceTypes) => new ResourceMerger({
-            preSaveManager: mockPreSaveManager,
-            configManager: {
+        const mergerIgnoring = (resourceTypes) => {
+            const configManager = {
                 mergeIgnoreDateOnlyChangeResourceTypes: resourceTypes,
                 resourceTypesForUnclassifiedTagging: new Set(['Composition'])
-            },
-            groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
-        });
+            };
+            return new ResourceMerger({
+                preSaveManager: preSaveManagerRunningLabelRule(configManager),
+                configManager,
+                groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
+            });
+        };
 
         it.each([
             ['only the date changed', { date: '2026-02-02T00:00:00.000Z' }, []],
@@ -839,7 +875,7 @@ describe('ResourceMerger', () => {
             ['a new date and a new title', ['Composition'], { date: '2026-02-02T00:00:00.000Z', title: 'Other' }, [OWNER], true],
             ['a new date and a label, for a type whose date changes count', [], { date: '2026-02-02T00:00:00.000Z' }, [OWNER, sti], true]
         ])(
-            'comparing labels as sent onto a Composition stored with only unclassified, %s',
+            'onto a Composition stored with only unclassified, %s',
             async (_name, resourceTypes, change, security, written) => {
                 const currentResource = {
                     ...composition(),
@@ -868,8 +904,7 @@ describe('ResourceMerger', () => {
                     currentResource,
                     resourceToMerge,
                     smartMerge: true,
-                    ignoreDateOnlyChange: true,
-                    compareSentSensitivityLabels: true
+                    ignoreDateOnlyChange: true
                 });
 
                 expect(updatedResource !== null).toBe(written);

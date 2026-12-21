@@ -270,7 +270,7 @@ describe('Delegated writes and sensitivity labels, writes flag on', () => {
 
         test.each([
             ['the same body', [], false, []],
-            ['the same body with a label', [LABEL.HIVST], true, [UNCLASSIFIED]]
+            ['the same body with a label', [LABEL.HIVST], false, []]
         ])('$merge that resends %s onto a resource stored with no label', async (_name, labels, written, codes) => {
             const stored = questionnaireResponse();
             await seedAsync(request, { resources: [stored] });
@@ -285,6 +285,54 @@ describe('Delegated writes and sensitivity labels, writes flag on', () => {
             const saved = await readStoredAsync('QuestionnaireResponse', stored.id);
             expect(saved.meta.versionId).toBe(written ? '2' : '1');
             expect(sensitivityCodes(saved)).toEqual(codes);
+        });
+
+        /**
+         * The delegate's write of the QuestionnaireResponse as stored, by operation: the same content
+         * with the given sensitivity labels, a PATCH replacing `status` with its own value when no
+         * labels are given, or replacing the stored label in place with the given one.
+         */
+        const SAME_CONTENT_WRITES = Object.freeze({
+            update: (stored, labels) => request
+                .put(`/4_0_0/QuestionnaireResponse/${stored.id}`)
+                .send(questionnaireResponse({ labels }))
+                .set(delegatedHeaders()),
+            patch: (stored, labels) => request
+                .patch(`/4_0_0/QuestionnaireResponse/${stored.id}`)
+                .send(labels === null
+                    ? [{ op: 'replace', path: '/status', value: stored.status }]
+                    : [{
+                        op: 'replace',
+                        path: `/meta/security/${stored.meta.security.findIndex((s) => s.system === SENSITIVITY_SYSTEM)}`,
+                        value: { system: SENSITIVITY_SYSTEM, code: labels[0] }
+                    }])
+                .set(delegatedPatchHeaders()),
+            merge: (stored, labels) => request
+                .post('/4_0_0/QuestionnaireResponse/$merge')
+                .send(questionnaireResponse({ labels }))
+                .set(delegatedHeaders())
+        });
+
+        test.each([
+            ['update', 'the stored body', [LABEL.MAMMO]],
+            ['update', 'the stored body with another label', [LABEL.HIVST]],
+            ['patch', 'a no-op patch', null],
+            ['patch', 'a patch of the labels only', [LABEL.HIVST]],
+            ['merge', 'the stored body', [LABEL.MAMMO]],
+            ['merge', 'the stored body with another label', [LABEL.HIVST]]
+        ])('%s with %s onto a stored permitted label keeps the version and the stored label', async (operation, _name, labels) => {
+            const stored = questionnaireResponse({ labels: [LABEL.MAMMO] });
+            await seedAsync(request, { resources: [stored] });
+
+            const resp = await SAME_CONTENT_WRITES[operation](
+                await readStoredAsync('QuestionnaireResponse', stored.id),
+                labels
+            );
+
+            expect(writeOutcome(operation, resp)).toEqual(ALLOWED);
+            const saved = await readStoredAsync('QuestionnaireResponse', stored.id);
+            expect(saved.meta.versionId).toBe('1');
+            expect(sensitivityCodes(saved)).toEqual([LABEL.MAMMO]);
         });
     });
 
