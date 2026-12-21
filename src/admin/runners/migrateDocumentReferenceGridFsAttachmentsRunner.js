@@ -294,7 +294,10 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
     async _attemptAsync (current, ctx) {
         const { root, prefix } = this._layoutOf(current, ctx);
         const uuid = root._uuid;
-        const pending = this._attachmentsOf(root, prefix).filter((a) => a.attachment._file_id !== undefined);
+        // `_file_id: null` is not a pointer to a GridFS file: an attachment that carries it next to its data has
+        // nothing to move, and there is no file to read for it
+        const pending = this._attachmentsOf(root, prefix)
+            .filter((a) => a.attachment._file_id !== undefined && a.attachment._file_id !== null);
         if (pending.length === 0) {
             this.documentsSkippedNothingToDo += 1;
             return 'done';

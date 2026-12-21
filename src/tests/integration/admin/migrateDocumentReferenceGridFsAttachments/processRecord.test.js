@@ -73,6 +73,11 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
                 await migrated.processRecordAsync(doc, await S.livePass(migrated));
                 return stored(doc._id);
             }, 'documentsSkippedNothingToDo'],
+            ['a null _file_id next to data', async () => {
+                const doc = await liveDocumentWith({ content: [SMALL] });
+                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, { $set: { 'content.0.attachment._file_id': null } });
+                return stored(doc._id);
+            }, 'documentsSkippedNothingToDo'],
             ['_file_id next to a _blobMeta', async () => {
                 const doc = await liveDocumentWith({ content: [BIG] });
                 await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, {
@@ -104,6 +109,22 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
             expect(S.formsOf(after).content).toEqual(['_file_id+_blobMeta', 'inline']);
             expect(runner.attachmentsSkippedMixed).toBe(1);
             expect(runner.documentsMigrated).toBe(1);
+        });
+
+        test('leaves an attachment with a null _file_id as it is and migrates the others', async () => {
+            const doc = await liveDocumentWith({ content: [BIG] });
+            await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, {
+                $push: { content: { attachment: { contentType: 'application/pdf', data: SMALL, _file_id: null } } }
+            });
+            const runner = S.buildRunner(clients);
+
+            await runner.processRecordAsync(await stored(doc._id), await S.livePass(runner));
+
+            const after = await stored(doc._id);
+            expect(after.content[0].attachment._file_id).toBeUndefined();
+            expect(after.content[0].attachment._blobMeta).toBeDefined();
+            expect(after.content[1].attachment).toEqual({ contentType: 'application/pdf', data: SMALL, _file_id: null });
+            expect(runner).toMatchObject({ documentsMigrated: 1, attachmentsSkippedMixed: 0, documentsFailed: 0 });
         });
 
         test('leaves an attachment whose GridFS file is missing and migrates the others', async () => {
