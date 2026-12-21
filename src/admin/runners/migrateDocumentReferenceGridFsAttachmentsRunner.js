@@ -282,15 +282,6 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
     }
 
     /**
-     * The filter for the exact value that was read. `{ $eq: null }` is not used: on a path with an array index
-     * (`content.0.attachment._file_id`) it also matches a document where the field name `0` is missing in the elements,
-     * whatever the value at the index is, so a pointer written in between would be removed. `$type` has no such match.
-     */
-    _exactValueFilter (value) {
-        return value === null ? { $type: 'null' } : { $eq: value };
-    }
-
-    /**
      * A document whose only `_file_id` keys are empty (`null`, `''`, `false`): nothing to move, the keys are removed.
      * The filter holds the exact values and, for a live document, the version that was read, so a write that comes in
      * between is not overwritten; the caller reads the document again and tries once more.
@@ -306,7 +297,12 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         const filter = { _id: { $eq: current._id } };
         for (const item of empty) {
             $unset[`${item.path}._file_id`] = '';
-            filter[`${item.path}._file_id`] = this._exactValueFilter(item.attachment._file_id);
+            // the exact value that was read, always as an `$eq` (or `$type` for null), never as a bare object.
+            // `{ $eq: null }` is not used: on a path with an array index (`content.0.attachment._file_id`) it also
+            // matches a document where the field name `0` is missing in the elements, whatever the value at the index
+            // is, so a pointer written in between would be removed. `$type` has no such match.
+            const emptyValue = item.attachment._file_id;
+            filter[`${item.path}._file_id`] = emptyValue === null ? { $type: 'null' } : { $eq: emptyValue };
         }
         if (ctx.kind === KIND_LIVE) {
             // a document without a version is guarded as well: it must still be without one when the keys are removed
@@ -445,7 +441,9 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
             }
             for (const item of empty) {
                 $unset[`${item.path}._file_id`] = '';
-                filter[`${item.path}._file_id`] = this._exactValueFilter(item.attachment._file_id);
+                // an exact value as an `$eq` (`$type` for null, see `_removeEmptyFileIdsAsync`)
+                const emptyValue = item.attachment._file_id;
+                filter[`${item.path}._file_id`] = emptyValue === null ? { $type: 'null' } : { $eq: emptyValue };
             }
             if (ctx.kind === KIND_LIVE) {
                 filter['meta.versionId'] = { $eq: root.meta.versionId };
