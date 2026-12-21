@@ -20,12 +20,11 @@ const { isUuid } = require('../../../utils/uid.util');
 const { logInfo, logError, logDebug, logWarn } = require('../../common/logging');
 const { SecurityTagSystem } = require('../../../utils/securityTagSystem');
 const {
-    BLOB_OP,
     COLLECTION,
-    GRIDFS,
     SUBSCRIPTION_RESOURCES_REFERENCE_SYSTEM,
     SUBSCRIPTION_RESOURCES_REFERENCE_KEY_MAP
 } = require('../../../constants');
+const { hydrateExternalizedFieldsAsync } = require('../../common/hydrateExternalizedFields');
 const { SearchManager } = require('../../search/searchManager');
 const { ScopesManager } = require('../../security/scopesManager');
 const { ResourceLocatorFactory } = require('../../common/resourceLocatorFactory');
@@ -604,8 +603,11 @@ class BulkDataExportRunner {
      */
     async serializeExportDoc({ doc, resourceType, parsedArgs, isProjected }) {
         // Rehydrate externalized fields first so enrichment sees the real field value.
-        let resource = await this.databaseAttachmentManager.transformAttachments(doc, GRIDFS.RETRIEVE);
-        resource = await this.base64DataManager.transformAsync(resource, BLOB_OP.RETRIEVE);
+        const resource = await hydrateExternalizedFieldsAsync({
+            databaseAttachmentManager: this.databaseAttachmentManager,
+            base64DataManager: this.base64DataManager,
+            resource: doc
+        });
         if (!isProjected) {
             await this.enrichmentManager.enrichAsync({ resources: [resource], parsedArgs });
         }

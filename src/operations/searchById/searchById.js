@@ -16,7 +16,8 @@ const { ParsedArgs } = require('../query/parsedArgs');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
 const { PostRequestProcessor } = require('../../utils/postRequestProcessor');
-const { GRIDFS: { RETRIEVE }, OPERATIONS: { READ }, BLOB_OP } = require('../../constants');
+const { OPERATIONS: { READ } } = require('../../constants');
+const { hydrateExternalizedFieldsAsync } = require('../common/hydrateExternalizedFields');
 const { FhirResourceSerializer } = require('../../fhir/fhirResourceSerializer');
 const { isExtendedGroup } = require('../../utils/mongoGroupExtendedTag');
 const { MongoGroupMemberRepository } = require('../../dataLayer/repositories/mongoGroupMemberRepository');
@@ -255,10 +256,13 @@ class SearchByIdOperation {
                 resource = removeNull(resource);
 
                 // Rehydrate externalized fields before enrichment so providers that filter a field
-                // see its real value. Enrichment must not drop a resource: this fetch runs before
-                // the not-found check below.
-                resource = await this.databaseAttachmentManager.transformAttachments(resource, RETRIEVE);
-                resource = await this.base64DataManager.transformAsync(resource, BLOB_OP.RETRIEVE);
+                // see its real value. The not-found check runs after enrichment, so enrichment
+                // must not drop a resource: this fetch has already happened by then.
+                resource = await hydrateExternalizedFieldsAsync({
+                    databaseAttachmentManager: this.databaseAttachmentManager,
+                    base64DataManager: this.base64DataManager,
+                    resource
+                });
 
                 // run any enrichment
                 resource = (await this.enrichmentManager.enrichAsync({
