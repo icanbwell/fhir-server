@@ -384,7 +384,12 @@ function createApp({fnGetContainer}) {
     });
 
     if (configManager.enableStatsEndpoint) {
-        app.get('/stats', (req, res) => handleStats(
+        // stats (and especially ?sizes=true) runs heavy DB work: require authentication
+        passport.use('statsStrategy', container.jwt_strategy);
+        app.get('/stats',
+            passport.initialize(),
+            authenticateWithJsonFailure('statsStrategy', {session: false}),
+            (req, res) => handleStats(
             {fnGetContainer, req, res}
         ));
     }
