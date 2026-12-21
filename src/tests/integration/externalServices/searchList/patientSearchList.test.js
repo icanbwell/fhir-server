@@ -81,11 +81,15 @@ describe('Patient Search with Origin Service External Request Restrictions', () 
             'origin-service': 'external-service'
         });
         // Default params and headers are applied, returns global uuid. The page is shorter than
-        // the default limit, so there is no next link.
-        expect(resp.body.link).toEqual([
+        // the default limit and the next link is kept by default, with relative URLs.
+        expect(resp.body.link).toMatchObject([
             {
                 relation: 'self',
                 url: 'http://example.com/Patient?_debug=1&_explain=1'
+            },
+            {
+                relation: 'next',
+                url: 'http://example.com/Patient?_debug=1&_explain=1&id%3Aabove=b2d3e4f5-a6b7-48c9-90d1-e2f3a4b5c6d7'
             }
         ]);
         expect(resp).toHaveResponse(expectedPatientSearchResponseExternalService);

@@ -373,7 +373,7 @@ class SearchStreamingOperation {
                         additionalRewriteQueries,
                         parsedArgs,
                         externalReqUrlPrefix,
-                        omitNextOnShortPage: true,
+                        omitNextOnShortPage: this.configManager.omitNextOnShortPage,
                         resourceCount,
                         storageHasMore: cursor.hasMore() === true
                     }

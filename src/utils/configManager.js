@@ -232,6 +232,17 @@ class ConfigManager {
     }
 
     /**
+     * When true, a search page with fewer entries than the limit, and no more rows in storage,
+     * has no next link, because the last row's id is not a cursor when results are sorted by
+     * something else. Default false preserves the response shape from before this check was added
+     * (the last short page keeps its next link), which clients that merge pages depend on.
+     * @return {boolean}
+     */
+    get omitNextOnShortPage() {
+        return isTrue(env.OMIT_NEXT_ON_SHORT_PAGE);
+    }
+
+    /**
      * username for kafka auth
      * @return {string|null}
      */

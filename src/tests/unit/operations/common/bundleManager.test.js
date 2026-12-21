@@ -200,8 +200,16 @@ describe('BundleManager', () => {
             expect(logDebug).toHaveBeenCalledWith('Search page next link decision', { args: expectedArgs });
         });
 
-        it('does not log the next link decision when the short-page check is off', () => {
+        it('logs the next link decision as kept when the short-page check is off', () => {
             buildBundle({ count: 2, originalOptions: { limit: 3 }, omitNextOnShortPage: false, resourceCount: undefined, storageHasMore: false });
+
+            expect(logDebug).toHaveBeenCalledWith('Search page next link decision', {
+                args: { limit: 3, rowCount: 2, storageHasMore: false, nextOmitted: false, nextKept: true }
+            });
+        });
+
+        it('does not log the next link decision when the caller does not pass the flag', () => {
+            buildBundle({ count: 2, originalOptions: { limit: 3 }, omitNextOnShortPage: undefined, resourceCount: undefined, storageHasMore: false });
 
             expect(logDebug).not.toHaveBeenCalledWith('Search page next link decision', expect.anything());
         });

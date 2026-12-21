@@ -56,6 +56,7 @@ class BundleManager {
      * @param {boolean} [omitNextOnShortPage] when true, a page with fewer entries than the query limit
      *   gets no `id:above` next link: the cursor ran out, and the last row's id is not a cursor
      *   when the results are sorted by something other than that id
+     *   (search callers pass true or false and the decision is logged either way; leave undefined elsewhere)
      * @param {number} [resourceCount] rows in the page when `resources` does not hold them (streaming); defaults to resources.length
      * @param {boolean} [storageHasMore] the storage layer's own signal that rows remain beyond this page; when true the next link is kept even if fewer rows came back
      * @return {Bundle}
@@ -84,7 +85,7 @@ class BundleManager {
         allCollectionsToSearch,
         additionalRewriteQueries,
         externalReqUrlPrefix,
-        omitNextOnShortPage = false,
+        omitNextOnShortPage,
         resourceCount,
         storageHasMore = false
     }) {
@@ -103,7 +104,9 @@ class BundleManager {
         const isShortPage = omitNextOnShortPage && !storageHasMore &&
             this.isShortPage(rowCount, originalOptions);
         const nextCursorId = isShortPage ? null : last_id;
-        if (omitNextOnShortPage) {
+        // search callers always pass the flag (true or false), so the decision is logged for both;
+        // other bundle builders leave it undefined and are not logged
+        if (omitNextOnShortPage !== undefined) {
             // counts and booleans only: no ids, query or resource content
             logDebug('Search page next link decision', {
                 args: {

@@ -27,8 +27,9 @@ const { WriteContext } = require('../../writeContext');
  * members kept outside the document, then applies the rest of the JSON Patch to a hydrated copy of
  * the stored document, reverts the fields a write may not change, runs preSave, keeps one entry
  * per member of an embedded Group, checks the patched document against the FHIR schema before it
- * is normalized and bumps the version when anything changed. It writes nothing and never modifies
- * `item.stored`.
+ * is normalized and bumps the version when anything changed. When the sensitivity labels are
+ * replaced on save, the hydrated copy is compared with the labels a save gives it, so a patch that
+ * changes only labels is no change. It writes nothing and never modifies `item.stored`.
  */
 class PatchBuilder {
     /**
@@ -108,6 +109,7 @@ class PatchBuilder {
             return schemaFailure;
         }
         const resource = this.enrichAndMergeMembers({ hydrated, resource: patched, requestInfo });
+        this.resourceMerger.applySavedSensitivityLabels({ resource: hydrated, requestInfo });
         item.appliedPatch = await this.appliedPatchAsync({ hydrated, resource });
         item.candidate = null;
         if (item.appliedPatch.length > 0 || this.hasMemberWritesToMake(item.memberWrites)) {

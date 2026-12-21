@@ -14,7 +14,7 @@
  *   KAFKA_V2_AUTH_TYPE       'iam' for MSK IAM, plus KAFKA_V2_AWS_REGION
  *
  * Usage:
- *   node src/admin/scripts/manageKafkaV2Topic.js --topic <name> [--describe | --delete | --update]
+ *   node src/admin/scripts/manageKafkaV2Topic.js --topic <name> [--describe | --offsets [--consumerGroup <id>] | --delete | --update]
  *
  * All topics are namespaced under the `fhir_server.` prefix. You may pass the
  * short name (`auditevents`) or the fully-qualified name
@@ -24,6 +24,12 @@
  *   --topic       (required) topic name to manage (prefixed with fhir_server.)
  *   --describe     describe the topic's partition metadata and its retention.ms /
  *                  max.message.bytes (value and source) instead of creating
+ *   --offsets      log the earliest and latest offset of each partition of the topic (the oldest
+ *                  record still retained and the next offset to be written). Read-only; logs
+ *                  offsets only, never message contents.
+ *   --consumerGroup  with --offsets, also log that consumer group's committed offset and lag per
+ *                  partition as a separate line (see showKafkaTopicOffsets). Not valid without
+ *                  --offsets.
  *   --delete       delete the topic instead of creating
  *   --update       update retention.ms and/or max.message.bytes on an existing topic, keeping its
  *                  other overrides. Only the flags you pass are changed; with neither flag,
@@ -44,6 +50,8 @@
  * Examples:
  *   node src/admin/scripts/manageKafkaV2Topic.js --topic auditevents            # fhir_server.auditevents
  *   node src/admin/scripts/manageKafkaV2Topic.js --topic auditevents --describe
+ *   node src/admin/scripts/manageKafkaV2Topic.js --topic resource-history.events --offsets
+ *   node src/admin/scripts/manageKafkaV2Topic.js --topic resource-history.events --offsets --consumerGroup fhir_server-resource-history
  *   node src/admin/scripts/manageKafkaV2Topic.js --topic auditevents --delete
  *   node src/admin/scripts/manageKafkaV2Topic.js --topic auditevents --update --max-message-bytes 4194304
  *   node src/admin/scripts/manageKafkaV2Topic.js --topic resource-history.events --update --retention-ms 1209600000
@@ -419,6 +427,86 @@ async function describeKafkaTopic(configManager, topicName) {
 }
 
 /**
+ * Logs two independent lines, each listing every partition of the topic:
+ *  - "Topic offsets": the earliest offset (oldest record still retained) and latest offset (the
+ *    offset the next record will get).
+ *  - "Consumer group offsets" (only with a consumer group): the group's committed offset and lag
+ *    (latest - committed, never below 0). A partition the group has not committed to (kafka reports
+ *    -1) has a null committed offset and lag and is left out of totalLag (counted in
+ *    uncommittedPartitions; totalLag is omitted when none are committed, so a mistyped group id does
+ *    not read as "caught up"). If the committed offsets cannot be read (e.g. the role lacks
+ *    DescribeGroup) the topic line is still logged and the consumer line carries the reason in
+ *    groupError.
+ * Read-only; only offsets are logged.
+ * @param {ConfigManager} configManager
+ * @param {string} topicName
+ * @param {string} [consumerGroup]
+ * @returns {Promise<void>}
+ */
+async function showKafkaTopicOffsets(configManager, topicName, consumerGroup) {
+    const admin = await connectAdmin(configManager);
+    try {
+        log.info('Reading Kafka topic offsets', { topicName, consumerGroup });
+
+        // Read the committed offsets first and the topic offsets second: a caught-up consumer keeps
+        // committing while the group lookup runs, so reading the log end first could leave a
+        // committed offset ahead of it (negative lag).
+        const committedByPartition = new Map();
+        let groupError;
+        if (consumerGroup) {
+            try {
+                const [groupTopic] = await admin.fetchOffsets({ groupId: consumerGroup, topics: [topicName] });
+                for (const p of groupTopic ? groupTopic.partitions : []) {
+                    committedByPartition.set(p.partition, Number(p.offset));
+                }
+            } catch (err) {
+                groupError = err.message;
+                log.warn('Could not read committed offsets', { topicName, consumerGroup, error: err.message });
+            }
+        }
+        const topicOffsets = await admin.fetchTopicOffsets(topicName);
+
+        const topicPartitions = topicOffsets
+            .map((p) => ({ partitionId: p.partition, earliestOffset: Number(p.low), latestOffset: Number(p.high) }))
+            .sort((a, b) => a.partitionId - b.partitionId);
+        log.info('Topic offsets', { topicName, partitionCount: topicPartitions.length, partitions: topicPartitions });
+
+        if (consumerGroup) {
+            const groupPartitions = topicPartitions.map(({ partitionId, latestOffset }) => {
+                const committed = committedByPartition.get(partitionId);
+                const hasCommitted = committed !== undefined && committed >= 0;
+                return {
+                    partitionId,
+                    committedOffset: hasCommitted ? committed : null,
+                    latestOffset,
+                    lag: hasCommitted ? Math.max(0, latestOffset - committed) : null
+                };
+            });
+            const committedPartitions = groupPartitions.filter((p) => p.lag !== null);
+            log.info('Consumer group offsets', {
+                topicName,
+                consumerGroup,
+                partitionCount: groupPartitions.length,
+                groupError,
+                uncommittedPartitions: groupError ? undefined : groupPartitions.length - committedPartitions.length,
+                totalLag: !groupError && committedPartitions.length > 0
+                    ? committedPartitions.reduce((sum, p) => sum + p.lag, 0)
+                    : undefined,
+                partitions: groupPartitions
+            });
+        }
+    } catch (err) {
+        if (err && err.type === 'UNKNOWN_TOPIC_OR_PARTITION') {
+            log.warn('Topic does not exist', { topicName });
+            return;
+        }
+        throw err;
+    } finally {
+        await admin.disconnect();
+    }
+}
+
+/**
  * @param {ConfigManager} configManager
  * @param {string} topicName
  */
@@ -444,6 +532,8 @@ async function main() {
         options: {
             topic: { type: 'string' },
             describe: { type: 'boolean', default: false },
+            offsets: { type: 'boolean', default: false },
+            consumerGroup: { type: 'string' },
             delete: { type: 'boolean', default: false },
             update: { type: 'boolean', default: false },
             grow: { type: 'boolean', default: false },
@@ -455,7 +545,7 @@ async function main() {
 
     if (!values.topic) {
         log.error('--topic is required', {
-            usage: 'node src/admin/scripts/manageKafkaV2Topic.js --topic <name> [--describe | --delete | --update | --grow] [--partitions N] [--retention-ms N] [--max-message-bytes N]'
+            usage: 'node src/admin/scripts/manageKafkaV2Topic.js --topic <name> [--describe | --offsets | --delete | --update | --grow] [--partitions N] [--retention-ms N] [--max-message-bytes N]'
         });
         process.exit(1);
     }
@@ -472,6 +562,28 @@ async function main() {
         'max-message-bytes',
         1
     );
+
+    const modeFlags = ['grow', 'delete', 'describe', 'offsets', 'update'].filter((flag) => values[flag]);
+    if (modeFlags.length > 1) {
+        log.error('Only one of --grow, --delete, --describe, --offsets, --update can be given', {
+            given: modeFlags.map((flag) => `--${flag}`)
+        });
+        process.exit(1);
+    }
+
+    if (values.consumerGroup !== undefined && !values.offsets) {
+        log.error('--consumerGroup is only valid with --offsets', {
+            usage: 'node src/admin/scripts/manageKafkaV2Topic.js --topic <name> --offsets --consumerGroup <id>'
+        });
+        process.exit(1);
+    }
+
+    if (values.consumerGroup !== undefined && values.consumerGroup.trim() === '') {
+        log.error('--consumerGroup must not be empty', {
+            usage: 'node src/admin/scripts/manageKafkaV2Topic.js --topic <name> --offsets --consumerGroup <id>'
+        });
+        process.exit(1);
+    }
 
     if (values.grow && values.partitions === undefined) {
         log.error('--grow requires an explicit --partitions target', {
@@ -493,6 +605,8 @@ async function main() {
         await deleteKafkaTopic(configManager, topicName);
     } else if (values.describe) {
         await describeKafkaTopic(configManager, topicName);
+    } else if (values.offsets) {
+        await showKafkaTopicOffsets(configManager, topicName, values.consumerGroup);
     } else if (values.update) {
         // Only change the configs the caller passed. With neither flag, keep the
         // original behaviour of resetting max.message.bytes to its default.
@@ -526,6 +640,7 @@ if (require.main === module) {
 module.exports = {
     createKafkaTopic,
     describeKafkaTopic,
+    showKafkaTopicOffsets,
     growKafkaTopic,
     deleteKafkaTopic,
     updateKafkaTopicMaxMessageBytes,

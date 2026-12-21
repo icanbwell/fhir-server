@@ -86,7 +86,7 @@ describe('The sensitivity labels an update or create saves, for a caller that is
     ];
 
     test.each(labelOnlyCases)(
-        'a %s of a tagged type stored with a label that sends only %s writes a new version with only unclassified',
+        'a %s of a tagged type stored with a label that sends only %s keeps the version and the stored labels',
         async (operation, _name, labels) => {
             const stored = await seedAsync(request, OBS, [MAMMO]);
             const sendByOperation = {
@@ -109,8 +109,8 @@ describe('The sensitivity labels an update or create saves, for a caller that is
             expectWritten(operation, resp);
             await waitForRequestAsync(resp);
             const saved = await readStoredAsync(OBS, stored.id);
-            expect(saved.meta.versionId).toBe('2');
-            expect(sensitivityCodes(saved)).toEqual([UNCLASSIFIED]);
+            expect(saved.meta.versionId).toBe('1');
+            expect(sensitivityCodes(saved)).toEqual([MAMMO]);
         }
     );
 
@@ -128,8 +128,8 @@ describe('The sensitivity labels an update or create saves, for a caller that is
             'stored with only unclassified, that sends unclassified',
             [UNCLASSIFIED], [UNCLASSIFIED], HEADER.none, '', { written: false }
         ],
-        ['stored with no label, that sends a label', [], [HIVST], HEADER.none, '', { written: true }],
-        ['stored with no label, that sends unclassified', [], [UNCLASSIFIED], HEADER.none, '', { written: true }],
+        ['stored with no label, that sends a label', [], [HIVST], HEADER.none, '', { written: false }],
+        ['stored with no label, that sends unclassified', [], [UNCLASSIFIED], HEADER.none, '', { written: false }],
         [
             'stored with a label, that sends no label without smart merge',
             [MAMMO], [], HEADER.none, '?smartMerge=false', { written: true }
@@ -203,7 +203,7 @@ describe('The sensitivity labels an update or create saves, for a caller that is
         }
     );
 
-    test('a $merge resend that sends the classifier\'s label without its id writes a version with only unclassified', async () => {
+    test('a $merge resend that sends the classifier\'s label without its id keeps the version and the stored labels', async () => {
         const body = resourceWithLabels(OBS, []);
         const created = await request.post(`/4_0_0/${OBS}/$merge`).send(body).set(headersOf(HEADER.none));
         expectWritten('merge', created);
@@ -238,10 +238,10 @@ describe('The sensitivity labels an update or create saves, for a caller that is
 
         expectWritten('merge', resend);
         const entry = Array.isArray(resend.body) ? resend.body[0] : resend.body;
-        expect(entry.updated).toBe(true);
+        expect(entry.updated).toBe(false);
         await waitForRequestAsync(resend);
         const saved = await readStoredAsync(OBS, body.id);
-        expect(saved.meta.versionId).toBe('3');
-        expect(sensitivityCodes(saved)).toEqual([UNCLASSIFIED]);
+        expect(saved.meta.versionId).toBe('2');
+        expect(sensitivityCodes(saved)).toEqual([HIVST]);
     });
 });

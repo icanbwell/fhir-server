@@ -234,19 +234,13 @@ this. A preSave on an already stored document that is not the one to save (the a
 `ScopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes` and the base of a smart merge
 in `SmartMergeBuilder`) uses `PreSaveOptions.forStoredCopy`, which runs every other handler but
 leaves the labels as stored, so the history copy of a deleted version keeps its labels. When the
-header is not honoured, `SmartMergeBuilder` passes `compareSentSensitivityLabels` to
-`ResourceMerger.fastMergeResourceAsync`, which compares the body with its labels as sent: its
-preSave runs and `overWriteNonWritableFields` get `PreSaveOptions.forStoredCopy`, so neither
-`UnclassifiedSensitivityTagHandler` nor `updateSensitivityTags` changes the body's labels, for any
-caller, a delegate included. Sent labels are matched with stored ones as any array item is, by
-equal content or by `id`, so a label sent without the stored `id` is a difference. A
-`$merge` or `$import` whose document, labels included, matches the stored one writes no version
-and keeps the stored labels, and one that differs in any field or label is saved with only
-`unclassified`. Under smart merge a stored label the body leaves out is kept, so it is not a
-difference; with `smartMerge=false` it is. A body that differs only in its labels from a resource
-stored with only `unclassified` writes no version, because the save would put `unclassified` back;
-for a type whose date-only changes are ignored, a new top-level `date` with those labels writes none
-either.
+header is not honoured, labels are not a difference on any write path that updates a stored
+document, for any caller, a delegate included: `ResourceMerger.applySavedSensitivityLabels` gives a
+copy of the stored document the labels a save gives it, and `fastMergeResourceAsync` (`$merge`,
+`$import`, PUT and the GraphQL mutations) and `PatchBuilder` compare the body with that copy. A
+write whose content matches the stored one writes no version and keeps the stored labels, whatever
+labels it sends, and one that changes anything else is saved with only `unclassified`. With the
+header honoured the labels are compared and saved as sent.
 
 Other types. An update by any caller cannot add or remove the stored resource's `unclassified`
 tag unless the header is honoured: `ResourceMerger.overWriteNonWritableFields` removes an
