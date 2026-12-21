@@ -78,6 +78,18 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
                 await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, { $set: { 'content.0.attachment._file_id': null } });
                 return stored(doc._id);
             }, 'documentsSkippedNothingToDo'],
+            ['an empty _file_id next to data', async () => {
+                const doc = await liveDocumentWith({ content: [SMALL] });
+                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, { $set: { 'content.0.attachment._file_id': '' } });
+                return stored(doc._id);
+            }, 'documentsSkippedNothingToDo'],
+            ['an empty _file_id without data', async () => {
+                const doc = await liveDocumentWith({ content: [SMALL] });
+                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, {
+                    $set: { 'content.0.attachment._file_id': '' }, $unset: { 'content.0.attachment.data': '' }
+                });
+                return stored(doc._id);
+            }, 'documentsSkippedNothingToDo'],
             ['_file_id next to a _blobMeta', async () => {
                 const doc = await liveDocumentWith({ content: [BIG] });
                 await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, {
@@ -111,10 +123,10 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
             expect(runner.documentsMigrated).toBe(1);
         });
 
-        test('leaves an attachment with a null _file_id as it is and migrates the others', async () => {
+        test.each([[null], ['']])('leaves an attachment with the _file_id %p as it is and migrates the others', async (emptyFileId) => {
             const doc = await liveDocumentWith({ content: [BIG] });
             await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, {
-                $push: { content: { attachment: { contentType: 'application/pdf', data: SMALL, _file_id: null } } }
+                $push: { content: { attachment: { contentType: 'application/pdf', data: SMALL, _file_id: emptyFileId } } }
             });
             const runner = S.buildRunner(clients);
 
@@ -123,7 +135,7 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
             const after = await stored(doc._id);
             expect(after.content[0].attachment._file_id).toBeUndefined();
             expect(after.content[0].attachment._blobMeta).toBeDefined();
-            expect(after.content[1].attachment).toEqual({ contentType: 'application/pdf', data: SMALL, _file_id: null });
+            expect(after.content[1].attachment).toEqual({ contentType: 'application/pdf', data: SMALL, _file_id: emptyFileId });
             expect(runner).toMatchObject({ documentsMigrated: 1, attachmentsSkippedMixed: 0, documentsFailed: 0 });
         });
 
