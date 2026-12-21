@@ -989,6 +989,17 @@ describe('AuthService', () => {
                 issue: [expect.objectContaining({ code: 'forbidden' })],
                 reason: 'delegated_actor_consent_not_found'
             });
+            expect(error.authFailureContext).toEqual({
+                isUser: true,
+                subject: 'subject-1',
+                personIdFromJwtToken: 'person-1',
+                userType: 'delegatedUser',
+                actor: {
+                    reference: 'RelatedPerson/rp-1',
+                    sub: 'delegate-sub',
+                    consentPolicy: 'Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b'
+                }
+            });
             expect(user).toBeUndefined();
             expect(logWarn).toHaveBeenCalledWith('Auth rejected', {
                 reason: 'delegated_actor_consent_not_found',
@@ -1205,7 +1216,16 @@ describe('AuthService', () => {
                 scope: 'patient/Patient.read'
             });
 
-            expect(done).toHaveBeenCalledWith(null, false, { reason: 'delegated_actor_consent_not_found' });
+            expect(done).toHaveBeenCalledWith(null, false, {
+                reason: 'delegated_actor_consent_not_found',
+                authFailureContext: {
+                    isUser: true,
+                    subject: 'subject-1',
+                    personIdFromJwtToken: 'person-1',
+                    userType: 'delegatedUser',
+                    actor: { reference: 'Organization/org-1', sub: 'delegate-sub', consentPolicy: 'Consent/does-not-exist' }
+                }
+            });
         });
 
         test.each([

@@ -5,7 +5,9 @@ const {
     commonAfterEach,
     getHeaders,
     createTestRequest,
-    getHeadersWithCustomPayload
+    getHeadersWithCustomPayload,
+    getCustomGraphQLHeaders,
+    getTestContainer
 } = require('../../common');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { DatabaseCursor } = require('../../../../dataLayer/databaseCursor');
@@ -268,6 +270,77 @@ describe('Delegated Organization actor connection-type filtering', () => {
 
         expect(resp.status).toBe(403);
         expect(resp.body.issue[0].details.text).toBe('delegatedOrganizationActor does not have access to this endpoint');
+    });
+
+    const missingOrgConsentId = '0e1f2a3b-4c5d-4e6f-8a7b-9c0d1e2f3a4b';
+    const missingOrgConsentPayload = {
+        ...delegatedOrgPayload,
+        sub: 'grantor-sub-456',
+        entitlements: [`Consent/${missingOrgConsentId}`]
+    };
+    const graphqlObservationQuery = (field) => ({
+        operationName: null,
+        variables: {},
+        query: `query { ${field} { entry { resource { id status } } } }`
+    });
+    test.each([
+        [
+            'REST search',
+            (request) => request.get('/4_0_0/Observation/').set(getHeadersWithCustomPayload(missingOrgConsentPayload))
+        ],
+        [
+            'GraphQL v1',
+            (request) => request
+                .post('/$graphql')
+                .send(graphqlObservationQuery('observation'))
+                .set(getCustomGraphQLHeaders(missingOrgConsentPayload))
+        ],
+        [
+            'GraphQL v2',
+            (request) => request
+                .post('/4_0_0/$graphqlv2')
+                .send(graphqlObservationQuery('observations'))
+                .set(getCustomGraphQLHeaders(missingOrgConsentPayload))
+        ]
+    ])('an Organization token naming a Consent that does not exist is refused with 401 and audited with both agents on %s', async (_label, send) => {
+        const request = await createTestRequest((c) => {
+            c.register('configManager', () => new MockConfigManager());
+            return c;
+        });
+        await seedData(request, clientConsent([{ system: connectionTypeSystem, code: 'treatment' }]));
+        const errorAuditSpy = jest.spyOn(getTestContainer().auditLogger, 'logErrorAuditEntryAsync');
+
+        const resp = await send(request);
+        for (let i = 0; i < 50 && errorAuditSpy.mock.calls.length === 0; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+
+        expect(resp).toHaveStatusCode(401);
+        expect(errorAuditSpy).toHaveBeenCalledTimes(1);
+        expect(errorAuditSpy).toHaveBeenCalledWith(expect.objectContaining({
+            errorCode: 401,
+            errorMessage: 'Invalid Token: delegated_actor_consent_not_found'
+        }));
+        const [{ requestInfo }] = errorAuditSpy.mock.calls[0];
+        expect(getTestContainer().auditLogger.buildAgents(requestInfo)).toEqual([
+            {
+                who: { reference: `Patient/person.${CLIENT_PERSON_ID}` },
+                altId: 'grantor-sub-456',
+                requestor: false,
+                network: { type: '2' }
+            },
+            {
+                who: { reference: `Organization/${CLIENT_ORG_ID}` },
+                policy: [`Consent/${missingOrgConsentId}`],
+                altId: 'client-org-sub',
+                requestor: true,
+                network: { address: expect.any(String), type: '2' }
+            }
+        ]);
+        const body = JSON.stringify(resp.body);
+        expect(body).not.toContain(missingOrgConsentId);
+        expect(body).not.toContain(`Organization/${CLIENT_ORG_ID}`);
+        errorAuditSpy.mockRestore();
     });
 });
 
