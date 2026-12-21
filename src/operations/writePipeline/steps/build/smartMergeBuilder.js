@@ -119,13 +119,9 @@ class SmartMergeBuilder {
      * more than once (every stored entry is an older entry, so none counts toward the per-member
      * entry limit), then merges the body into it with `ResourceMerger.fastMergeResourceAsync`.
      * Merging the stored entries first keeps a body that changes nothing else equal to the stored
-     * Group, so it writes nothing. When the caller's sensitivity labels are replaced on save, the
-     * merge compares the body with its labels as sent, so a body whose document and labels match
-     * the stored ones writes nothing and keeps the stored labels; a body that differs is saved with
-     * only `unclassified`. Sets `candidate` to the merged
-     * document, or null when nothing changed, and sets `writeMode` to 'update'. Returns a `BUILD`
-     * failure, without merging, when the body sends members for a Group whose members are kept
-     * outside the document.
+     * Group, so it writes nothing. Sets `candidate` to the merged document, or null when nothing
+     * changed, and sets `writeMode` to 'update'. Returns a `BUILD` failure, without merging, when
+     * the body sends members for a Group whose members are kept outside the document.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @returns {Promise<WriteFailure|null>}
@@ -171,8 +167,7 @@ class SmartMergeBuilder {
             smartMerge,
             databaseAttachmentManager: this.databaseAttachmentManager,
             base64DataManager: this.base64DataManager,
-            ignoreDateOnlyChange: true,
-            compareSentSensitivityLabels: true
+            ignoreDateOnlyChange: true
         });
         item.candidate = updatedResource || null;
         item.writeMode = 'update';

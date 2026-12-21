@@ -77,17 +77,18 @@ class UnclassifiedSensitivityTagHandler extends PreSaveHandler {
         if (!resource.meta) {
             resource.meta = {};
         }
-        resource.meta.security = this._onlyUnclassified(security ?? []);
+        resource.meta.security = UnclassifiedSensitivityTagHandler.onlyUnclassified(security ?? []);
         return resource;
     }
 
     /**
      * Returns the entries with exactly one `unclassified` tag as their only sensitivity label.
-     * Returns the same array, with the tag's id set, when that is already so.
+     * Returns the same array, with the tag's id set, when that is already so. These are the labels
+     * a save gives a resource of a tagged type when the suppress header is not honoured.
      * @param {Array<Object|null>} security
      * @returns {Array<Object|null>}
      */
-    _onlyUnclassified (security) {
+    static onlyUnclassified (security) {
         const labels = security.filter(isSensitivityEntry);
         if (
             labels.length === 1 &&
@@ -131,7 +132,7 @@ class UnclassifiedSensitivityTagHandler extends PreSaveHandler {
         if (!first) {
             return security;
         }
-        first.id = this._unclassifiedId();
+        first.id = UnclassifiedSensitivityTagHandler._unclassifiedId();
         return security.filter((entry) => !isUnclassifiedEntry(entry) || entry === first);
     }
 
@@ -139,7 +140,7 @@ class UnclassifiedSensitivityTagHandler extends PreSaveHandler {
      * Returns a new `unclassified` tag with the deterministic id.
      * @returns {{id: string, system: string, code: string}}
      */
-    _unclassifiedTag () {
+    static _unclassifiedTag () {
         return {
             id: this._unclassifiedId(),
             system: SENSITIVE_CATEGORY.SYSTEM,
@@ -151,7 +152,7 @@ class UnclassifiedSensitivityTagHandler extends PreSaveHandler {
      * Returns the deterministic id of the `unclassified` tag.
      * @returns {string}
      */
-    _unclassifiedId () {
+    static _unclassifiedId () {
         return generateUUIDv5(`${SENSITIVE_CATEGORY.SYSTEM}|${SENSITIVE_CATEGORY.UNCLASSIFIED_CODE}`);
     }
 }
