@@ -73,23 +73,6 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
                 await migrated.processRecordAsync(doc, await S.livePass(migrated));
                 return stored(doc._id);
             }, 'documentsSkippedNothingToDo'],
-            ['a null _file_id next to data', async () => {
-                const doc = await liveDocumentWith({ content: [SMALL] });
-                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, { $set: { 'content.0.attachment._file_id': null } });
-                return stored(doc._id);
-            }, 'documentsSkippedNothingToDo'],
-            ['an empty _file_id next to data', async () => {
-                const doc = await liveDocumentWith({ content: [SMALL] });
-                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, { $set: { 'content.0.attachment._file_id': '' } });
-                return stored(doc._id);
-            }, 'documentsSkippedNothingToDo'],
-            ['an empty _file_id without data', async () => {
-                const doc = await liveDocumentWith({ content: [SMALL] });
-                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, {
-                    $set: { 'content.0.attachment._file_id': '' }, $unset: { 'content.0.attachment.data': '' }
-                });
-                return stored(doc._id);
-            }, 'documentsSkippedNothingToDo'],
             ['_file_id next to a _blobMeta', async () => {
                 const doc = await liveDocumentWith({ content: [BIG] });
                 await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, {
@@ -123,7 +106,7 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
             expect(runner.documentsMigrated).toBe(1);
         });
 
-        test.each([[null], ['']])('leaves an attachment with the _file_id %p as it is and migrates the others', async (emptyFileId) => {
+        test.each([[null], ['']])('removes the empty _file_id %p of an attachment and migrates the others', async (emptyFileId) => {
             const doc = await liveDocumentWith({ content: [BIG] });
             await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, {
                 $push: { content: { attachment: { contentType: 'application/pdf', data: SMALL, _file_id: emptyFileId } } }
@@ -135,8 +118,137 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
             const after = await stored(doc._id);
             expect(after.content[0].attachment._file_id).toBeUndefined();
             expect(after.content[0].attachment._blobMeta).toBeDefined();
-            expect(after.content[1].attachment).toEqual({ contentType: 'application/pdf', data: SMALL, _file_id: emptyFileId });
-            expect(runner).toMatchObject({ documentsMigrated: 1, attachmentsSkippedMixed: 0, documentsFailed: 0 });
+            expect(after.content[1].attachment).toEqual({ contentType: 'application/pdf', data: SMALL });
+            expect(runner).toMatchObject({ documentsMigrated: 1, attachmentsSkippedMixed: 0, attachmentsEmptyFileIdRemoved: 1, documentsFailed: 0 });
+        });
+
+        describe('an empty _file_id (null, empty string, false)', () => {
+            const documentWithEmptyFileIds = async (emptyFileId) => {
+                const doc = await S.insertLive(S.buildDocument({ uuid: UUID, fileIds: { content: [emptyFileId], extension: [emptyFileId] } }));
+                // the first attachment holds its data, the second none: both forms occur
+                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, { $set: { 'content.0.attachment.data': SMALL } });
+                return stored(doc._id);
+            };
+
+            test.each([[null], [''], [false]])('removes the key %p and changes nothing else', async (emptyFileId) => {
+                const doc = await documentWithEmptyFileIds(emptyFileId);
+                const runner = S.buildRunner(clients);
+
+                await runner.processRecordAsync(doc, await S.livePass(runner));
+
+                const after = await stored(doc._id);
+                expect(after.content[0].attachment).toEqual({ contentType: 'application/pdf', data: SMALL });
+                expect(after.extension[0].valueAttachment).toEqual({ contentType: 'application/pdf' });
+                expect(after.meta).toEqual(doc.meta);
+                expect(clients.live.uploadedData).toEqual({});
+                expect(runner).toMatchObject({
+                    attachmentsEmptyFileIdRemoved: 2, documentsSkippedNothingToDo: 0, documentsMigrated: 0, attachmentsSkippedMixed: 0, documentsFailed: 0
+                });
+            });
+
+            test('a second run finds nothing to do', async () => {
+                const doc = await documentWithEmptyFileIds(null);
+                const first = S.buildRunner(clients);
+                await first.processRecordAsync(doc, await S.livePass(first));
+                const runner = S.buildRunner(clients);
+
+                await runner.processRecordAsync(await stored(doc._id), await S.livePass(runner));
+
+                expect(runner).toMatchObject({ documentsSkippedNothingToDo: 1, attachmentsEmptyFileIdRemoved: 0 });
+            });
+
+            test('a dry run counts the keys and removes nothing', async () => {
+                const doc = await documentWithEmptyFileIds('');
+                const runner = S.buildRunner(clients, { dryRun: true });
+
+                await runner.processRecordAsync(doc, await S.livePass(runner));
+
+                expect(await stored(doc._id)).toEqual(doc);
+                expect(runner).toMatchObject({ attachmentsEmptyFileIdRemoved: 2, documentsMigrated: 0 });
+            });
+
+            test('removes the key of a modifierExtension attachment', async () => {
+                const doc = await S.insertLive(S.buildDocument({ uuid: UUID, fileIds: { modifierExtension: [null] } }));
+                const runner = S.buildRunner(clients);
+
+                await runner.processRecordAsync(doc, await S.livePass(runner));
+
+                expect((await stored(doc._id)).modifierExtension[0].valueAttachment).toEqual({ contentType: 'application/pdf' });
+                expect(runner).toMatchObject({ attachmentsEmptyFileIdRemoved: 1, documentsFailed: 0 });
+            });
+
+            test('keeps the empty key of a document whose pointer is left as it is', async () => {
+                const fileId = await S.putGridFsFile(BIG);
+                const doc = await S.insertLive(S.buildDocument({ uuid: UUID, fileIds: { content: [fileId, null] } }));
+                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, { $set: { 'content.0.attachment.data': SMALL } });
+                const before = await stored(doc._id);
+                const runner = S.buildRunner(clients);
+
+                await runner.processRecordAsync(before, await S.livePass(runner));
+
+                expect(await stored(doc._id)).toEqual(before);
+                expect(runner).toMatchObject({ attachmentsSkippedMixed: 1, attachmentsEmptyFileIdRemoved: 0 });
+            });
+
+            test('does not remove a value that became a pointer after the document was read', async () => {
+                const doc = await S.insertLive(S.buildDocument({ uuid: UUID, fileIds: { content: [null] } }));
+                const fileId = await S.putGridFsFile(BIG);
+                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, { $set: { 'content.0.attachment._file_id': fileId } });
+                const runner = S.buildRunner(clients);
+
+                await runner.processRecordAsync(doc, await S.livePass(runner));
+
+                const after = await stored(doc._id);
+                expect(after.content[0].attachment._file_id).toBeUndefined();
+                expect(after.content[0].attachment._blobMeta).toBeDefined();
+                expect(runner).toMatchObject({
+                    documentsVersionConflictRetries: 1, attachmentsToCloudStorage: 1, attachmentsEmptyFileIdRemoved: 0, documentsFailed: 0
+                });
+            });
+
+            test('removes the key of a document that has no meta', async () => {
+                const inserted = await S.insertLive(S.buildDocument({ uuid: UUID, fileIds: { content: [null] } }));
+                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: inserted._id }, { $unset: { meta: '' } });
+                const doc = await stored(inserted._id);
+                const runner = S.buildRunner(clients);
+
+                await runner.processRecordAsync(doc, await S.livePass(runner));
+
+                const after = await stored(doc._id);
+                expect(after.content[0].attachment).toEqual({ contentType: 'application/pdf' });
+                expect(after.meta).toBeUndefined();
+                expect(runner).toMatchObject({ attachmentsEmptyFileIdRemoved: 1, documentsFailed: 0 });
+            });
+
+            test('a dry run counts a pointer and an empty key of one document and writes nothing', async () => {
+                const doc = await liveDocumentWith({ content: [BIG] });
+                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, {
+                    $push: { content: { attachment: { contentType: 'application/pdf', _file_id: null } } }
+                });
+                const before = await stored(doc._id);
+                const runner = S.buildRunner(clients, { dryRun: true });
+
+                await runner.processRecordAsync(before, await S.livePass(runner));
+
+                expect(await stored(doc._id)).toEqual(before);
+                expect(clients.live.uploadedData).toEqual({});
+                expect(runner).toMatchObject({
+                    documentsMigrated: 1, attachmentsAboveThreshold: 1, attachmentsEmptyFileIdRemoved: 1, documentsFailed: 0
+                });
+            });
+
+            test('reads the document again when it changed after it was read', async () => {
+                const doc = await documentWithEmptyFileIds(null);
+                await (await S.mainDb()).collection(S.LIVE).updateOne({ _id: doc._id }, { $set: { 'meta.versionId': '2' } });
+                const runner = S.buildRunner(clients);
+
+                await runner.processRecordAsync(doc, await S.livePass(runner));
+
+                const after = await stored(doc._id);
+                expect(after.content[0].attachment._file_id).toBeUndefined();
+                expect(after.meta.versionId).toBe('2');
+                expect(runner).toMatchObject({ documentsVersionConflictRetries: 1, attachmentsEmptyFileIdRemoved: 2, documentsFailed: 0 });
+            });
         });
 
         test('leaves an attachment whose GridFS file is missing and migrates the others', async () => {
@@ -352,6 +464,29 @@ describe('MigrateDocumentReferenceGridFsAttachmentsRunner processRecordAsync', (
             return versions;
         };
         const storedHistory = async (id) => (await S.historyDb()).collection(S.HISTORY).findOne({ _id: id });
+
+        test.each([[null], [''], [false]])('removes the empty _file_id %p of a history version', async (emptyFileId) => {
+            const version = await S.insertHistory(S.buildDocument({ uuid: UUID, fileIds: { content: [emptyFileId] } }));
+            const runner = S.buildRunner(clients);
+
+            await runner.processRecordAsync(version, await S.historyPass(runner));
+
+            const after = await storedHistory(version._id);
+            expect(after.resource.content[0].attachment).toEqual({ contentType: 'application/pdf' });
+            expect(runner).toMatchObject({ attachmentsEmptyFileIdRemoved: 1, documentsFailed: 0 });
+        });
+
+        test.each([[null], [''], [false]])('removes the empty _file_id %p of a history version in the old format', async (emptyFileId) => {
+            const version = await S.insertHistoryOldFormat(S.buildDocument({ uuid: UUID, fileIds: { content: [emptyFileId] } }));
+            const runner = S.buildRunner(clients);
+
+            await runner.processRecordAsync(version, await S.historyPass(runner));
+
+            const after = await storedHistory(version._id);
+            expect(after.resource).toBeUndefined();
+            expect(after.content[0].attachment).toEqual({ contentType: 'application/pdf' });
+            expect(runner).toMatchObject({ attachmentsEmptyFileIdRemoved: 1, documentsFailed: 0 });
+        });
 
         test('two versions that share a GridFS file share one history object', async () => {
             const versions = await twoVersionsOfOneFile();

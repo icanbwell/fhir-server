@@ -140,6 +140,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         this.documentsSkippedKeyCollision = 0;
         this.documentsSkippedInvalidLastUpdated = 0;
         this.attachmentsSkippedMixed = 0;
+        this.attachmentsEmptyFileIdRemoved = 0;
         this.documentsTooLarge = 0;
         this.documentsVersionConflictRetries = 0;
         this.documentsFailed = 0;
@@ -281,6 +282,47 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
     }
 
     /**
+     * The filter for the exact value that was read. `{ $eq: null }` is not used: on a path with an array index
+     * (`content.0.attachment._file_id`) it also matches a document where the field name `0` is missing in the elements,
+     * whatever the value at the index is, so a pointer written in between would be removed. `$type` has no such match.
+     */
+    _exactValueFilter (value) {
+        return value === null ? { $type: 'null' } : { $eq: value };
+    }
+
+    /**
+     * A document whose only `_file_id` keys are empty (`null`, `''`, `false`): nothing to move, the keys are removed.
+     * The filter holds the exact values and, for a live document, the version that was read, so a write that comes in
+     * between is not overwritten; the caller reads the document again and tries once more.
+     * @returns {Promise<'done'|'conflict'>}
+     */
+    async _removeEmptyFileIdsAsync (current, ctx, root, empty) {
+        if (this.dryRun) {
+            this.attachmentsEmptyFileIdRemoved += empty.length;
+            this.adminLogger.logInfo(`[DRY RUN] _id ${current._id} _uuid ${root._uuid}: ${empty.length} empty _file_id to remove`);
+            return 'done';
+        }
+        const $unset = {};
+        const filter = { _id: { $eq: current._id } };
+        for (const item of empty) {
+            $unset[`${item.path}._file_id`] = '';
+            filter[`${item.path}._file_id`] = this._exactValueFilter(item.attachment._file_id);
+        }
+        if (ctx.kind === KIND_LIVE) {
+            // a document without a version is guarded as well: it must still be without one when the keys are removed
+            const versionId = root.meta ? root.meta.versionId : undefined;
+            filter['meta.versionId'] = versionId === undefined ? { $exists: false } : { $eq: versionId };
+        }
+        const result = await ctx.collection.updateOne(filter, { $unset });
+        if (result.matchedCount === 0) {
+            return 'conflict';
+        }
+        this.attachmentsEmptyFileIdRemoved += empty.length;
+        this.adminLogger.logInfo(`_id ${current._id} _uuid ${root._uuid}: removed ${empty.length} empty _file_id`);
+        return 'done';
+    }
+
+    /**
      * Where the resource is inside the stored document: under `resource` for history, except for old-format
      * history versions, which hold the resource at the top level, like a live document.
      */
@@ -295,11 +337,17 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
         const { root, prefix } = this._layoutOf(current, ctx);
         const uuid = root._uuid;
         // only a truthy `_file_id` points to a GridFS file, as in the read path of the server: a `null` or an empty
-        // value next to the data of the attachment has nothing to move, and there is no file to read for it
-        const pending = this._attachmentsOf(root, prefix).filter((a) => a.attachment._file_id);
+        // value has nothing to move and there is no file to read for it. The key is removed, with the pointers of the
+        // document or alone, so that the document is not found again by a run or a check for `_file_id`
+        const attachments = this._attachmentsOf(root, prefix);
+        const pending = attachments.filter((a) => a.attachment._file_id);
+        const empty = attachments.filter((a) => a.attachment._file_id !== undefined && !a.attachment._file_id);
         if (pending.length === 0) {
-            this.documentsSkippedNothingToDo += 1;
-            return 'done';
+            if (empty.length === 0) {
+                this.documentsSkippedNothingToDo += 1;
+                return 'done';
+            }
+            return this._removeEmptyFileIdsAsync(current, ctx, root, empty);
         }
         const pendingFileIds = pending.map((a) => String(a.attachment._file_id)).join(',');
         const lastUpdatedMs = this._toEpochMs(root.meta && root.meta.lastUpdated);
@@ -355,6 +403,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 this.bytesMoved += item.length;
             }
             this.documentsMigrated += 1;
+            this.attachmentsEmptyFileIdRemoved += empty.length;
             this.adminLogger.logInfo(
                 `[DRY RUN] _id ${current._id} _uuid ${uuid}: ${plan.filter((p) => p.big).length} above and ` +
                 `${plan.filter((p) => !p.big).length} below threshold, _file_id ${plan.map((p) => p.fileId).join(',')}`
@@ -394,6 +443,10 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 filter[`${item.path}._file_id`] = { $eq: item.attachment._file_id };
                 bytes += item.length;
             }
+            for (const item of empty) {
+                $unset[`${item.path}._file_id`] = '';
+                filter[`${item.path}._file_id`] = this._exactValueFilter(item.attachment._file_id);
+            }
             if (ctx.kind === KIND_LIVE) {
                 filter['meta.versionId'] = { $eq: root.meta.versionId };
             }
@@ -403,6 +456,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 this.documentsMigrated += 1;
                 this.attachmentsToCloudStorage += toCloud;
                 this.attachmentsInlined += inlined;
+                this.attachmentsEmptyFileIdRemoved += empty.length;
                 this.bytesMoved += bytes;
                 this.adminLogger.logInfo(
                     `_id ${current._id} _uuid ${uuid} migrated: ${toCloud} to cloud storage, ${inlined} inline, ` +
@@ -421,6 +475,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 this.documentsMigrated += 1;
                 this.attachmentsToCloudStorage += toCloud;
                 this.attachmentsInlined += inlined;
+                this.attachmentsEmptyFileIdRemoved += empty.length;
                 this.bytesMoved += bytes;
                 this.adminLogger.logInfo(
                     `_id ${current._id} _uuid ${uuid} migrated: ${toCloud} to cloud storage, ${inlined} inline, ` +
@@ -600,7 +655,7 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
             `above threshold: ${this.attachmentsAboveThreshold}, below threshold: ${this.attachmentsBelowThreshold}, ` +
             `skipped(nothing to do): ${this.documentsSkippedNothingToDo}, skipped(deleted): ${this.documentsSkippedDeleted}, ` +
             `skipped(key-collision): ${this.documentsSkippedKeyCollision}, skipped(invalid-lastUpdated): ${this.documentsSkippedInvalidLastUpdated}, ` +
-            `skipped attachments(mixed): ${this.attachmentsSkippedMixed}, too-large: ${this.documentsTooLarge}, gridfs-missing: ${this.attachmentsGridFsMissing}, ` +
+            `skipped attachments(mixed): ${this.attachmentsSkippedMixed}, empty _file_id removed: ${this.attachmentsEmptyFileIdRemoved}, too-large: ${this.documentsTooLarge}, gridfs-missing: ${this.attachmentsGridFsMissing}, ` +
             `version-conflict-retries: ${this.documentsVersionConflictRetries}, orphan-cleanups: ${this.orphanCleanups}, ` +
             `failed: ${this.documentsFailed}, bytes moved: ${this.bytesMoved}, ` +
             `last processed _id: ${this.lastProcessedId}, last processed _uuid: ${this.lastProcessedUuid}. ` +
@@ -735,7 +790,8 @@ class MigrateDocumentReferenceGridFsAttachmentsRunner extends BaseScriptRunner {
                 `${outcome}, failed ${this.documentsFailed}, too large ${this.documentsTooLarge}, ` +
                 `gridfs missing ${this.attachmentsGridFsMissing}, bytes moved: ${this.bytesMoved}, ` +
                 `skipped: nothing to do ${this.documentsSkippedNothingToDo}, key collision ${this.documentsSkippedKeyCollision}, ` +
-                `invalid lastUpdated ${this.documentsSkippedInvalidLastUpdated}, mixed attachments ${this.attachmentsSkippedMixed}`
+                `invalid lastUpdated ${this.documentsSkippedInvalidLastUpdated}, mixed attachments ${this.attachmentsSkippedMixed}, ` +
+                `empty _file_id removed ${this.attachmentsEmptyFileIdRemoved}`
             );
             if (this.documentsFailed > 0) {
                 this.adminLogger.logError(

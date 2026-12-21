@@ -67,6 +67,10 @@ through the real manager, so a difference between the copy and the manager fails
 ## What is skipped
 
 - An attachment without `_file_id`: nothing to do. This is what makes a second run safe.
+- An attachment whose `_file_id` is empty (`null`, `''`, `false`; the read path of the server does not treat it as a
+  pointer either): nothing to move. The empty key is removed, together with the pointers of the document or alone, and
+  counted as `empty _file_id removed`. A document that is left as it is (mixed attachment, missing GridFS
+  file, key collision, too large, invalid `lastUpdated`) keeps its empty keys as well.
 - An attachment with `_file_id` next to `_blobMeta` or `data` (a mix that only an interrupted
   concurrent write can leave): that attachment is left as it is and logged for a look; the other
   attachments of the document are still migrated.
