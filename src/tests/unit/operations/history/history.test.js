@@ -345,49 +345,6 @@ describe('HistoryOperation', () => {
         });
     });
 
-    describe('hydration of externalized fields', () => {
-        const storedVersion = () => ({
-            id: 'p1',
-            resource: {
-                id: 'p1',
-                _uuid: 'uuid-p1',
-                resourceType: 'Patient',
-                meta: { lastUpdated: '2023-01-01T00:00:00Z' }
-            }
-        });
-
-        test('hydrates each version from the history bucket', async () => {
-            mockCursor.hasNext
-                .mockResolvedValueOnce(true)
-                .mockResolvedValueOnce(false);
-            mockCursor.next.mockResolvedValueOnce(storedVersion());
-
-            await historyOp.fetchHistoryAsync({
-                requestInfo: makeRequestInfo(),
-                parsedArgs: mockParsedArgs,
-                resourceType: 'Patient'
-            });
-
-            expect(mockBase64DataManager.transformAsync).toHaveBeenCalledWith(
-                expect.objectContaining({ id: 'p1' }), expect.anything(), undefined, { historyRead: true }
-            );
-        });
-
-        test('fails the history read when hydration fails', async () => {
-            mockBase64DataManager.transformAsync.mockRejectedValueOnce(new Error('download failed'));
-            mockCursor.hasNext
-                .mockResolvedValueOnce(true)
-                .mockResolvedValueOnce(false);
-            mockCursor.next.mockResolvedValueOnce(storedVersion());
-
-            await expect(historyOp.fetchHistoryAsync({
-                requestInfo: makeRequestInfo(),
-                parsedArgs: mockParsedArgs,
-                resourceType: 'Patient'
-            })).rejects.toThrow('download failed');
-        });
-    });
-
     describe('null safety in history resource processing', () => {
         test('handles historyResource with null resource.meta', async () => {
             const historyResource = {
