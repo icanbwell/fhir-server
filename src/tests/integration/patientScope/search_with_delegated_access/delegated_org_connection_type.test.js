@@ -342,6 +342,32 @@ describe('Delegated Organization actor connection-type filtering', () => {
         expect(body).not.toContain(`Organization/${CLIENT_ORG_ID}`);
         errorAuditSpy.mockRestore();
     });
+
+    test('an Organization token naming a found Consent and then a missing one is audited with the missing Consent as the policy', async () => {
+        const request = await createTestRequest((c) => {
+            c.register('configManager', () => new MockConfigManager());
+            return c;
+        });
+        await seedData(request, clientConsent([{ system: connectionTypeSystem, code: 'treatment' }]));
+        const errorAuditSpy = jest.spyOn(getTestContainer().auditLogger, 'logErrorAuditEntryAsync');
+
+        const resp = await request
+            .get('/4_0_0/Observation/')
+            .set(getHeadersWithCustomPayload({
+                ...missingOrgConsentPayload,
+                entitlements: [`Consent/${CONSENT_ID}`, `Consent/${missingOrgConsentId}`]
+            }));
+        for (let i = 0; i < 50 && errorAuditSpy.mock.calls.length === 0; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+
+        expect(resp).toHaveStatusCode(401);
+        expect(errorAuditSpy).toHaveBeenCalledTimes(1);
+        const [{ requestInfo }] = errorAuditSpy.mock.calls[0];
+        const [, actorAgent] = getTestContainer().auditLogger.buildAgents(requestInfo);
+        expect(actorAgent.policy).toEqual([`Consent/${missingOrgConsentId}`]);
+        errorAuditSpy.mockRestore();
+    });
 });
 
 describe('Delegated RelatedPerson actor is not connection-type filtered', () => {

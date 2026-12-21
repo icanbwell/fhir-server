@@ -43,7 +43,10 @@ grantor or tied to the Consent. Other delegated AuditEvents name both parties; t
 
 - **Strategy** (`AuthService`, Consent-not-found branch): build
   `{ isUser, subject, personIdFromJwtToken, userType: delegatedUser, actor: { reference, sub, consentPolicy } }`
-  from the values already in scope (`context`, `result.actor`, `consentReferences[0]`).
+  from the values already in scope (`context`, `result.actor`). `consentPolicy` is the reference
+  the resolver could not find (`actor.unresolvedConsentReference`, set by
+  `resolvePurposeOfEventCodesAsync`), falling back to `consentReferences[0]`, so an Organization
+  token naming several Consents points at the missing one.
   - RelatedPerson 403: pass it as an option on the `ForbiddenError`, beside `reason`.
   - Organization 401: add it to the failure `info`, beside `reason`.
 - **Auth middleware** (`authenticateWithJsonFailure`): in the 403 branch and the no-user branch,

@@ -1228,6 +1228,47 @@ describe('AuthService', () => {
             });
         });
 
+        test('names the Consent that cannot be found, not the first one, when an Organization token names several', async () => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync.mockImplementation(({ actor }) => {
+                actor.unresolvedConsentReference = 'Consent/second-missing';
+                return Promise.resolve(null);
+            });
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            await authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'Organization/org-1', sub: 'delegate-sub' },
+                    entitlements: ['Consent/first-found', 'Consent/second-missing']
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            const [, , info] = done.mock.calls[0];
+            expect(info.authFailureContext.actor).toEqual({
+                reference: 'Organization/org-1',
+                sub: 'delegate-sub',
+                consentPolicy: 'Consent/second-missing'
+            });
+        });
+
         test.each([
             ['an Organization', 'Organization/org-1'],
             ['a RelatedPerson', 'RelatedPerson/rp-1']

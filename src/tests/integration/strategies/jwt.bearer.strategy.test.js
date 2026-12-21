@@ -1820,7 +1820,20 @@ describe('AuthService.processUserInfo - purposeOfUse claim parsing', () => {
             done: (err, user, info) => {
                 expect(err).toBeNull();
                 expect(user).toBe(false);
-                expect(info).toEqual({ reason: 'delegated_actor_consent_not_found' });
+                expect(info).toEqual({
+                    reason: 'delegated_actor_consent_not_found',
+                    authFailureContext: {
+                        isUser: true,
+                        subject: 'user-123',
+                        personIdFromJwtToken: 'person-1',
+                        userType: 'delegatedUser',
+                        actor: {
+                            reference: 'Organization/8d5fcbff-3707-405c-b0b2-3053a3adc013',
+                            sub: 'patient-1',
+                            consentPolicy: 'Consent/does-not-exist'
+                        }
+                    }
+                });
                 done();
             }
         });

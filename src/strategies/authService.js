@@ -447,7 +447,7 @@ class AuthService {
                                     actor: {
                                         reference: result.actor.reference,
                                         sub: result.actor.sub,
-                                        consentPolicy: consentReferences[0]
+                                        consentPolicy: context.actor.unresolvedConsentReference ?? consentReferences[0]
                                     }
                                 };
                                 if (result.actor.isOrganizationActor) {

@@ -10,6 +10,8 @@ const { isTrue } = require('./isTrue');
  * @property {string[]} [allowedConnectionTypes] - connectionType codes from the entitlement Consent's
  *   provision.securityLabel; unset = no connection-type restriction
  * @property {string[]} [entitlements] - the JWT `entitlements` claim of a RelatedPerson actor; set at authentication
+ * @property {string} [unresolvedConsentReference] - the entitlement Consent reference that could not be found;
+ *   set at authentication when the login is refused for it
  * @property {import('./delegatedAccessRulesManager').DelegatedAccessFilteringRules|null} [_filteringRules] - Cached filtering rules (request-scoped)
  */
 
