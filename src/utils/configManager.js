@@ -9,6 +9,8 @@ const {
 const { DEFAULT_CLICKHOUSE } = require('../constants/groupConstants');
 const { DEFAULT_ASSURANCE_MINIMUM_LEVEL } = require('./personLinkAssuranceLevel');
 const { parseHistoryReplayConfig } = require('./historyReplayConfig');
+const { logWarn } = require('../operations/common/logging');
+const { getHeapStatistics } = require('v8');
 
 const env = process.env;
 
@@ -38,6 +40,10 @@ const MAX_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES = 15 * 1024 * 1024;
 const DEFAULT_COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES = 1024 * 1024 * 1024;
 const DEFAULT_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR = 4;
 const COMPOSITION_SECTION_HYDRATE_HEAP_SHARE = 0.25;
+// the V8 heap limit of this process does not change after start, so the cap is computed once
+const WORKER_HEAP_HYDRATE_CAP_BYTES = Math.floor(
+    getHeapStatistics().heap_size_limit * COMPOSITION_SECTION_HYDRATE_HEAP_SHARE
+);
 
 class ConfigManager {
     /**
@@ -1107,8 +1113,7 @@ class ConfigManager {
             defaultValue: DEFAULT_COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES,
             min: 1
         });
-        const heapLimit = require('v8').getHeapStatistics().heap_size_limit;
-        return Math.min(configured, Math.floor(heapLimit * COMPOSITION_SECTION_HYDRATE_HEAP_SHARE));
+        return Math.min(configured, WORKER_HEAP_HYDRATE_CAP_BYTES);
     }
 
     /**
@@ -1126,15 +1131,23 @@ class ConfigManager {
     }
 
     /**
-     * Throws if any Composition section offload setting is invalid. Called once at startup so a bad
-     * value stops the process instead of silently changing behavior.
+     * Throws if any Composition section offload setting is invalid, so a bad value stops the process
+     * at startup instead of silently changing behavior. Also warns when the offload flag is on but
+     * base64 cloud storage is off, because the offload is then inactive.
+     * @returns {void}
      */
     assertCompositionSectionOffloadConfig() {
-        return {
-            thresholdBytes: this.compositionSectionOffloadThresholdBytes,
-            hydrateBudgetBytes: this.compositionSectionHydrateBudgetBytes,
-            hydrateHeapFactor: this.compositionSectionHydrateHeapFactor
-        };
+        // reading each getter validates it
+        void this.compositionSectionOffloadThresholdBytes;
+        void this.compositionSectionHydrateBudgetBytes;
+        void this.compositionSectionHydrateHeapFactor;
+        if (isTrue(env.COMPOSITION_SECTION_OFFLOAD_ENABLED) && !this.enableBase64FieldCloudStorage) {
+            logWarn(
+                'COMPOSITION_SECTION_OFFLOAD_ENABLED is ignored because BASE64_FIELD_CLOUD_STORAGE_ENABLED ' +
+                'is off; Composition.section is not offloaded',
+                { source: 'ConfigManager' }
+            );
+        }
     }
 
     /**

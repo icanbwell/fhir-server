@@ -1,6 +1,12 @@
 const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
+jest.mock('../../../operations/common/logging', () => ({
+    ...jest.requireActual('../../../operations/common/logging'),
+    logWarn: jest.fn()
+}));
+
 const { ConfigManager } = require('../../../utils/configManager');
 const { ConfigValueError } = require('../../../utils/configValueError');
+const { logWarn } = require('../../../operations/common/logging');
 
 describe('ConfigManager', () => {
     let configManager;
@@ -619,6 +625,37 @@ describe('ConfigManager', () => {
             setEnv('COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES', String(Number.MAX_SAFE_INTEGER));
             const heapLimit = require('v8').getHeapStatistics().heap_size_limit;
             expect(configManager.compositionSectionHydrateBudgetBytes).toBe(Math.floor(heapLimit * 0.25));
+        });
+
+        test.each([
+            ['the upper bound', String(15 * 1024 * 1024), 15 * 1024 * 1024],
+            ['the lower bound', '1', 1],
+            ['a value with surrounding spaces', ' 2048 ', 2048],
+            ['an empty value (falls back to the default)', '', 14 * 1024 * 1024],
+            ['a blank value (falls back to the default)', '   ', 14 * 1024 * 1024]
+        ])('the threshold accepts %s', (_name, value, expected) => {
+            setEnv('COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', value);
+            expect(configManager.compositionSectionOffloadThresholdBytes).toBe(expected);
+            expect(() => configManager.assertCompositionSectionOffloadConfig()).not.toThrow();
+        });
+
+        test('valid defaults pass the startup check', () => {
+            setEnv('COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', undefined);
+            setEnv('COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES', undefined);
+            setEnv('COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', undefined);
+            expect(configManager.assertCompositionSectionOffloadConfig()).toBeUndefined();
+        });
+
+        test.each([
+            ['offload on, base64 cloud storage off', 'true', 'false', 1],
+            ['both on', 'true', 'true', 0],
+            ['offload off', 'false', 'false', 0]
+        ])('startup check warns when the offload is inactive: %s', (_name, offload, cloudStorage, expectedWarnings) => {
+            logWarn.mockClear();
+            setEnv('COMPOSITION_SECTION_OFFLOAD_ENABLED', offload);
+            setEnv('BASE64_FIELD_CLOUD_STORAGE_ENABLED', cloudStorage);
+            configManager.assertCompositionSectionOffloadConfig();
+            expect(logWarn).toHaveBeenCalledTimes(expectedWarnings);
         });
 
         test.each([
