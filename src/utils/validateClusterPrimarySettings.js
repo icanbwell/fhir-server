@@ -5,7 +5,7 @@ const { readCheckoutTimeoutExitSettings, readShutdownTimings } = require('./mong
  * A malformed value throws here so the whole container exits (Kubernetes backs off) instead of
  * workers crash-looping while the primary re-forks them.
  * @param {Object} params
- * @param {Object} params.env process environment, for the timeout and shutdown settings
+ * @param {Object} params.env environment the timeout and shutdown settings are read from (the config manager reads process.env)
  * @param {{assertCompositionSectionOffloadConfig: function(): void}} params.configManager
  */
 function validateClusterPrimarySettings({ env, configManager }) {
