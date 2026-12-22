@@ -1102,7 +1102,7 @@ class ConfigManager {
      * @returns {number}
      */
     get compositionSectionOffloadThresholdBytes() {
-        return this._parseBoundedInteger({
+        return this._parseBoundedNumber({
             name: 'COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES',
             defaultValue: DEFAULT_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES,
             min: 1,
@@ -1116,7 +1116,7 @@ class ConfigManager {
      * @returns {number}
      */
     get compositionSectionHydrateBudgetBytes() {
-        const configured = this._parseBoundedInteger({
+        const configured = this._parseBoundedNumber({
             name: 'COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES',
             defaultValue: DEFAULT_COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES,
             min: 1
@@ -1130,10 +1130,11 @@ class ConfigManager {
      * @returns {number}
      */
     get compositionSectionHydrateHeapFactor() {
-        return this._parseBoundedInteger({
+        return this._parseBoundedNumber({
             name: 'COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR',
             defaultValue: DEFAULT_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR,
             min: 1,
+            max: 64,
             allowFraction: true
         });
     }
@@ -1171,7 +1172,7 @@ class ConfigManager {
      * @returns {number}
      * @private
      */
-    _parseBoundedInteger({ name, defaultValue, min, max = Number.MAX_SAFE_INTEGER, allowFraction = false }) {
+    _parseBoundedNumber({ name, defaultValue, min, max = Number.MAX_SAFE_INTEGER, allowFraction = false }) {
         const raw = env[name];
         if (raw === undefined || raw === null || String(raw).trim() === '') {
             return defaultValue;

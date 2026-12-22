@@ -122,12 +122,7 @@ if (cluster.isPrimary && isClustered) {
 
     // Workers read these in createServer. Validate here too so a malformed value ends the
     // container (Kubernetes backs off) instead of crash-looping re-forked workers.
-    const { readCheckoutTimeoutExitSettings, readShutdownTimings } = require('./utils/mongoCheckoutTimeoutTracker');
-    readCheckoutTimeoutExitSettings(process.env);
-    readShutdownTimings(process.env);
-    // Same for the Composition section offload settings, which workers validate in the container.
-    const { ConfigManager } = require('./utils/configManager');
-    new ConfigManager().assertCompositionSectionOffloadConfig();
+    require('./utils/validateClusterPrimarySettings').validateClusterPrimarySettings(process.env);
 
     // Fork workers
     for (let i = 0; i < numCPUs; i++) {

@@ -590,6 +590,7 @@ describe('ConfigManager', () => {
             }
         );
     });
+
     // ========== Composition section offload ==========
     describe('Composition section offload settings', () => {
         test('defaults', () => {
@@ -668,6 +669,7 @@ describe('ConfigManager', () => {
             ['COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES', 'lots'],
             ['COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '0'],
             ['COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '0.5'],
+            ['COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '65'],
             ['COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', 'x']
         ])('%s=%s fails fast with a typed error that does not echo the value', (name, value) => {
             setEnv(name, value);
