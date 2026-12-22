@@ -1,4 +1,5 @@
 const {isTrue, isTrueWithFallback} = require('./isTrue');
+const { ConfigValueError } = require('./configValueError');
 const {
     DEFAULT_CACHE_EXPIRY_TIME,
     DEFAULT_EVERYTHING_BATCH_SIZE,
@@ -1119,7 +1120,8 @@ class ConfigManager {
         return this._parseBoundedInteger({
             name: 'COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR',
             defaultValue: DEFAULT_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR,
-            min: 1
+            min: 1,
+            allowFraction: true
         });
     }
 
@@ -1136,25 +1138,30 @@ class ConfigManager {
     }
 
     /**
-     * Parses a positive integer environment variable. Unset or empty returns the default; anything
-     * else that is not an integer in range throws.
+     * Parses a positive number environment variable (an integer unless `allowFraction`). Unset or
+     * empty returns the default; anything else that is not in range throws a `ConfigValueError`.
      * @param {Object} params
      * @param {string} params.name
      * @param {number} params.defaultValue
      * @param {number} params.min
      * @param {number} [params.max]
+     * @param {boolean} [params.allowFraction] accept a decimal such as 2.5
      * @returns {number}
      * @private
      */
-    _parseBoundedInteger({ name, defaultValue, min, max = Number.MAX_SAFE_INTEGER }) {
+    _parseBoundedInteger({ name, defaultValue, min, max = Number.MAX_SAFE_INTEGER, allowFraction = false }) {
         const raw = env[name];
         if (raw === undefined || raw === null || String(raw).trim() === '') {
             return defaultValue;
         }
         const text = String(raw).trim();
         const value = Number(text);
-        if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < min || value > max) {
-            throw new Error(`${name} must be an integer between ${min} and ${max}, got "${raw}"`);
+        const shapeOk = allowFraction ? /^\d+(\.\d+)?$/.test(text) : /^\d+$/.test(text);
+        const sizeOk = allowFraction ? Number.isFinite(value) : Number.isSafeInteger(value);
+        if (!shapeOk || !sizeOk || value < min || value > max) {
+            throw new ConfigValueError({
+                name, expected: allowFraction ? 'a number' : 'an integer', min, max: max === Number.MAX_SAFE_INTEGER ? undefined : max
+            });
         }
         return value;
     }

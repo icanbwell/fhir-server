@@ -125,6 +125,9 @@ if (cluster.isPrimary && isClustered) {
     const { readCheckoutTimeoutExitSettings, readShutdownTimings } = require('./utils/mongoCheckoutTimeoutTracker');
     readCheckoutTimeoutExitSettings(process.env);
     readShutdownTimings(process.env);
+    // Same for the Composition section offload settings, which workers validate in the container.
+    const { ConfigManager } = require('./utils/configManager');
+    new ConfigManager().assertCompositionSectionOffloadConfig();
 
     // Fork workers
     for (let i = 0; i < numCPUs; i++) {

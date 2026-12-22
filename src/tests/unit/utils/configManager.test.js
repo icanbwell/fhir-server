@@ -1,5 +1,6 @@
 const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
 const { ConfigManager } = require('../../../utils/configManager');
+const { ConfigValueError } = require('../../../utils/configValueError');
 
 describe('ConfigManager', () => {
     let configManager;
@@ -629,10 +630,30 @@ describe('ConfigManager', () => {
             ['COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES', '0'],
             ['COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES', 'lots'],
             ['COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '0'],
+            ['COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '0.5'],
             ['COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', 'x']
-        ])('%s=%s fails fast', (name, value) => {
+        ])('%s=%s fails fast with a typed error that does not echo the value', (name, value) => {
             setEnv(name, value);
-            expect(() => configManager.assertCompositionSectionOffloadConfig()).toThrow(name);
+            let thrown;
+            try {
+                configManager.assertCompositionSectionOffloadConfig();
+            } catch (e) {
+                thrown = e;
+            }
+            expect(thrown).toBeInstanceOf(ConfigValueError);
+            expect(thrown.variable).toBe(name);
+            expect(thrown.message).toContain(name);
+        });
+
+        test('the error message does not echo the offending value', () => {
+            setEnv('COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', 'secret-looking-value');
+            expect(() => configManager.assertCompositionSectionOffloadConfig())
+                .toThrow(expect.objectContaining({ message: expect.not.stringContaining('secret-looking-value') }));
+        });
+
+        test('a fractional heap factor is accepted', () => {
+            setEnv('COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '2.5');
+            expect(configManager.compositionSectionHydrateHeapFactor).toBe(2.5);
         });
     });
 });
