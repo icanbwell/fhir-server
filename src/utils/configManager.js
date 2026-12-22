@@ -1084,7 +1084,15 @@ class ConfigManager {
      * @returns {boolean}
      */
     get enableCompositionSectionOffload() {
-        return this.enableBase64FieldCloudStorage && isTrue(env.COMPOSITION_SECTION_OFFLOAD_ENABLED);
+        return this.enableBase64FieldCloudStorage && this.compositionSectionOffloadRequested;
+    }
+
+    /**
+     * Whether the operator set `COMPOSITION_SECTION_OFFLOAD_ENABLED`, whether or not it can take effect.
+     * @returns {boolean}
+     */
+    get compositionSectionOffloadRequested() {
+        return isTrue(env.COMPOSITION_SECTION_OFFLOAD_ENABLED);
     }
 
     /**
@@ -1132,8 +1140,9 @@ class ConfigManager {
 
     /**
      * Throws if any Composition section offload setting is invalid, so a bad value stops the process
-     * at startup instead of silently changing behavior. Also warns when the offload flag is on but
-     * base64 cloud storage is off, because the offload is then inactive.
+     * at startup instead of silently changing behavior. A flag that is on while base64 cloud storage
+     * is off is a warning, not an error: the server keeps storing the section inline, which is the
+     * safe behavior, and the flag can be set ahead of the storage flag during a staged rollout.
      * @returns {void}
      */
     assertCompositionSectionOffloadConfig() {
@@ -1141,7 +1150,7 @@ class ConfigManager {
         void this.compositionSectionOffloadThresholdBytes;
         void this.compositionSectionHydrateBudgetBytes;
         void this.compositionSectionHydrateHeapFactor;
-        if (isTrue(env.COMPOSITION_SECTION_OFFLOAD_ENABLED) && !this.enableBase64FieldCloudStorage) {
+        if (this.compositionSectionOffloadRequested && !this.enableBase64FieldCloudStorage) {
             logWarn(
                 'COMPOSITION_SECTION_OFFLOAD_ENABLED is ignored because BASE64_FIELD_CLOUD_STORAGE_ENABLED ' +
                 'is off; Composition.section is not offloaded',
