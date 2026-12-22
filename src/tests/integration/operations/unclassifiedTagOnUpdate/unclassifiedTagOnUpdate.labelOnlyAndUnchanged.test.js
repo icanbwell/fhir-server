@@ -9,10 +9,10 @@ const {
     MAMMO,
     HIVST,
     HEADER,
-    ALL,
     NOT_MERGE,
     DR,
     OBS,
+    label,
     resourceWithLabels,
     headersOf,
     readStoredAsync,
@@ -78,12 +78,15 @@ describe('The sensitivity labels an update or create saves, for a caller that is
     );
 
     const labelOnlyCases = [
-        ['the stored labels', [MAMMO]],
-        ['another label', [HIVST]]
-    ].flatMap(([name, labels]) => ALL.map((operation) => [operation, name, labels]));
+        ...[
+            ['the stored labels', [MAMMO]],
+            ['another label', [HIVST]]
+        ].flatMap(([name, labels]) => NOT_MERGE.map((operation) => [operation, name, labels])),
+        ['merge', 'another label', [HIVST]]
+    ];
 
     test.each(labelOnlyCases)(
-        'a %s of a tagged type stored with a label that sends only %s writes a new version with only unclassified',
+        'a %s of a tagged type stored with a label that sends only %s keeps the version and the stored labels',
         async (operation, _name, labels) => {
             const stored = await seedAsync(request, OBS, [MAMMO]);
             const sendByOperation = {
@@ -106,8 +109,139 @@ describe('The sensitivity labels an update or create saves, for a caller that is
             expectWritten(operation, resp);
             await waitForRequestAsync(resp);
             const saved = await readStoredAsync(OBS, stored.id);
-            expect(saved.meta.versionId).toBe('2');
-            expect(sensitivityCodes(saved)).toEqual([UNCLASSIFIED]);
+            expect(saved.meta.versionId).toBe('1');
+            expect(sensitivityCodes(saved)).toEqual([MAMMO]);
         }
     );
+
+    const unchangedContentMergeCases = [
+        ['stored with no label, that sends no label', [], [], HEADER.none, '', { written: false }],
+        ['stored with a label, that sends the stored label', [MAMMO], [MAMMO], HEADER.none, '', { written: false }],
+        ['stored with a label, that sends no label', [MAMMO], [], HEADER.none, '', { written: false }],
+        ['stored with only unclassified, that sends no label', [UNCLASSIFIED], [], HEADER.none, '', { written: false }],
+        ['stored with only unclassified, that sends a label', [UNCLASSIFIED], [HIVST], HEADER.none, '', { written: false }],
+        [
+            'stored with a label, that sends the stored label with the header not honoured',
+            [MAMMO], [MAMMO], HEADER.notHonoured, '', { written: false }
+        ],
+        [
+            'stored with only unclassified, that sends unclassified',
+            [UNCLASSIFIED], [UNCLASSIFIED], HEADER.none, '', { written: false }
+        ],
+        ['stored with no label, that sends a label', [], [HIVST], HEADER.none, '', { written: false }],
+        ['stored with no label, that sends unclassified', [], [UNCLASSIFIED], HEADER.none, '', { written: false }],
+        [
+            'stored with a label, that sends no label without smart merge',
+            [MAMMO], [], HEADER.none, '?smartMerge=false', { written: true }
+        ]
+    ];
+
+    test.each(unchangedContentMergeCases)(
+        'a $merge of a tagged type %s, with the content unchanged',
+        async (_name, seedLabels, bodyLabels, header, query, { written }) => {
+            const stored = await seedAsync(request, OBS, seedLabels);
+
+            const resp = await request
+                .post(`/4_0_0/${OBS}/$merge${query}`)
+                .send(resourceWithLabels(OBS, bodyLabels))
+                .set(headersOf(header));
+
+            expectWritten('merge', resp);
+            const entry = Array.isArray(resp.body) ? resp.body[0] : resp.body;
+            expect(entry.updated).toBe(written);
+            await waitForRequestAsync(resp);
+            const saved = await readStoredAsync(OBS, stored.id);
+            expect(saved.meta.versionId).toBe(written ? '2' : '1');
+            expect(sensitivityCodes(saved)).toEqual(written ? [UNCLASSIFIED] : [...seedLabels].sort());
+        }
+    );
+
+    // The classifier's write-back: a $merge with the suppress header whose meta.security removes
+    // `unclassified` by its id and adds each label it found, with an id of its own.
+    const classifierWriteBackCases = [
+        ['found nothing sensitive', [], []],
+        ['found a sensitive code', [{ id: '6f1b3c2e-6a59-5d1e-9a4c-2f7d8e0b1a35', ...label(HIVST) }], [HIVST]]
+    ];
+
+    test.each(classifierWriteBackCases)(
+        'an unchanged $merge resend after the classifier %s writes no version and keeps its labels',
+        async (_name, addedLabels, classifiedCodes) => {
+            const body = resourceWithLabels(OBS, []);
+            const created = await request.post(`/4_0_0/${OBS}/$merge`).send(body).set(headersOf(HEADER.none));
+            expectWritten('merge', created);
+            await waitForRequestAsync(created);
+            const version1 = await readStoredAsync(OBS, body.id);
+            expect(version1.meta.versionId).toBe('1');
+            expect(sensitivityCodes(version1)).toEqual([UNCLASSIFIED]);
+            const unclassified = version1.meta.security.find(
+                (s) => s.system === SENSITIVITY_SYSTEM && s.code === UNCLASSIFIED
+            );
+
+            const writeBack = await request
+                .post(`/4_0_0/${OBS}/$merge`)
+                .send({
+                    resourceType: OBS,
+                    id: body.id,
+                    meta: { security: [...addedLabels, { id: `${unclassified.id}-delete` }] }
+                })
+                .set(headersOf(HEADER.honoured));
+            expectWritten('merge', writeBack);
+            await waitForRequestAsync(writeBack);
+            const version2 = await readStoredAsync(OBS, body.id);
+            expect(version2.meta.versionId).toBe('2');
+            expect(sensitivityCodes(version2)).toEqual(classifiedCodes);
+
+            const resend = await request.post(`/4_0_0/${OBS}/$merge`).send(body).set(headersOf(HEADER.none));
+
+            expectWritten('merge', resend);
+            const entry = Array.isArray(resend.body) ? resend.body[0] : resend.body;
+            expect(entry.updated).toBe(false);
+            await waitForRequestAsync(resend);
+            const saved = await readStoredAsync(OBS, body.id);
+            expect(saved.meta.versionId).toBe('2');
+            expect(saved.meta.security).toEqual(version2.meta.security);
+        }
+    );
+
+    test('a $merge resend that sends the classifier\'s label without its id keeps the version and the stored labels', async () => {
+        const body = resourceWithLabels(OBS, []);
+        const created = await request.post(`/4_0_0/${OBS}/$merge`).send(body).set(headersOf(HEADER.none));
+        expectWritten('merge', created);
+        await waitForRequestAsync(created);
+        const version1 = await readStoredAsync(OBS, body.id);
+        const unclassified = version1.meta.security.find(
+            (s) => s.system === SENSITIVITY_SYSTEM && s.code === UNCLASSIFIED
+        );
+        const writeBack = await request
+            .post(`/4_0_0/${OBS}/$merge`)
+            .send({
+                resourceType: OBS,
+                id: body.id,
+                meta: {
+                    security: [
+                        { id: '6f1b3c2e-6a59-5d1e-9a4c-2f7d8e0b1a35', ...label(HIVST) },
+                        { id: `${unclassified.id}-delete` }
+                    ]
+                }
+            })
+            .set(headersOf(HEADER.honoured));
+        expectWritten('merge', writeBack);
+        await waitForRequestAsync(writeBack);
+        const version2 = await readStoredAsync(OBS, body.id);
+        expect(version2.meta.versionId).toBe('2');
+        expect(sensitivityCodes(version2)).toEqual([HIVST]);
+
+        const resend = await request
+            .post(`/4_0_0/${OBS}/$merge`)
+            .send(resourceWithLabels(OBS, [HIVST]))
+            .set(headersOf(HEADER.none));
+
+        expectWritten('merge', resend);
+        const entry = Array.isArray(resend.body) ? resend.body[0] : resend.body;
+        expect(entry.updated).toBe(false);
+        await waitForRequestAsync(resend);
+        const saved = await readStoredAsync(OBS, body.id);
+        expect(saved.meta.versionId).toBe('2');
+        expect(sensitivityCodes(saved)).toEqual([HIVST]);
+    });
 });

@@ -20,6 +20,7 @@ const { generateUUIDv5 } = require('../../../../../../utils/uid.util');
 const { FhirResourceWriteSerializer } = require('../../../../../../fhir/fhirResourceWriteSerializer');
 const { ALL_WRITE_ENRICHMENTS } = require('../../../../../../fhir/writeEnrichments');
 const BaseSerializer = require('../../../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
+const { UnclassifiedSensitivityTagHandler } = require('../../../../../../preSaveHandlers/handlers/unclassifiedSensitivityTagHandler');
 
 BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: ['Resource'] });
 
@@ -141,8 +142,9 @@ const buildBase64Manager = (transformAsync = async (resource) => resource) => {
 };
 
 /**
- * Builds the builder with the real merger, member merger and member strategy, a pass-through
- * preSave, and fakes at the boundaries: the attachment managers, the post-save handler factory
+ * Builds the builder with the real merger, member merger and member strategy, a preSave that runs
+ * only the real sensitivity label handler (which changes nothing unless `taggedTypes` lists the
+ * type), and fakes at the boundaries: the attachment managers, the post-save handler factory
  * (a ClickHouse handler for Group only when `clickHouseGroup` is set), the bulk inserter and the
  * Group member repository, whose resolved writes are `resolvedMemberWrites`.
  * @param {boolean} enableExtendedGroup
@@ -150,6 +152,7 @@ const buildBase64Manager = (transformAsync = async (resource) => resource) => {
  * @param {Map} resolvedMemberWrites
  * @param {DatabaseAttachmentManager} databaseAttachmentManager
  * @param {Base64DataManager} base64DataManager
+ * @param {string[]} taggedTypes the types tagged `unclassified` on write
  * The preSave fake and the real member merger's `mergeMembers` record their calls, in order, in
  * `callLog`.
  * @returns {{builder: PatchBuilder, configManager: ConfigManager, preSaveManager: PreSaveManager,
@@ -161,14 +164,19 @@ const buildBuilder = ({
     clickHouseGroup = false,
     resolvedMemberWrites = new Map(),
     databaseAttachmentManager = buildAttachmentManager(),
-    base64DataManager = buildBase64Manager()
+    base64DataManager = buildBase64Manager(),
+    taggedTypes = []
 } = {}) => {
     const configManager = buildConfigManager({ enableExtendedGroup, clickHouseGroup });
+    Object.defineProperty(configManager, 'resourceTypesForUnclassifiedTagging', {
+        get: () => new Set(taggedTypes)
+    });
+    const labelHandler = new UnclassifiedSensitivityTagHandler({ configManager });
     const callLog = [];
     const preSaveManager = Object.create(PreSaveManager.prototype);
-    preSaveManager.preSaveAsync = jest.fn(async ({ resource }) => {
+    preSaveManager.preSaveAsync = jest.fn(async ({ resource, options }) => {
         callLog.push('preSave');
-        return resource;
+        return await labelHandler.preSaveAsync({ resource, options });
     });
     const groupMemberMerger = new GroupMemberMerger({ configManager });
     const realMergeMembers = groupMemberMerger.mergeMembers.bind(groupMemberMerger);
@@ -859,5 +867,46 @@ describe('PatchBuilder', () => {
         expect(mongoGroupMemberRepository.applyResolvedMemberWritesAsync).not.toHaveBeenCalled();
         expect(bulkInserter.replaceOneAsync).not.toHaveBeenCalled();
         expect(clickHouseHandler.writeEventsAsync).not.toHaveBeenCalled();
+    });
+
+    describe('sensitivity labels of a type tagged unclassified on write', () => {
+        const STI = { system: SENSITIVE_CATEGORY.SYSTEM, code: 'HL-SENS-STI' };
+        const MAMMO = { system: SENSITIVE_CATEGORY.SYSTEM, code: 'BWELL-SENS-MAMMO' };
+        const SUPPRESS = { [SENSITIVE_CATEGORY.SUPPRESS_HEADER]: 'true' };
+
+        /**
+         * Returns a synthetic stored Patient carrying the label a classifier gave it.
+         * @returns {Object}
+         */
+        const classifiedPatient = () => {
+            const stored = storedPatient();
+            stored.meta.security.push({ id: 'sti-label-id', ...STI });
+            return stored;
+        };
+        const sensitivityCodes = (doc) => doc.meta.security
+            .filter((tag) => tag.system === SENSITIVE_CATEGORY.SYSTEM)
+            .map((tag) => tag.code)
+            .sort();
+        const replaceLabelsWithMammo = (stored) => [{
+            op: 'replace',
+            path: '/meta/security',
+            value: [...stored.meta.security.filter((tag) => tag.system !== SENSITIVE_CATEGORY.SYSTEM), MAMMO]
+        }];
+
+        test.each([
+            ['a replace of gender with its own value', () => [{ op: 'replace', path: '/gender', value: 'male' }], {}, null],
+            ['a replace of the labels with another label', replaceLabelsWithMammo, {}, null],
+            ['a change of gender', () => [{ op: 'replace', path: '/gender', value: 'female' }], {}, ['unclassified']],
+            ['a replace of the labels with another label, the header honoured', replaceLabelsWithMammo, SUPPRESS, ['BWELL-SENS-MAMMO']]
+        ])('%s onto a classified stored Patient', async (_name, patchFor, headers, savedCodes) => {
+            const stored = classifiedPatient();
+
+            const { item } = await runBuild({ stored, patch: patchFor(stored), headers, taggedTypes: ['Patient'] });
+
+            expect(item.candidate === null).toBe(savedCodes === null);
+            if (savedCodes !== null) {
+                expect(sensitivityCodes(item.candidate)).toEqual(savedCodes);
+            }
+        });
     });
 });

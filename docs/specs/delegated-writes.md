@@ -231,11 +231,16 @@ untouched. When the header is honoured the labels are saved as sent and nothing 
 document whose only label is already `unclassified` keeps its `meta.security` as it is, so an
 unchanged write stays a no-op. `UnclassifiedSensitivityTagHandler` is the one place that decides
 this. A preSave on an already stored document that is not the one to save (the access check
-`ScopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes`, the base of a smart merge in
-`SmartMergeBuilder` and `MergeManager.mergeExistingAsync`) uses `PreSaveOptions.forStoredCopy`,
-which runs every other handler but leaves the labels as stored. So an update is compared with the
-labels really stored (an update that changes only the labels writes a new version), and the
-history copy of a deleted version keeps its labels.
+`ScopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes` and the base of a smart merge
+in `SmartMergeBuilder`) uses `PreSaveOptions.forStoredCopy`, which runs every other handler but
+leaves the labels as stored, so the history copy of a deleted version keeps its labels. When the
+header is not honoured, labels are not a difference on any write path that updates a stored
+document, for any caller, a delegate included: `ResourceMerger.applySavedSensitivityLabels` gives a
+copy of the stored document the labels a save gives it, and `fastMergeResourceAsync` (`$merge`,
+`$import`, PUT and the GraphQL mutations) and `PatchBuilder` compare the body with that copy. A
+write whose content matches the stored one writes no version and keeps the stored labels, whatever
+labels it sends, and one that changes anything else is saved with only `unclassified`. With the
+header honoured the labels are compared and saved as sent.
 
 Other types. An update by any caller cannot add or remove the stored resource's `unclassified`
 tag unless the header is honoured: `ResourceMerger.overWriteNonWritableFields` removes an

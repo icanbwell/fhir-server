@@ -17,6 +17,7 @@ const { logInfo } = require('./logging');
 const { FhirResourceWriteNormalizeSerializer } = require('../../fhir/fhirResourceWriteNormalizeSerializer');
 const { DELETE, RETRIEVE } = require('../../constants').GRIDFS;
 const { SENSITIVE_CATEGORY } = require('../../constants');
+const { UnclassifiedSensitivityTagHandler } = require('../../preSaveHandlers/handlers/unclassifiedSensitivityTagHandler');
 
 /**
  * @typedef {Object} UpdateSecurityTagProps
@@ -174,7 +175,10 @@ class ResourceMerger {
 
     /**
      * Keeps the stored resource's sensitivity-category tags on an update. When the suppress header
-     * is sent and honoured the update's tags are kept as sent. For a delegated caller every
+     * is sent and honoured the update's tags are kept as sent. When the labels are replaced on save
+     * (see `sensitivityLabelsReplacedOnSave`) nothing is changed either: the preSave that follows
+     * gives the update exactly one `unclassified` where its first label is, and moving the tag here
+     * would only change its position, which an in-order comparison sees. For a delegated caller every
      * sensitivity-category tag of the update is governed, for any other caller, or when no options
      * are given, only the `unclassified` tag is. When the governed tags of the update already match
      * the stored ones (same system and code, as a set) `meta.security` is left as sent, so an
@@ -185,7 +189,10 @@ class ResourceMerger {
      * @param {UpdateSensitivityTagsProp}
      */
     updateSensitivityTags ({ currentResource, resourceToMerge, preSaveOptions }) {
-        if (preSaveOptions?.suppressUnclassifiedTag === true) {
+        if (
+            preSaveOptions?.suppressUnclassifiedTag === true ||
+            this.sensitivityLabelsReplacedOnSave({ resourceType: currentResource.resourceType, preSaveOptions })
+        ) {
             return;
         }
         const isCarried = preSaveOptions?.replaceSensitivityTags === true
@@ -392,6 +399,50 @@ class ResourceMerger {
     }
 
     /**
+     * Returns whether the sensitivity labels of a document of this type are replaced with only
+     * `unclassified` on save for the request: the type is tagged `unclassified` on write and the
+     * suppress header is not honoured.
+     * @param {Object} params
+     * @param {string} params.resourceType
+     * @param {PreSaveOptions|undefined} params.preSaveOptions the request's options
+     * @returns {boolean}
+     */
+    sensitivityLabelsReplacedOnSave ({ resourceType, preSaveOptions }) {
+        return (
+            this.configManager?.resourceTypesForUnclassifiedTagging?.has(resourceType) === true &&
+            preSaveOptions?.suppressUnclassifiedTag !== true
+        );
+    }
+
+    /**
+     * Gives the resource the sensitivity labels a save gives it, exactly one `unclassified`, when
+     * they are replaced on save for the request (see `sensitivityLabelsReplacedOnSave`); otherwise
+     * leaves it as it is. `meta` is created when absent, and a `meta.security` that is present but
+     * not an array is left alone. Changes the resource in place and returns it, so callers pass a
+     * copy of a stored document: comparing that copy with a body whose labels preSave replaced the
+     * same way means the labels are never a difference.
+     * @param {Object} params
+     * @param {Object} params.resource
+     * @param {FhirRequestInfo} params.requestInfo
+     * @returns {Object}
+     */
+    applySavedSensitivityLabels ({ resource, requestInfo }) {
+        const replacedOnSave = this.sensitivityLabelsReplacedOnSave({
+            resourceType: resource.resourceType,
+            preSaveOptions: PreSaveOptions.fromRequestInfo(requestInfo)
+        });
+        const security = resource.meta?.security;
+        if (!replacedOnSave || (security !== undefined && security !== null && !Array.isArray(security))) {
+            return resource;
+        }
+        if (!resource.meta) {
+            resource.meta = {};
+        }
+        resource.meta.security = UnclassifiedSensitivityTagHandler.onlyUnclassified(security ?? []);
+        return resource;
+    }
+
+    /**
      * Updated meta of the resource with meta of current resource
      * @param {UpdateMetaProp}
      * @returns {Object}
@@ -458,6 +509,9 @@ class ResourceMerger {
     /**
      * Merges two resources and returns either a merged resource or null (if there were no changes)
      * Note: Make sure to run preSave on the updatedResource before inserting/updating the resource into database
+     * When the sensitivity labels are replaced on save, the stored document is compared, and the merged
+     * resource built, from a copy with the labels a save gives it (see `applySavedSensitivityLabels`), so a
+     * body that differs only in its labels is no change and a merged resource carries only `unclassified`.
      * @param {FhirRequestInfo} requestInfo
      * @param {Resource} currentResource
      * @param {Resource} resourceToMerge
@@ -509,7 +563,9 @@ class ResourceMerger {
             return { updatedResource: null, mergedObject: keepMergedObject ? resourceToMerge : undefined };
         }
 
-        let currentResourceWithAttachmentData = deepcopy(currentResource);
+        let currentResourceWithAttachmentData = this.applySavedSensitivityLabels({
+            resource: deepcopy(currentResource), requestInfo
+        });
         if (databaseAttachmentManager) {
             await databaseAttachmentManager.transformAttachments(
                 currentResourceWithAttachmentData, RETRIEVE
@@ -593,7 +649,8 @@ class ResourceMerger {
         }
 
         let patched_resource_incoming = this.fastApplyPatch({
-            currentResource: deepcopy(currentResource), patchContent: deepcopy(patchContent)
+            currentResource: this.applySavedSensitivityLabels({ resource: deepcopy(currentResource), requestInfo }),
+            patchContent: deepcopy(patchContent)
         });
 
         let base64Patches = [];

@@ -171,24 +171,40 @@ describe('Next link Tests', () => {
         });
     });
     describe('short page Tests', () => {
+        // OMIT_NEXT_ON_SHORT_PAGE unset (default): a short last page keeps its next link.
+        // OMIT_NEXT_ON_SHORT_PAGE=1: a short last page has no next link.
         test.each([
-            ['non-streaming', ''],
-            ['streaming', '&_streamResponse=1']
-        ])('%s: next link only when the page is full, sorted by something other than _uuid', async (name, extra) => {
-            const defaultSortId = process.env.DEFAULT_SORT_ID;
-            process.env.DEFAULT_SORT_ID = '_uuid';
-            try {
-                await assertNextOnlyOnFullPage(extra);
-            } finally {
-                if (defaultSortId === undefined) {
-                    delete process.env.DEFAULT_SORT_ID;
+            ['non-streaming', '', undefined, true],
+            ['streaming', '&_streamResponse=1', undefined, true],
+            ['non-streaming', '', '1', false],
+            ['streaming', '&_streamResponse=1', '1', false]
+        ])('%s, OMIT_NEXT_ON_SHORT_PAGE %s: short page next link present is %s, full page always has next',
+            async (name, extra, omitNextEnv, expectNextOnShortPage) => {
+                const defaultSortId = process.env.DEFAULT_SORT_ID;
+                const originalOmitNext = process.env.OMIT_NEXT_ON_SHORT_PAGE;
+                process.env.DEFAULT_SORT_ID = '_uuid';
+                if (omitNextEnv === undefined) {
+                    delete process.env.OMIT_NEXT_ON_SHORT_PAGE;
                 } else {
-                    process.env.DEFAULT_SORT_ID = defaultSortId;
+                    process.env.OMIT_NEXT_ON_SHORT_PAGE = omitNextEnv;
                 }
-            }
-        });
+                try {
+                    await assertNextOnShortAndFullPage(extra, expectNextOnShortPage);
+                } finally {
+                    if (defaultSortId === undefined) {
+                        delete process.env.DEFAULT_SORT_ID;
+                    } else {
+                        process.env.DEFAULT_SORT_ID = defaultSortId;
+                    }
+                    if (originalOmitNext === undefined) {
+                        delete process.env.OMIT_NEXT_ON_SHORT_PAGE;
+                    } else {
+                        process.env.OMIT_NEXT_ON_SHORT_PAGE = originalOmitNext;
+                    }
+                }
+            });
 
-        const assertNextOnlyOnFullPage = async (extra) => {
+        const assertNextOnShortAndFullPage = async (extra, expectNextOnShortPage) => {
             const request = await createTestRequest();
             let resp = await request.post('/4_0_0/Person/1/$merge').send(person1Resource).set(getHeaders());
             expect(resp).toHaveMergeResponse({ created: true });
@@ -197,10 +213,10 @@ describe('Next link Tests', () => {
 
             const hasNext = (r) => (r.body.link || []).some(link => link.relation === 'next');
 
-            // 2 rows exist, _count=5: short page, no next
+            // 2 rows exist, _count=5: short page
             resp = await request.get(`/4_0_0/Person?_count=5&_bundle=1&_sort=-_lastUpdated${extra}`).set(getHeaders());
             expect(resp.body.entry.length).toEqual(2);
-            expect(hasNext(resp)).toBe(false);
+            expect(hasNext(resp)).toBe(expectNextOnShortPage);
 
             // full page still has next
             resp = await request.get(`/4_0_0/Person?_count=2&_bundle=1&_sort=-_lastUpdated${extra}`).set(getHeaders());
