@@ -20,11 +20,10 @@ const { sliceIntoChunksGenerator, sliceIntoChunks } = require('../../utils/list.
 const { ResourceIdentifier } = require('../../fhir/resourceIdentifier');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
+const { hydrateExternalizedFieldsAsync } = require('../common/hydrateExternalizedFields');
 const { PatientEverythingCacheKeyGenerator } = require('./patientEverythingCachekeyGenerator')
 const {
-    GRIDFS: { RETRIEVE },
     OPERATIONS: { READ },
-    BLOB_OP,
     SUBSCRIPTION_RESOURCE_TYPES,
     SUBSCRIPTION_RESOURCES_REFERENCE_FIELDS,
     SUBSCRIPTION_RESOURCES_REFERENCE_KEY_MAP,
@@ -2088,12 +2087,11 @@ class EverythingHelper {
                  * @type {BundleEntry}
                  */
 
-                startResource = await this.databaseAttachmentManager.transformAttachments(
-                    startResource, RETRIEVE
-                );
-                startResource = await this.base64DataManager.transformAsync(
-                    startResource, BLOB_OP.RETRIEVE
-                );
+                startResource = await hydrateExternalizedFieldsAsync({
+                    databaseAttachmentManager: this.databaseAttachmentManager,
+                    base64DataManager: this.base64DataManager,
+                    resource: startResource
+                });
                 let current_entity = {
                     id: startResource._sourceId,
                     resource: startResource
