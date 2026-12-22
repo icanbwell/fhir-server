@@ -253,6 +253,63 @@ describe('SearchByVersionIdOperation', () => {
             expect(result.id).toBe('test-id');
         });
 
+        const adminRequestInfo = {
+            user: 'admin', scope: 'user/*.read', requestId: 'r1', isUser: false,
+            personIdFromJwtToken: null, actor: null, userType: 'user'
+        };
+
+        const mockStoredPatientVersion = () => {
+            mocks.databaseHistoryFactory.createDatabaseHistoryManager.mockReturnValue({
+                findOneAsync: jest.fn().mockResolvedValue({
+                    resource: { id: 'test-id', _uuid: 'uuid-1', resourceType: 'Patient', meta: { versionId: '2' } },
+                    collectionName: 'Patient_4_0_0_History'
+                })
+            });
+        };
+
+        test('rehydrates externalized fields (as a history read) before enrichment', async () => {
+            const callOrder = [];
+            mocks.databaseAttachmentManager.transformAttachments = jest.fn((doc) => {
+                callOrder.push('attachments');
+                return Promise.resolve(doc);
+            });
+            mocks.base64DataManager.transformAsync = jest.fn((doc) => {
+                callOrder.push('base64');
+                return Promise.resolve({ ...doc, hydrated: true });
+            });
+            let enrichedInput;
+            mocks.enrichmentManager.enrichAsync = jest.fn(({ resources }) => {
+                callOrder.push('enrich');
+                enrichedInput = resources[0];
+                return Promise.resolve(resources);
+            });
+            mockStoredPatientVersion();
+
+            await searchByVersionIdOp.searchByVersionIdAsync({
+                requestInfo: adminRequestInfo, parsedArgs: mockParsedArgs, resourceType: 'Patient'
+            });
+
+            expect(callOrder).toStrictEqual(['attachments', 'base64', 'enrich']);
+            expect(mocks.base64DataManager.transformAsync).toHaveBeenCalledWith(
+                expect.anything(), expect.anything(), undefined, { historyRead: true }
+            );
+            expect(enrichedInput.hydrated).toBe(true);
+        });
+
+        test.each([
+            ['attachment', 'databaseAttachmentManager', 'transformAttachments'],
+            ['base64', 'base64DataManager', 'transformAsync']
+        ])('does not enrich or return the version when %s hydration fails', async (_name, manager, method) => {
+            mocks[manager][method] = jest.fn().mockRejectedValue(new Error('download failed'));
+            mocks.enrichmentManager.enrichAsync = jest.fn();
+            mockStoredPatientVersion();
+
+            await expect(searchByVersionIdOp.searchByVersionIdAsync({
+                requestInfo: adminRequestInfo, parsedArgs: mockParsedArgs, resourceType: 'Patient'
+            })).rejects.toThrow('download failed');
+            expect(mocks.enrichmentManager.enrichAsync).not.toHaveBeenCalled();
+        });
+
         test.each([
             ['Patient', 1],
             ['AuditEvent', 0]

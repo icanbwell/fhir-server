@@ -559,7 +559,7 @@ describe('BulkDataExportRunner', () => {
             expect(mocks.enrichmentManager.enrichAsync).toHaveBeenCalledTimes(expectedEnrichCalls);
         });
 
-        test('rehydrates attachments and base64 data, after enrichment and before serializing', async () => {
+        test('rehydrates attachments then base64 data before enrichment, then serializes', async () => {
             await runner.serializeExportDoc({
                 doc: storedPatient(),
                 resourceType: 'Patient',
@@ -567,7 +567,7 @@ describe('BulkDataExportRunner', () => {
                 isProjected: false
             });
 
-            expect(callOrder).toStrictEqual(['enrich', 'attachments', 'base64']);
+            expect(callOrder).toStrictEqual(['attachments', 'base64', 'enrich']);
             expect(mocks.databaseAttachmentManager.transformAttachments).toHaveBeenCalledWith(
                 expect.objectContaining({ id: 'p1' }),
                 GRIDFS.RETRIEVE
@@ -576,6 +576,43 @@ describe('BulkDataExportRunner', () => {
                 expect.objectContaining({ id: 'p1' }),
                 BLOB_OP.RETRIEVE
             );
+        });
+
+        test.each([
+            ['attachment', 'transformAttachments', 'databaseAttachmentManager'],
+            ['base64', 'transformAsync', 'base64DataManager']
+        ])('does not enrich or serialize when %s rehydration fails', async (_name, method, manager) => {
+            mocks[manager][method] = jest.fn().mockRejectedValue(new Error('download failed'));
+
+            await expect(runner.serializeExportDoc({
+                doc: storedPatient(),
+                resourceType: 'Patient',
+                parsedArgs: {},
+                isProjected: false
+            })).rejects.toThrow('download failed');
+            expect(mocks.enrichmentManager.enrichAsync).not.toHaveBeenCalled();
+        });
+
+        test('passes the rehydrated resource to enrichment', async () => {
+            mocks.base64DataManager.transformAsync = jest.fn((resource) => Promise.resolve({
+                ...resource,
+                hydrated: true
+            }));
+            // read at enrichment time: serialization strips unknown fields from the same object
+            let hydratedAtEnrichment;
+            mocks.enrichmentManager.enrichAsync = jest.fn(({ resources }) => {
+                hydratedAtEnrichment = resources[0].hydrated;
+                return Promise.resolve(resources);
+            });
+
+            await runner.serializeExportDoc({
+                doc: storedPatient(),
+                resourceType: 'Patient',
+                parsedArgs: {},
+                isProjected: false
+            });
+
+            expect(hydratedAtEnrichment).toBe(true);
         });
 
         test('serializes what attachment and base64 rehydration return', async () => {

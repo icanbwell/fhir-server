@@ -29,10 +29,9 @@ const {sliceIntoChunks} = require('../../utils/list.util');
 const {ResourceIdentifier} = require('../../fhir/resourceIdentifier');
 const {DatabaseAttachmentManager} = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
+const { hydrateExternalizedFieldsAsync } = require('../common/hydrateExternalizedFields');
 const {
-    GRIDFS: {RETRIEVE},
     OPERATIONS: {READ},
-    BLOB_OP,
     SUBSCRIPTION_RESOURCES_REFERENCE_FIELDS,
     SUBSCRIPTION_RESOURCES_REFERENCE_KEY_MAP,
     PATIENT_REFERENCE_PREFIX,
@@ -458,12 +457,11 @@ class GraphHelper {
                     /**
                      * @type {ResourceEntityAndContained}
                      */
-                    relatedResource = await this.databaseAttachmentManager.transformAttachments(
-                        relatedResource, RETRIEVE
-                    );
-                    relatedResource = await this.base64DataManager.transformAsync(
-                        relatedResource, BLOB_OP.RETRIEVE
-                    );
+                    relatedResource = await hydrateExternalizedFieldsAsync({
+                        databaseAttachmentManager: this.databaseAttachmentManager,
+                        base64DataManager: this.base64DataManager,
+                        resource: relatedResource
+                    });
                     const relatedEntityAndContained = new ResourceEntityAndContained({
                         entityId: relatedResource.id,
                         entityUuid: relatedResource._uuid,
@@ -847,12 +845,11 @@ class GraphHelper {
                  */
                 let relatedResourcePropertyCurrent = await cursor.next();
                 if (relatedResourcePropertyCurrent) {
-                    relatedResourcePropertyCurrent = await this.databaseAttachmentManager.transformAttachments(
-                        relatedResourcePropertyCurrent, RETRIEVE
-                    );
-                    relatedResourcePropertyCurrent = await this.base64DataManager.transformAsync(
-                        relatedResourcePropertyCurrent, BLOB_OP.RETRIEVE
-                    );
+                    relatedResourcePropertyCurrent = await hydrateExternalizedFieldsAsync({
+                        databaseAttachmentManager: this.databaseAttachmentManager,
+                        base64DataManager: this.base64DataManager,
+                        resource: relatedResourcePropertyCurrent
+                    });
                     if (filterProperty !== null) {
                         if (relatedResourcePropertyCurrent[`${filterProperty}`] !== filterValue) {
                             continue;
@@ -1696,12 +1693,11 @@ class GraphHelper {
                      * @type {BundleEntry}
                      */
 
-                    startResource = await this.databaseAttachmentManager.transformAttachments(
-                        startResource, RETRIEVE
-                    );
-                    startResource = await this.base64DataManager.transformAsync(
-                        startResource, BLOB_OP.RETRIEVE
-                    );
+                    startResource = await hydrateExternalizedFieldsAsync({
+                        databaseAttachmentManager: this.databaseAttachmentManager,
+                        base64DataManager: this.base64DataManager,
+                        resource: startResource
+                    });
                     const current_entity = {
                         id: startResource.id,
                         resource: startResource

@@ -24,6 +24,7 @@ const { GetCursorResult } = require('./getCursorResult');
 const { QueryItem } = require('../graph/queryItem');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
+const { hydrateExternalizedFieldsAsync } = require('../common/hydrateExternalizedFields');
 const { FhirResourceWriterFactory } = require('../streaming/resourceWriters/fhirResourceWriterFactory');
 const { MongoReadableStream } = require('../streaming/mongoStreamReader');
 const { GroupMemberArrayWriter } = require('../streaming/resourceWriters/groupMemberArrayWriter');
@@ -43,8 +44,6 @@ const {
     DB_SEARCH_LIMIT_FOR_IDS,
     DB_SEARCH_LIMIT,
     OPERATIONS: { READ },
-    GRIDFS: { RETRIEVE },
-    BLOB_OP,
     AUTH_USER_TYPES,
     UNSUPPORTED_SORT_FIELDS,
     CUSTOM_SORT_FIELDS,
@@ -1735,8 +1734,11 @@ class SearchManager {
                  */
 
                 if (retrieveAttachments) {
-                    startResource = await this.databaseAttachmentManager.transformAttachments(startResource, RETRIEVE);
-                    startResource = await this.base64DataManager.transformAsync(startResource, BLOB_OP.RETRIEVE);
+                    startResource = await hydrateExternalizedFieldsAsync({
+                        databaseAttachmentManager: this.databaseAttachmentManager,
+                        base64DataManager: this.base64DataManager,
+                        resource: startResource
+                    });
                 }
                 let current_entity = {
                     id: startResource._sourceId,
