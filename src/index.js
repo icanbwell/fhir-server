@@ -122,7 +122,11 @@ if (cluster.isPrimary && isClustered) {
 
     // Workers read these in createServer. Validate here too so a malformed value ends the
     // container (Kubernetes backs off) instead of crash-looping re-forked workers.
-    require('./utils/validateClusterPrimarySettings').validateClusterPrimarySettings(process.env);
+    const { ConfigManager } = require('./utils/configManager');
+    require('./utils/validateClusterPrimarySettings').validateClusterPrimarySettings({
+        env: process.env,
+        configManager: new ConfigManager()
+    });
 
     // Fork workers
     for (let i = 0; i < numCPUs; i++) {

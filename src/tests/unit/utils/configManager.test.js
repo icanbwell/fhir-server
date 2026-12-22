@@ -690,6 +690,11 @@ describe('ConfigManager', () => {
                 .toThrow(expect.objectContaining({ message: expect.not.stringContaining('secret-looking-value') }));
         });
 
+        test('the heap factor accepts its upper bound', () => {
+            setEnv('COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '64');
+            expect(configManager.compositionSectionHydrateHeapFactor).toBe(64);
+        });
+
         test('a fractional heap factor is accepted', () => {
             setEnv('COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '2.5');
             expect(configManager.compositionSectionHydrateHeapFactor).toBe(2.5);

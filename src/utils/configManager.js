@@ -39,6 +39,7 @@ const DEFAULT_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES = 14 * 1024 * 1024;
 const MAX_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES = 15 * 1024 * 1024;
 const DEFAULT_COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES = 1024 * 1024 * 1024;
 const DEFAULT_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR = 4;
+const MAX_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR = 64;
 const COMPOSITION_SECTION_HYDRATE_HEAP_SHARE = 0.25;
 // the V8 heap limit of this process does not change after start, so the cap is computed once
 const WORKER_HEAP_HYDRATE_CAP_BYTES = Math.floor(
@@ -1134,7 +1135,7 @@ class ConfigManager {
             name: 'COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR',
             defaultValue: DEFAULT_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR,
             min: 1,
-            max: 64,
+            max: MAX_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR,
             allowFraction: true
         });
     }
