@@ -378,11 +378,14 @@ class DelegatedAccessRulesManager {
             });
             return false;
         };
-        if (consent.status !== 'active') {
-            return deny(DELEGATED_CONSENT_REFUSAL_REASON.CONSENT_NOT_ACTIVE);
-        }
-        if (consent.provision?.type !== 'permit') {
-            return deny(DELEGATED_CONSENT_REFUSAL_REASON.PROVISION_NOT_PERMIT);
+        const provisionRefusalReason = DelegatedAccessRulesManager.getProvisionRefusalReason({
+            consent,
+            actorReference,
+            now,
+            isPeriodRequired: true
+        });
+        if (provisionRefusalReason) {
+            return deny(provisionRefusalReason);
         }
         const allowedCategoryCodes = this.configManager.dataSharingAccessCodes;
         const hasAllowedCategory = (consent.category || []).some(
@@ -394,27 +397,48 @@ class DelegatedAccessRulesManager {
         if (!hasAllowedCategory) {
             return deny(DELEGATED_CONSENT_REFUSAL_REASON.CATEGORY_NOT_ALLOWED);
         }
-        const periodRefusalReason = DelegatedAccessRulesManager.getPeriodRefusalReason({
-            period: consent.provision.period,
-            now,
-            isPeriodRequired: true
-        });
-        if (periodRefusalReason) {
-            return deny(periodRefusalReason);
-        }
         if (!DelegatedAccessRulesManager.referenceMatches(
             consent.patient,
             `Patient/${PERSON_PROXY_PREFIX}${personIdFromJwtToken}`
         )) {
             return deny(DELEGATED_CONSENT_REFUSAL_REASON.GRANTOR_MISMATCH);
         }
+        return true;
+    }
+
+    /**
+     * Why a Consent's provision does not grant the token's actor access now, or null when it does:
+     * the checks a RelatedPerson's Consent and an Organization's attestation share, in order
+     * status, `provision.type`, `provision.period` and `provision.actor`.
+     * @param {Object} params
+     * @param {Object} params.consent
+     * @param {string} params.actorReference - `act.reference` from the token
+     * @param {Date} params.now
+     * @param {boolean} params.isPeriodRequired
+     * @return {string|null}
+     */
+    static getProvisionRefusalReason({ consent, actorReference, now, isPeriodRequired }) {
+        if (consent.status !== 'active') {
+            return DELEGATED_CONSENT_REFUSAL_REASON.CONSENT_NOT_ACTIVE;
+        }
+        if (consent.provision?.type !== 'permit') {
+            return DELEGATED_CONSENT_REFUSAL_REASON.PROVISION_NOT_PERMIT;
+        }
+        const periodRefusalReason = DelegatedAccessRulesManager.getPeriodRefusalReason({
+            period: consent.provision.period,
+            now,
+            isPeriodRequired
+        });
+        if (periodRefusalReason) {
+            return periodRefusalReason;
+        }
         const consentActors = Array.isArray(consent.provision.actor) ? consent.provision.actor : [];
         if (!consentActors.some(
             (consentActor) => DelegatedAccessRulesManager.referenceMatches(consentActor?.reference, actorReference)
         )) {
-            return deny(DELEGATED_CONSENT_REFUSAL_REASON.ACTOR_MISMATCH);
+            return DELEGATED_CONSENT_REFUSAL_REASON.ACTOR_MISMATCH;
         }
-        return true;
+        return null;
     }
 
     /**
@@ -458,27 +482,12 @@ class DelegatedAccessRulesManager {
      * @return {string|null}
      */
     getOrganizationConsentRefusalReason({ consent, actorReference, now }) {
-        if (consent.status !== 'active') {
-            return DELEGATED_CONSENT_REFUSAL_REASON.CONSENT_NOT_ACTIVE;
-        }
-        if (consent.provision?.type !== 'permit') {
-            return DELEGATED_CONSENT_REFUSAL_REASON.PROVISION_NOT_PERMIT;
-        }
-        const periodRefusalReason = DelegatedAccessRulesManager.getPeriodRefusalReason({
-            period: consent.provision.period,
+        return DelegatedAccessRulesManager.getProvisionRefusalReason({
+            consent,
+            actorReference,
             now,
             isPeriodRequired: false
         });
-        if (periodRefusalReason) {
-            return periodRefusalReason;
-        }
-        const consentActors = Array.isArray(consent.provision.actor) ? consent.provision.actor : [];
-        if (!consentActors.some(
-            (consentActor) => DelegatedAccessRulesManager.referenceMatches(consentActor?.reference, actorReference)
-        )) {
-            return DELEGATED_CONSENT_REFUSAL_REASON.ACTOR_MISMATCH;
-        }
-        return null;
     }
 
     /**
