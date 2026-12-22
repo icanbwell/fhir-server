@@ -22,7 +22,8 @@ const { ParsedArgs } = require('../query/parsedArgs');
 const { QueryItem } = require('../graph/queryItem');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
-const { GRIDFS: { RETRIEVE }, BLOB_OP, OPERATIONS: { READ }, DB_SEARCH_LIMIT } = require('../../constants');
+const { OPERATIONS: { READ }, DB_SEARCH_LIMIT } = require('../../constants');
+const { hydrateExternalizedFieldsAsync } = require('../common/hydrateExternalizedFields');
 const { CloudStorageClient } = require('../../utils/cloudStorageClient');
 const { ScopesManager } = require('../security/scopesManager');
 const { FhirResourceSerializer } = require('../../fhir/fhirResourceSerializer');
@@ -610,13 +611,12 @@ class BaseHistoryOperationProcessor {
                         })
                     };
                 }
-                historyResource.resource = await this.databaseAttachmentManager.transformAttachments(
-                    historyResource.resource,
-                    RETRIEVE
-                );
-                historyResource.resource = await this.base64DataManager.transformAsync(
-                    historyResource.resource, BLOB_OP.RETRIEVE, undefined, { historyRead: true }
-                );
+                historyResource.resource = await hydrateExternalizedFieldsAsync({
+                    databaseAttachmentManager: this.databaseAttachmentManager,
+                    base64DataManager: this.base64DataManager,
+                    resource: historyResource.resource,
+                    historyRead: true
+                });
                 this.base64DataManager.rehydrateHistoryDiagnostics(historyResource);
                 // bdl-4: response is mandatory in history bundles but not stored for new versions
                 ensureHistoryEntryResponse(historyResource);
