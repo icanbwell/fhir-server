@@ -110,7 +110,7 @@ function responseHeadersForError (error) {
     if (error instanceof AttachmentScanError) {
         return error.headers;
     }
-    if (error && error.statusCode === 503 && Number.isFinite(error.retryAfterSeconds)) {
+    if (error && error.statusCode === 503 && Number.isInteger(error.retryAfterSeconds) && error.retryAfterSeconds >= 0) {
         return { 'Retry-After': String(error.retryAfterSeconds) };
     }
     return {};

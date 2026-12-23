@@ -14,7 +14,7 @@ const THRESHOLD_BYTES = 2000;
 const ENV_KEYS = [
     'BASE64_FIELD_CLOUD_STORAGE_ENABLED', 'COMPOSITION_SECTION_OFFLOAD_ENABLED',
     'COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', 'COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES',
-    'BASE64_FIELD_DATA_THRESHOLD_KB'
+    'BASE64_FIELD_DATA_THRESHOLD_KB', 'COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR'
 ];
 
 function makeManager ({ offloadEnabled = true, thresholdBytes = THRESHOLD_BYTES } = {}) {
@@ -119,6 +119,24 @@ describe('Base64DataManager: Composition section offload', () => {
         await expect(mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r1' }))
             .rejects.toMatchObject({ statusCode: 413 });
         expect(Object.keys(client.uploadedData)).toHaveLength(0);
+    });
+
+    test.each([
+        ['exactly at the budget', 0, true],
+        ['one KiB over the budget', -1024, false]
+    ])('the write ceiling is checked in the KiB the read charges: a section %s', async (_name, delta, accepted) => {
+        const section = bigSection();
+        const kib = Math.ceil(Buffer.byteLength(canonicalStringify(section)) / 1024);
+        process.env.COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR = '4';
+        process.env.COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES = String(kib * 1024 * 4 + delta);
+        const { mgr } = makeManager();
+        const write = mgr.transformAsync(makeComposition(section), BLOB_OP.INSERT, { requestId: 'r1' });
+
+        if (accepted) {
+            await expect(write).resolves.not.toThrow();
+        } else {
+            await expect(write).rejects.toMatchObject({ statusCode: 413 });
+        }
     });
 
     test('with the flag off a new large section is left inline', async () => {

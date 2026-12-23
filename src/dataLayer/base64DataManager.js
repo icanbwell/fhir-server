@@ -823,8 +823,8 @@ class Base64DataManager {
                         value = codec.serialize(leafValue);
                         byteLength = Buffer.byteLength(value, 'utf8');
                         // Refuse what a read could never hydrate: a stored section is charged
-                        // size * heap factor against the budget, so one over it would answer 413 forever.
-                        if (byteLength * this.compositionSectionHydrateHeapFactor > this.compositionSectionHydrateBudgetBytes) {
+                        // size * heap factor against the budget, so one over it would answer 413 forever. Sized in whole KiB, as the read charges it.
+                        if (Math.ceil(byteLength / 1024) * 1024 * this.compositionSectionHydrateHeapFactor > this.compositionSectionHydrateBudgetBytes) {
                             throw new PayloadTooLargeError(new Error(
                                 `${resource.resourceType}.${key} is too large to store: it could not be read back within the memory limit.`
                             ));
