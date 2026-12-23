@@ -1054,6 +1054,42 @@ describe('DelegatedAccessRulesManager', () => {
             expect(logWarn).toHaveBeenCalled();
         });
 
+        it('records on the actor the Consent reference that cannot be found when an earlier one resolves', async () => {
+            const foundUuid = '123e4567-e89b-12d3-a456-426614174010';
+            const missingUuid = '123e4567-e89b-12d3-a456-426614174011';
+            ReferenceParser.parseReference.mockImplementation((reference) => ({
+                id: reference.split('/')[1],
+                resourceType: reference.split('/')[0],
+                sourceAssigningAuthority: undefined
+            }));
+            mockDatabaseQueryFactory.createQuery.mockReturnValue({
+                findAsync: jest.fn().mockImplementation(({ query }) => Promise.resolve({
+                    maxTimeMS: jest.fn(),
+                    toArrayAsync: jest.fn().mockResolvedValue(
+                        query._uuid === foundUuid
+                            ? [{
+                                status: 'active',
+                                provision: {
+                                    type: 'permit',
+                                    actor: [{ reference: { reference: 'Organization/org-1', _sourceId: 'Organization/org-1' } }],
+                                    purpose: [{ code: 'TREAT' }]
+                                }
+                            }]
+                            : []
+                    )
+                }))
+            });
+            const actor = { reference: 'Organization/org-1', isOrganizationActor: true };
+
+            const result = await manager.resolvePurposeOfEventCodesAsync({
+                entitlements: [`Consent/${foundUuid}`, `Consent/${missingUuid}`],
+                actor
+            });
+
+            expect(result).toBeNull();
+            expect(actor.unresolvedConsentReference).toBe(`Consent/${missingUuid}`);
+        });
+
         it('should reject as a transient error (isTransient/503), not resolve to null, when the Consent lookup errors', async () => {
             // A DB/lookup error is not proof the Consent doesn't exist -- it must surface as a
             // retryable error, not the permanent 401 a genuine "not found"

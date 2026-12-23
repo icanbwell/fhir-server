@@ -102,6 +102,48 @@ describe('authentication.middleware', () => {
             expect(res.status).not.toHaveBeenCalled();
         });
 
+        const refusalContext = { isUser: true, actor: { reference: 'Organization/org-1' } };
+        test.each([
+            [
+                'a REST 403',
+                false,
+                [new ForbiddenError('No access', { reason: 'delegated_actor_consent_not_found', authFailureContext: refusalContext }), null, null]
+            ],
+            [
+                'a GraphQL 403',
+                true,
+                [new ForbiddenError('No access', { reason: 'delegated_actor_consent_not_found', authFailureContext: refusalContext }), null, null]
+            ],
+            [
+                'a 401',
+                false,
+                [null, false, { reason: 'delegated_actor_consent_not_found', authFailureContext: refusalContext }]
+            ]
+        ])('copies the refusal\'s authFailureContext to req for the AuditEvent on %s', (_label, isGraphQLRoute, callbackArgs) => {
+            req.isGraphQLRoute = isGraphQLRoute;
+            req.jwtPayload = {};
+            passport.authenticate.mockImplementation((strategy, options, callback) => {
+                return () => callback(...callbackArgs);
+            });
+
+            authenticateWithJsonFailure('bearer')(req, res, next);
+
+            expect(req.authFailureContext).toBe(refusalContext);
+        });
+
+        test.each([
+            ['a 403 without one', [new ForbiddenError('No access', { reason: 'delegated_actor_consent_not_found' }), null, null]],
+            ['an expired-token 401', [null, false, { message: 'jwt expired' }]]
+        ])('leaves req.authFailureContext unset when the refusal carries none on %s', (_label, callbackArgs) => {
+            passport.authenticate.mockImplementation((strategy, options, callback) => {
+                return () => callback(...callbackArgs);
+            });
+
+            authenticateWithJsonFailure('bearer')(req, res, next);
+
+            expect(req.authFailureContext).toBeUndefined();
+        });
+
         test('does not record an AuditEvent detail for a strategy error that is not a 403', () => {
             const passportError = new Error('Strategy error');
             passport.authenticate.mockImplementation((strategy, options, callback) => {

@@ -8,6 +8,7 @@
  * (access/*) are entitled to see every version as stored.
  *
  * These tests use the real ScopesManager so the denial is decided by production code, not by a mock.
+ * The file also covers hydration of externalized fields on the history read path.
  */
 const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
 
@@ -388,6 +389,42 @@ describe('History Operation - Cross-Tenant Data Exposure', () => {
             expect(mockFhirLoggingManager.logOperationFailureAsync).not.toHaveBeenCalled();
             expect(capturedEntries).toHaveLength(1);
             expect(capturedEntries[0].resource.id).toBe('p1');
+        });
+    });
+
+    describe('hydration of externalized fields', () => {
+        test('hydrates each version from the history bucket and returns the hydrated version', async () => {
+            mockCursorReturning(makeHistoryEntry());
+            mockBase64DataManager.transformAsync.mockImplementationOnce(
+                async (resource) => ({ ...resource, hydrated: true })
+            );
+            let capturedEntries = null;
+            mockBundleManager.createRawBundleFromEntries.mockImplementation((args) => {
+                capturedEntries = args.entries;
+                return { resourceType: 'Bundle', type: 'history', entry: args.entries };
+            });
+
+            await historyOp.fetchHistoryAsync({
+                requestInfo: makeRequestInfo(),
+                parsedArgs: mockParsedArgs,
+                resourceType: 'Patient'
+            });
+
+            expect(mockBase64DataManager.transformAsync).toHaveBeenCalledWith(
+                expect.objectContaining({ id: 'p1' }), expect.anything(), undefined, { historyRead: true }
+            );
+            expect(capturedEntries[0].resource.hydrated).toBe(true);
+        });
+
+        test('fails the history read when hydration fails', async () => {
+            mockBase64DataManager.transformAsync.mockRejectedValueOnce(new Error('download failed'));
+            mockCursorReturning(makeHistoryEntry());
+
+            await expect(historyOp.fetchHistoryAsync({
+                requestInfo: makeRequestInfo(),
+                parsedArgs: mockParsedArgs,
+                resourceType: 'Patient'
+            })).rejects.toThrow('download failed');
         });
     });
 

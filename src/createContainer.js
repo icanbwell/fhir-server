@@ -283,6 +283,8 @@ const createContainer = function () {
 
     container.register('configManager', () => {
         const configManager = new ConfigManager();
+        // fail at startup on an invalid Composition section offload setting
+        configManager.assertCompositionSectionOffloadConfig();
         // Every serializer in src/fhir/writeSerializers/4_0_0/ reads BaseSerializer.configManager
         // (a static field, not something SimpleContainer wires per-instance), most notably
         // CodingSerializer.writeSerialize. Wiring it here -- as a side effect of this factory,

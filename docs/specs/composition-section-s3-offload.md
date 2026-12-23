@@ -128,7 +128,7 @@ New env vars (read in `configManager.js`, wired like the existing base64 setting
   integer below the 16 MiB BSON limit minus headroom for the sidecar and history wrapper; otherwise
   **startup fails** with a clear error (no silent fallback for operator config).
 - `COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES` (positive integer) and
-  `COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR` (number `>= 1`) are validated the same way; the effective
+  `COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR` (number from 1 to 64, decimals allowed) are validated the same way; the effective
   budget is also capped at 25% of the worker heap, so neither can disable the guard.
 - `COMPOSITION_SECTION_OFFLOAD_ENABLED`, default off. Sits under the existing
   `BASE64_FIELD_CLOUD_STORAGE_ENABLED` (the clients and buckets are the same).

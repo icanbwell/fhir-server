@@ -990,6 +990,17 @@ describe('AuthService', () => {
                 issue: [expect.objectContaining({ code: 'forbidden' })],
                 reason: 'delegated_actor_consent_not_found'
             });
+            expect(error.authFailureContext).toEqual({
+                isUser: true,
+                subject: 'subject-1',
+                personIdFromJwtToken: 'person-1',
+                userType: 'delegatedUser',
+                actor: {
+                    reference: 'RelatedPerson/rp-1',
+                    sub: 'delegate-sub',
+                    consentPolicy: 'Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b'
+                }
+            });
             expect(user).toBeUndefined();
             expect(logWarn).toHaveBeenCalledWith('Auth rejected', {
                 reason: 'delegated_actor_consent_not_found',
@@ -1206,7 +1217,57 @@ describe('AuthService', () => {
                 scope: 'patient/Patient.read'
             });
 
-            expect(done).toHaveBeenCalledWith(null, false, { reason: 'delegated_actor_consent_not_found' });
+            expect(done).toHaveBeenCalledWith(null, false, {
+                reason: 'delegated_actor_consent_not_found',
+                authFailureContext: {
+                    isUser: true,
+                    subject: 'subject-1',
+                    personIdFromJwtToken: 'person-1',
+                    userType: 'delegatedUser',
+                    actor: { reference: 'Organization/org-1', sub: 'delegate-sub', consentPolicy: 'Consent/does-not-exist' }
+                }
+            });
+        });
+
+        test('names the Consent that cannot be found, not the first one, when an Organization token names several', async () => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync.mockImplementation(({ actor }) => {
+                actor.unresolvedConsentReference = 'Consent/second-missing';
+                return Promise.resolve(null);
+            });
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            await authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'Organization/org-1', sub: 'delegate-sub' },
+                    entitlements: ['Consent/first-found', 'Consent/second-missing']
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            const [, , info] = done.mock.calls[0];
+            expect(info.authFailureContext.actor).toEqual({
+                reference: 'Organization/org-1',
+                sub: 'delegate-sub',
+                consentPolicy: 'Consent/second-missing'
+            });
         });
 
         test('refuses with a 403 carrying the reason when an Organization actor\'s Consent no longer grants access', async () => {

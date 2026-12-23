@@ -18,7 +18,8 @@ const { ParsedArgs } = require('../query/parsedArgs');
 const { ScopesManager } = require('../security/scopesManager');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../dataLayer/base64DataManager');
-const { GRIDFS: { RETRIEVE }, BLOB_OP, OPERATIONS: { READ }, RESOURCE_CLOUD_STORAGE_PATH_KEY } = require('../../constants');
+const { OPERATIONS: { READ }, RESOURCE_CLOUD_STORAGE_PATH_KEY } = require('../../constants');
+const { hydrateExternalizedFieldsAsync } = require('../common/hydrateExternalizedFields');
 const { CloudStorageClient } = require('../../utils/cloudStorageClient');
 const { FhirResourceSerializer } = require('../../fhir/fhirResourceSerializer');
 const { MONGO_GROUP_EXTENDED_FIELD } = require('../../utils/mongoGroupExtendedTag');
@@ -416,6 +417,15 @@ class SearchByVersionIdOperation {
                     historyResource[MONGO_GROUP_EXTENDED_FIELD] === true &&
                     this.configManager.enableExtendedGroup;
 
+                // Rehydrate externalized fields before enrichment (see searchById): enrichment
+                // must see the real field value, never an empty one that is restored afterwards.
+                historyResource = await hydrateExternalizedFieldsAsync({
+                    databaseAttachmentManager: this.databaseAttachmentManager,
+                    base64DataManager: this.base64DataManager,
+                    resource: historyResource,
+                    historyRead: true
+                });
+
                 // run any enrichment
                 historyResource = (await this.enrichmentManager.enrichAsync({
                             resources: [historyResource],
@@ -425,10 +435,6 @@ class SearchByVersionIdOperation {
                     )
                 )[0];
 
-                historyResource = await this.databaseAttachmentManager.transformAttachments(historyResource, RETRIEVE);
-                historyResource = await this.base64DataManager.transformAsync(
-                    historyResource, BLOB_OP.RETRIEVE, undefined, { historyRead: true }
-                );
                 await this.fhirLoggingManager.logOperationSuccessAsync({
                     requestInfo,
                     args: parsedArgs.getRawArgs(),

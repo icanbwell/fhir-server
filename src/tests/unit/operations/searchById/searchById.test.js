@@ -209,6 +209,73 @@ describe('SearchByIdOperation', () => {
         });
 
 
+        const adminRequestInfo = {
+            user: 'admin', scope: 'user/*.read', requestId: 'r1', isUser: false,
+            personIdFromJwtToken: null, headers: {}, actor: null, userType: 'user'
+        };
+
+        const mockStoredPatient = () => {
+            mocks.databaseQueryFactory.createQuery.mockReturnValue({
+                findAsync: jest.fn().mockResolvedValue({
+                    toArrayAsync: jest.fn().mockResolvedValue([
+                        { id: 'test-id', _uuid: 'uuid-1', resourceType: 'Patient', meta: { versionId: '1', security: [] } }
+                    ])
+                })
+            });
+        };
+
+        test('rehydrates externalized fields before enrichment', async () => {
+            const callOrder = [];
+            mocks.databaseAttachmentManager.transformAttachments = jest.fn((doc) => {
+                callOrder.push('attachments');
+                return Promise.resolve(doc);
+            });
+            mocks.base64DataManager.transformAsync = jest.fn((doc) => {
+                callOrder.push('base64');
+                return Promise.resolve({ ...doc, hydrated: true });
+            });
+            let enrichedInput;
+            mocks.enrichmentManager.enrichAsync = jest.fn(({ resources }) => {
+                callOrder.push('enrich');
+                enrichedInput = resources[0];
+                return Promise.resolve(resources);
+            });
+            mockStoredPatient();
+
+            await searchByIdOp.searchByIdAsync({
+                requestInfo: adminRequestInfo, parsedArgs: mockParsedArgs, resourceType: 'Patient'
+            });
+
+            expect(callOrder).toStrictEqual(['attachments', 'base64', 'enrich']);
+            expect(enrichedInput.hydrated).toBe(true);
+        });
+
+        test.each([
+            ['attachment', 'databaseAttachmentManager', 'transformAttachments'],
+            ['base64', 'base64DataManager', 'transformAsync']
+        ])('does not enrich or return the resource when %s hydration fails', async (_name, manager, method) => {
+            mocks[manager][method] = jest.fn().mockRejectedValue(new Error('download failed'));
+            mocks.enrichmentManager.enrichAsync = jest.fn();
+            mockStoredPatient();
+
+            await expect(searchByIdOp.searchByIdAsync({
+                requestInfo: adminRequestInfo, parsedArgs: mockParsedArgs, resourceType: 'Patient'
+            })).rejects.toThrow('download failed');
+            expect(mocks.enrichmentManager.enrichAsync).not.toHaveBeenCalled();
+        });
+
+        test('returns not found when enrichment returns no resource after hydration', async () => {
+            mocks.base64DataManager.transformAsync = jest.fn((doc) => Promise.resolve(doc));
+            mocks.enrichmentManager.enrichAsync = jest.fn().mockResolvedValue([undefined]);
+            mockStoredPatient();
+
+            await expect(searchByIdOp.searchByIdAsync({
+                requestInfo: adminRequestInfo, parsedArgs: mockParsedArgs, resourceType: 'Patient'
+            })).rejects.toThrow('Resource not found: Patient/');
+            expect(mocks.base64DataManager.transformAsync).toHaveBeenCalledTimes(1);
+            expect(mocks.postRequestProcessor.add).not.toHaveBeenCalled();
+        });
+
         test('does not add audit log for AuditEvent resourceType', async () => {
             const foundResource = {
                 id: 'test-id',

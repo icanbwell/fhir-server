@@ -175,6 +175,21 @@ describe('createContainer', () => {
         expect(container.configManager).toBeInstanceOf(ConfigManager);
     });
 
+    test('resolving configManager fails startup on an invalid Composition section offload setting', () => {
+        const name = 'COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES';
+        const original = process.env[name];
+        process.env[name] = 'not-a-number';
+        try {
+            expect(() => createContainer().configManager).toThrow(name);
+        } finally {
+            if (original === undefined) {
+                delete process.env[name];
+            } else {
+                process.env[name] = original;
+            }
+        }
+    });
+
     test('resolving configManager wires BaseSerializer.configManager to that SAME instance (documented lazy side effect)', () => {
         const container = createContainer();
         const configManager = container.configManager;

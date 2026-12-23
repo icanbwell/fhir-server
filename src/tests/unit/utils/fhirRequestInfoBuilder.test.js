@@ -426,4 +426,43 @@ describe('FhirRequestInfoBuilder', () => {
             expect(result2.requestId).toBe('req-2');
         });
     });
+
+    describe('overridesFromAuthFailureContext', () => {
+        const authFailureContext = {
+            isUser: true,
+            subject: 'grantor-sub',
+            personIdFromJwtToken: 'person-1',
+            userType: 'delegatedUser',
+            actor: { reference: 'RelatedPerson/rp-1', sub: 'delegate-sub', consentPolicy: 'Consent/consent-1' }
+        };
+
+        test.each([
+            ['no refusal context', undefined, {}],
+            [
+                'a delegated refusal context',
+                authFailureContext,
+                {
+                    user: 'person-1',
+                    alternateUserId: 'grantor-sub',
+                    isUser: true,
+                    userType: 'delegatedUser',
+                    actor: authFailureContext.actor,
+                    personIdFromJwtToken: 'person-1'
+                }
+            ]
+        ])('returns the request info overrides for %s', (_label, input, expected) => {
+            expect(FhirRequestInfoBuilder.overridesFromAuthFailureContext(input)).toEqual(expected);
+        });
+
+        test('builds request info naming the grantor and the actor of a refused login', () => {
+            const result = new FhirRequestInfoBuilder(createMockRequest()).build(
+                FhirRequestInfoBuilder.overridesFromAuthFailureContext(authFailureContext)
+            );
+
+            expect(result.user).toBe('person-1');
+            expect(result.alternateUserId).toBe('grantor-sub');
+            expect(result.userType).toBe('delegatedUser');
+            expect(result.actor).toEqual(authFailureContext.actor);
+        });
+    });
 });

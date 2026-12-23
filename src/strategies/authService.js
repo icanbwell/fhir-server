@@ -453,13 +453,25 @@ class AuthService {
                                     username,
                                     subject
                                 });
+                                const authFailureContext = {
+                                    isUser: context.isUser,
+                                    subject: context.subject,
+                                    personIdFromJwtToken: context.personIdFromJwtToken,
+                                    userType: AUTH_USER_TYPES.delegatedUser,
+                                    actor: {
+                                        reference: result.actor.reference,
+                                        sub: result.actor.sub,
+                                        consentPolicy: context.actor.unresolvedConsentReference ?? consentReferences[0]
+                                    }
+                                };
                                 if (result.actor.isOrganizationActor) {
-                                    done(null, false, { reason: 'delegated_actor_consent_not_found' });
+                                    done(null, false, { reason: 'delegated_actor_consent_not_found', authFailureContext });
                                 } else {
                                     // RelatedPerson: 403, never 401.
-                                    // The reason is kept for the AuditEvent and never sent to the caller.
+                                    // The reason and context are kept for the AuditEvent and never sent to the caller.
                                     done(new ForbiddenError('User does not have valid permission for delegated access', {
-                                        reason: 'delegated_actor_consent_not_found'
+                                        reason: 'delegated_actor_consent_not_found',
+                                        authFailureContext
                                     }));
                                 }
                                 return;

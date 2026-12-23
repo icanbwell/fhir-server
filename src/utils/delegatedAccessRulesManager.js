@@ -804,7 +804,8 @@ class DelegatedAccessRulesManager {
      * into the Consent's `provision.purpose` codes.
      *
      * Returns `null` if a Consent reference can't be resolved (not found/ambiguous) -- callers
-     * treat that as an auth failure. Rejects instead of returning `null` on a transient lookup
+     * treat that as an auth failure -- and sets `actor.unresolvedConsentReference` to that reference
+     * when `actor` is given. Rejects instead of returning `null` on a transient lookup
      * error (see resolveEntitlementConsentAsync); callers must let that propagate.
      *
      * When `actor` is an Organization actor and a Consent is resolved, sets `actor.allowedConnectionTypes` to the
@@ -837,6 +838,9 @@ class DelegatedAccessRulesManager {
                     actor
                 });
                 if (resolved === null) {
+                    if (actor) {
+                        actor.unresolvedConsentReference = entitlement;
+                    }
                     return null;
                 }
                 if (resolved.refusalReason) {
