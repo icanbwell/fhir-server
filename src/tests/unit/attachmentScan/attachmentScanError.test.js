@@ -1,6 +1,6 @@
 const { describe, test, expect, jest } = require('@jest/globals');
 const httpContext = require('express-http-context');
-const { AttachmentScanError, ATTACHMENT_SCAN_CODES } = require('../../../attachmentScan/attachmentScanError');
+const { AttachmentScanError, ATTACHMENT_SCAN_CODES, responseHeadersForError } = require('../../../attachmentScan/attachmentScanError');
 
 describe('AttachmentScanError', () => {
     test.each([
@@ -54,5 +54,16 @@ describe('AttachmentScanError', () => {
 
         expect(set).not.toHaveBeenCalled();
         set.mockRestore();
+    });
+});
+
+describe('responseHeadersForError', () => {
+    test.each([
+        ['a 503 with retry seconds', Object.assign(new Error('x'), { statusCode: 503, retryAfterSeconds: 5 }), { 'Retry-After': '5' }],
+        ['a 503 without retry seconds', Object.assign(new Error('x'), { statusCode: 503 }), {}],
+        ['a 500 with retry seconds', Object.assign(new Error('x'), { statusCode: 500, retryAfterSeconds: 5 }), {}],
+        ['a plain error', new Error('x'), {}]
+    ])('%s', (_name, error, expected) => {
+        expect(responseHeadersForError(error)).toStrictEqual(expected);
     });
 });

@@ -14,7 +14,7 @@ const { computeContentHashAsync } = require('../utils/contentHash');
 const { BSON } = require('mongodb');
 const { codecFor } = require('./leafCodec');
 const { HydrateBudget } = require('./hydrateBudget');
-const { ServiceUnavailableError } = require('../utils/httpErrors');
+const { PayloadTooLargeError, ServiceUnavailableError } = require('../utils/httpErrors');
 const { ServerError } = require('../middleware/fhir/utils/server.error');
 
 // Request-scoped stash of the bytes uploaded by INSERT, so transformHistoryAsync can mirror them to
@@ -822,6 +822,13 @@ class Base64DataManager {
                     if (shouldExternalize) {
                         value = codec.serialize(leafValue);
                         byteLength = Buffer.byteLength(value, 'utf8');
+                        // Refuse what a read could never hydrate: a stored section is charged
+                        // size * heap factor against the budget, so one over it would answer 413 forever.
+                        if (byteLength * this.compositionSectionHydrateHeapFactor > this.compositionSectionHydrateBudgetBytes) {
+                            throw new PayloadTooLargeError(new Error(
+                                `${resource.resourceType}.${key} is too large to store: it could not be read back within the memory limit.`
+                            ));
+                        }
                     }
                 }
             } else {

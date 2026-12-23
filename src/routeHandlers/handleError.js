@@ -22,9 +22,6 @@ const handleServerError = (
         return res.end();
     } else if (err) {
         const status = err.statusCode || 500;
-        if (status === 503 && Number.isFinite(err.retryAfterSeconds)) {
-            res.setHeader('Retry-After', String(err.retryAfterSeconds));
-        }
         /**
          * @type {OperationOutcome}
          */

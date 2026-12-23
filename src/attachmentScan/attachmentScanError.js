@@ -101,13 +101,19 @@ class AttachmentScanError extends ServerError {
 }
 
 /**
- * The response headers an error may set: only `Retry-After` of an attachment scan error. Headers of
- * any other error are never copied to a response.
+ * The response headers an error may set: `Retry-After` of an attachment scan error, or of a 503 that
+ * carries a finite `retryAfterSeconds`. Headers of any other error are never copied to a response.
  * @param {Error} error
  * @returns {Object<string, string>}
  */
 function responseHeadersForError (error) {
-    return error instanceof AttachmentScanError ? error.headers : {};
+    if (error instanceof AttachmentScanError) {
+        return error.headers;
+    }
+    if (error && error.statusCode === 503 && Number.isFinite(error.retryAfterSeconds)) {
+        return { 'Retry-After': String(error.retryAfterSeconds) };
+    }
+    return {};
 }
 
 module.exports = {

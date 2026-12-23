@@ -111,6 +111,16 @@ describe('Base64DataManager: Composition section offload', () => {
         expect(resource.section === undefined).toBe(offloaded);
     });
 
+    test('a section that could never be hydrated within the budget is refused on write with a 413', async () => {
+        process.env.COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES = '1000';
+        const { mgr, client } = makeManager();
+        const resource = makeComposition(bigSection());
+
+        await expect(mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r1' }))
+            .rejects.toMatchObject({ statusCode: 413 });
+        expect(Object.keys(client.uploadedData)).toHaveLength(0);
+    });
+
     test('with the flag off a new large section is left inline', async () => {
         const { mgr, client } = makeManager({ offloadEnabled: false });
         const resource = makeComposition(bigSection());

@@ -46,7 +46,7 @@ describe('handleServerError', () => {
     test('sends Retry-After of a service unavailable error', () => {
         const res = makeRes();
         handleServerError(new ServiceUnavailableError('try again', { retryAfterSeconds: 7 }), { id: 'r1' }, res, jestObj.fn());
-        expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '7');
+        expect(res.set).toHaveBeenCalledWith({ 'Retry-After': '7' });
         expect(res.status).toHaveBeenCalledWith(503);
     });
 
