@@ -1,4 +1,5 @@
 const { ServerError } = require('../middleware/fhir/utils/server.error');
+const { retryAfterHeaders } = require('../utils/httpErrors');
 
 const ATTACHMENT_SCAN_CODING_SYSTEM = 'urn:bwell:attachment-scan';
 
@@ -85,7 +86,7 @@ class AttachmentScanError extends ServerError {
         this.name = 'AttachmentScanError';
         this.logLevel = 'info';
         /** @type {Object<string, string>} */
-        this.headers = retryAfterSeconds === undefined ? {} : { 'Retry-After': String(retryAfterSeconds) };
+        this.headers = retryAfterHeaders(retryAfterSeconds);
     }
 
     /**
@@ -100,25 +101,8 @@ class AttachmentScanError extends ServerError {
     }
 }
 
-/**
- * The response headers an error may set: `Retry-After` of an attachment scan error, or of a 503 that
- * carries a finite `retryAfterSeconds`. Headers of any other error are never copied to a response.
- * @param {Error} error
- * @returns {Object<string, string>}
- */
-function responseHeadersForError (error) {
-    if (error instanceof AttachmentScanError) {
-        return error.headers;
-    }
-    if (error && error.statusCode === 503 && Number.isInteger(error.retryAfterSeconds) && error.retryAfterSeconds >= 0) {
-        return { 'Retry-After': String(error.retryAfterSeconds) };
-    }
-    return {};
-}
-
 module.exports = {
     AttachmentScanError,
     ATTACHMENT_SCAN_CODES,
-    ATTACHMENT_SCAN_CODING_SYSTEM,
-    responseHeadersForError
+    ATTACHMENT_SCAN_CODING_SYSTEM
 };
