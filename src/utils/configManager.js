@@ -1,4 +1,5 @@
 const {isTrue, isTrueWithFallback} = require('./isTrue');
+const { ConfigValueError } = require('./configValueError');
 const {
     DEFAULT_CACHE_EXPIRY_TIME,
     DEFAULT_EVERYTHING_BATCH_SIZE,
@@ -8,6 +9,8 @@ const {
 const { DEFAULT_CLICKHOUSE } = require('../constants/groupConstants');
 const { DEFAULT_ASSURANCE_MINIMUM_LEVEL } = require('./personLinkAssuranceLevel');
 const { parseHistoryReplayConfig } = require('./historyReplayConfig');
+const { logWarn } = require('../operations/common/logging');
+const { getHeapStatistics } = require('v8');
 
 const env = process.env;
 
@@ -30,6 +33,18 @@ const ATTACHMENT_SCAN_UPPER_BOUNDS = Object.freeze({
  * GroupMember history, so neither type can lose its MongoDB history write or read from ClickHouse yet.
  */
 const HISTORY_KAFKA_UNSUPPORTED_RESOURCES = ['Group', 'GroupMember'];
+
+const DEFAULT_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES = 14 * 1024 * 1024;
+// 16 MiB BSON limit minus room for the sidecar and the history wrapper
+const MAX_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES = 15 * 1024 * 1024;
+const DEFAULT_COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES = 1024 * 1024 * 1024;
+const DEFAULT_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR = 4;
+const MAX_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR = 64;
+const COMPOSITION_SECTION_HYDRATE_HEAP_SHARE = 0.25;
+// the V8 heap limit of this process does not change after start, so the cap is computed once
+const WORKER_HEAP_HYDRATE_CAP_BYTES = Math.floor(
+    getHeapStatistics().heap_size_limit * COMPOSITION_SECTION_HYDRATE_HEAP_SHARE
+);
 
 class ConfigManager {
     /**
@@ -1061,6 +1076,118 @@ class ConfigManager {
         return env.BASE64_FIELD_DATA_THRESHOLD_KB
             ? parseInt(env.BASE64_FIELD_DATA_THRESHOLD_KB)
             : 64;
+    }
+
+    /**
+     * Whether new `Composition.section` offloads to cloud storage are allowed. It gates only new
+     * offloads: reads and writes of a Composition that is already offloaded stay active when off.
+     * Needs `enableBase64FieldCloudStorage` as well (same clients and buckets).
+     * @returns {boolean}
+     */
+    get enableCompositionSectionOffload() {
+        return this.enableBase64FieldCloudStorage && this.compositionSectionOffloadRequested;
+    }
+
+    /**
+     * Whether the operator set `COMPOSITION_SECTION_OFFLOAD_ENABLED`, whether or not it can take effect.
+     * @returns {boolean}
+     */
+    get compositionSectionOffloadRequested() {
+        return isTrue(env.COMPOSITION_SECTION_OFFLOAD_ENABLED);
+    }
+
+    /**
+     * BSON size of `Composition.section` at which it is moved to cloud storage. The default leaves
+     * about 2 MiB of the 16 MiB MongoDB limit for the rest of the document, the sidecar and the history
+     * wrapper. Fails fast on an invalid value instead of falling back to the default.
+     * @returns {number}
+     */
+    get compositionSectionOffloadThresholdBytes() {
+        return this._parseBoundedNumber({
+            name: 'COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES',
+            defaultValue: DEFAULT_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES,
+            min: 1,
+            max: MAX_COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES
+        });
+    }
+
+    /**
+     * Per-request hydrate budget in estimated heap bytes (see `compositionSectionHydrateHeapFactor`).
+     * The effective budget is the smaller of this value and 25% of the worker V8 heap limit.
+     * @returns {number}
+     */
+    get compositionSectionHydrateBudgetBytes() {
+        const configured = this._parseBoundedNumber({
+            name: 'COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES',
+            defaultValue: DEFAULT_COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES,
+            min: 1
+        });
+        return Math.min(configured, WORKER_HEAP_HYDRATE_CAP_BYTES);
+    }
+
+    /**
+     * How many heap bytes one stored byte of a hydrated section is assumed to cost: the S3 buffer, the
+     * decoded string, the parsed object graph and the serialized response can all be alive at once.
+     * @returns {number}
+     */
+    get compositionSectionHydrateHeapFactor() {
+        return this._parseBoundedNumber({
+            name: 'COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR',
+            defaultValue: DEFAULT_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR,
+            min: 1,
+            max: MAX_COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR,
+            allowFraction: true
+        });
+    }
+
+    /**
+     * Throws if any Composition section offload setting is invalid, so a bad value stops the process
+     * at startup instead of silently changing behavior. A flag that is on while base64 cloud storage
+     * is off is a warning, not an error: the server keeps storing the section inline, which is the
+     * safe behavior, and the flag can be set ahead of the storage flag during a staged rollout.
+     * @returns {void}
+     */
+    assertCompositionSectionOffloadConfig() {
+        // reading each getter validates it
+        void this.compositionSectionOffloadThresholdBytes;
+        void this.compositionSectionHydrateBudgetBytes;
+        void this.compositionSectionHydrateHeapFactor;
+        if (this.compositionSectionOffloadRequested && !this.enableBase64FieldCloudStorage) {
+            logWarn(
+                'COMPOSITION_SECTION_OFFLOAD_ENABLED is ignored because BASE64_FIELD_CLOUD_STORAGE_ENABLED ' +
+                'is off; Composition.section is not offloaded',
+                { source: 'ConfigManager' }
+            );
+        }
+    }
+
+    /**
+     * Parses a positive number environment variable (an integer unless `allowFraction`). Unset or
+     * empty returns the default; anything else that is not in range throws a `ConfigValueError`.
+     * @param {Object} params
+     * @param {string} params.name
+     * @param {number} params.defaultValue
+     * @param {number} params.min
+     * @param {number} [params.max]
+     * @param {boolean} [params.allowFraction] accept a decimal such as 2.5
+     * @returns {number}
+     * @private
+     */
+    _parseBoundedNumber({ name, defaultValue, min, max = Number.MAX_SAFE_INTEGER, allowFraction = false }) {
+        const raw = env[name];
+        if (raw === undefined || raw === null || String(raw).trim() === '') {
+            return defaultValue;
+        }
+        const text = String(raw).trim();
+        const value = Number(text);
+        const shapeOk = allowFraction ? /^\d+(\.\d+)?$/.test(text) : /^\d+$/.test(text);
+        const sizeOk = allowFraction ? Number.isFinite(value) : Number.isSafeInteger(value);
+        if (!shapeOk || !sizeOk || value < min || value > max) {
+            throw new ConfigValueError({
+                name, expected: allowFraction ? 'a number' : 'an integer', min, max: max === Number.MAX_SAFE_INTEGER ? undefined : max
+            });
+        }
+        return value;
     }
 
     /**

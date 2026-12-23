@@ -1,5 +1,12 @@
 const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
+jest.mock('../../../operations/common/logging', () => ({
+    ...jest.requireActual('../../../operations/common/logging'),
+    logWarn: jest.fn()
+}));
+
 const { ConfigManager } = require('../../../utils/configManager');
+const { ConfigValueError } = require('../../../utils/configValueError');
+const { logWarn } = require('../../../operations/common/logging');
 
 describe('ConfigManager', () => {
     let configManager;
@@ -582,5 +589,115 @@ describe('ConfigManager', () => {
                 expect(cm.base64FieldCloudStorageDocumentReferenceFlag).toBe(raw);
             }
         );
+    });
+
+    // ========== Composition section offload ==========
+    describe('Composition section offload settings', () => {
+        test('defaults', () => {
+            setEnv('COMPOSITION_SECTION_OFFLOAD_ENABLED', undefined);
+            setEnv('COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', undefined);
+            setEnv('COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES', undefined);
+            setEnv('COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', undefined);
+            expect(configManager.enableCompositionSectionOffload).toBe(false);
+            expect(configManager.compositionSectionOffloadThresholdBytes).toBe(14 * 1024 * 1024);
+            expect(configManager.compositionSectionHydrateHeapFactor).toBe(4);
+            expect(configManager.compositionSectionHydrateBudgetBytes).toBeGreaterThan(0);
+            expect(configManager.compositionSectionHydrateBudgetBytes).toBeLessThanOrEqual(1024 * 1024 * 1024);
+        });
+
+        test.each([
+            ['both flags on', 'true', 'true', true],
+            ['offload flag on but base64 cloud storage off', 'false', 'true', false],
+            ['offload flag off', 'true', 'false', false]
+        ])('enable flag: %s', (_name, cloudStorage, offload, expected) => {
+            setEnv('BASE64_FIELD_CLOUD_STORAGE_ENABLED', cloudStorage);
+            setEnv('COMPOSITION_SECTION_OFFLOAD_ENABLED', offload);
+            expect(configManager.enableCompositionSectionOffload).toBe(expected);
+        });
+
+        test('overrides are parsed', () => {
+            setEnv('COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', '1048576');
+            setEnv('COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '6');
+            expect(configManager.compositionSectionOffloadThresholdBytes).toBe(1048576);
+            expect(configManager.compositionSectionHydrateHeapFactor).toBe(6);
+        });
+
+        test('the hydrate budget is capped at 25% of the worker heap', () => {
+            setEnv('COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES', String(Number.MAX_SAFE_INTEGER));
+            const heapLimit = require('v8').getHeapStatistics().heap_size_limit;
+            expect(configManager.compositionSectionHydrateBudgetBytes).toBe(Math.floor(heapLimit * 0.25));
+        });
+
+        test.each([
+            ['the upper bound', String(15 * 1024 * 1024), 15 * 1024 * 1024],
+            ['the lower bound', '1', 1],
+            ['a value with surrounding spaces', ' 2048 ', 2048],
+            ['an empty value (falls back to the default)', '', 14 * 1024 * 1024],
+            ['a blank value (falls back to the default)', '   ', 14 * 1024 * 1024]
+        ])('the threshold accepts %s', (_name, value, expected) => {
+            setEnv('COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', value);
+            expect(configManager.compositionSectionOffloadThresholdBytes).toBe(expected);
+            expect(() => configManager.assertCompositionSectionOffloadConfig()).not.toThrow();
+        });
+
+        test('valid defaults pass the startup check', () => {
+            setEnv('COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', undefined);
+            setEnv('COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES', undefined);
+            setEnv('COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', undefined);
+            expect(configManager.assertCompositionSectionOffloadConfig()).toBeUndefined();
+        });
+
+        test.each([
+            ['offload on, base64 cloud storage off', 'true', 'false', 1],
+            ['both on', 'true', 'true', 0],
+            ['offload off', 'false', 'false', 0]
+        ])('startup check warns when the offload is inactive: %s', (_name, offload, cloudStorage, expectedWarnings) => {
+            logWarn.mockClear();
+            setEnv('COMPOSITION_SECTION_OFFLOAD_ENABLED', offload);
+            setEnv('BASE64_FIELD_CLOUD_STORAGE_ENABLED', cloudStorage);
+            configManager.assertCompositionSectionOffloadConfig();
+            expect(logWarn).toHaveBeenCalledTimes(expectedWarnings);
+        });
+
+        test.each([
+            ['COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', 'abc'],
+            ['COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', '0'],
+            ['COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', '-5'],
+            ['COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', String(16 * 1024 * 1024)],
+            ['COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', '1.5'],
+            ['COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES', '0'],
+            ['COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES', 'lots'],
+            ['COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '0'],
+            ['COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '0.5'],
+            ['COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '65'],
+            ['COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', 'x']
+        ])('%s=%s fails fast with a typed error that does not echo the value', (name, value) => {
+            setEnv(name, value);
+            let thrown;
+            try {
+                configManager.assertCompositionSectionOffloadConfig();
+            } catch (e) {
+                thrown = e;
+            }
+            expect(thrown).toBeInstanceOf(ConfigValueError);
+            expect(thrown.variable).toBe(name);
+            expect(thrown.message).toContain(name);
+        });
+
+        test('the error message does not echo the offending value', () => {
+            setEnv('COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', 'secret-looking-value');
+            expect(() => configManager.assertCompositionSectionOffloadConfig())
+                .toThrow(expect.objectContaining({ message: expect.not.stringContaining('secret-looking-value') }));
+        });
+
+        test('the heap factor accepts its upper bound', () => {
+            setEnv('COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '64');
+            expect(configManager.compositionSectionHydrateHeapFactor).toBe(64);
+        });
+
+        test('a fractional heap factor is accepted', () => {
+            setEnv('COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR', '2.5');
+            expect(configManager.compositionSectionHydrateHeapFactor).toBe(2.5);
+        });
     });
 });
