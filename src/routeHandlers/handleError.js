@@ -1,7 +1,7 @@
 const httpContext = require('express-http-context');
 const { convertErrorToOperationOutcome } = require('../utils/convertErrorToOperationOutcome');
 const { REQUEST_ID_TYPE } = require('../constants');
-const { responseHeadersForError } = require('../attachmentScan/attachmentScanError');
+const { responseHeadersForError } = require('../utils/responseHeadersForError');
 
 /**
  * Handle Uncaught error for routes where error is not handled
@@ -22,9 +22,6 @@ const handleServerError = (
         return res.end();
     } else if (err) {
         const status = err.statusCode || 500;
-        if (status === 503 && Number.isFinite(err.retryAfterSeconds)) {
-            res.setHeader('Retry-After', String(err.retryAfterSeconds));
-        }
         /**
          * @type {OperationOutcome}
          */

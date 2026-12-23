@@ -335,7 +335,17 @@ class ServiceUnavailableError extends ServerError {
     }
 }
 
+/**
+ * The `Retry-After` response header for a number of seconds.
+ * @param {number|undefined} seconds
+ * @returns {Object<string, string>} empty when `seconds` is not a whole, non-negative number
+ */
+function retryAfterHeaders (seconds) {
+    return Number.isInteger(seconds) && seconds >= 0 ? { 'Retry-After': String(seconds) } : {};
+}
+
 module.exports = {
+    retryAfterHeaders,
     BadRequestError,
     NotFoundError,
     NotAllowedError,
