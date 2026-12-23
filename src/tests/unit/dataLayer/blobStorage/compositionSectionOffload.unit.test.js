@@ -129,11 +129,12 @@ describe('Base64DataManager: Composition section offload', () => {
         const kib = Math.ceil(Buffer.byteLength(canonicalStringify(section)) / 1024);
         process.env.COMPOSITION_SECTION_HYDRATE_HEAP_FACTOR = '4';
         process.env.COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES = String(kib * 1024 * 4 + delta);
-        const { mgr } = makeManager();
+        const { mgr, client } = makeManager();
         const write = mgr.transformAsync(makeComposition(section), BLOB_OP.INSERT, { requestId: 'r1' });
 
         if (accepted) {
-            await expect(write).resolves.not.toThrow();
+            await write;
+            expect(Object.keys(client.uploadedData)).toHaveLength(1);
         } else {
             await expect(write).rejects.toMatchObject({ statusCode: 413 });
         }

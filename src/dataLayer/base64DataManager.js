@@ -17,6 +17,10 @@ const { HydrateBudget } = require('./hydrateBudget');
 const { PayloadTooLargeError, ServiceUnavailableError } = require('../utils/httpErrors');
 const { ServerError } = require('../middleware/fhir/utils/server.error');
 
+const BYTES_PER_KIB = 1024;
+/** Size recorded in the sidecar (`rawSize`) and charged against the hydrate budget: whole KiB, rounded up. */
+const sizeInKiB = (bytes) => Math.ceil(bytes / BYTES_PER_KIB);
+
 // Request-scoped stash of the bytes uploaded by INSERT, so transformHistoryAsync can mirror them to
 // the history bucket without re-fetching from S3. `changed` marks whether this write uploaded new
 // content or reused an existing object.
@@ -824,7 +828,7 @@ class Base64DataManager {
                         byteLength = Buffer.byteLength(value, 'utf8');
                         // Refuse what a read could never hydrate: a stored section is charged
                         // size * heap factor against the budget, so one over it would answer 413 forever. Sized in whole KiB, as the read charges it.
-                        if (Math.ceil(byteLength / 1024) * 1024 * this.compositionSectionHydrateHeapFactor > this.compositionSectionHydrateBudgetBytes) {
+                        if (sizeInKiB(byteLength) * BYTES_PER_KIB * this.compositionSectionHydrateHeapFactor > this.compositionSectionHydrateBudgetBytes) {
                             throw new PayloadTooLargeError(new Error(
                                 `${resource.resourceType}.${key} is too large to store: it could not be read back within the memory limit.`
                             ));
@@ -898,7 +902,7 @@ class Base64DataManager {
             const candidateMs = await this._uploadFreshLiveObjectAsync(
                 resource, value, entry.dataPath, this._liveKeyHash(dataSegments, hash)
             );
-            const rawSize = Math.ceil(byteLength / 1024);
+            const rawSize = sizeInKiB(byteLength);
 
             // Stash our key info + bytes so conflict reconciliation can reuse or re-upload without
             // copying the whole incoming resource. `previousLastUpdated` records the superseded live
@@ -1622,7 +1626,7 @@ class Base64DataManager {
             lastUpdatedMs = await this._uploadFreshLiveObjectAsync(
                 docToWrite, bytes, this._substituteIndices(dataSegments, indices), keyHash
             );
-            rawSize = Math.ceil(Buffer.byteLength(bytes, 'utf8') / 1024);
+            rawSize = sizeInKiB(Buffer.byteLength(bytes, 'utf8'));
             // this request's own earlier upload, unless a version it committed before (an earlier batch) holds it
             const previousKeyHash = previous && this._liveKeyHash(dataSegments, previous.hash);
             if (previous && previous.changed && previous.lastUpdated && this._toEpochMs(previous.lastUpdated) !== lastUpdatedMs &&
@@ -1860,7 +1864,7 @@ class Base64DataManager {
                         uuid: resource._uuid, dataPath: entry.dataPath
                     });
                 }
-                (hydrateBudget || this.newHydrateBudget()).charge((blobMeta.rawSize || 0) * 1024);
+                (hydrateBudget || this.newHydrateBudget()).charge((blobMeta.rawSize || 0) * BYTES_PER_KIB);
                 const s3Key = historyRead
                     ? this._buildHistoryKey(resource.resourceType, resource._uuid, blobMeta.hash)
                     : this._buildLiveKey(
@@ -1971,7 +1975,7 @@ class Base64DataManager {
             }
             const hash = await computeContentHashAsync(value);
             await this._ensureHistoryObjectAsync(resource, entry, hash, async () => value);
-            const rawSize = Math.ceil(byteLength / 1024);
+            const rawSize = sizeInKiB(byteLength);
             parent[blobMetaLeaf] = {
                 hash, rawSize, lastUpdated: this._normalizeStamp(resource.meta && resource.meta.lastUpdated)
             };
