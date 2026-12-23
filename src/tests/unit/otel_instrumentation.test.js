@@ -33,8 +33,10 @@
  *    second, manually-configured NodeSDK (that would double-instrument every request).
  *  - Every incoming-request (SERVER) span carries the cluster worker's pid as process.pid, the
  *    same key the SDK's process resource detector gives the metrics (rendered as process_pid),
- *    so a span can be tied to the worker that served it. The last describe block checks this
+ *    so a span can be tied to the worker that served it. The worker-pid describe block checks this
  *    end to end with the real http instrumentation.
+ *  - The app and the libraries that use OpenTelemetry at runtime resolve an @opentelemetry/api
+ *    that accepts the global providers registered by the operator-injected SDK's older API.
  */
 
 const http = require('http');
@@ -436,5 +438,51 @@ describe('otel_instrumentation.js worker pid on server spans', () => {
         const attributes = attributesAfterResponseHook(operation, command);
 
         expect(attributes['db.query.text']).toBe(JSON.stringify(command));
+    });
+});
+
+/**
+ * Deployed pods get their OpenTelemetry SDK from the OTel operator's autoinstrumentation-nodejs
+ * image, which registers the global tracer and meter providers with its own bundled
+ * @opentelemetry/api. The API hands those globals only to callers whose minor version is the same
+ * or lower, so an app or library resolving a newer API minor silently gets no-op providers. Raise
+ * OPERATOR_INJECTED_API_VERSION only after the cluster's operator image bundles the newer API.
+ */
+describe('otel_instrumentation.js compatibility with the operator-injected OpenTelemetry API', () => {
+    const OPERATOR_INJECTED_API_VERSION = '1.9.0';
+    const GLOBAL_API_KEY = Symbol.for('opentelemetry.js.api.1');
+    let originalGlobal;
+
+    beforeEach(() => {
+        originalGlobal = globalThis[GLOBAL_API_KEY];
+    });
+
+    afterEach(() => {
+        if (originalGlobal === undefined) {
+            delete globalThis[GLOBAL_API_KEY];
+        } else {
+            globalThis[GLOBAL_API_KEY] = originalGlobal;
+        }
+    });
+
+    test.each([
+        ['the app', __filename],
+        ['@sentry/node', require.resolve('@sentry/node')],
+        ['@opentelemetry/instrumentation', require.resolve('@opentelemetry/instrumentation')],
+        ['@opentelemetry/auto-instrumentations-node', require.resolve('@opentelemetry/auto-instrumentations-node')]
+    ])('%s sees the tracer and meter providers registered by the operator SDK', (_name, fromFile) => {
+        const api = jestGlobal.requireActual(
+            require.resolve('@opentelemetry/api', { paths: [require('path').dirname(fromFile)] })
+        );
+        const operatorTracerProvider = { getTracer: jestGlobal.fn() };
+        const operatorMeterProvider = { getMeter: jestGlobal.fn() };
+        globalThis[GLOBAL_API_KEY] = {
+            version: OPERATOR_INJECTED_API_VERSION,
+            trace: operatorTracerProvider,
+            metrics: operatorMeterProvider
+        };
+
+        expect(api.trace.getTracerProvider()).toBe(operatorTracerProvider);
+        expect(api.metrics.getMeterProvider()).toBe(operatorMeterProvider);
     });
 });
