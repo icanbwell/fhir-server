@@ -439,9 +439,11 @@ describe('Delegated Access Operations Tests', () => {
 
     // Login reads the named Consent, so a Consent that does not exist is refused there, with 403
     // and never 401, before $everything streams or GraphQL executes.
+    const missingConsentId = '0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b';
     const missingConsentPayload = {
         ...delegatedPayload,
-        entitlements: ['Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b', 'FAMRQT']
+        sub: 'grantor-sub-123',
+        entitlements: [`Consent/${missingConsentId}`, 'FAMRQT']
     };
     const noValidPermissionMessage = 'User does not have valid permission for delegated access';
 
@@ -513,7 +515,7 @@ describe('Delegated Access Operations Tests', () => {
                 .send(graphqlObservationQuery('observations'))
                 .set(getCustomGraphQLHeaders(missingConsentPayload))
         ]
-    ])('a token refused at login with 403 writes one error AuditEvent on %s', async (_label, send) => {
+    ])('a token refused at login with 403 writes one error AuditEvent naming the grantor, the actor and the Consent on %s', async (_label, send) => {
         const request = await createTestRequest((c) => {
             c.register('configManager', () => new MockConfigManager());
             return c;
@@ -533,6 +535,25 @@ describe('Delegated Access Operations Tests', () => {
             errorCode: 403,
             errorMessage: 'Forbidden: delegated_actor_consent_not_found'
         }));
+        const [{ requestInfo }] = errorAuditSpy.mock.calls[0];
+        expect(getTestContainer().auditLogger.buildAgents(requestInfo)).toEqual([
+            {
+                who: { reference: `Patient/person.${delegatedPayload.clientFhirPersonId}` },
+                altId: 'grantor-sub-123',
+                requestor: false,
+                network: { type: '2' }
+            },
+            {
+                who: { reference: delegatedPayload.act.reference },
+                policy: [`Consent/${missingConsentId}`],
+                altId: delegatedPayload.act.sub,
+                requestor: true,
+                network: { address: expect.any(String), type: '2' }
+            }
+        ]);
+        const body = JSON.stringify(resp.body);
+        expect(body).not.toContain(missingConsentId);
+        expect(body).not.toContain(delegatedPayload.act.reference);
         errorAuditSpy.mockRestore();
     });
 

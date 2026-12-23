@@ -28,6 +28,26 @@ class FhirRequestInfoBuilder {
     }
 
     /**
+     * Returns the FhirRequestInfo overrides that name the grantor and the actor of a refused login,
+     * from the context the auth strategy attached to the refusal. Returns no overrides without one.
+     * @param {Object|undefined} authFailureContext
+     * @returns {Partial<ConstructorParameters<typeof FhirRequestInfo>[0]>}
+     */
+    static overridesFromAuthFailureContext(authFailureContext) {
+        if (!authFailureContext) {
+            return {};
+        }
+        return {
+            user: authFailureContext.personIdFromJwtToken,
+            alternateUserId: authFailureContext.subject,
+            isUser: authFailureContext.isUser,
+            userType: authFailureContext.userType,
+            actor: authFailureContext.actor,
+            personIdFromJwtToken: authFailureContext.personIdFromJwtToken
+        };
+    }
+
+    /**
      * Gets isUser flag from the request
      * @returns {boolean | undefined}
      */

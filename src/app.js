@@ -183,7 +183,8 @@ function createApp({fnGetContainer}) {
                     const auditLogger = container.auditLogger;
                     const resourceType = (reqPath.split('/')[2])?.split('?')[0];
                     const requestInfo = new FhirRequestInfoBuilder(req).build({
-                        requestId: req.uniqueRequestId
+                        requestId: req.uniqueRequestId,
+                        ...FhirRequestInfoBuilder.overridesFromAuthFailureContext(req.authFailureContext)
                     });
                     const errorMessage = req.authFailureDetail || 'Authentication Failed';
                     auditLogger.logErrorAuditEntryAsync({

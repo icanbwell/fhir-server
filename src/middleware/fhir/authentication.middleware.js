@@ -113,6 +113,7 @@ const authenticateWithJsonFailure = (strategy, options = {session: false}) => {
                     // A login refused with 403 (a delegated RelatedPerson whose Consent is not
                     // found) is answered here like the 401 below, and audited the same way.
                     req.authFailureDetail = err.reason ? `Forbidden: ${err.reason}` : 'Forbidden';
+                    req.authFailureContext = err.authFailureContext;
                     if (req.isGraphQLRoute) {
                         return next(err);
                     }
@@ -128,6 +129,7 @@ const authenticateWithJsonFailure = (strategy, options = {session: false}) => {
                 if (isTransientAuthFailure(info)) {
                     return respondToTransientAuthFailure(req, res, next);
                 }
+                req.authFailureContext = info?.authFailureContext;
                 // Classify the failure for audit logging
                 if (info && info.message === 'No auth token') {
                     req.authFailureDetail = 'No token available';
