@@ -15,8 +15,12 @@ const { computeContentHashAsync } = require('../utils/contentHash');
 const { BSON } = require('mongodb');
 const { codecFor } = require('./leafCodec');
 const { HydrateBudget } = require('./hydrateBudget');
-const { ServiceUnavailableError } = require('../utils/httpErrors');
+const { PayloadTooLargeError, ServiceUnavailableError } = require('../utils/httpErrors');
 const { ServerError } = require('../middleware/fhir/utils/server.error');
+
+const BYTES_PER_KIB = 1024;
+/** Size recorded in the sidecar (`rawSize`) and charged against the hydrate budget: whole KiB, rounded up. */
+const sizeInKiB = (bytes) => Math.ceil(bytes / BYTES_PER_KIB);
 
 // Request-scoped stash of the bytes uploaded by INSERT, so transformHistoryAsync can mirror them to
 // the history bucket without re-fetching from S3. `changed` marks whether this write uploaded new
@@ -920,28 +924,19 @@ class Base64DataManager {
              */
             let value;
             let byteLength = 0;
-            let exceedsThreshold = false;
+            let shouldExternalize = false;
             if (codec.sticky) {
-                if (leafValue !== undefined && leafValue !== null) {
-                    const priorPointer = parent[blobMetaLeaf];
-                    const alreadyExternalized = Boolean(priorPointer && priorPointer.hash);
-                    // A leaf already in cloud storage stays there whatever its size. Otherwise only a
-                    // new offload is subject to the flag and the BSON size gate (what MongoDB counts).
-                    exceedsThreshold = alreadyExternalized || (
-                        this.enableCompositionSectionOffload &&
-                        BSON.calculateObjectSize({ [key]: leafValue }) >= this.compositionSectionOffloadThresholdBytes
-                    );
-                    if (exceedsThreshold) {
-                        value = codec.serialize(leafValue);
-                        byteLength = Buffer.byteLength(value, 'utf8');
-                    }
+                const stored = this._storedStickyLeaf({ resource, key, leafValue, priorPointer: parent[blobMetaLeaf], codec });
+                if (stored) {
+                    ({ value, byteLength } = stored);
+                    shouldExternalize = true;
                 }
             } else {
                 value = leafValue;
                 byteLength = typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0;
-                exceedsThreshold = byteLength > thresholdBytes;
+                shouldExternalize = byteLength > thresholdBytes;
             }
-            if (!exceedsThreshold) {
+            if (!shouldExternalize) {
                 // Below threshold: keep inline, clear any stale sidecar. If a prior version was
                 // externalized, its live object is now orphaned — stash the prior key for the
                 // post-commit cleanup (deleting here would strand it if the Mongo write then failed).
@@ -1003,7 +998,7 @@ class Base64DataManager {
             const candidateMs = await this._uploadFreshLiveObjectAsync(
                 resource, value, entry.dataPath, this._liveKeyHash(dataSegments, hash)
             );
-            const rawSize = Math.ceil(byteLength / 1024);
+            const rawSize = sizeInKiB(byteLength);
 
             // Stash our key info + bytes so conflict reconciliation can reuse or re-upload without
             // copying the whole incoming resource. `previousLastUpdated` records the superseded live
@@ -1019,6 +1014,43 @@ class Base64DataManager {
             parent[blobMetaLeaf] = { hash, rawSize, lastUpdated: new Date(candidateMs) };
             this._clearField(parent, key);
         });
+    }
+
+    /**
+     * Decides whether a sticky structured leaf goes to cloud storage and, if so, returns its stored
+     * bytes. A leaf already in cloud storage stays there whatever its size; otherwise only a new
+     * offload is subject to the flag and the BSON size gate (what MongoDB counts). Refuses a leaf a
+     * read could never hydrate: a stored section is charged its size (in whole KiB, as the read
+     * charges it) times the heap factor against the budget, so one over it would answer 413 forever.
+     * @param {Object} params
+     * @param {Object} params.resource
+     * @param {string} params.key - the leaf's property name
+     * @param {*} params.leafValue
+     * @param {{hash?: string}|undefined} params.priorPointer - the stored `_blobMeta`
+     * @param {{serialize: function(*): string}} params.codec
+     * @returns {{value: string, byteLength: number}|null} null when the leaf stays inline
+     * @throws {PayloadTooLargeError} when the leaf could not be hydrated within the budget
+     * @private
+     */
+    _storedStickyLeaf ({ resource, key, leafValue, priorPointer, codec }) {
+        if (leafValue === undefined || leafValue === null) {
+            return null;
+        }
+        const alreadyExternalized = Boolean(priorPointer && priorPointer.hash);
+        const newOffload = this.enableCompositionSectionOffload &&
+            BSON.calculateObjectSize({ [key]: leafValue }) >= this.compositionSectionOffloadThresholdBytes;
+        if (!alreadyExternalized && !newOffload) {
+            return null;
+        }
+        const value = codec.serialize(leafValue);
+        const byteLength = Buffer.byteLength(value, 'utf8');
+        const chargedBytes = sizeInKiB(byteLength) * BYTES_PER_KIB * this.compositionSectionHydrateHeapFactor;
+        if (chargedBytes > this.compositionSectionHydrateBudgetBytes) {
+            throw new PayloadTooLargeError(new Error(
+                `${resource.resourceType}.${key} is too large to store: it could not be read back within the memory limit.`
+            ));
+        }
+        return { value, byteLength };
     }
 
     /**
@@ -1727,7 +1759,7 @@ class Base64DataManager {
             lastUpdatedMs = await this._uploadFreshLiveObjectAsync(
                 docToWrite, bytes, this._substituteIndices(dataSegments, indices), keyHash
             );
-            rawSize = Math.ceil(Buffer.byteLength(bytes, 'utf8') / 1024);
+            rawSize = sizeInKiB(Buffer.byteLength(bytes, 'utf8'));
             // this request's own earlier upload, unless a version it committed before (an earlier batch) holds it
             const previousKeyHash = previous && this._liveKeyHash(dataSegments, previous.hash);
             if (previous && previous.changed && previous.lastUpdated && this._toEpochMs(previous.lastUpdated) !== lastUpdatedMs &&
@@ -1965,7 +1997,7 @@ class Base64DataManager {
                         uuid: resource._uuid, dataPath: entry.dataPath
                     });
                 }
-                (hydrateBudget || this.requestHydrateBudget(requestInfo)).charge((blobMeta.rawSize || 0) * 1024);
+                (hydrateBudget || this.requestHydrateBudget(requestInfo)).charge((blobMeta.rawSize || 0) * BYTES_PER_KIB);
                 const s3Key = historyRead
                     ? this._buildHistoryKey(resource.resourceType, resource._uuid, blobMeta.hash)
                     : this._buildLiveKey(
@@ -2001,7 +2033,18 @@ class Base64DataManager {
                 }
                 content = downloaded;
             }
-            parent[key] = codec.deserialize(content);
+            try {
+                parent[key] = codec.deserialize(content);
+            } catch (e) {
+                logError('The stored content of an externalized leaf could not be parsed', {
+                    source: 'Base64DataManager', resourceType: resource.resourceType,
+                    uuid: resource._uuid, dataPath: entry.dataPath, error: e.message
+                });
+                throw new ServerError('The resource could not be read.', {
+                    statusCode: 500,
+                    issue: [{ severity: 'error', code: 'exception', details: { text: 'The resource could not be read.' } }]
+                });
+            }
             if (!historyRead) {
                 this._stashCurrentData(requestInfo, resource._uuid, dataSegments, indices, {
                     content, hash: blobMeta.hash
@@ -2065,7 +2108,7 @@ class Base64DataManager {
             }
             const hash = await computeContentHashAsync(value);
             await this._ensureHistoryObjectAsync(resource, entry, hash, async () => value);
-            const rawSize = Math.ceil(byteLength / 1024);
+            const rawSize = sizeInKiB(byteLength);
             parent[blobMetaLeaf] = {
                 hash, rawSize, lastUpdated: this._normalizeStamp(resource.meta && resource.meta.lastUpdated)
             };

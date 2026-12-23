@@ -18,6 +18,18 @@ describe('leafCodec', () => {
         expect(await computeContentHashAsync(canonicalStringify(a))).toBe(await computeContentHashAsync(canonicalStringify(b)));
     });
 
+    test('null leaves and an own __proto__ key are kept as data and hash by content', () => {
+        const withProto = JSON.parse('[{"__proto__":{"x":1},"a":null}]');
+        const text = canonicalStringify(withProto);
+        expect(text).toBe('[{"__proto__":{"x":1},"a":null}]');
+        expect(JSON_LEAF_CODEC.deserialize(text)).toStrictEqual(withProto);
+    });
+
+    test('a large section round-trips', () => {
+        const large = Array.from({ length: 5000 }, (_, i) => ({ title: `t${i}`, text: { div: 'x'.repeat(100) } }));
+        expect(JSON_LEAF_CODEC.deserialize(JSON_LEAF_CODEC.serialize(large))).toStrictEqual(large);
+    });
+
     test('array order is kept', () => {
         expect(canonicalStringify([{ b: 1 }, { a: 2 }])).toBe('[{"b":1},{"a":2}]');
     });
