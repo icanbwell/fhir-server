@@ -814,26 +814,10 @@ class Base64DataManager {
             let byteLength = 0;
             let shouldExternalize = false;
             if (codec.sticky) {
-                if (leafValue !== undefined && leafValue !== null) {
-                    const priorPointer = parent[blobMetaLeaf];
-                    const alreadyExternalized = Boolean(priorPointer && priorPointer.hash);
-                    // A leaf already in cloud storage stays there whatever its size. Otherwise only a
-                    // new offload is subject to the flag and the BSON size gate (what MongoDB counts).
-                    shouldExternalize = alreadyExternalized || (
-                        this.enableCompositionSectionOffload &&
-                        BSON.calculateObjectSize({ [key]: leafValue }) >= this.compositionSectionOffloadThresholdBytes
-                    );
-                    if (shouldExternalize) {
-                        value = codec.serialize(leafValue);
-                        byteLength = Buffer.byteLength(value, 'utf8');
-                        // Refuse what a read could never hydrate: a stored section is charged
-                        // size * heap factor against the budget, so one over it would answer 413 forever. Sized in whole KiB, as the read charges it.
-                        if (sizeInKiB(byteLength) * BYTES_PER_KIB * this.compositionSectionHydrateHeapFactor > this.compositionSectionHydrateBudgetBytes) {
-                            throw new PayloadTooLargeError(new Error(
-                                `${resource.resourceType}.${key} is too large to store: it could not be read back within the memory limit.`
-                            ));
-                        }
-                    }
+                const stored = this._storedStickyLeaf({ resource, key, leafValue, priorPointer: parent[blobMetaLeaf], codec });
+                if (stored) {
+                    ({ value, byteLength } = stored);
+                    shouldExternalize = true;
                 }
             } else {
                 value = leafValue;
@@ -918,6 +902,43 @@ class Base64DataManager {
             parent[blobMetaLeaf] = { hash, rawSize, lastUpdated: new Date(candidateMs) };
             this._clearField(parent, key);
         });
+    }
+
+    /**
+     * Decides whether a sticky structured leaf goes to cloud storage and, if so, returns its stored
+     * bytes. A leaf already in cloud storage stays there whatever its size; otherwise only a new
+     * offload is subject to the flag and the BSON size gate (what MongoDB counts). Refuses a leaf a
+     * read could never hydrate: a stored section is charged its size (in whole KiB, as the read
+     * charges it) times the heap factor against the budget, so one over it would answer 413 forever.
+     * @param {Object} params
+     * @param {Object} params.resource
+     * @param {string} params.key - the leaf's property name
+     * @param {*} params.leafValue
+     * @param {{hash?: string}|undefined} params.priorPointer - the stored `_blobMeta`
+     * @param {{serialize: function(*): string}} params.codec
+     * @returns {{value: string, byteLength: number}|null} null when the leaf stays inline
+     * @throws {PayloadTooLargeError} when the leaf could not be hydrated within the budget
+     * @private
+     */
+    _storedStickyLeaf ({ resource, key, leafValue, priorPointer, codec }) {
+        if (leafValue === undefined || leafValue === null) {
+            return null;
+        }
+        const alreadyExternalized = Boolean(priorPointer && priorPointer.hash);
+        const newOffload = this.enableCompositionSectionOffload &&
+            BSON.calculateObjectSize({ [key]: leafValue }) >= this.compositionSectionOffloadThresholdBytes;
+        if (!alreadyExternalized && !newOffload) {
+            return null;
+        }
+        const value = codec.serialize(leafValue);
+        const byteLength = Buffer.byteLength(value, 'utf8');
+        const chargedBytes = sizeInKiB(byteLength) * BYTES_PER_KIB * this.compositionSectionHydrateHeapFactor;
+        if (chargedBytes > this.compositionSectionHydrateBudgetBytes) {
+            throw new PayloadTooLargeError(new Error(
+                `${resource.resourceType}.${key} is too large to store: it could not be read back within the memory limit.`
+            ));
+        }
+        return { value, byteLength };
     }
 
     /**
