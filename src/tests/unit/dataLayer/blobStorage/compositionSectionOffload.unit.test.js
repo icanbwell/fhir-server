@@ -1,4 +1,5 @@
 const { describe, test, expect, beforeEach, afterEach } = require('@jest/globals');
+const { BSON } = require('mongodb');
 const { Base64DataManager } = require('../../../../dataLayer/base64DataManager');
 const { HydrateBudget } = require('../../../../dataLayer/hydrateBudget');
 const { canonicalStringify } = require('../../../../dataLayer/leafCodec');
@@ -15,10 +16,10 @@ const ENV_KEYS = [
     'COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', 'COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES'
 ];
 
-function makeManager ({ offloadEnabled = true } = {}) {
+function makeManager ({ offloadEnabled = true, thresholdBytes = THRESHOLD_BYTES } = {}) {
     process.env.BASE64_FIELD_CLOUD_STORAGE_ENABLED = '1';
     process.env.COMPOSITION_SECTION_OFFLOAD_ENABLED = offloadEnabled ? 'true' : 'false';
-    process.env.COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES = String(THRESHOLD_BYTES);
+    process.env.COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES = String(thresholdBytes);
     const client = new MockS3Client({ bucketName: 'b', region: 'us-east-1' });
     const mgr = new Base64DataManager({
         base64FieldCloudStorageClient: client,
@@ -94,6 +95,21 @@ describe('Base64DataManager: Composition section offload', () => {
         expect(resource._blobMeta).toBeDefined();
     });
 
+    test.each([
+        ['at the threshold', 0, true],
+        ['one byte under the threshold', 1, false]
+    ])('the gate is inclusive: a section %s', async (_name, headroom, offloaded) => {
+        const section = bigSection(5);
+        const bsonBytes = BSON.calculateObjectSize({ section });
+        const { mgr } = makeManager({ thresholdBytes: bsonBytes + headroom });
+        const resource = makeComposition(section);
+
+        await mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r1' });
+
+        expect(resource._blobMeta !== undefined).toBe(offloaded);
+        expect(resource.section === undefined).toBe(offloaded);
+    });
+
     test('with the flag off a new large section is left inline', async () => {
         const { mgr, client } = makeManager({ offloadEnabled: false });
         const resource = makeComposition(bigSection());
@@ -162,6 +178,21 @@ describe('Base64DataManager: Composition section offload', () => {
         await mgr.transformAsync(stored, BLOB_OP.RETRIEVE, { requestId: 'r2' });
 
         expect(stored.section).toStrictEqual(JSON.parse(canonicalStringify(section)));
+    });
+
+    test('a history read downloads the version object by its hash', async () => {
+        const { mgr, client } = makeManager();
+        const section = bigSection();
+        const written = makeComposition(section);
+        await mgr.transformAsync(written, BLOB_OP.INSERT, { requestId: 'r1' });
+        const { hash } = written._blobMeta;
+        client.uploadedData[`Composition_4_0_0_History/uuid-c1/${hash}`] = canonicalStringify(section);
+        const version = makeComposition(undefined, { _blobMeta: written._blobMeta });
+        delete version.section;
+
+        await mgr.transformAsync(version, BLOB_OP.RETRIEVE, undefined, { historyRead: true });
+
+        expect(version.section).toStrictEqual(JSON.parse(canonicalStringify(section)));
     });
 
     test('RETRIEVE ignores an inline value beside the sidecar: the S3 copy wins', async () => {

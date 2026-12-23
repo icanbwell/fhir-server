@@ -8,6 +8,7 @@ jestObj.mock('express-http-context', () => ({
 }));
 
 const { handleServerError } = require('../../../routeHandlers/handleError');
+const { ServiceUnavailableError } = require('../../../utils/httpErrors');
 const { AttachmentScanError } = require('../../../attachmentScan/attachmentScanError');
 
 describe('handleServerError', () => {
@@ -39,6 +40,13 @@ describe('handleServerError', () => {
         const res = makeRes();
         handleServerError(err, { id: 'r1' }, res, jestObj.fn());
         expect(res.set).toHaveBeenCalledWith({ 'Retry-After': '5' });
+        expect(res.status).toHaveBeenCalledWith(503);
+    });
+
+    test('sends Retry-After of a service unavailable error', () => {
+        const res = makeRes();
+        handleServerError(new ServiceUnavailableError('try again', { retryAfterSeconds: 7 }), { id: 'r1' }, res, jestObj.fn());
+        expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '7');
         expect(res.status).toHaveBeenCalledWith(503);
     });
 

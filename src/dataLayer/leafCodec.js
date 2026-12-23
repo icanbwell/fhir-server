@@ -25,7 +25,8 @@ function sortKeysDeep (value) {
         return value.map(sortKeysDeep);
     }
     if (value !== null && typeof value === 'object' && typeof value.toJSON !== 'function') {
-        const sorted = {};
+        // a null-prototype target so an own `__proto__` key is data, not a prototype change
+        const sorted = Object.create(null);
         for (const key of Object.keys(value).sort()) {
             sorted[key] = sortKeysDeep(value[key]);
         }
