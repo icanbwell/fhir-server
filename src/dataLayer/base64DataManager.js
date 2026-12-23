@@ -808,18 +808,18 @@ class Base64DataManager {
              */
             let value;
             let byteLength = 0;
-            let exceedsThreshold = false;
+            let shouldExternalize = false;
             if (codec.sticky) {
                 if (leafValue !== undefined && leafValue !== null) {
                     const priorPointer = parent[blobMetaLeaf];
                     const alreadyExternalized = Boolean(priorPointer && priorPointer.hash);
                     // A leaf already in cloud storage stays there whatever its size. Otherwise only a
                     // new offload is subject to the flag and the BSON size gate (what MongoDB counts).
-                    exceedsThreshold = alreadyExternalized || (
+                    shouldExternalize = alreadyExternalized || (
                         this.enableCompositionSectionOffload &&
                         BSON.calculateObjectSize({ [key]: leafValue }) >= this.compositionSectionOffloadThresholdBytes
                     );
-                    if (exceedsThreshold) {
+                    if (shouldExternalize) {
                         value = codec.serialize(leafValue);
                         byteLength = Buffer.byteLength(value, 'utf8');
                     }
@@ -827,9 +827,9 @@ class Base64DataManager {
             } else {
                 value = leafValue;
                 byteLength = typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0;
-                exceedsThreshold = byteLength > thresholdBytes;
+                shouldExternalize = byteLength > thresholdBytes;
             }
-            if (!exceedsThreshold) {
+            if (!shouldExternalize) {
                 // Below threshold: keep inline, clear any stale sidecar. If a prior version was
                 // externalized, its live object is now orphaned — stash the prior key for the
                 // post-commit cleanup (deleting here would strand it if the Mongo write then failed).
@@ -1889,7 +1889,18 @@ class Base64DataManager {
                 }
                 content = downloaded;
             }
-            parent[key] = codec.deserialize(content);
+            try {
+                parent[key] = codec.deserialize(content);
+            } catch (e) {
+                logError('The stored content of an externalized leaf could not be parsed', {
+                    source: 'Base64DataManager', resourceType: resource.resourceType,
+                    uuid: resource._uuid, dataPath: entry.dataPath, error: e.message
+                });
+                throw new ServerError('The resource could not be read.', {
+                    statusCode: 500,
+                    issue: [{ severity: 'error', code: 'exception', details: { text: 'The resource could not be read.' } }]
+                });
+            }
             if (!historyRead) {
                 this._stashCurrentData(requestInfo, resource._uuid, dataSegments, indices, {
                     content, hash: blobMeta.hash

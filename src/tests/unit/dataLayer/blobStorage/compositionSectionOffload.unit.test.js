@@ -13,7 +13,8 @@ const COMPOSITION_CONFIG = [{ dataPath: '/section', blobMetaPath: '/_blobMeta' }
 const THRESHOLD_BYTES = 2000;
 const ENV_KEYS = [
     'BASE64_FIELD_CLOUD_STORAGE_ENABLED', 'COMPOSITION_SECTION_OFFLOAD_ENABLED',
-    'COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', 'COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES'
+    'COMPOSITION_SECTION_OFFLOAD_THRESHOLD_BYTES', 'COMPOSITION_SECTION_HYDRATE_BUDGET_BYTES',
+    'BASE64_FIELD_DATA_THRESHOLD_KB'
 ];
 
 function makeManager ({ offloadEnabled = true, thresholdBytes = THRESHOLD_BYTES } = {}) {
@@ -229,6 +230,27 @@ describe('Base64DataManager: Composition section offload', () => {
 
         await expect(mgr.transformAsync(stored, BLOB_OP.RETRIEVE, { requestId: 'r2' }))
             .rejects.toMatchObject({ statusCode: 503, retryAfterSeconds: expect.any(Number) });
+    });
+
+    test('stored content that is not valid JSON fails the read with a 500', async () => {
+        const { mgr, client } = makeManager();
+        const written = makeComposition(bigSection());
+        await mgr.transformAsync(written, BLOB_OP.INSERT, { requestId: 'r1' });
+        for (const key of Object.keys(client.uploadedData)) {
+            client.uploadedData[key] = '{not json';
+        }
+        const stored = makeComposition(undefined, { _blobMeta: written._blobMeta });
+        delete stored.section;
+
+        await expect(mgr.transformAsync(stored, BLOB_OP.RETRIEVE, { requestId: 'r2' }))
+            .rejects.toMatchObject({ statusCode: 500 });
+        expect(stored.section).toBeUndefined();
+    });
+
+    test('the hydrate budget allows a charge of exactly its limit and rejects one byte more', () => {
+        const budget = new HydrateBudget({ limitBytes: 400, heapFactor: 4 });
+        expect(() => budget.charge(100)).not.toThrow();
+        expect(() => budget.charge(1)).toThrow();
     });
 
     test('a document over the hydrate budget fails with 413 before anything is downloaded', async () => {
