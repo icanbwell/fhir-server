@@ -87,4 +87,44 @@ describe('GraphQL Projections Tests', () => {
         // noinspection JSUnresolvedFunction
         expect(resp).toHaveResponse(expectedPatientScopeResponse);
     });
+
+    test.each([
+        [{ includeName: true, skipGender: false }, { name: [{ family: 'Hamill307' }, { family: 'Hettinger594' }], gender: 'female' }],
+        [{ includeName: false, skipGender: true }, {}]
+    ])('GraphQL Projection follows @include/@skip conditions given as variables %j', async (variables, expectedFields) => {
+        const request = await createTestRequest();
+        let resp = await request
+            .post('/4_0_0/Patient/1/$merge?validate=true')
+            .send(patientBundleResource)
+            .set(getHeaders());
+        expect(resp).toHaveMergeResponse({ created: true });
+
+        resp = await request
+            .post('/4_0_0/$graphqlv2')
+            .send({
+                operationName: null,
+                variables,
+                query: `query ($includeName: Boolean!, $skipGender: Boolean!) {
+                    patients {
+                        entry {
+                            resource {
+                                id
+                                name @include(if: $includeName) { family }
+                                ...PatientGender
+                            }
+                        }
+                    }
+                }
+                fragment PatientGender on Patient {
+                    gender @skip(if: $skipGender)
+                }`
+            })
+            .set(getGraphQLHeaders('user/*.read user/*.write access/*.* admin/*.read'));
+
+        expect(resp.status).toBe(200);
+        expect(resp.body.errors).toBeUndefined();
+        expect(resp.body.data.patients.entry).toEqual([
+            { resource: { id: '8ba1017f-0aad-1b91-ff9e-416a96e11f0b', ...expectedFields } }
+        ]);
+    });
 });
