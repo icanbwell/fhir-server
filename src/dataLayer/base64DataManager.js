@@ -6,7 +6,8 @@ const { RequestSpecificCache } = require('../utils/requestSpecificCache');
 const { PreSaveManager } = require('../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../preSaveHandlers/preSaveOptions');
 const { RethrownError } = require('../utils/rethrownError');
-const { BLOB_OP, BINARY_DATA_VALUE_PLACEHOLDER } = require('../constants');
+const httpContext = require('express-http-context');
+const { BLOB_OP, BINARY_DATA_VALUE_PLACEHOLDER, REQUEST_ID_TYPE } = require('../constants');
 const { logError, logInfo, logWarn } = require('../operations/common/logging');
 const base64DataResources = require('./base64DataResources.json');
 const { CloudStorageClient } = require('../utils/cloudStorageClient');
@@ -25,6 +26,7 @@ const sizeInKiB = (bytes) => Math.ceil(bytes / BYTES_PER_KIB);
 // the history bucket without re-fetching from S3. `changed` marks whether this write uploaded new
 // content or reused an existing object.
 const ORIGINAL_DATA_CACHE_NAME = 'base64DataManager.originalData';
+const HYDRATE_BUDGET_CACHE_NAME = 'base64DataManager.hydrateBudget';
 
 // Request-scoped stash of the existing DB bytes + hash captured by RETRIEVE, so a later INSERT can
 // detect an unchanged payload and reuse the existing history object.
@@ -145,7 +147,7 @@ class Base64DataManager {
      *        bytes from the history bucket keyed by `_blobMeta.hash`, bypassing the live bucket and
      *        the per-request stash. `hydrateBudget` (RETRIEVE): the request-scoped memory budget the caller
      *        owns; a leaf that holds a structure is charged to it before it is downloaded. Without one,
-     *        each call gets its own budget, which still bounds a single document.
+     *        the budget of the request (see `requestHydrateBudget`) is used.
      * @returns {Promise<Object>} the same `resource`.
      */
     async transformAsync (resource, operation, requestInfo, options = {}) {
@@ -186,7 +188,7 @@ class Base64DataManager {
             if (options.historyRead !== true) {
                 this._stashFirstRead(requestInfo, resource);
             }
-            const hydrateBudget = options.hydrateBudget || this.newHydrateBudget();
+            const { hydrateBudget } = options;
             for (const entry of entries) {
                 await this._processRetrieveEntry(
                     resource, entry, requestInfo, options.historyRead === true, hydrateBudget
@@ -209,6 +211,27 @@ class Base64DataManager {
             limitBytes: this.compositionSectionHydrateBudgetBytes,
             heapFactor: this.compositionSectionHydrateHeapFactor
         });
+    }
+
+    /**
+     * The hydrate budget shared by everything one request reads: the request is the one in
+     * `requestInfo`, else the one of the current HTTP context, so a search, `$everything`, `$graph`
+     * or export request is bounded as a whole whichever code reads its documents. Without a
+     * request (a script) each call gets its own budget.
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} [requestInfo]
+     * @returns {HydrateBudget}
+     */
+    requestHydrateBudget (requestInfo) {
+        const requestId = (requestInfo && requestInfo.requestId) ||
+            httpContext.get(REQUEST_ID_TYPE.SYSTEM_GENERATED_REQUEST_ID);
+        if (!requestId) {
+            return this.newHydrateBudget();
+        }
+        const budgets = this.requestSpecificCache.getMap({ requestId, name: HYDRATE_BUDGET_CACHE_NAME });
+        if (!budgets.has('budget')) {
+            budgets.set('budget', this.newHydrateBudget());
+        }
+        return budgets.get('budget');
     }
 
     /**
@@ -388,7 +411,7 @@ class Base64DataManager {
                 continue;
             }
             await this._processRetrieveJsonEntry(
-                currentCopy, entry, requestInfo, false, hydrateBudget || this.newHydrateBudget(), codec
+                currentCopy, entry, requestInfo, false, hydrateBudget, codec
             );
         }
     }
@@ -1974,7 +1997,7 @@ class Base64DataManager {
                         uuid: resource._uuid, dataPath: entry.dataPath
                     });
                 }
-                (hydrateBudget || this.newHydrateBudget()).charge((blobMeta.rawSize || 0) * BYTES_PER_KIB);
+                (hydrateBudget || this.requestHydrateBudget(requestInfo)).charge((blobMeta.rawSize || 0) * BYTES_PER_KIB);
                 const s3Key = historyRead
                     ? this._buildHistoryKey(resource.resourceType, resource._uuid, blobMeta.hash)
                     : this._buildLiveKey(

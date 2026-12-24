@@ -317,6 +317,30 @@ describe('Base64DataManager: Composition section offload', () => {
             .rejects.toMatchObject({ statusCode: 413 });
     });
 
+    test('without a budget passed in, the documents one request reads share the budget of that request', async () => {
+        const { mgr } = makeManager();
+        const writeDocument = async (uuid) => {
+            const written = makeComposition(bigSection(), { _uuid: uuid });
+            await mgr.transformAsync(written, BLOB_OP.INSERT, { requestId: `w-${uuid}` });
+            return written;
+        };
+        const documents = [await writeDocument('uuid-1'), await writeDocument('uuid-2')];
+        const stored = (written) => {
+            const c = makeComposition(undefined, { _uuid: written._uuid, _blobMeta: written._blobMeta });
+            delete c.section;
+            return c;
+        };
+        const perDocument = documents[0]._blobMeta.rawSize * 1024 * mgr.compositionSectionHydrateHeapFactor;
+        mgr.compositionSectionHydrateBudgetBytes = perDocument * 1.5;
+        const requestInfo = { requestId: 'r-shared' };
+
+        await mgr.transformAsync(stored(documents[0]), BLOB_OP.RETRIEVE, requestInfo);
+        await expect(mgr.transformAsync(stored(documents[1]), BLOB_OP.RETRIEVE, requestInfo))
+            .rejects.toMatchObject({ statusCode: 413 });
+        // another request has its own budget
+        await mgr.transformAsync(stored(documents[1]), BLOB_OP.RETRIEVE, { requestId: 'r-other' });
+    });
+
     test('Binary is unchanged: a small payload stays inline and no codec is applied', async () => {
         const { mgr, client } = makeManager();
         process.env.BASE64_FIELD_DATA_THRESHOLD_KB = '64';
