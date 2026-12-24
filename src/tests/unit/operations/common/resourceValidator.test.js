@@ -1035,7 +1035,11 @@ describe('ResourceValidator', () => {
             const mockCursor = { hasNext: jest.fn().mockResolvedValue(false), next: jest.fn() };
             mockDatabaseQueryFactory.createQuery = jest.fn().mockReturnValue({ findAsync: jest.fn().mockResolvedValue(mockCursor) });
 
-            const mockUpdateManager = { replaceOneAsync: jest.fn().mockResolvedValue(null) };
+            const mockUpdateManager = {
+                replaceOneAsync: jest.fn().mockImplementation(async ({ doc }) => ({
+                    savedResource: { ...doc, meta: { ...doc.meta, versionId: '1' } }
+                }))
+            };
             mockDatabaseUpdateFactory.createFastDatabaseUpdateManager = jest.fn().mockReturnValue(mockUpdateManager);
 
             mockRemoteFhirValidator.fetchProfileAsync = jest.fn().mockResolvedValue({
@@ -1065,7 +1069,11 @@ describe('ResourceValidator', () => {
             expect(savedDoc.meta.source).toBe('http://example.com/profile');
             expect(mockRemoteFhirValidator.updateProfileAsync).toHaveBeenCalledTimes(1);
             const uploaded = mockRemoteFhirValidator.updateProfileAsync.mock.calls[0][0].profileJson;
-            expect(uploaded).toMatchObject({ resourceType: 'StructureDefinition', id: 'sd-1' });
+            expect(uploaded).toMatchObject({
+                resourceType: 'StructureDefinition',
+                id: 'sd-1',
+                meta: { versionId: '1' }
+            });
             expect(uploaded).not.toHaveProperty('_id');
         });
 

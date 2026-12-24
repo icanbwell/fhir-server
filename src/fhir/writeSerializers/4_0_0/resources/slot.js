@@ -156,8 +156,8 @@ class SlotSerializer extends BaseSerializer {
             return this.#configCache['schedule'];
         },
         status: null,
-        start: null,
-        end: null,
+        start: () => ({ serializeFunction: 'serializeInstant' }),
+        end: () => ({ serializeFunction: 'serializeInstant' }),
         overbooked: null,
         comment: null,
         resourceType: null
@@ -299,8 +299,8 @@ class SlotSerializer extends BaseSerializer {
             return this.#configCache['schedule'];
         },
         status: null,
-        start: null,
-        end: null,
+        start: () => ({ serializeFunction: 'serializeInstant' }),
+        end: () => ({ serializeFunction: 'serializeInstant' }),
         overbooked: null,
         comment: null,
         resourceType: null,

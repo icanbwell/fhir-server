@@ -175,7 +175,7 @@ class DiagnosticReportSerializer extends BaseSerializer {
             }
             return this.#configCache['effectivePeriod'];
         },
-        issued: null,
+        issued: () => ({ serializeFunction: 'serializeInstant' }),
         performer: () => {
             if (!this.#configCache['performer']) {
                 if (!ReferenceSerializer) {
@@ -425,7 +425,7 @@ class DiagnosticReportSerializer extends BaseSerializer {
             }
             return this.#configCache['effectivePeriod'];
         },
-        issued: null,
+        issued: () => ({ serializeFunction: 'serializeInstant' }),
         performer: () => {
             if (!this.#configCache['performer']) {
                 if (!ReferenceSerializer) {

@@ -1,11 +1,20 @@
 const { assertIsValid, assertTypeEquals } = require('../../../utils/assertType');
 const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
-const { ALL_WRITE_ENRICHMENTS } = require('../../../fhir/writeEnrichments');
+const { WRITE_ENRICHMENT } = require('../../../fhir/writeEnrichments');
 const { ConfigManager } = require('../../../utils/configManager');
 const { runInChunks } = require('../runInChunks');
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../writeFailure');
 const { WriteItem } = require('../writeItem');
 const { WriteContext } = require('../writeContext');
+
+/**
+ * The enrichments the candidate of an update is serialized with. The dates are left out: every
+ * builder builds the candidate from a stored document loaded with its dates in the string form and
+ * a body the `serialize` step already put in that form (the PATCH builder converts the patched
+ * values itself), so converting them again would change nothing.
+ * @type {ReadonlyArray<string>}
+ */
+const CANDIDATE_ENRICHMENTS = Object.freeze([WRITE_ENRICHMENT.REFERENCES, WRITE_ENRICHMENT.CODING_IDS]);
 
 /**
  * The `buildDocument` step, per item: has the builder build each item's new document from its
@@ -62,7 +71,7 @@ class BuildDocumentStep {
             if (!failure && item.candidate && item.writeMode === 'update') {
                 item.candidate = FhirResourceWriteSerializer.serialize({
                     obj: item.candidate,
-                    context: { enrich: ALL_WRITE_ENRICHMENTS }
+                    context: { enrich: CANDIDATE_ENRICHMENTS }
                 });
             }
         } catch (error) {

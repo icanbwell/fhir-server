@@ -15,6 +15,8 @@ const deepcopy = require('deepcopy');
 const { READ } = require('../../constants').OPERATIONS;
 const { PATH, VALIDATION_STAGE, recordValidationFailure } = require('../../utils/metrics');
 const { FhirResourceWriteNormalizeSerializer } = require('../../fhir/fhirResourceWriteNormalizeSerializer');
+const { FhirResourceWriteSerializer } = require('../../fhir/fhirResourceWriteSerializer');
+const { STORED_DOCUMENT_DATES_SERIALIZE_CONTEXT } = require('../../fhir/dates/dateSerializeContexts');
 
 class ValidateOperation {
     /**
@@ -170,7 +172,12 @@ class ValidateOperation {
                 const cursor = await databaseQueryManager.findAsync({ query });
                 let operationOutcome = null;
                 while (await cursor.hasNext()) {
-                    resource_incoming = FhirResourceWriteNormalizeSerializer.serialize({ obj: await cursor.next() });
+                    resource_incoming = FhirResourceWriteNormalizeSerializer.serialize({
+                        obj: FhirResourceWriteSerializer.serialize({
+                            obj: await cursor.next(),
+                            context: STORED_DOCUMENT_DATES_SERIALIZE_CONTEXT
+                        })
+                    });
                     const operationOutcomeForResource = await this.validateResourceAsync(
                         {
                             base_version,

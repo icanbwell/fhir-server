@@ -37,7 +37,7 @@ class BundleRequestSerializer extends BaseSerializer {
         method: null,
         url: null,
         ifNoneMatch: null,
-        ifModifiedSince: null,
+        ifModifiedSince: () => ({ serializeFunction: 'serializeInstant' }),
         ifMatch: null,
         ifNoneExist: null
     };

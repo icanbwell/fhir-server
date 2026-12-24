@@ -12,7 +12,6 @@ const { FhirResourceSerializer } = require('../../fhir/fhirResourceSerializer');
 const { FhirResourceWriteSerializer } = require('../../fhir/fhirResourceWriteSerializer');
 const { buildOperationOutcome, buildOperationOutcomeFromIssues } = require('../../utils/operationOutcomeBuilder');
 const { assertTypeEquals } = require('../../utils/assertType');
-const { DateColumnHandler } = require('../../preSaveHandlers/handlers/dateColumnHandler');
 const { logError } = require('./logging');
 const { validateResource } = require('../../utils/validator.util');
 const { SecurityTagSystem } = require('../../utils/securityTagSystem');
@@ -433,9 +432,6 @@ class ResourceValidator {
             }
         }
 
-        const dateColumnHandler = new DateColumnHandler();
-        dateColumnHandler.setFlag(true);
-        resourceToValidate = await dateColumnHandler.preSaveAsync({ resource: resourceToValidate });
         const resourceToValidateJson = resourceToValidate;
         delete resourceToValidateJson?.meta?.lastUpdated;
         /**
@@ -778,13 +774,13 @@ class ResourceValidator {
                 const profileResourceNew = FhirResourceWriteSerializer.serialize({
                     obj: this.createProfileResourceFromJson({profileJson})
                 });
-                await databaseUpdateManager.replaceOneAsync({
+                const { savedResource } = await databaseUpdateManager.replaceOneAsync({
                     requestInfo,
                     doc: profileResourceNew
                 });
 
                 profileJsonToUpdate.push({
-                    profileJson: FhirResourceSerializer.serialize(profileResourceNew),
+                    profileJson: FhirResourceSerializer.serialize(savedResource || profileResourceNew),
                     profileUrl
                 });
             }

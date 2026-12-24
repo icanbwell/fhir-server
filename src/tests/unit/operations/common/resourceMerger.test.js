@@ -657,6 +657,34 @@ describe('ResourceMerger', () => {
             expect(patches.length).toBe(0);
         });
 
+        it('returns no patch for equal but distinct Dates in the root meta.lastUpdated', () => {
+            const currentObject = { meta: { versionId: '1', lastUpdated: new Date('2024-01-01T00:00:00.000Z') } };
+            const mergedObject = { meta: { versionId: '1', lastUpdated: new Date('2024-01-01T00:00:00.000Z') } };
+
+            const patches = resourceMerger.compareObjects({ currentObject, mergedObject });
+
+            expect(patches).toEqual([]);
+        });
+
+        it.each([
+            [
+                'a contained meta.lastUpdated',
+                { contained: [{ meta: { lastUpdated: '2024-01-01T00:00:00.000Z' } }] },
+                { contained: [{ meta: { lastUpdated: '2024-02-01T00:00:00.000Z' } }] },
+                '/contained/0/meta/lastUpdated'
+            ],
+            [
+                'the root meta.versionId',
+                { meta: { versionId: '1' } },
+                { meta: { versionId: '2' } },
+                '/meta/versionId'
+            ]
+        ])('keeps a change to %s', (name, currentObject, mergedObject, path) => {
+            const patches = resourceMerger.compareObjects({ currentObject, mergedObject });
+
+            expect(patches.map((patch) => patch.path)).toEqual([path]);
+        });
+
     });
 
     describe('fastUpdateMeta', () => {

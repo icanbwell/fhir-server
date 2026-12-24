@@ -3,6 +3,7 @@ const { SearchManager } = require('../../../search/searchManager');
 const { DatabaseQueryFactory } = require('../../../../dataLayer/databaseQueryFactory');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { STORED_DOCUMENT_SERIALIZE_CONTEXT } = require('../../../../fhir/dates/dateSerializeContexts');
 const { isTrue } = require('../../../../utils/isTrue');
 const { OPERATIONS: { WRITE } } = require('../../../../constants');
 const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
@@ -83,7 +84,10 @@ class AccessFilteredFinder {
         }
         const cursor = await databaseQueryManager.findAsync(findArgs);
         return (await cursor.toArrayAsync()).map(
-            (resource) => FhirResourceWriteSerializer.serialize({ obj: resource })
+            (resource) => FhirResourceWriteSerializer.serialize({
+                obj: resource,
+                context: STORED_DOCUMENT_SERIALIZE_CONTEXT
+            })
         );
     }
 }

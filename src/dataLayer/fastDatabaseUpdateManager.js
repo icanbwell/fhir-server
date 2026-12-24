@@ -19,6 +19,10 @@ const { PreconditionFailedError } = require('../utils/httpErrors');
 const { normalizeETag } = require('../utils/ifMatchHelper');
 const { FhirResourceWriteSerializer } = require('../fhir/fhirResourceWriteSerializer');
 const { WRITE_ENRICHMENT } = require('../fhir/writeEnrichments');
+const {
+    STORED_DOCUMENT_SERIALIZE_CONTEXT,
+    STORAGE_DATES_SERIALIZE_CONTEXT
+} = require('../fhir/dates/dateSerializeContexts');
 
 class FastDatabaseUpdateManager {
     /**
@@ -108,6 +112,7 @@ class FastDatabaseUpdateManager {
             if (!doc.meta.versionId || isNaN(parseInt(doc.meta.versionId))) {
                 doc.meta.versionId = '1';
             }
+            FhirResourceWriteSerializer.serialize({ obj: doc, context: STORAGE_DATES_SERIALIZE_CONTEXT });
             await collection.insertOne(doc);
             return doc;
         } catch (e) {
@@ -129,6 +134,7 @@ class FastDatabaseUpdateManager {
             const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
             const preSavedDoc = await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions });
             const collection = await this.resourceLocator.getCollectionForResourceAsync(preSavedDoc);
+            FhirResourceWriteSerializer.serialize({ obj: preSavedDoc, context: STORAGE_DATES_SERIALIZE_CONTEXT });
             await collection.replaceOne({ _uuid: { $eq: preSavedDoc._uuid } }, preSavedDoc);
         } catch (e) {
             throw new RethrownError({
@@ -150,6 +156,7 @@ class FastDatabaseUpdateManager {
     async replaceOneAsync({ requestInfo, doc, smartMerge = true, ifMatchVersionIds = [] }) {
         assertTypeEquals(requestInfo, FhirRequestInfo);
         const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
+        doc = this.toStoredDocumentForm(deepcopy(doc));
         doc = await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions });
 
         /**
@@ -186,10 +193,7 @@ class FastDatabaseUpdateManager {
                     throw new PreconditionFailedError(`Version conflict: If-Match does not match current resource version. Older version: ${currentVersionId}, If-Match: ${ifMatchVersionIds.join(', ')}`);
                 }
             };
-            resourceInDatabase = await databaseQueryManager.fastFindOneAsync({
-                query: { _uuid: doc._uuid },
-                options: findQueryOptions
-            });
+            resourceInDatabase = await this.findStoredAsync({ databaseQueryManager, uuid: doc._uuid, findQueryOptions });
             await logTraceSystemEventAsync({
                 event: 'replaceOneAsync' + `_${doc.resourceType}`,
                 message: 'Found existing resource',
@@ -233,9 +237,10 @@ class FastDatabaseUpdateManager {
             const originalDatabaseVersion = parseInt(doc.meta.versionId);
             while (runsLeft > 0) {
                 const updatedDoc = FhirResourceWriteSerializer.serialize({
-                    obj: await this.preSaveManager.preSaveAsync({ resource: deepcopy(doc), options: preSaveOptions }),
+                    obj: await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions }),
                     context: { enrich: [WRITE_ENRICHMENT.REFERENCES] }
                 });
+                FhirResourceWriteSerializer.serialize({ obj: updatedDoc, context: STORAGE_DATES_SERIALIZE_CONTEXT });
                 const previousVersionId = parseInt(updatedDoc.meta.versionId) - 1;
                 const filter =
                     previousVersionId > 0
@@ -269,9 +274,8 @@ class FastDatabaseUpdateManager {
                     /**
                      * @type {Object|null}
                      */
-                    resourceInDatabase = await databaseQueryManager.fastFindOneAsync({
-                        query: { _uuid: doc._uuid },
-                        options: findQueryOptions
+                    resourceInDatabase = await this.findStoredAsync({
+                        databaseQueryManager, uuid: doc._uuid, findQueryOptions
                     });
                     if (resourceInDatabase === null) {
                         if (ifMatchVersionIds.length > 0) {
@@ -280,6 +284,7 @@ class FastDatabaseUpdateManager {
                         throw new Error(`Unable to read resource ${doc.resourceType}/${doc._uuid} from database`);
                     } else {
                         assertIfMatchSatisfied(resourceInDatabase);
+                        doc = this.toStoredDocumentForm(doc);
                         ownResource = this.base64DataManager.snapshotOwnDocument(doc, resourceInDatabase);
                         // merge with our resource
                         ({ updatedResource, mergedObject } = await this.resourceMerger.fastMergeResourceAsync({
@@ -319,6 +324,7 @@ class FastDatabaseUpdateManager {
                             runsLeft
                         }
                     });
+                    FhirResourceWriteSerializer.serialize({ obj: doc, context: STORAGE_DATES_SERIALIZE_CONTEXT });
                     return { savedResource: doc };
                 }
             }
@@ -337,6 +343,32 @@ class FastDatabaseUpdateManager {
                 error: e
             });
         }
+    }
+
+    /**
+     * Serializes the document in place into the form of a stored document loaded for a write, with
+     * its dates in the string form, so it merges with a document `findStoredAsync` read
+     * @param {Object} doc
+     * @returns {Object}
+     */
+    toStoredDocumentForm (doc) {
+        return FhirResourceWriteSerializer.serialize({ obj: doc, context: STORED_DOCUMENT_SERIALIZE_CONTEXT });
+    }
+
+    /**
+     * Reads the stored document with the `_uuid` from the database and serializes it as a stored
+     * document loaded for a write, with its dates in the string form.
+     * @param {import('./databaseQueryManager').DatabaseQueryManager} databaseQueryManager
+     * @param {string} uuid
+     * @param {import('mongodb').FindOptions} findQueryOptions
+     * @returns {Promise<Object|null>}
+     */
+    async findStoredAsync ({ databaseQueryManager, uuid, findQueryOptions }) {
+        const stored = await databaseQueryManager.fastFindOneAsync({
+            query: { _uuid: uuid },
+            options: findQueryOptions
+        });
+        return this.toStoredDocumentForm(stored);
     }
 
     /**
