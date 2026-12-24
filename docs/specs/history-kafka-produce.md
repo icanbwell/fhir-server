@@ -35,6 +35,7 @@ rather than this producer. The loader and the `_history` read path are separate 
 | `RESOURCE_HISTORY_KAFKA_RESOURCES` | empty (off) | Resource types whose history is produced instead of written to MongoDB, and read from ClickHouse |
 | `RESOURCE_HISTORY_KAFKA_TOPIC` | `fhir_server.resource-history.events` | Target topic |
 | `RESOURCE_HISTORY_KAFKA_BATCH_SIZE` | 50 | Messages per produce call; non-positive/non-numeric falls back to 50 |
+| `RESOURCE_HISTORY_KAFKA_BATCH_MAX_BYTES` | 4194304 (4 MiB) | Uncompressed bytes of message values per produce call; a call closes at this or at `RESOURCE_HISTORY_KAFKA_BATCH_SIZE`, whichever comes first. A single larger message is sent alone. Bounds the size a consumer must decompress per batch: ClickPipes stops reading a partition when one batch decompresses past its limit. Non-positive/non-numeric falls back to 4 MiB |
 | `KAFKA_PRODUCER_TIMEOUT_MS` | 10000 | Per-attempt produce timeout in ms (history and the AuditEvent ClickPipe path); non-positive/non-numeric falls back to 10000 |
 | `KAFKA_PRODUCER_COMPRESSION` | `zstd` | Compression for history and the AuditEvent ClickPipe path (`none`/`gzip`/`zstd`) |
 
