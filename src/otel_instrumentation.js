@@ -51,10 +51,10 @@ let instrumentationConfigs = {
         enhancedDatabaseReporting: true,
         responseHook: (span) => {
             if (
-                span.attributes?.['db.system'] === 'mongodb' &&
-                !['find', 'aggregate'].includes(span.attributes['db.operation'])
+                span.attributes?.['db.system.name'] === 'mongodb' &&
+                !['find', 'aggregate'].includes(span.attributes['db.operation.name'])
             ) {
-                delete span.attributes['db.statement'];
+                delete span.attributes['db.query.text'];
             }
         }
     },
@@ -85,8 +85,6 @@ if (process.env.NODE_OPTIONS && process.env.NODE_OPTIONS.includes("/otel-auto-in
     /**
      * We have to start the instrumentation SDK ourselves
      */
-    const Sentry = require('@sentry/node');
-
     const opentelemetry = require('@opentelemetry/sdk-node');
     const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-grpc');
     const { OTLPMetricExporter } = require('@opentelemetry/exporter-metrics-otlp-grpc');
@@ -109,9 +107,11 @@ if (process.env.NODE_OPTIONS && process.env.NODE_OPTIONS.includes("/otel-auto-in
 
     const sdk = new opentelemetry.NodeSDK({
         traceExporter: new OTLPTraceExporter(),
-        metricReader: new PeriodicExportingMetricReader({
-            exporter: new OTLPMetricExporter()
-        }),
+        metricReaders: [
+            new PeriodicExportingMetricReader({
+                exporter: new OTLPMetricExporter()
+            })
+        ],
         // Explicitly configure W3C TraceContext as the sole propagator.
         // B3 is not used; this removes any implicit B3 emission and ensures
         // Java services (which default to W3C) and this Node service are consistent.
@@ -136,11 +136,7 @@ if (process.env.NODE_OPTIONS && process.env.NODE_OPTIONS.includes("/otel-auto-in
             // this adds it to the manual SDK path so trace context propagates in both paths.
             new KafkaJsInstrumentation(),
             new AwsInstrumentation()
-        ],
-        // Config needed for Sentry integration
-        // https://docs.sentry.io/platforms/javascript/guides/node/opentelemetry/custom-setup/
-        // Ensure context & request isolation are correctly managed
-        contextManager: new Sentry.SentryContextManager()
+        ]
     });
 
     sdk.start();
