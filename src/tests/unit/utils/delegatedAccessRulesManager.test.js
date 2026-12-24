@@ -1059,14 +1059,23 @@ describe('DelegatedAccessRulesManager', () => {
             const missingUuid = '123e4567-e89b-12d3-a456-426614174011';
             ReferenceParser.parseReference.mockImplementation((reference) => ({
                 id: reference.split('/')[1],
-                resourceType: 'Consent',
+                resourceType: reference.split('/')[0],
                 sourceAssigningAuthority: undefined
             }));
             mockDatabaseQueryFactory.createQuery.mockReturnValue({
                 findAsync: jest.fn().mockImplementation(({ query }) => Promise.resolve({
                     maxTimeMS: jest.fn(),
                     toArrayAsync: jest.fn().mockResolvedValue(
-                        query._uuid === foundUuid ? [{ provision: { purpose: [{ code: 'TREAT' }] } }] : []
+                        query._uuid === foundUuid
+                            ? [{
+                                status: 'active',
+                                provision: {
+                                    type: 'permit',
+                                    actor: [{ reference: { reference: 'Organization/org-1', _sourceId: 'Organization/org-1' } }],
+                                    purpose: [{ code: 'TREAT' }]
+                                }
+                            }]
+                            : []
                     )
                 }))
             });
@@ -1247,16 +1256,21 @@ describe('DelegatedAccessRulesManager', () => {
             const connectionTypeSystem = 'https://www.icanbwell.com/connectionType';
 
             const mockConsentLookup = (securityLabel) => {
-                ReferenceParser.parseReference.mockReturnValue({
-                    id: consentUuid,
-                    resourceType: 'Consent',
-                    sourceAssigningAuthority: undefined
-                });
+                useRealReferenceParser();
                 mockDatabaseQueryFactory.createQuery.mockReturnValue({
                     findAsync: jest.fn().mockResolvedValue({
                         maxTimeMS: jest.fn(),
                         toArrayAsync: jest.fn().mockResolvedValue([
-                            { _uuid: consentUuid, provision: { purpose: [{ code: 'TREAT' }], securityLabel } }
+                            {
+                                _uuid: consentUuid,
+                                status: 'active',
+                                provision: {
+                                    type: 'permit',
+                                    actor: [{ reference: { reference: 'Organization/org-1', _sourceId: 'Organization/org-1' } }],
+                                    purpose: [{ code: 'TREAT' }],
+                                    securityLabel
+                                }
+                            }
                         ])
                     })
                 });
@@ -1440,6 +1454,194 @@ describe('DelegatedAccessRulesManager', () => {
                 'Delegated Consent refused',
                 expect.objectContaining({ reason, args: { consentReference: CONSENT_REFERENCE } })
             ]]);
+        });
+
+        const ORGANIZATION_REFERENCE = 'Organization/0b6a3c1e-7d2f-4e8a-9c4b-5f6e7d8c9a0b';
+        const OTHER_ORGANIZATION_REFERENCE = 'Organization/1c7b4d2f-8e3a-4f9b-8d5c-6a7f8e9d0b1c';
+        /**
+         * A stored org-level treatment attestation (no `patient`) naming ORGANIZATION_REFERENCE.
+         */
+        const buildValidAttestation = () => ({
+            _uuid: CONSENT_UUID,
+            status: 'active',
+            provision: {
+                type: 'permit',
+                period: { start: '2024-01-01T00:00:00.000Z', end: '2099-12-31T00:00:00.000Z' },
+                actor: [{ reference: { reference: ORGANIZATION_REFERENCE, _uuid: ORGANIZATION_REFERENCE } }],
+                purpose: [{ system: 'http://terminology.hl7.org/CodeSystem/v3-ActReason', code: 'TREAT' }]
+            }
+        });
+
+        it.each([
+            ['the valid attestation', () => {}, null],
+            ['an inactive attestation', (c) => { c.status = 'inactive'; }, REASON.CONSENT_NOT_ACTIVE],
+            ['a rejected attestation', (c) => { c.status = 'rejected'; }, REASON.CONSENT_NOT_ACTIVE],
+            ['a deny provision', (c) => { c.provision.type = 'deny'; }, REASON.PROVISION_NOT_PERMIT],
+            ['no provision type', (c) => { delete c.provision.type; }, REASON.PROVISION_NOT_PERMIT],
+            ['no period (unbounded, as the identity gateway treats it)', (c) => { delete c.provision.period; }, null],
+            ['a start in the future', (c) => { c.provision.period.start = '2025-12-25T00:00:00.000Z'; }, REASON.PERIOD_NOT_STARTED],
+            ['an end in the past', (c) => { c.provision.period.end = '2025-12-24T00:00:00.000Z'; }, REASON.PERIOD_ENDED],
+            ['an unparseable end', (c) => { c.provision.period.end = 'not-a-date'; }, REASON.PERIOD_INVALID],
+            ['an empty-string start', (c) => { c.provision.period.start = ''; }, REASON.PERIOD_INVALID],
+            ['only a past start', (c) => { delete c.provision.period.end; }, null],
+            [
+                'another Organization as actor',
+                (c) => { c.provision.actor = [{ reference: { reference: OTHER_ORGANIZATION_REFERENCE, _uuid: OTHER_ORGANIZATION_REFERENCE } }]; },
+                REASON.ACTOR_MISMATCH
+            ],
+            ['no provision actor', (c) => { delete c.provision.actor; }, REASON.ACTOR_MISMATCH],
+            [
+                'the Organization as the second actor',
+                (c) => { c.provision.actor.unshift({ reference: { reference: OTHER_ORGANIZATION_REFERENCE, _uuid: OTHER_ORGANIZATION_REFERENCE } }); },
+                null
+            ]
+        ])('getOrganizationConsentRefusalReason for %s', (_label, mutate, reason) => {
+            const consent = buildValidAttestation();
+            mutate(consent);
+
+            expect(manager.getOrganizationConsentRefusalReason({
+                consent,
+                actorReference: ORGANIZATION_REFERENCE,
+                now
+            })).toBe(reason);
+        });
+
+        describe('resolvePurposeOfEventCodesAsync for an Organization actor', () => {
+            const organizationActor = () => ({ reference: ORGANIZATION_REFERENCE, isOrganizationActor: true });
+
+            it('resolves a valid attestation as today, with no refusal logged', async () => {
+                mockConsentLookupReturning([buildValidAttestation()]);
+                logWarn.mockClear();
+                const actor = organizationActor();
+
+                const result = await manager.resolvePurposeOfEventCodesAsync({
+                    entitlements: [CONSENT_REFERENCE],
+                    actor
+                });
+
+                expect(result).toEqual(['TREAT']);
+                expect(actor.allowedConnectionTypes).toEqual([]);
+                expect(logWarn).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                ['revoked', (c) => { c.status = 'inactive'; }, REASON.CONSENT_NOT_ACTIVE],
+                ['expired', (c) => { c.provision.period.end = '2000-01-01T00:00:00.000Z'; }, REASON.PERIOD_ENDED],
+                ['not yet started', (c) => { c.provision.period.start = '2098-01-01T00:00:00.000Z'; }, REASON.PERIOD_NOT_STARTED],
+                ['a deny', (c) => { c.provision.type = 'deny'; }, REASON.PROVISION_NOT_PERMIT],
+                [
+                    'for another Organization',
+                    (c) => { c.provision.actor = [{ reference: { reference: OTHER_ORGANIZATION_REFERENCE, _uuid: OTHER_ORGANIZATION_REFERENCE } }]; },
+                    REASON.ACTOR_MISMATCH
+                ]
+            ])('rejects with a 403 carrying the reason when the attestation is %s', async (_label, mutate, reason) => {
+                const consent = buildValidAttestation();
+                mutate(consent);
+                mockConsentLookupReturning([consent]);
+                logWarn.mockClear();
+
+                const error = await manager.resolvePurposeOfEventCodesAsync({
+                    entitlements: [CONSENT_REFERENCE],
+                    actor: organizationActor()
+                }).catch((e) => e);
+
+                expect(error.statusCode).toBe(403);
+                expect(error.reason).toBe(reason);
+                expect(error.message).not.toContain(reason);
+                expect(logWarn).toHaveBeenCalledWith('Delegated Consent refused', expect.objectContaining({
+                    reason,
+                    args: { consentReference: CONSENT_REFERENCE }
+                }));
+            });
+
+            it('does not check the Consent for a RelatedPerson actor', async () => {
+                const consent = buildValidAttestation();
+                consent.status = 'inactive';
+                mockConsentLookupReturning([consent]);
+
+                const result = await manager.resolvePurposeOfEventCodesAsync({
+                    entitlements: [CONSENT_REFERENCE],
+                    actor: { reference: ACTOR_REFERENCE, isOrganizationActor: false }
+                });
+
+                expect(result).toEqual(['TREAT']);
+            });
+
+            it.each([
+                ['an inactive Consent and no actor', undefined],
+                ['an inactive Consent and an actor that is not an Organization', { reference: ACTOR_REFERENCE }]
+            ])('resolves %s without checking the Consent', async (_label, actor) => {
+                const consent = buildValidAttestation();
+                consent.status = 'inactive';
+                mockConsentLookupReturning([consent]);
+
+                const result = await manager.resolvePurposeOfEventCodesAsync({
+                    entitlements: [CONSENT_REFERENCE],
+                    actor
+                });
+
+                expect(result).toEqual(['TREAT']);
+            });
+
+            it.each([
+                ['not found', []],
+                ['ambiguous', [buildValidAttestation(), buildValidAttestation()]]
+            ])('still returns null, not a 403, when the Consent is %s', async (_label, consents) => {
+                mockConsentLookupReturning(consents);
+
+                const result = await manager.resolvePurposeOfEventCodesAsync({
+                    entitlements: [CONSENT_REFERENCE],
+                    actor: organizationActor()
+                });
+
+                expect(result).toBeNull();
+            });
+
+            it('still rejects with a transient 503, not a 403, when the lookup fails', async () => {
+                mockDatabaseQueryFactory.createQuery.mockReturnValue({
+                    findAsync: jest.fn().mockRejectedValue(new Error('connection reset'))
+                });
+
+                const error = await manager.resolvePurposeOfEventCodesAsync({
+                    entitlements: [CONSENT_REFERENCE],
+                    actor: organizationActor()
+                }).catch((e) => e);
+
+                expect(error).toMatchObject({ isTransient: true, statusCode: 503 });
+            });
+
+            it('keeps bare codes alongside a valid attestation\'s purpose codes', async () => {
+                mockConsentLookupReturning([buildValidAttestation()]);
+
+                const result = await manager.resolvePurposeOfEventCodesAsync({
+                    entitlements: ['FAMRQT', CONSENT_REFERENCE],
+                    actor: organizationActor()
+                });
+
+                expect(result).toEqual(['FAMRQT', 'TREAT']);
+            });
+
+            it('refuses when any of several named Consents no longer grants access', async () => {
+                const revoked = buildValidAttestation();
+                revoked.status = 'inactive';
+                const lookup = mockConsentLookupReturning([buildValidAttestation()]);
+                lookup.findAsync
+                    .mockResolvedValueOnce({
+                        maxTimeMS: jest.fn(),
+                        toArrayAsync: jest.fn().mockResolvedValue([buildValidAttestation()])
+                    })
+                    .mockResolvedValueOnce({
+                        maxTimeMS: jest.fn(),
+                        toArrayAsync: jest.fn().mockResolvedValue([revoked])
+                    });
+
+                const error = await manager.resolvePurposeOfEventCodesAsync({
+                    entitlements: [CONSENT_REFERENCE, 'Consent/7e2f5b1a-4c3d-4e8f-9a6b-1c2d3e4f5a6b'],
+                    actor: organizationActor()
+                }).catch((e) => e);
+
+                expect(error).toMatchObject({ statusCode: 403, reason: REASON.CONSENT_NOT_ACTIVE });
+            });
         });
     });
     describe('decideResourceAccess', () => {

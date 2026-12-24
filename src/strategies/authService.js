@@ -427,10 +427,24 @@ class AuthService {
                             );
                             context.actor.consentPolicy = consentReferences[0];
                         } else if (consentReferences.length > 0) {
-                            const resolvedPurposeOfUse = await this.delegatedAccessRulesManager.resolvePurposeOfEventCodesAsync({
-                                entitlements: jwt_payload.entitlements,
-                                actor: context.actor
-                            });
+                            let resolvedPurposeOfUse;
+                            try {
+                                resolvedPurposeOfUse = await this.delegatedAccessRulesManager.resolvePurposeOfEventCodesAsync({
+                                    entitlements: jwt_payload.entitlements,
+                                    actor: context.actor
+                                });
+                            } catch (error) {
+                                // Organization actor whose Consent no longer grants access: 403.
+                                // The reason is kept for the AuditEvent and never sent to the caller.
+                                // Matched by status: ServerError resets the prototype, so
+                                // `instanceof ForbiddenError` is never true.
+                                if (error.statusCode === 403 && !error.isTransient) {
+                                    logWarn('Auth rejected', { reason: error.reason, username, subject });
+                                    done(error);
+                                    return;
+                                }
+                                throw error;
+                            }
                             // null = Consent genuinely unresolvable -> fail closed. A transient
                             // lookup error rejects instead (503 via verify()'s catch).
                             if (resolvedPurposeOfUse === null) {
