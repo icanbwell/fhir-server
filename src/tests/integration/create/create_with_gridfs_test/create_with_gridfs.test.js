@@ -25,6 +25,10 @@ describe('GridFS create tests', () => {
                 .set(getHeaders())
                 .expect(201);
 
+            expect(response.body.content[0].attachment._file_id).toBeUndefined();
+            expect(response.body.content[0].attachment._blobMeta).toBeUndefined();
+            expect(response.body.content[0].attachment.data).toEqual(documentReference1Data.content[0].attachment.data);
+
             response = await request
                 .get(`/${response.headers.location}`)
                 .set(getHeaders())
@@ -60,6 +64,29 @@ describe('GridFS create tests', () => {
             expect(documentReference[0].content[0].attachment.data).toBeUndefined();
 
             expect(documentReference[0].content[0].attachment._file_id).toBeDefined();
+        });
+
+        test('a minimal create answers with an empty body and the attachment is still stored', async () => {
+            const request = await createTestRequest();
+
+            const response = await request
+                .post('/4_0_0/DocumentReference/')
+                .send(documentReference1Data)
+                .set({ ...getHeaders(), Prefer: 'return=minimal' })
+                .expect(201);
+
+            expect(response.body).toEqual({});
+            expect(response.headers.location).toBeDefined();
+
+            const readResponse = await request
+                .get(`/${response.headers.location}`)
+                .set(getHeaders())
+                .expect(200);
+
+            expect(readResponse.body.content[0].attachment._file_id).toBeUndefined();
+            expect(readResponse.body.content[0].attachment.data).toEqual(
+                documentReference1Data.content[0].attachment.data
+            );
         });
 
         test('_file_id not stored in db works', async () => {
