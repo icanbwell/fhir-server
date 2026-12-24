@@ -434,6 +434,32 @@ describe('CreateResponder', () => {
             expect(item.candidate.content[0].attachment.data).toBeUndefined();
         });
 
+        test('does not read the GridFS data back when the request asks for a minimal response', async () => {
+            const databaseAttachmentManager = Object.create(DatabaseAttachmentManager.prototype);
+            databaseAttachmentManager.transformAttachments = jest.fn(async (doc) => doc);
+            const base64DataManager = Object.create(Base64DataManager.prototype);
+            base64DataManager.transformAsync = jest.fn(async (doc) => doc);
+            const identifierEnrichmentProvider = Object.create(IdentifierEnrichmentProvider.prototype);
+            identifierEnrichmentProvider.enrichIdentifierList = jest.fn();
+            const testResponder = new CreateResponder({
+                base64DataManager,
+                databaseAttachmentManager,
+                identifierEnrichmentProvider
+            });
+            const context = new WriteContext({
+                requestInfo: { headers: { prefer: 'return=minimal' } },
+                base_version: '4_0_0',
+                parsedArgs: {},
+                smartMerge: false
+            });
+
+            const response = await testResponder.toResponse({ context, items: [buildItem()] });
+
+            expect(databaseAttachmentManager.transformAttachments).not.toHaveBeenCalled();
+            expect(response.id).toStrictEqual(RESOURCE_ID);
+            expect(response.content[0].attachment.data).toBeUndefined();
+        });
+
         test('answers without the GridFS data when reading it back fails, because the resource is already stored', async () => {
             const databaseAttachmentManager = Object.create(DatabaseAttachmentManager.prototype);
             databaseAttachmentManager.transformAttachments = jest.fn(async () => {

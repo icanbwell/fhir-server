@@ -136,7 +136,12 @@ class CreateResponder extends WriteResponder {
      * @returns {Promise<Object>}
      */
     async toResponse ({ context, items }) {
-        const withGridFsData = await this.restoreGridFsData(items[0].candidate);
+        // With `Prefer: return=minimal` the response writer sends an empty body, so the attachments
+        // are not read back from GridFS (the id, version and location stay on the resource).
+        const returnsMinimal = context.requestInfo?.headers?.prefer === 'return=minimal';
+        const withGridFsData = returnsMinimal
+            ? deepcopy(items[0].candidate)
+            : await this.restoreGridFsData(items[0].candidate);
         const document = await this.base64DataManager.transformAsync(
             withGridFsData,
             BLOB_OP.RETRIEVE,
