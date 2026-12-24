@@ -11,6 +11,7 @@ const esmOnlyPackages = [
     '@json2csv/transforms',
     '@kubernetes/client-node',
     '@streamparser/json',
+    'agent-base',
     'ansi-regex',
     'ansi-styles',
     'cliui',
@@ -18,6 +19,7 @@ const esmOnlyPackages = [
     'color-convert',
     'color-name',
     'color-string',
+    'content-type',
     'csv42',
     'data-uri-to-buffer',
     'fetch-blob',
@@ -30,6 +32,7 @@ const esmOnlyPackages = [
     'oauth4webapi',
     'obug',
     'openid-client',
+    'socks-proxy-agent',
     'string-width',
     'strip-ansi',
     'uuid',
@@ -47,7 +50,7 @@ const transformIgnorePatterns = [
 
 const transform = {
     '\\.test\\.js$': babelJest,
-    [`node_modules/(?:(?:${esmOnlyPackages.join('|')})/|${transformedFiles.join('|')})`]: babelJest
+    [`node_modules/(?:(?:${esmOnlyPackages.join('|')})/.*\\.[cm]?js$|${transformedFiles.join('|')})`]: babelJest
 };
 
 module.exports = { esmOnlyPackages, transform, transformIgnorePatterns };

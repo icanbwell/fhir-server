@@ -11,7 +11,7 @@
  * "instantiate" step (it runs the real module-level code that builds and passes these hooks), and
  * each test then CALLS the captured hook with real inputs and asserts on its output/side effect.
  *
- * Every OpenTelemetry/Sentry package this file requires is an external infrastructure dependency
+ * Every OpenTelemetry package this file requires is an external infrastructure dependency
  * (trace/metric exporters, auto-instrumentation registration) and is mocked with `{ virtual: true }`
  * so no real network exporter or SDK is started.
  *
@@ -23,15 +23,20 @@
  *    ':base_version' placeholder used for span aggregation.
  *  - applyCustomAttributesOnSpan marks a response the client closed before it finished as 499
  *    with an error span status, instead of the Express default of 200.
- *  - The MongoDB responseHook strips db.statement (which can contain full query bodies/PHI)
- *    for every operation EXCEPT 'find'/'aggregate', and only when db.system is 'mongodb'.
+ *  - The MongoDB responseHook strips db.query.text (which can contain full documents/PHI) for
+ *    every operation EXCEPT 'find'/'aggregate', and only when db.system.name is 'mongodb'.
+ *    Checked against attributes built by the real MongoDB instrumentation so an attribute rename
+ *    upstream cannot silently bypass it.
+ *  - Metrics are exported through NodeSDK's metricReaders list.
  *  - When NODE_OPTIONS already points at the auto-instrumentation loader, this file must
  *    registerInstrumentations() with getNodeAutoInstrumentations() and must NOT also start a
  *    second, manually-configured NodeSDK (that would double-instrument every request).
  *  - Every incoming-request (SERVER) span carries the cluster worker's pid as process.pid, the
  *    same key the SDK's process resource detector gives the metrics (rendered as process_pid),
- *    so a span can be tied to the worker that served it. The last describe block checks this
+ *    so a span can be tied to the worker that served it. The worker-pid describe block checks this
  *    end to end with the real http instrumentation.
+ *  - The app and the libraries that use OpenTelemetry at runtime resolve an @opentelemetry/api
+ *    that accepts the global providers registered by the operator-injected SDK's older API.
  */
 
 const http = require('http');
@@ -72,7 +77,7 @@ describe('otel_instrumentation.js', () => {
     });
 
     /**
-     * Loads src/otel_instrumentation.js fresh with every OTel/Sentry dependency mocked, and
+     * Loads src/otel_instrumentation.js fresh with every OTel dependency mocked, and
      * returns the captured constructor/function arguments so hook closures can be invoked
      * directly.
      */
@@ -93,9 +98,6 @@ describe('otel_instrumentation.js', () => {
         }), { virtual: true });
         jestGlobal.doMock('@opentelemetry/auto-instrumentations-node', () => ({
             getNodeAutoInstrumentations: captured.getNodeAutoInstrumentations
-        }), { virtual: true });
-        jestGlobal.doMock('@sentry/node', () => ({
-            SentryContextManager: jestGlobal.fn()
         }), { virtual: true });
         jestGlobal.doMock('@opentelemetry/sdk-node', () => ({ NodeSDK: captured.NodeSDK }), { virtual: true });
         jestGlobal.doMock('@opentelemetry/exporter-trace-otlp-grpc', () => ({
@@ -263,37 +265,12 @@ describe('otel_instrumentation.js', () => {
         );
     });
 
-    test('MongoDB responseHook strips db.statement for non-find/aggregate operations on mongodb spans', () => {
-        const { MongoDBInstrumentation } = loadOtelInstrumentation();
-        const mongoConfig = MongoDBInstrumentation.mock.calls[0][0];
+    test('manual SDK path exports metrics through a single PeriodicExportingMetricReader in metricReaders', () => {
+        const { NodeSDK } = loadOtelInstrumentation();
+        const sdkConfig = NodeSDK.mock.calls[0][0];
 
-        const span = { attributes: { 'db.system': 'mongodb', 'db.operation': 'update', 'db.statement': '{"q":1}' } };
-        mongoConfig.responseHook(span);
-
-        expect(span.attributes['db.statement']).toBeUndefined();
-    });
-
-    test('MongoDB responseHook PRESERVES db.statement for find/aggregate operations', () => {
-        const { MongoDBInstrumentation } = loadOtelInstrumentation();
-        const mongoConfig = MongoDBInstrumentation.mock.calls[0][0];
-
-        const findSpan = { attributes: { 'db.system': 'mongodb', 'db.operation': 'find', 'db.statement': '{"q":1}' } };
-        mongoConfig.responseHook(findSpan);
-        expect(findSpan.attributes['db.statement']).toBe('{"q":1}');
-
-        const aggSpan = { attributes: { 'db.system': 'mongodb', 'db.operation': 'aggregate', 'db.statement': '{"q":2}' } };
-        mongoConfig.responseHook(aggSpan);
-        expect(aggSpan.attributes['db.statement']).toBe('{"q":2}');
-    });
-
-    test('MongoDB responseHook leaves db.statement alone when db.system is not "mongodb"', () => {
-        const { MongoDBInstrumentation } = loadOtelInstrumentation();
-        const mongoConfig = MongoDBInstrumentation.mock.calls[0][0];
-
-        const span = { attributes: { 'db.system': 'other', 'db.operation': 'update', 'db.statement': '{"q":1}' } };
-        mongoConfig.responseHook(span);
-
-        expect(span.attributes['db.statement']).toBe('{"q":1}');
+        expect(sdkConfig.metricReaders).toHaveLength(1);
+        expect(sdkConfig.metricReader).toBeUndefined();
     });
 
     test('auto-instrumentation path: when NODE_OPTIONS points at the autoinstrumentation loader, registers via getNodeAutoInstrumentations and does NOT start a second manual NodeSDK', () => {
@@ -329,9 +306,9 @@ describe('otel_instrumentation.js', () => {
  * Drives a real HTTP request through the real http instrumentation, as configured by
  * src/otel_instrumentation.js, and asserts the exported SERVER span carries process.pid.
  *
- * Only the external boundaries are mocked: the OTLP exporters, the NodeSDK start (so no collector
- * connection is attempted) and Sentry's context manager. The span is recorded by a real tracer
- * provider into an in-memory exporter.
+ * Only the external boundaries are mocked: the OTLP exporters and the NodeSDK start (so no
+ * collector connection is attempted). The span is recorded by a real tracer provider into an
+ * in-memory exporter. The same real instrumentations are used to check MongoDB span attributes.
  */
 describe('otel_instrumentation.js worker pid on server spans', () => {
     // jest.doMock registrations last for the whole file, so undo the ones the suite above made
@@ -353,6 +330,7 @@ describe('otel_instrumentation.js worker pid on server spans', () => {
         '@opentelemetry/sdk-metrics'
     ];
     let originalNodeOptions;
+    let sdkConfig;
     let httpInstrumentation;
     let httpModuleDefinition;
     let provider;
@@ -363,7 +341,6 @@ describe('otel_instrumentation.js worker pid on server spans', () => {
         originalNodeOptions = process.env.NODE_OPTIONS;
         delete process.env.NODE_OPTIONS;
         realModules.forEach((name) => jestGlobal.dontMock(name));
-        let sdkConfig;
         jestGlobal.doMock('@opentelemetry/sdk-node', () => ({
             NodeSDK: jestGlobal.fn().mockImplementation(function (config) {
                 sdkConfig = config;
@@ -376,7 +353,6 @@ describe('otel_instrumentation.js worker pid on server spans', () => {
         jestGlobal.doMock('@opentelemetry/exporter-metrics-otlp-grpc', () => ({
             OTLPMetricExporter: jestGlobal.fn()
         }));
-        jestGlobal.doMock('@sentry/node', () => ({ SentryContextManager: jestGlobal.fn() }));
 
         jestGlobal.isolateModules(() => {
             require('../../otel_instrumentation');
@@ -385,10 +361,9 @@ describe('otel_instrumentation.js worker pid on server spans', () => {
             (i) => i.instrumentationName === '@opentelemetry/instrumentation-http'
         );
 
-        const { NodeTracerProvider } = require('@opentelemetry/sdk-trace-node');
-        const { InMemorySpanExporter, SimpleSpanProcessor } = require('@opentelemetry/sdk-trace-base');
+        const { TracerProvider, InMemorySpanExporter, SimpleSpanProcessor } = require('@opentelemetry/sdk-trace');
         exporter = new InMemorySpanExporter();
-        provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+        provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] });
         httpInstrumentation.setTracerProvider(provider);
         // Jest's module loader bypasses the require hook OTel normally patches through, so apply
         // the instrumentation's own http patch to the core module directly.
@@ -428,5 +403,86 @@ describe('otel_instrumentation.js worker pid on server spans', () => {
         const serverSpans = getServerSpans();
         expect(serverSpans).toHaveLength(1);
         expect(serverSpans[0].attributes['process.pid']).toBe(process.pid);
+    });
+
+    /**
+     * Builds a MongoDB span's attributes with the real instrumentation configured by
+     * src/otel_instrumentation.js, then runs its responseHook the way a successful command does.
+     */
+    function attributesAfterResponseHook (operation, command) {
+        const mongoInstrumentation = sdkConfig.instrumentations.find(
+            (i) => i.instrumentationName === '@opentelemetry/instrumentation-mongodb'
+        );
+        const span = {
+            attributes: mongoInstrumentation._getSpanAttributes('fhir', 'Patient_4_0_0', 'localhost', '27017', command, operation)
+        };
+        mongoInstrumentation.getConfig().responseHook(span, { data: {} });
+        return span.attributes;
+    }
+
+    test.each([
+        ['insert', { insert: 'Patient_4_0_0', documents: [{ name: [{ family: 'Syntheticfamily' }], birthDate: '1900-01-01' }] }],
+        ['update', { update: 'Patient_4_0_0', updates: [{ q: { id: 'synthetic-id' }, u: { $set: { birthDate: '1900-01-01' } } }] }],
+        ['delete', { delete: 'Patient_4_0_0', deletes: [{ q: { id: 'synthetic-id' }, limit: 1 }] }]
+    ])('the MongoDB responseHook removes the statement from a %s span', (operation, command) => {
+        const attributes = attributesAfterResponseHook(operation, command);
+
+        expect(attributes['db.query.text']).toBeUndefined();
+        expect(JSON.stringify(attributes)).not.toMatch(/Syntheticfamily|1900-01-01|synthetic-id/);
+    });
+
+    test.each([
+        ['find', { find: 'Patient_4_0_0', filter: { id: 'synthetic-id' }, limit: 10 }],
+        ['aggregate', { aggregate: 'Patient_4_0_0', pipeline: [{ $match: { id: 'synthetic-id' } }] }]
+    ])('the MongoDB responseHook keeps the statement on a %s span', (operation, command) => {
+        const attributes = attributesAfterResponseHook(operation, command);
+
+        expect(attributes['db.query.text']).toBe(JSON.stringify(command));
+    });
+});
+
+/**
+ * Deployed pods get their OpenTelemetry SDK from the OTel operator's autoinstrumentation-nodejs
+ * image, which registers the global tracer and meter providers with its own bundled
+ * @opentelemetry/api. The API hands those globals only to callers whose minor version is the same
+ * or lower, so an app or library resolving a newer API minor silently gets no-op providers. Raise
+ * OPERATOR_INJECTED_API_VERSION only after the cluster's operator image bundles the newer API.
+ */
+describe('otel_instrumentation.js compatibility with the operator-injected OpenTelemetry API', () => {
+    const OPERATOR_INJECTED_API_VERSION = '1.9.0';
+    const GLOBAL_API_KEY = Symbol.for('opentelemetry.js.api.1');
+    let originalGlobal;
+
+    beforeEach(() => {
+        originalGlobal = globalThis[GLOBAL_API_KEY];
+    });
+
+    afterEach(() => {
+        if (originalGlobal === undefined) {
+            delete globalThis[GLOBAL_API_KEY];
+        } else {
+            globalThis[GLOBAL_API_KEY] = originalGlobal;
+        }
+    });
+
+    test.each([
+        ['the app', __filename],
+        ['@sentry/node', require.resolve('@sentry/node')],
+        ['@opentelemetry/instrumentation', require.resolve('@opentelemetry/instrumentation')],
+        ['@opentelemetry/auto-instrumentations-node', require.resolve('@opentelemetry/auto-instrumentations-node')]
+    ])('%s sees the tracer and meter providers registered by the operator SDK', (_name, fromFile) => {
+        const api = jestGlobal.requireActual(
+            require.resolve('@opentelemetry/api', { paths: [require('path').dirname(fromFile)] })
+        );
+        const operatorTracerProvider = { getTracer: jestGlobal.fn() };
+        const operatorMeterProvider = { getMeter: jestGlobal.fn() };
+        globalThis[GLOBAL_API_KEY] = {
+            version: OPERATOR_INJECTED_API_VERSION,
+            trace: operatorTracerProvider,
+            metrics: operatorMeterProvider
+        };
+
+        expect(api.trace.getTracerProvider()).toBe(operatorTracerProvider);
+        expect(api.metrics.getMeterProvider()).toBe(operatorMeterProvider);
     });
 });

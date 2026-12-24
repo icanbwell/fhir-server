@@ -46,7 +46,7 @@ module.exports = {
         '<rootDir>/src/tests/unit/operations/merge/merge.crossTenant.test.js',
         '<rootDir>/src/tests/unit/operations/subscription/subscription.crossTenant.test.js',
     ],
-    transformIgnorePatterns: ['node_modules/(?!(uuid|jose|@kubernetes/client-node|luxon|openid-client|oauth4webapi)/)'],
+    transformIgnorePatterns: ['node_modules/(?!(uuid|jose|@kubernetes/client-node|socks-proxy-agent|agent-base|content-type|luxon|openid-client|oauth4webapi)/)'],
     setupFiles: ['<rootDir>/jest/setEnvVars.js'],
     setupFilesAfterEnv: ['<rootDir>/jest/retryFailedTestFiles.js'],
     testTimeout: 30000,

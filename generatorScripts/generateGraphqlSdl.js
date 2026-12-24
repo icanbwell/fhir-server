@@ -1,8 +1,7 @@
 'use strict';
 
 const { buildSubgraphSchema, printSubgraphSchema } = require('@apollo/subgraph');
-const { loadFilesSync } = require('@graphql-tools/load-files');
-const { mergeTypeDefs } = require('@graphql-tools/merge');
+const { loadGraphqlTypeDefs } = require('../src/utils/loadGraphqlTypeDefs');
 const { join } = require('path');
 const fs = require('fs');
 
@@ -30,9 +29,8 @@ const isCheckMode = process.argv.includes('--check');
 let hasErrors = false;
 
 for (const { name, schemasDir, outputFile } of SCHEMAS) {
-    const typesArray = loadFilesSync(schemasDir, { recursive: true });
-    const typeDefs = mergeTypeDefs(typesArray);
-    const schema = buildSubgraphSchema({ typeDefs, resolvers: {} });
+    const typeDefs = loadGraphqlTypeDefs(schemasDir);
+    const schema = buildSubgraphSchema([{ typeDefs, resolvers: {} }]);
     const sdl = AUTO_GENERATED_HEADER + printSubgraphSchema(schema);
 
     if (isCheckMode) {

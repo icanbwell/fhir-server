@@ -30,9 +30,7 @@ const { EventLoopDelaySampler } = require('./utils/cluster/eventLoopDelaySampler
 /** How often the primary samples its own event-loop delay */
 const PRIMARY_EVENT_LOOP_DELAY_RESOLUTION_MS = 10;
 
-// Validates OpenTelemetry setup, which only this entrypoint (loaded via
-// --require=./src/otel_instrumentation.js) actually attempts.
-initSentry({ validateOpenTelemetry: true });
+initSentry();
 
 const numCPUs = process.env.WORKER_COUNT ? parseInt(process.env.WORKER_COUNT, 10) : 1;
 const isClustered = numCPUs > 1;
