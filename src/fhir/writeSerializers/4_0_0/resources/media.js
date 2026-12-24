@@ -199,7 +199,7 @@ class MediaSerializer extends BaseSerializer {
             }
             return this.#configCache['createdPeriod'];
         },
-        issued: null,
+        issued: () => ({ serializeFunction: 'serializeInstant' }),
         operator: () => {
             if (!this.#configCache['operator']) {
                 if (!ReferenceSerializer) {
@@ -453,7 +453,7 @@ class MediaSerializer extends BaseSerializer {
             }
             return this.#configCache['createdPeriod'];
         },
-        issued: null,
+        issued: () => ({ serializeFunction: 'serializeInstant' }),
         operator: () => {
             if (!this.#configCache['operator']) {
                 if (!ReferenceSerializer) {

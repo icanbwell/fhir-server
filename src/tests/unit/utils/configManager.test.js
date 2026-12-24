@@ -318,6 +318,34 @@ describe('ConfigManager', () => {
         });
     });
 
+    // ========== preSaveCodingIdUpdateResources ==========
+    describe('preSaveCodingIdUpdateResources', () => {
+        test.each([
+            [undefined, []],
+            ['', []],
+            ['Observation', ['Observation']],
+            ['Observation, Patient ,Resource', ['Observation', 'Patient', 'Resource']]
+        ])('parses %p as %p', (value, expected) => {
+            setEnv('PRE_SAVE_CODING_ID_UPDATE_RESOURCES', value);
+            expect(configManager.preSaveCodingIdUpdateResources).toEqual(expected);
+        });
+
+        test('returns the same list on repeated reads while the env value is unchanged', () => {
+            setEnv('PRE_SAVE_CODING_ID_UPDATE_RESOURCES', 'Observation,Patient');
+            const first = configManager.preSaveCodingIdUpdateResources;
+            expect(configManager.preSaveCodingIdUpdateResources).toBe(first);
+        });
+
+        test('reflects a change of the env value on the same instance', () => {
+            setEnv('PRE_SAVE_CODING_ID_UPDATE_RESOURCES', 'Observation');
+            expect(configManager.preSaveCodingIdUpdateResources).toEqual(['Observation']);
+            setEnv('PRE_SAVE_CODING_ID_UPDATE_RESOURCES', 'Patient');
+            expect(configManager.preSaveCodingIdUpdateResources).toEqual(['Patient']);
+            setEnv('PRE_SAVE_CODING_ID_UPDATE_RESOURCES', undefined);
+            expect(configManager.preSaveCodingIdUpdateResources).toEqual([]);
+        });
+    });
+
     // ========== supportLegacyIds ==========
     describe('supportLegacyIds', () => {
         test('defaults to true when not set', () => {

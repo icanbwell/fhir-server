@@ -176,7 +176,8 @@ Every operation runs these steps in this order:
 3. **Prepare body** (`_` fields)
 4. **Validate incoming**: checks on the body alone: the AuditEvent size limit and the pipe-in-id
    check, for every operation, then the schema check
-5. **Find existing**: load the stored doc
+5. **Find existing**: load the stored doc, in string form: its dates are write-serialized as
+   strings, except `meta.lastUpdated`, which stays a `Date`
 6. **Validate new resource**: the meta check for an item with no stored doc
 6a. **Delegated access check** (`delegatedAccessCheck`): for a request from a delegated user, once for
    the batch, refuse an item whose stored doc carries a sensitivity label the actor's Consent does
@@ -185,8 +186,9 @@ Every operation runs these steps in this order:
    nothing for any other caller. No profile can turn it off: a profile that lists
    it in `off` stops the boot
 6b. **Serialize**: write-serialize each body, in place, and give every reference its `_uuid`,
-   `_sourceId` and `_sourceAssigningAuthority`. A body with no `_sourceAssigningAuthority` yet (an
-   item with a UUID id) first gets it from the owner and source assigning authority handlers.
+   `_sourceId` and `_sourceAssigningAuthority`, and put its dates in string form. A body with no
+   `_sourceAssigningAuthority` yet (an item with a UUID id) first gets it from the owner and
+   source assigning authority handlers.
    PATCH and the admin operations turn it off: PATCH has no body, and the admin builders build
    their own documents
 7. **Access before build** (stored doc, and for PUT, POST, merge and import also the incoming
@@ -195,7 +197,8 @@ Every operation runs these steps in this order:
    with the stored doc, before the build. Every other operation turns it off
 8. **Build new doc**: the candidate of an update is write-serialized again once it is built, with
    its references enriched, because the merge and the patch apply only the FHIR fields of the body
-   to the stored doc, so a reference they add has no `_uuid` and one they change keeps the old one
+   to the stored doc, so a reference they add has no `_uuid` and one they change keeps the old one.
+   The candidate stays in string form
 9. **Validate result**: checks on the built doc, including `validateResourceAsync` (the Group
    member limit, the schema of the write-serialized doc, and Person.link)
 10. **Access on result** (`accessOnResult`): the access-tag change from the stored doc to the
@@ -203,7 +206,8 @@ Every operation runs these steps in this order:
    change in step 7
 11. **Attachments**
 12. **No-op check**
-13. **Write** (with concurrency)
+13. **Write** (with concurrency): the flush write-serializes each document's dates into `Date`s,
+    in place, before the operations go to Mongo, history and ClickHouse
 14. **Audit**
 15. **Respond**
 
@@ -1071,9 +1075,9 @@ today.
   check and the body check.
 - **More operation failures logged.** With the switch on, POST also logs an operation failure when
   there is no body, when the body is an array, when a validation call throws
-  (`validateResourceAsync`, for example the Person.link lookup or `DateColumnHandler`), when the
-  attachment transform fails, or when the base64 insert fails. The old path threw these before or
-  outside its failure logging. Only logging changes.
+  (`validateResourceAsync`, for example the Person.link lookup or the write serializer's date
+  handling), when the attachment transform fails, or when the base64 insert fails. The old path
+  threw these before or outside its failure logging. Only logging changes.
 - **GridFS file metadata.** GridFS files stored by a POST on the new path carry
   `metadata.resource_uuid` and `metadata.resource_sourceId`, as `$merge`'s files already do. Today
   POST's files have only `metadata.active: true`. Nothing in `src` reads these fields.

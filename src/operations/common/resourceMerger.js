@@ -9,7 +9,6 @@ const { getFirstElementOrNull } = require('../../utils/list.util');
 const { mergeObject } = require('../../utils/mergeHelper');
 const { IdentifierSystem } = require('../../utils/identifierSystem');
 const { SecurityTagSystem } = require('../../utils/securityTagSystem');
-const { DateColumnHandler } = require("../../preSaveHandlers/handlers/dateColumnHandler");
 const { GroupMemberMerger } = require('./groupMemberMerger');
 const { unchangedStoredEntries } = require('./groupMemberDedupe');
 const deepcopy = require('deepcopy');
@@ -341,7 +340,9 @@ class ResourceMerger {
     }
 
     /**
-     * Compares objects provided and returns patch to convert first object to second
+     * Compares objects provided and returns patch to convert first object to second. Operations on
+     * `/meta/lastUpdated` are dropped: it is not writable, so both sides hold the stored value, as
+     * two `Date` objects that `fast-json-patch` reports as different unless they are one object.
      * @param {CompareObjectsProp}
      * @returns {import('fast-json-patch').Operation[]}
      */
@@ -355,6 +356,8 @@ class ResourceMerger {
             (item) =>
                 item.path !== '/_id' &&
                 item.path !== '/id' &&
+                item.path !== '/meta/lastUpdated' &&
+                !item.path.startsWith('/meta/lastUpdated/') &&
                 !(
                     item.path.startsWith('/identifier') &&
                     item.value &&
@@ -605,16 +608,6 @@ class ResourceMerger {
             requestInfo,
             olderEntries: smartMerge ? unchangedStoredEntries(currentResource.member) : undefined
         });
-
-        // now create a patch between the document in db and the incoming document
-        // this returns an array of patchecurrentResources
-        /**
-         * @type {DateColumnHandler}
-         */
-        const dateColumnHandler = new DateColumnHandler();
-        dateColumnHandler.setFlag(true);
-        currentResourceWithAttachmentData = await dateColumnHandler.preSaveAsync({ resource: currentResourceWithAttachmentData });
-        mergedObject = await dateColumnHandler.preSaveAsync({ resource: mergedObject });
 
         let mergedForLeaves = resourceToMerge;
         if (keepMergedObject || (base64DataManager && base64DataManager.hasPointerInArray(currentResource))) {

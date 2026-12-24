@@ -72,7 +72,6 @@ const {QueryRewriterManager} = require('./queryRewriters/queryRewriterManager');
 const {IdEnrichmentProvider} = require('./enrich/providers/idEnrichmentProvider');
 const {IdentifierEnrichmentProvider} = require('./enrich/providers/identifierEnrichmentProvider');
 const {PatientProxyQueryRewriter} = require('./queryRewriters/rewriters/patientProxyQueryRewriter');
-const {DateColumnHandler} = require('./preSaveHandlers/handlers/dateColumnHandler');
 const {SourceIdColumnHandler} = require('./preSaveHandlers/handlers/sourceIdColumnHandler');
 const {GroupInvariantHandler} = require('./preSaveHandlers/handlers/groupInvariantHandler');
 const {UnclassifiedSensitivityTagHandler} = require('./preSaveHandlers/handlers/unclassifiedSensitivityTagHandler');
@@ -368,7 +367,6 @@ const createContainer = function () {
             new GroupInvariantHandler({ configManager: c.configManager }),
             // Note: Group.member array stripping is now handled in databaseBulkInserter
             // before preSaveManager is called, to ensure proper write ordering with ClickHouse
-            new DateColumnHandler(),
             new SourceIdColumnHandler(),
             new AccessColumnHandler(),
             new OwnerColumnHandler({ configManager: c.configManager }),

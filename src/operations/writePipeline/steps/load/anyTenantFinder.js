@@ -1,6 +1,7 @@
 const { assertTypeEquals, assertIsValid } = require('../../../../utils/assertType');
 const { DatabaseQueryFactory } = require('../../../../dataLayer/databaseQueryFactory');
 const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { STORED_DOCUMENT_SERIALIZE_CONTEXT } = require('../../../../fhir/dates/dateSerializeContexts');
 const { isUuid } = require('../../../../utils/uid.util');
 
 /**
@@ -47,7 +48,10 @@ class AnyTenantFinder {
         }
         const cursor = await databaseQueryManager.findAsync(findArgs);
         return (await cursor.toArrayAsync()).map(
-            (resource) => FhirResourceWriteSerializer.serialize({ obj: resource })
+            (resource) => FhirResourceWriteSerializer.serialize({
+                obj: resource,
+                context: STORED_DOCUMENT_SERIALIZE_CONTEXT
+            })
         );
     }
 }

@@ -22,6 +22,8 @@ const { BulkExportEventProducer } = require('../utils/bulkExportEventProducer');
 const { FhirResourceSerializer } = require('../fhir/fhirResourceSerializer');
 const { FhirResourceWriteSerializer } = require('../fhir/fhirResourceWriteSerializer');
 const { FhirResourceWriteNormalizeSerializer } = require('../fhir/fhirResourceWriteNormalizeSerializer');
+const { WRITE_ENRICHMENT } = require('../fhir/writeEnrichments');
+const { STORED_DOCUMENT_DATES_SERIALIZE_CONTEXT } = require('../fhir/dates/dateSerializeContexts');
 const deepcopy = require('deepcopy');
 
 class AdminExportManager {
@@ -225,7 +227,8 @@ class AdminExportManager {
                     ...(req.body?.meta && {
                         meta: { ...req.body.meta, source: req.body.meta.source ?? exportStatusResource.meta?.source }
                     })
-                }
+                },
+                context: { enrich: [WRITE_ENRICHMENT.DATES] }
             });
 
             const validationOperationOutcome = this.resourceValidator.validateResourceMetaSync(exportResource);
@@ -235,7 +238,10 @@ class AdminExportManager {
 
             let { updatedResource } = await this.resourceMerger.fastMergeResourceAsync({
                 requestInfo: requestInfo,
-                currentResource: exportStatusResource,
+                currentResource: FhirResourceWriteSerializer.serialize({
+                    obj: exportStatusResource,
+                    context: STORED_DOCUMENT_DATES_SERIALIZE_CONTEXT
+                }),
                 resourceToMerge: exportResource,
                 smartMerge: false,
                 incrementVersion: false

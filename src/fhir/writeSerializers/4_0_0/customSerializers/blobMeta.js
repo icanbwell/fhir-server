@@ -9,7 +9,7 @@ class BlobMetaSerializer extends BaseSerializer {
     fhirPropertyToSerializerMap = {
         hash: null,
         rawSize: null,
-        lastUpdated: null
+        lastUpdated: () => ({ serializeFunction: 'serializeBlobMetaLastUpdated' })
     };
 
     allPropertyToSerializerMap = this.fhirPropertyToSerializerMap;

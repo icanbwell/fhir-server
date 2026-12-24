@@ -107,8 +107,8 @@ class AppointmentResponseSerializer extends BaseSerializer {
             }
             return this.#configCache['appointment'];
         },
-        start: null,
-        end: null,
+        start: () => ({ serializeFunction: 'serializeInstant' }),
+        end: () => ({ serializeFunction: 'serializeInstant' }),
         participantType: () => {
             if (!this.#configCache['participantType']) {
                 if (!CodeableConceptSerializer) {
@@ -225,8 +225,8 @@ class AppointmentResponseSerializer extends BaseSerializer {
             }
             return this.#configCache['appointment'];
         },
-        start: null,
-        end: null,
+        start: () => ({ serializeFunction: 'serializeInstant' }),
+        end: () => ({ serializeFunction: 'serializeInstant' }),
         participantType: () => {
             if (!this.#configCache['participantType']) {
                 if (!CodeableConceptSerializer) {

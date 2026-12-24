@@ -153,7 +153,7 @@ class DocumentReferenceSerializer extends BaseSerializer {
             }
             return this.#configCache['subject'];
         },
-        date: null,
+        date: () => ({ serializeFunction: 'serializeInstant' }),
         author: () => {
             if (!this.#configCache['author']) {
                 if (!ReferenceSerializer) {
@@ -367,7 +367,7 @@ class DocumentReferenceSerializer extends BaseSerializer {
             }
             return this.#configCache['subject'];
         },
-        date: null,
+        date: () => ({ serializeFunction: 'serializeInstant' }),
         author: () => {
             if (!this.#configCache['author']) {
                 if (!ReferenceSerializer) {

@@ -108,7 +108,7 @@ class TaskOutputSerializer extends BaseSerializer {
         valueDateTime: null,
         valueDecimal: null,
         valueId: null,
-        valueInstant: null,
+        valueInstant: () => ({ serializeFunction: 'serializeInstant' }),
         valueInteger: null,
         valueMarkdown: null,
         valueOid: null,

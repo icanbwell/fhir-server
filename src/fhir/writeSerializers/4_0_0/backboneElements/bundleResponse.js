@@ -39,7 +39,7 @@ class BundleResponseSerializer extends BaseSerializer {
         status: null,
         location: null,
         etag: null,
-        lastModified: null,
+        lastModified: () => ({ serializeFunction: 'serializeInstant' }),
         outcome: () => {
             if (!this.#configCache['outcome']) {
                 if (!ResourceContainerSerializer) {

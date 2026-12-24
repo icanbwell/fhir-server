@@ -126,7 +126,7 @@ class AuditEventSerializer extends BaseSerializer {
             }
             return this.#configCache['period'];
         },
-        recorded: null,
+        recorded: () => ({ serializeFunction: 'serializeInstant' }),
         outcome: null,
         outcomeDesc: null,
         purposeOfEvent: () => {
@@ -280,7 +280,7 @@ class AuditEventSerializer extends BaseSerializer {
             }
             return this.#configCache['period'];
         },
-        recorded: null,
+        recorded: () => ({ serializeFunction: 'serializeInstant' }),
         outcome: null,
         outcomeDesc: null,
         purposeOfEvent: () => {

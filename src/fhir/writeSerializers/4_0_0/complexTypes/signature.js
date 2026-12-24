@@ -38,7 +38,7 @@ class SignatureSerializer extends BaseSerializer {
             }
             return this.#configCache['type'];
         },
-        when: null,
+        when: () => ({ serializeFunction: 'serializeInstant' }),
         who: () => {
             if (!this.#configCache['who']) {
                 if (!ReferenceSerializer) {

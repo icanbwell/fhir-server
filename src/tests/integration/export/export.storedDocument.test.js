@@ -119,6 +119,32 @@ describe('ExportStatus stored document', () => {
         expect(after.meta.source).toStrictEqual(before.meta.source);
     });
 
+    test('an unchanged admin update that sends an instant extension value again writes no new version', async () => {
+        const { request, exportStatusId, collection } = await createExport();
+        const before = await collection.findOne({ _uuid: exportStatusId });
+        const putAsync = () =>
+            request
+                .put(`/admin/ExportStatus/${exportStatusId}`)
+                .set(getHeaders('admin/*.* user/*.* access/*.*'))
+                .send({
+                    resourceType: 'ExportStatus',
+                    id: exportStatusId,
+                    meta: { source: before.meta.source, security: before.meta.security },
+                    status: 'in-progress',
+                    extension: [
+                        { url: 'http://example.com/checked', valueInstant: '2020-01-01T00:00:00Z' }
+                    ]
+                })
+                .expect(200);
+
+        await putAsync();
+        await putAsync();
+
+        const after = await collection.findOne({ _uuid: exportStatusId });
+        expect(after.meta.versionId).toStrictEqual('2');
+        expect(after.extension[0].valueInstant).toStrictEqual(new Date('2020-01-01T00:00:00.000Z'));
+    });
+
     test('admin search with _elements projects ExportStatus properties', async () => {
         const { request, exportStatusId } = await createExport();
 

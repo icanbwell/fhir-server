@@ -36,7 +36,7 @@ class DeviceMetricCalibrationSerializer extends BaseSerializer {
         },
         type: null,
         state: null,
-        time: null
+        time: () => ({ serializeFunction: 'serializeInstant' })
     };
 
     allPropertyToSerializerMap = this.fhirPropertyToSerializerMap;

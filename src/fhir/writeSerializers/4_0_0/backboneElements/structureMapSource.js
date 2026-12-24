@@ -100,7 +100,7 @@ class StructureMapSourceSerializer extends BaseSerializer {
         defaultValueDateTime: null,
         defaultValueDecimal: null,
         defaultValueId: null,
-        defaultValueInstant: null,
+        defaultValueInstant: () => ({ serializeFunction: 'serializeInstant' }),
         defaultValueInteger: null,
         defaultValueMarkdown: null,
         defaultValueOid: null,

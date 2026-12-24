@@ -2,6 +2,8 @@ const deepcopy = require('deepcopy');
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { DatabaseBulkLoader } = require('../../../../dataLayer/databaseBulkLoader');
 const { DatabaseQueryFactory } = require('../../../../dataLayer/databaseQueryFactory');
+const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { STORED_DOCUMENT_SERIALIZE_CONTEXT } = require('../../../../fhir/dates/dateSerializeContexts');
 const { WriteItem } = require('../../writeItem');
 const { WriteContext } = require('../../writeContext');
 
@@ -59,7 +61,8 @@ class BulkPreloadLoader {
     /**
      * Returns the stored document for the resource, or null. A cache miss for a resource type that
      * was loaded means the resource doesn't exist; only when the type wasn't loaded does it query
-     * the database by `_uuid`.
+     * the database by `_uuid`, and serializes what it finds as a stored document loaded for a
+     * write, with its dates in the string form, as the bulk load does.
      * @param {Object} resource
      * @param {string} requestId
      * @param {string} base_version
@@ -82,9 +85,10 @@ class BulkPreloadLoader {
             resourceType: resource.resourceType,
             base_version
         });
-        return await databaseQueryManager.fastFindOneAsync({
+        const found = await databaseQueryManager.fastFindOneAsync({
             query: { _uuid: resource._uuid.toString() }
         });
+        return FhirResourceWriteSerializer.serialize({ obj: found, context: STORED_DOCUMENT_SERIALIZE_CONTEXT });
     }
 }
 

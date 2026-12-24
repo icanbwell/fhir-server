@@ -1,4 +1,11 @@
-const { commonBeforeEach, commonAfterEach, getHeaders, createTestRequest, getToken } = require('../common');
+const {
+    commonBeforeEach,
+    commonAfterEach,
+    getHeaders,
+    createTestRequest,
+    getToken,
+    getTestContainer
+} = require('../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
 const validParametersBody = {
@@ -104,6 +111,21 @@ describe('Import Tests', () => {
         expect(getResp.body.resourceType).toBe('Task');
         expect(getResp.body.id).toBe('import-job-001');
         expect(getResp.body.status).toBe('requested');
+    });
+
+    test('with the field-type date rule off, the stored Task keeps authoredOn as an ISO string', async () => {
+        const request = await createTestRequest();
+
+        await request
+            .post('/4_0_0/$import')
+            .send(validParametersBody)
+            .set(getHeaders())
+            .expect(202);
+
+        const db = await getTestContainer().mongoDatabaseManager.getClientDbAsync();
+        const stored = await db.collection('Task_4_0_0').findOne({ id: 'import-job-001' });
+        expect(typeof stored.authoredOn).toBe('string');
+        expect(new Date(stored.authoredOn).toISOString()).toBe(stored.authoredOn);
     });
 
     test('duplicate import id returns 400', async () => {

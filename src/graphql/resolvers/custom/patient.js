@@ -1,9 +1,29 @@
+const deepcopy = require('deepcopy');
 const { RemoveOperation } = require('../../../operations/remove/remove');
 const { MergeOperation } = require('../../../operations/merge/merge');
 const { assertTypeEquals, assertIsValid } = require('../../../utils/assertType');
 const { R4ArgsParser } = require('../../../operations/query/r4ArgsParser');
-const { DateColumnHandler } = require('../../../preSaveHandlers/handlers/dateColumnHandler');
 const { NotFoundError, BadRequestError } = require('../../../utils/httpErrors');
+const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
+const { STORED_DOCUMENT_DATES_SERIALIZE_CONTEXT } = require('../../../fhir/dates/dateSerializeContexts');
+const { DATE_FORM } = require('../../../fhir/dates/dateForm');
+const { toDateForm } = require('../../../fhir/dates/instantValue');
+
+/**
+ * Returns a copy of a patient read from the database in the form of a request body: every date an
+ * ISO string, the root `meta.lastUpdated` included, so the `$merge` it is sent to checks it
+ * against the FHIR schema as it checks a body a client sends. The patient itself is not modified.
+ * @param {Object} patient
+ * @returns {Object}
+ */
+function toRequestBodyForm (patient) {
+    const body = deepcopy(patient);
+    FhirResourceWriteSerializer.serialize({ obj: body, context: STORED_DOCUMENT_DATES_SERIALIZE_CONTEXT });
+    if (body.meta?.lastUpdated) {
+        body.meta.lastUpdated = toDateForm(body.meta.lastUpdated, DATE_FORM.STRING);
+    }
+    return body;
+}
 
 /**
  method to match general practitioners to an id and remove from the provided list
@@ -1380,7 +1400,7 @@ module.exports = {
                     // descriptive instead of being redacted as a 500.
                     throw new NotFoundError(`Patient not found ${args.patientId}`);
                 }
-                let patientToChange = patients[0];
+                const patientToChange = patients[0];
                 /**
                  * @type {FhirRequestInfo}
                  */
@@ -1436,11 +1456,7 @@ module.exports = {
                     ];
                 }
 
-                const dateColumnHandler = new DateColumnHandler();
-                dateColumnHandler.setFlag(true);
-                patientToChange = await dateColumnHandler.preSaveAsync({ resource: patientToChange });
-
-                requestInfo.body = [patientToChange];
+                requestInfo.body = [toRequestBodyForm(patientToChange)];
 
                 /**
                  * @type {MergeOperation}
