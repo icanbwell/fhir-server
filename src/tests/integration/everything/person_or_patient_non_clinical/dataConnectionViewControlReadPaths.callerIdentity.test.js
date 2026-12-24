@@ -195,8 +195,6 @@ describe('dataConnectionViewControl Consent on REST search/read and GraphQL v1',
         });
     });
 
-    // A user whose Person does not exist yet (e.g. a newly provisioned token) has no owner to decide
-    // enrollment by and nothing for a Consent to hide, so reads behave as with view control off.
     describe('caller has no Person record', () => {
         const MISSING_PERSON_PAYLOAD = {
             ...USER_PAYLOAD,
@@ -205,65 +203,21 @@ describe('dataConnectionViewControl Consent on REST search/read and GraphQL v1',
         };
         const headers = () => getHeadersWithCustomPayload(MISSING_PERSON_PAYLOAD);
         const graphqlHeaders = () => getCustomGraphQLHeaders(MISSING_PERSON_PAYLOAD);
-        const httpOk = (resp) => expect(resp.status).toBe(200);
-        const graphqlOk = (resp) => {
-            expect(resp.status).toBe(200);
-            expect(resp.body.errors).toBeUndefined();
-        };
-        // a successful tool call leaves isError unset
-        const mcpOk = (resp) => {
-            const { result } = parseMcpRpcResponse(resp);
-            expect(result).toBeDefined();
-            expect(result.isError).not.toBe(true);
-        };
 
         test.each([
-            ['REST search', (r) => r.get('/4_0_0/CarePlan').set(headers()), httpOk],
-            ['REST streaming search', (r) => r.get('/4_0_0/CarePlan?_streamResponse=1').set(headers()), httpOk],
-            ['GraphQL v1', () => gqlV1('query { carePlan { entry { resource { id } } } }', graphqlHeaders()), graphqlOk],
+            ['REST search', (r) => r.get('/4_0_0/CarePlan').set(headers())],
+            ['REST streaming search', (r) => r.get('/4_0_0/CarePlan?_streamResponse=1').set(headers())],
+            ['GraphQL v1', () => gqlV1('query { carePlan { entry { resource { id } } } }', graphqlHeaders())],
             ['GraphQL v2', (r) => r.post('/4_0_0/$graphqlv2')
                 .send({ operationName: null, variables: {}, query: 'query { carePlans { entry { resource { id } } } }' })
-                .set(graphqlHeaders()), graphqlOk],
-            ['/mcp', async (r) => (await callMcpTool(
-                r, headers().Authorization.replace(/^Bearer /, ''), 'search_care_plan', {}
-            )).resp, mcpOk]
-        ])('a user token of an enrolled deployment gets an empty result, not an error: %s', async (_name, send, assertOk) => {
+                .set(graphqlHeaders())],
+            ['/mcp', (r) => r.post('/mcp')
+                .set({ ...headers(), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' })
+                .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_care_plan', arguments: {} } })]
+        ])('a user token is refused with 401: %s', async (_name, send) => {
             await seed();
             const resp = await send(request);
-            assertOk(resp);
-            // the user is linked to no Patient, so no CarePlan is theirs to see
-            const body = String(resp.text);
-            expect(body).not.toContain(BLOCKED);
-            expect(body).not.toContain(UNBLOCKED);
-            expect(body).not.toContain(UNBLOCKED_UUID);
-        });
-    });
-
-    describe('caller has no Person record but an active Consent names that Person', () => {
-        const MISSING_PERSON_ID = '0d6b1c1e-0000-5000-8000-000000000000';
-        const headers = () => getHeadersWithCustomPayload({
-            ...USER_PAYLOAD,
-            clientFhirPersonId: MISSING_PERSON_ID,
-            clientFhirPatientId: '0d6b1c1e-0000-5000-8000-000000000001'
-        });
-
-        // Pins today's behavior: the lookup does not search the Consent for a Person it cannot find, and
-        // with default config the user's patient scope holds only the proxy id, so nothing is returned.
-        test('REST search returns nothing and runs no Consent search', async () => {
-            const consent = consentBlocking([`CarePlan/${BLOCKED_UUID}`]);
-            consent.patient = { reference: `Patient/person.${MISSING_PERSON_ID}` };
-            consent.id = '0d6b1c1e-0000-5000-8000-000000000002';
-            await seed();
-            await merge('Consent', consent);
-            const spy = jestObj.spyOn(PatientDataViewControlManager.prototype, 'getConsentAsync');
-            try {
-                const resp = await request.get('/4_0_0/CarePlan').set(headers());
-                expect(resp.status).toBe(200);
-                expect(idsOf(resp.body)).toEqual([]);
-                expect(spy).not.toHaveBeenCalled();
-            } finally {
-                spy.mockRestore();
-            }
+            expect(resp.status).toBe(401);
         });
     });
 

@@ -4,7 +4,8 @@ const condition1Resource = require('./fixtures/Condition/condition1.json');
 const resourceStructure = require('./fixtures/Resource/resource.json');
 
 const {
- commonBeforeEach, commonAfterEach, createTestRequest, getHeadersWithCustomPayload, getHeaders, getTestContainer,
+ commonBeforeEach,
+    createCallerPersonsAsync, commonAfterEach, createTestRequest, getHeadersWithCustomPayload, getHeaders, getTestContainer,
     mockHttpContext
 } = require('../../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
@@ -49,6 +50,7 @@ describe('Condition Tests', () => {
     let requestId;
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson', 'person1');
         requestId = mockHttpContext();
     });
 

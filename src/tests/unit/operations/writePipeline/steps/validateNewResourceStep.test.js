@@ -1,6 +1,7 @@
 const { describe, test, expect, jest } = require('@jest/globals');
 const { ConfigManager } = require('../../../../../utils/configManager');
 const { ResourceValidator } = require('../../../../../operations/common/resourceValidator');
+const { PatientWriteRestrictions } = require('../../../../../operations/security/patientWriteRestrictions');
 const { RemoteFhirValidator } = require('../../../../../utils/remoteFhirValidator');
 const { DatabaseQueryFactory } = require('../../../../../dataLayer/databaseQueryFactory');
 const { DatabaseUpdateFactory } = require('../../../../../dataLayer/databaseUpdateFactory');
@@ -13,13 +14,23 @@ const { WRITE_FAILURE_STAGE } = require('../../../../../operations/writePipeline
 /**
  * Builds a `ResourceValidator` with the real config and scopes manager; it reaches no database.
  */
+/**
+ * PatientWriteRestrictions that allow every write
+ */
+function createPatientWriteRestrictions () {
+    const restrictions = Object.create(PatientWriteRestrictions.prototype);
+    restrictions.validateAsync = async () => null;
+    return restrictions;
+}
+
 const buildResourceValidator = () => new ResourceValidator({
     configManager: new ConfigManager(),
     remoteFhirValidator: Object.create(RemoteFhirValidator.prototype),
     databaseQueryFactory: Object.create(DatabaseQueryFactory.prototype),
     databaseUpdateFactory: Object.create(DatabaseUpdateFactory.prototype),
     scopesManager: Object.create(ScopesManager.prototype),
-    patientFilterManager: Object.create(PatientFilterManager.prototype)
+    patientFilterManager: Object.create(PatientFilterManager.prototype),
+    patientWriteRestrictions: createPatientWriteRestrictions()
 });
 
 /**

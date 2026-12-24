@@ -106,6 +106,10 @@ services:
       # REST operations a delegated Organization actor may call (<ResourceType>:<operation>, * = any type)
       DELEGATED_ORGANIZATION_ACTOR_ALLOWED_OPERATIONS: 'Person:everything'
       UNCLASSIFIED_TAGGING_RESOURCES: 'AllergyIntolerance,Appointment,CarePlan,ChargeItem,Claim,ClaimResponse,ClinicalImpression,Condition,DeviceRequest,DiagnosticReport,DocumentReference,Encounter,ExplanationOfBenefit,FamilyMemberHistory,Goal,ImagingStudy,Immunization,Invoice,MeasureReport,MedicationAdministration,MedicationDispense,MedicationRequest,MedicationStatement,Observation,Procedure,QuestionnaireResponse,RiskAssessment,ServiceRequest,Specimen'
+      # Restrictions on patient-token and Person writes, enforced here; when unset they are only logged
+      BLOCK_PATIENT_SCOPE_PERSON_CREATE: 'true'
+      BLOCK_PROXY_PATIENT_PERSON_LINK: 'true'
+      ENFORCE_PATIENT_SCOPE_ALL_PATIENT_REFERENCES: 'true'
       # ClickHouse configuration
       ENABLE_CLICKHOUSE: '1'
       CLICKHOUSE_HOST: 'http://clickhouse'

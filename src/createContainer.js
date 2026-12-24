@@ -117,6 +117,7 @@ const {ProfileUrlMapper} = require('./utils/profileMapper');
 const {ReferenceQueryRewriter} = require('./queryRewriters/rewriters/referenceQueryRewriter');
 const {ChainedSearchQueryRewriter} = require('./queryRewriters/rewriters/chainedSearchQueryRewriter');
 const {GroupMemberQueryRewriter} = require('./queryRewriters/rewriters/groupMemberQueryRewriter');
+const { PatientWriteRestrictions } = require('./operations/security/patientWriteRestrictions');
 const {PatientScopeManager} = require('./operations/security/patientScopeManager');
 const {WriteAllowedByScopesValidator} = require('./operations/merge/validators/writeAllowedByScopesValidator');
 const {PatientQueryCreator} = require('./operations/common/patientQueryCreator');
@@ -151,6 +152,7 @@ const {SummaryOperation} = require("./operations/summary/summary");
 const {CustomTracer} = require('./utils/customTracer');
 const {MyJwtStrategy} = require("./strategies/jwt.bearer.strategy");
 const {READ, DELETE} = require('./constants').OPERATIONS;
+const { CallerPersonLoader } = require('./utils/callerPersonLoader');
 const {AuthService} = require("./strategies/authService");
 const {WellKnownConfigurationManager} = require("./utils/wellKnownConfiguration/wellKnownConfigurationManager");
 const { PatientDataViewControlManager } = require('./utils/patientDataViewController');
@@ -417,6 +419,11 @@ const createContainer = function () {
             profileUrlMapper: c.profileUrlMapper
         }
     ));
+    container.register('patientWriteRestrictions', (c) => new PatientWriteRestrictions({
+        configManager: c.configManager,
+        patientScopeManager: c.patientScopeManager,
+        patientFilterManager: c.patientFilterManager
+    }));
     container.register('resourceValidator', (c) => new ResourceValidator(
         {
             configManager: c.configManager,
@@ -424,7 +431,8 @@ const createContainer = function () {
             databaseQueryFactory: c.databaseQueryFactory,
             databaseUpdateFactory: c.databaseUpdateFactory,
             scopesManager: c.scopesManager,
-            patientFilterManager: c.patientFilterManager
+            patientFilterManager: c.patientFilterManager,
+            patientWriteRestrictions: c.patientWriteRestrictions
         }
     ));
     container.register('fhirLoggingManager', (c) => new FhirLoggingManager({
@@ -1915,9 +1923,14 @@ const createContainer = function () {
         ({
             configManager: c.configManager,
             wellKnownConfigurationManager: c.wellKnownConfigurationManager,
-            delegatedAccessRulesManager: c.delegatedAccessRulesManager
+            delegatedAccessRulesManager: c.delegatedAccessRulesManager,
+            callerPersonLoader: c.callerPersonLoader
         });
     });
+
+    container.register('callerPersonLoader', (c) => new CallerPersonLoader({
+        databaseQueryFactory: c.databaseQueryFactory
+    }));
 
     container.register('jwt_strategy', (c) => {
         return new MyJwtStrategy(

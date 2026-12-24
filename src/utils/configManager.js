@@ -2139,6 +2139,32 @@ class ConfigManager {
         return isTrue(env.ENFORCE_PERSON_LINK_ASSURANCE_MINIMUM);
     }
 
+    /**
+     * When true, a patient token can add or remove, in a resource's patient field, only references
+     * to patients it can access. When false, such a write is only logged.
+     * @return {boolean}
+     */
+    get enforcePatientScopeAllPatientReferences() {
+        return isTrue(env.ENFORCE_PATIENT_SCOPE_ALL_PATIENT_REFERENCES);
+    }
+
+    /**
+     * When true, a patient token cannot create a Person. When false, such a write is only logged.
+     * @return {boolean}
+     */
+    get blockPatientScopePersonCreate() {
+        return isTrue(env.BLOCK_PATIENT_SCOPE_PERSON_CREATE);
+    }
+
+    /**
+     * When true, no token can add a proxy patient link to a Person. When false, such a write is
+     * only logged.
+     * @return {boolean}
+     */
+    get blockProxyPatientPersonLink() {
+        return isTrue(env.BLOCK_PROXY_PATIENT_PERSON_LINK);
+    }
+
     get dataSharingAccessCodes() {
         return this._parseCommaSeparatedList(
             env.DATA_SHARING_ACCESS_CONSENT_CODES,

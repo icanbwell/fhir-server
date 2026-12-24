@@ -13,6 +13,7 @@ const {
     commonBeforeEach,
     commonAfterEach,
     createTestRequest,
+    createCallerPersonsAsync,
     getHeaders,
     getTestContainer,
     mockHttpContext
@@ -459,6 +460,7 @@ describe('Binary history read from ClickHouse matches MongoDB, including S3-held
         ['tenant access scope', 'user/*.read access/test.read'],
         ['patient scope', 'patient/*.read']
     ])('%s: history is refused by both stores', async (_name, scope) => {
+        await createCallerPersonsAsync('clientFhirPerson');
         const request = await createTestRequest(registerMockClients);
         const container = getTestContainer();
         const id = 'binary-ch-scope';

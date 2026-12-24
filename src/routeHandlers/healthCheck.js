@@ -20,7 +20,8 @@ module.exports.handleHealthCheck = async (fnGetContainer, req, res) => {
         {
             configManager: configManager,
             wellKnownConfigurationManager: container.wellKnownConfigurationManager,
-            delegatedAccessRulesManager: container.delegatedAccessRulesManager
+            delegatedAccessRulesManager: container.delegatedAccessRulesManager,
+            callerPersonLoader: container.callerPersonLoader
         }
     );
     try {

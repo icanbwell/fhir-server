@@ -36,6 +36,7 @@ const withOversizedNames = (resource) => {
  */
 const ENVIRONMENT_KEYS = [
     'ENABLE_BULK_IMPORT',
+    'ENFORCE_PATIENT_SCOPE_ALL_PATIENT_REFERENCES',
     'BULK_IMPORT_ALLOWED_S3_BUCKETS',
     'ENABLE_EVENTS_KAFKA_V2',
     'BULK_IMPORT_BATCH_SIZE',
@@ -62,6 +63,8 @@ const registerImportTestHooks = () => {
     );
 
     beforeEach(async () => {
+        // $import refuses patient scopes, so the identity these events carry never meets the write rules
+        delete process.env.ENFORCE_PATIENT_SCOPE_ALL_PATIENT_REFERENCES;
         process.env.ENABLE_BULK_IMPORT = '1';
         process.env.BULK_IMPORT_ALLOWED_S3_BUCKETS = 'allowed-bucket';
         process.env.ENABLE_EVENTS_KAFKA_V2 = '1';

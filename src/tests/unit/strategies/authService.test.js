@@ -29,12 +29,22 @@ const { ScopesManager } = require('../../../operations/security/scopesManager');
 const { PatientFilterManager } = require('../../../fhir/patientFilterManager');
 const { WellKnownConfigurationManager } = require('../../../utils/wellKnownConfiguration/wellKnownConfigurationManager');
 const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
+const { CallerPersonLoader } = require('../../../utils/callerPersonLoader');
 const { logError, logWarn, logInfo } = require('../../../operations/common/logging');
 const superagent = require('superagent');
 
 function createMockInstance(ClassType) {
     const instance = Object.create(ClassType.prototype);
     return instance;
+}
+
+/**
+ * A CallerPersonLoader that finds a Person for every caller
+ */
+function createCallerPersonLoader () {
+    const loader = Object.create(CallerPersonLoader.prototype);
+    loader.loadAsync = async () => ({});
+    return loader;
 }
 
 describe('AuthService', () => {
@@ -78,7 +88,8 @@ describe('AuthService', () => {
         authService = new AuthService({
             configManager: mockConfigManager,
             wellKnownConfigurationManager: mockWellKnownConfigManager,
-            delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+            callerPersonLoader: createCallerPersonLoader()
         });
     });
 
@@ -94,7 +105,8 @@ describe('AuthService', () => {
             const svc = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             expect(svc.requestTimeout).toBe(30000);
         });
@@ -112,7 +124,8 @@ describe('AuthService', () => {
             const authService2 = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             expect(AuthService.jwksCache).toBeDefined();
             expect(AuthService.userInfoCache).toBeDefined();
@@ -126,7 +139,8 @@ describe('AuthService', () => {
             const svc = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             expect(svc.cidCheckIssuer).toBe('http://myissuer.com');
             expect(svc.cidCheckClientIds).toEqual(['cid-1', 'cid-2']);
@@ -139,7 +153,8 @@ describe('AuthService', () => {
             const svc = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             expect(svc.audienceWhitelist).toEqual(['aud-1', 'aud-2']);
         });
@@ -153,7 +168,8 @@ describe('AuthService', () => {
             const svc = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             expect(svc.allTenantAccessAllowedIssuers).toEqual(['iss-1']);
             expect(svc.allTenantAccessAllowedClients).toEqual(['iss-1|cid-1']);
@@ -167,7 +183,8 @@ describe('AuthService', () => {
             const svc = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             expect(svc.audienceBlacklist).toEqual(['aud-1', 'aud-2']);
         });
@@ -227,7 +244,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = await authService.getExternalJwksAsync();
             expect(result).toEqual([{ kid: 'key1' }]);
@@ -241,7 +259,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = await authService.getExternalJwksAsync();
             expect(mockWellKnownConfigManager.getJwksUrlsAsync).toHaveBeenCalled();
@@ -256,7 +275,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = await authService.getExternalJwksAsync();
             expect(result).toEqual([]);
@@ -269,7 +289,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = await authService.getExternalJwksAsync();
             // Both return {keys: [{kid: 'key1'}]} so we get two keys flattened
@@ -285,7 +306,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             // getJwksByUrlAsync now rejects on infra failure rather than swallowing to
             // {keys: []}, so getExternalJwksAsync must propagate that failure too,
@@ -313,7 +335,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = await authService.getExternalJwksAsync();
             expect(result).toEqual([{ kid: 'key1' }]);
@@ -337,7 +360,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             // Only when EVERY configured provider fails (zero usable keys) should this
             // surface a transient/503 error.
@@ -369,7 +393,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             await expect(
@@ -384,7 +409,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = await authService.getExternalJwksAsync();
             expect(result).toEqual([{ kid: 'key1' }]);
@@ -453,7 +479,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = authService.getFieldsFromToken({ scp: 'user/*.read patient/Patient.read' });
             expect(result.scope).toContain('user/*.read');
@@ -465,7 +492,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = authService.getFieldsFromToken({ scope: 'user/*.read', preferred_username: 'custom-user' });
             expect(result.username).toBe('custom-user');
@@ -476,7 +504,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = authService.getFieldsFromToken({ scope: 'user/*.read', sub: 'my-sub' });
             expect(result.subject).toBe('my-sub');
@@ -487,7 +516,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = authService.getFieldsFromToken({ scope: 'user/*.read', cid: 'custom-cid' });
             expect(result.clientId).toBe('custom-cid');
@@ -498,7 +528,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = authService.getFieldsFromToken({
                 scope: 'user/*.read',
@@ -513,7 +544,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = authService.getFieldsFromToken({ groups: 'patient/Patient.read' });
             expect(result.scope).toBe('patient/Patient.read');
@@ -527,7 +559,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = authService.getFieldsFromToken({
                 scope: 'myapp:user/*.read myapp:patient/Patient.read'
@@ -543,7 +576,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = authService.getFieldsFromToken({ scope: 'user/*.read' });
             expect(result.scope).toBe('user/*.read');
@@ -562,7 +596,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
             const result = authService.getFieldsFromToken({ scope: 'short:user/*.read' });
             expect(result.scope).toBe('user/*.read');
@@ -743,11 +778,11 @@ describe('AuthService', () => {
                 ['client id is missing and only the client list is set', [], [allowedPair], 'user/*.* access/*.*', selfIssuer, undefined, false],
                 ['scope has only a tenant-scoped access code', [allowedIssuer], [], 'user/*.* access/client.*', selfIssuer, 'self-registered', true],
                 ['scope has no access scope', [allowedIssuer], [], 'user/Patient.read', selfIssuer, 'self-registered', true]
-            ])('when %s', (_name, issuers, clients, scope, iss, clientId, expectedAllowed) => {
+            ])('when %s', async (_name, issuers, clients, scope, iss, clientId, expectedAllowed) => {
                 authService.allTenantAccessAllowedIssuers = issuers;
                 authService.allTenantAccessAllowedClients = clients;
                 const done = jest.fn();
-                authService.processUserInfo({
+                await authService.processUserInfo({
                     username: 'u',
                     subject: 's',
                     isUser: false,
@@ -764,9 +799,9 @@ describe('AuthService', () => {
             });
         });
 
-        test('calls done with user info for non-user token', () => {
+        test('calls done with user info for non-user token', async () => {
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: false,
@@ -782,9 +817,9 @@ describe('AuthService', () => {
             );
         });
 
-        test('rejects user token with missing required fields', () => {
+        test('rejects user token with missing required fields', async () => {
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -796,9 +831,9 @@ describe('AuthService', () => {
             expect(done).toHaveBeenCalledWith(null, false, { reason: 'missing_required_jwt_field' });
         });
 
-        test('accepts user token with all required fields', () => {
+        test('accepts user token with all required fields', async () => {
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -829,9 +864,9 @@ describe('AuthService', () => {
             );
         });
 
-        test('sets managingOrganizationId from optional field', () => {
+        test('sets managingOrganizationId from optional field', async () => {
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -858,18 +893,19 @@ describe('AuthService', () => {
             );
         });
 
-        test('processes delegated actor when enableDelegatedAccessDetection is true', () => {
+        test('processes delegated actor when enableDelegatedAccessDetection is true', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -915,7 +951,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
@@ -957,7 +994,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
@@ -1029,7 +1067,8 @@ describe('AuthService', () => {
                 authService = new AuthService({
                     configManager: mockConfigManager,
                     wellKnownConfigurationManager: mockWellKnownConfigManager,
-                    delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                    delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                    callerPersonLoader: createCallerPersonLoader()
                 });
                 const done = jest.fn();
                 await authService.processUserInfo({
@@ -1145,7 +1184,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
@@ -1194,7 +1234,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
@@ -1239,7 +1280,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
@@ -1287,7 +1329,8 @@ describe('AuthService', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
@@ -1312,23 +1355,19 @@ describe('AuthService', () => {
             expect(done).not.toHaveBeenCalled();
         });
 
-        test('does not touch delegatedAccessRulesManager for a bare v3-ActReason entitlement, and stays synchronous', () => {
+        test('does not touch delegatedAccessRulesManager for a bare v3-ActReason entitlement', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
-            // Deliberately not awaited: a bare-code entitlement must still call done() in the
-            // same tick, without ever touching delegatedAccessRulesManager. This is what lets
-            // every other synchronous test in this file keep passing unmodified now that
-            // processUserInfo is declared `async` -- the await introduced here must
-            // only ever be reached on the Consent-reference branch above.
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -1359,19 +1398,20 @@ describe('AuthService', () => {
         test.each([
             ['only a purpose code', ['FAMRQT'], ['FAMRQT']],
             ['a purpose code and entries that are not strings', ['FAMRQT', 42, null], ['FAMRQT', 42, null]]
-        ])('keeps a RelatedPerson token\'s entitlements on the actor without reading a Consent when they hold %s', (_label, entitlements, purposeOfUse) => {
+        ])('keeps a RelatedPerson token\'s entitlements on the actor without reading a Consent when they hold %s', async (_label, entitlements, purposeOfUse) => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
             // Not awaited: a token that names no Consent never awaits. The per-request check refuses it.
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -1422,19 +1462,20 @@ describe('AuthService', () => {
                 ['Consent/6db13a4f-fee5-485a-b245-18881c0232ac', 'Consent/0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b', 'FAMRQT'],
                 'Consent/6db13a4f-fee5-485a-b245-18881c0232ac'
             ]
-        ])('does not read the Consent at login for a RelatedPerson token holding %s', (_label, entitlements, consentPolicy) => {
+        ])('does not read the Consent at login for a RelatedPerson token holding %s', async (_label, entitlements, consentPolicy) => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
             // Not awaited: login does not read the Consent, so it never awaits.
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -1460,18 +1501,19 @@ describe('AuthService', () => {
             expect(info.context.actor.consentPolicy).toBe(consentPolicy);
         });
 
-        test('rejects when delegated actor processing fails', () => {
+        test('rejects when delegated actor processing fails', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -1490,9 +1532,9 @@ describe('AuthService', () => {
             expect(done).toHaveBeenCalledWith(null, false, { reason: 'delegated_actor_failure' });
         });
 
-        test('sets userType from allowed JWT user_type when not delegated', () => {
+        test('sets userType from allowed JWT user_type when not delegated', async () => {
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -1522,18 +1564,19 @@ describe('AuthService', () => {
             );
         });
 
-        test('cms-partner user_type takes precedence over a delegated act claim, and logs it', () => {
+        test('cms-partner user_type takes precedence over a delegated act claim, and logs it', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -1566,10 +1609,10 @@ describe('AuthService', () => {
             );
         });
 
-        test('logs a cms-partner token carrying an act claim even when delegated access detection is disabled', () => {
+        test('logs a cms-partner token carrying an act claim even when delegated access detection is disabled', async () => {
             // enableDelegatedAccessDetection defaults to false via the outer beforeEach
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -1602,9 +1645,9 @@ describe('AuthService', () => {
             );
         });
 
-        test('ignores non-allowed user_type values', () => {
+        test('ignores non-allowed user_type values', async () => {
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -1631,7 +1674,7 @@ describe('AuthService', () => {
             );
         });
 
-        test('rejects when userType set but isUser is false (non-patient token)', () => {
+        test('rejects when userType set but isUser is false (non-patient token)', async () => {
             // Test the case where a non-user token has an allowed userType somehow
             // This can happen if someone passes isUser=false but the jwt_payload has user_type
             const done = jest.fn();
@@ -1645,7 +1688,7 @@ describe('AuthService', () => {
             // We'd need isUser=false but context.userType to be set - which only happens
             // if the code somehow sets it outside the isUser block - it doesn't.
             // Let's verify non-user token path works cleanly
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'svc-account',
                 subject: undefined,
                 isUser: false,
@@ -1662,9 +1705,9 @@ describe('AuthService', () => {
             );
         });
 
-        test('uses username from context when no explicit username', () => {
+        test('uses username from context when no explicit username', async () => {
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: undefined,
                 subject: undefined,
                 isUser: false,
@@ -1680,18 +1723,19 @@ describe('AuthService', () => {
             );
         });
 
-        test('does not set purposeOfUse when entitlements is not an array', () => {
+        test('does not set purposeOfUse when entitlements is not an array', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
             AuthService.jwksCache = undefined;
             AuthService.userInfoCache = undefined;
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,

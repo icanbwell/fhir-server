@@ -1,7 +1,7 @@
 // test file
 const { describe, beforeAll, afterAll, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
-const { commonBeforeEach, commonAfterEach, createTestRequest, getHeaders, getTestContainer } = require('../common');
+const { commonBeforeEach, commonAfterEach, createTestRequest, getHeaders, getTestContainer, createCallerPersonsAsync } = require('../common');
 const { BulkDataExportRunner } = require('../../../operations/export/script/bulkDataExportRunner');
 const { MockK8sClient } = require('./mocks/k8sClient');
 const { MockS3Client } = require('./mocks/s3Client');
@@ -923,6 +923,7 @@ describe('Group Export Tests', () => {
     }, 60000);
 
     test('Group export rejects unscoped non-admin token at kickoff', async () => {
+        await createCallerPersonsAsync('clientFhirPerson');
         const request = await createTestRequest((c) => {
             c.register('k8sClient', (c) => new MockK8sClient({ configManager: c.configManager }));
             return c;

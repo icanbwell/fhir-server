@@ -2,6 +2,7 @@ const { describe, beforeEach, afterEach, afterAll, test, expect, jest } = requir
 
 const {
     commonBeforeEach,
+    createCallerPersonsAsync,
     commonAfterEach,
     getHeaders,
     getCustomGraphQLHeaders,
@@ -88,6 +89,7 @@ describe('Delegated Access Operations Tests', () => {
         jest.setSystemTime(MOCK_DATE);
         cursorSpy.mockReturnThis();
         await commonBeforeEach();
+        await createCallerPersonsAsync('0b0f8a4e-2c7d-4e1a-9f3b-5d6c7e8f9a0b');
     });
 
     afterEach(async () => {

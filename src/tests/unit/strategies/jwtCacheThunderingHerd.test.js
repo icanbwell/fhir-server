@@ -53,10 +53,20 @@ const { AuthService } = require('../../../strategies/authService');
 const { ConfigManager } = require('../../../utils/configManager');
 const { WellKnownConfigurationManager } = require('../../../utils/wellKnownConfiguration/wellKnownConfigurationManager');
 const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
+const { CallerPersonLoader } = require('../../../utils/callerPersonLoader');
 
 function createMockInstance(ClassType) {
     const instance = Object.create(ClassType.prototype);
     return instance;
+}
+
+/**
+ * A CallerPersonLoader that finds a Person for every caller
+ */
+function createCallerPersonLoader () {
+    const loader = Object.create(CallerPersonLoader.prototype);
+    loader.loadAsync = async () => ({});
+    return loader;
 }
 
 describe('JWKS Cache Thundering Herd', () => {
@@ -95,7 +105,8 @@ describe('JWKS Cache Thundering Herd', () => {
         authService = new AuthService({
             configManager: mockConfigManager,
             wellKnownConfigurationManager: mockWellKnownConfigManager,
-            delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+            callerPersonLoader: createCallerPersonLoader()
         });
     });
 

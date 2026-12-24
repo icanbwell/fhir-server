@@ -1,7 +1,8 @@
 // GraphQL v1 CodeSystem.concept.property.valueString -> Binary lookup.
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 const {
-    commonBeforeEach, commonAfterEach, createTestRequest, getHeaders, getGraphQLHeaders, getTestContainer,
+    commonBeforeEach,
+    createCallerPersonsAsync, commonAfterEach, createTestRequest, getHeaders, getGraphQLHeaders, getTestContainer,
     mockHttpContext
 } = require('../../common');
 
@@ -48,6 +49,7 @@ const codesQuery = (codeArg) => `query {
 describe('Binary patient scope: GraphQL v1 CodeSystem property lookup', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
     });
 
     afterEach(async () => {
