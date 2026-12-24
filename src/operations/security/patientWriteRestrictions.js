@@ -68,12 +68,13 @@ class PatientWriteRestrictions {
             }
         ];
         for (const { rule, enforced, text, isBrokenAsync } of rules) {
-            if (await isBrokenAsync()) {
-                if (enforced()) {
-                    return buildOperationOutcome({ severity: 'error', code: 'invalid', details: { text } });
-                }
-                logWarn('Patient write restriction not enforced', { rule, resourceType: resource.resourceType });
+            if (!(await isBrokenAsync())) {
+                continue;
             }
+            if (enforced()) {
+                return buildOperationOutcome({ severity: 'error', code: 'invalid', details: { text } });
+            }
+            logWarn('Patient write restriction not enforced', { rule, resourceType: resource.resourceType });
         }
         return null;
     }

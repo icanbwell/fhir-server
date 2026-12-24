@@ -20,6 +20,7 @@ const expectedClickhouseNotEnabled = require('./fixtures/expected/expected_click
 const {
     commonBeforeEach,
     commonAfterEach,
+    createCallerPersonsAsync,
     getHeaders,
     createTestRequest,
     getHeadersWithCustomPayload,
@@ -733,6 +734,7 @@ describe('Person $access-history Tests', () => {
     });
 
     test('$access-history returns 404 for patient scope accessing another person', async () => {
+        await createCallerPersonsAsync('different-person-id');
         const request = sharedRequest;
 
         let resp = await request
