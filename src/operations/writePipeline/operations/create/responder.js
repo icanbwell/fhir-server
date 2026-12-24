@@ -8,6 +8,7 @@ const {
 const { FhirResourceSerializer } = require('../../../../fhir/fhirResourceSerializer');
 const { generateUUID } = require('../../../../utils/uid.util');
 const { BLOB_OP, GRIDFS } = require('../../../../constants');
+const { logError } = require('../../../common/logging');
 const { WriteItem } = require('../../writeItem');
 const { WriteContext } = require('../../writeContext');
 const { WRITE_FAILURE_STAGE } = require('../../writeFailure');
@@ -135,10 +136,7 @@ class CreateResponder extends WriteResponder {
      * @returns {Promise<Object>}
      */
     async toResponse ({ context, items }) {
-        const withGridFsData = await this.databaseAttachmentManager.transformAttachments(
-            deepcopy(items[0].candidate),
-            GRIDFS.RETRIEVE
-        );
+        const withGridFsData = await this.restoreGridFsData(items[0].candidate);
         const document = await this.base64DataManager.transformAsync(
             withGridFsData,
             BLOB_OP.RETRIEVE,
@@ -146,6 +144,30 @@ class CreateResponder extends WriteResponder {
         );
         this.identifierEnrichmentProvider.enrichIdentifierList(document);
         return FhirResourceSerializer.serialize(document);
+    }
+
+    /**
+     * Returns a copy of the document with its GridFS attachments read back inline. The resource is
+     * already stored when the response is built and a retried create makes a second resource, so a
+     * failed read does not fail the request: the copy is returned as it was written, without the data.
+     * @param {Object} candidate
+     * @returns {Promise<Object>}
+     */
+    async restoreGridFsData (candidate) {
+        try {
+            return await this.databaseAttachmentManager.transformAttachments(
+                deepcopy(candidate),
+                GRIDFS.RETRIEVE
+            );
+        } catch (error) {
+            logError('Create response: GridFS attachment data could not be read back, answering without it', {
+                resourceType: candidate.resourceType,
+                id: candidate.id,
+                error: error.message,
+                source: 'CreateResponder toResponse'
+            });
+            return deepcopy(candidate);
+        }
     }
 
     /**

@@ -317,6 +317,32 @@ describe('DatabaseAttachmentManager', () => {
             await expect(promise).rejects.toThrow('stream failed');
         });
 
+        test('leaves the resource as it was when the download fails halfway, so a retry does not append to a partial text', async () => {
+            const { EventEmitter } = require('events');
+            const failing = new EventEmitter();
+            const retried = new EventEmitter();
+            const mockBucket = {
+                openDownloadStream: jest.fn().mockReturnValueOnce(failing).mockReturnValueOnce(retried)
+            };
+
+            const resource = { _file_id: '507f1f77bcf86cd799439011' };
+            const firstAttempt = manager.convertFileIdToData(resource, mockBucket);
+            failing.emit('data', Buffer.from('SGVsbG8g'));
+            failing.emit('error', new Error('stream failed'));
+            await expect(firstAttempt).rejects.toThrow('stream failed');
+
+            expect(resource).toStrictEqual({ _file_id: '507f1f77bcf86cd799439011' });
+
+            const secondAttempt = manager.convertFileIdToData(resource, mockBucket);
+            retried.emit('data', Buffer.from('SGVsbG8g'));
+            retried.emit('data', Buffer.from('V29ybGQ='));
+            retried.emit('end');
+
+            const result = await secondAttempt;
+            expect(result.data).toBe('SGVsbG8gV29ybGQ=');
+            expect(result._file_id).toBeUndefined();
+        });
+
         test('resolves immediately when _file_id is not present', async () => {
             const resource = { data: 'some-data' };
             const result = await manager.convertFileIdToData(resource, {});

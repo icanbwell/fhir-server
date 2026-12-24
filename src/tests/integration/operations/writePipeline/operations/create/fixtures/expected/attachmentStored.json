@@ -45,7 +45,8 @@
   "content": [
     {
       "attachment": {
-        "contentType": "text/plain"
+        "contentType": "text/plain",
+        "data": "cGFyaXR5"
       }
     }
   ],
