@@ -4,6 +4,16 @@ const {WellKnownConfigurationManager} = require("../../../utils/wellKnownConfigu
 const {AuthService} = require("../../../strategies/authService");
 const {ConfigManager} = require("../../../utils/configManager");
 const {DelegatedAccessRulesManager} = require("../../../utils/delegatedAccessRulesManager");
+const { CallerPersonLoader } = require('../../../utils/callerPersonLoader');
+/**
+ * A CallerPersonLoader that finds a Person for every caller
+ */
+function createCallerPersonLoader () {
+    const loader = Object.create(CallerPersonLoader.prototype);
+    loader.loadAsync = async () => ({});
+    return loader;
+}
+
 describe('JWT Bearer Strategy', () => {
     beforeEach(() => {
         jest.clearAllMocks();
@@ -40,7 +50,8 @@ describe('JWT Bearer Strategy', () => {
                         configManager
                     }
                 ),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }
         );
 
@@ -85,7 +96,8 @@ describe('JWT Bearer Strategy', () => {
                         configManager
                     }
                 ),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }
         );
         authService.clearAuthCache();
@@ -128,7 +140,8 @@ describe('JWT Bearer Strategy', () => {
                         configManager
                     }
                 ),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }
         );
         const result = await authService.getExternalJwksAsync();
@@ -160,7 +173,8 @@ describe('JWT Bearer Strategy', () => {
                         configManager: configManager
                     }
                 ),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }
         );
         const result = await authService.getExternalJwksAsync();
@@ -217,7 +231,8 @@ describe('JWT Bearer Strategy', () => {
             {
                 configManager: configManager,
                 wellKnownConfigurationManager: wellKnownManager,
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }
         );
         // mockWellKnownConfig has no jwks_uri, so the well-known fallback resolves to

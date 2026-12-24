@@ -6,7 +6,8 @@ const resourceStructure = require('./fixtures/Resource/resource.json');
 const deepcopy = require('deepcopy');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 const {
- commonBeforeEach, commonAfterEach, createTestRequest, getHeadersWithCustomPayload, getHeaders, getTestContainer,
+ commonBeforeEach,
+    createCallerPersonsAsync, commonAfterEach, createTestRequest, getHeadersWithCustomPayload, getHeaders, getTestContainer,
     mockHttpContext
 } = require('../../common');
 const { ConfigManager } = require('../../../../utils/configManager');
@@ -48,6 +49,7 @@ describe('Condition Tests', () => {
     let requestId;
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson', 'person1');
         requestId = mockHttpContext();
     });
 

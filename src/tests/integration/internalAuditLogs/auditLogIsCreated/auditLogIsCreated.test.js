@@ -22,6 +22,7 @@ const expectedDelegatedActorWithEntitlementsAuditEvent = require('./fixtures/exp
 
 const {
     commonBeforeEach,
+    createCallerPersonsAsync,
     commonAfterEach,
     getHeaders,
     getHeadersWithCustomPayload,
@@ -59,6 +60,7 @@ describe('InternalAuditLog Tests', () => {
     let requestId;
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
         requestId = mockHttpContext();
     });
 
@@ -313,6 +315,8 @@ describe('InternalAuditLog Tests', () => {
             await auditLogger.flushAsync();
             let logs = await auditEventCollection.find({}).toArray();
             expect(logs.length).toStrictEqual(1);
+
+            await createCallerPersonsAsync(PERSON1_UUID);
 
             // Creating audit event with patients scope, 200 should be received but object not created
             resp = await request

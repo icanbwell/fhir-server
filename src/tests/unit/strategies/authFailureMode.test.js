@@ -49,6 +49,7 @@ const { AuthService } = require('../../../strategies/authService');
 const { ConfigManager } = require('../../../utils/configManager');
 const { WellKnownConfigurationManager } = require('../../../utils/wellKnownConfiguration/wellKnownConfigurationManager');
 const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
+const { CallerPersonLoader } = require('../../../utils/callerPersonLoader');
 const { authenticateWithJsonFailure } = require('../../../middleware/fhir/authentication.middleware');
 
 function createMockInstance(ClassType) {
@@ -82,8 +83,18 @@ function createAuthService() {
     return new AuthService({
         configManager: mockConfigManager,
         wellKnownConfigurationManager: mockWellKnownConfigManager,
-        delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+        delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+        callerPersonLoader: createCallerPersonLoader()
     });
+}
+
+/**
+ * A CallerPersonLoader that finds a Person for every caller
+ */
+function createCallerPersonLoader () {
+    const loader = Object.create(CallerPersonLoader.prototype);
+    loader.loadAsync = async () => ({});
+    return loader;
 }
 
 describe('Auth failure mode — transient errors must not produce 401', () => {
@@ -282,7 +293,8 @@ describe('Auth failure mode — transient errors must not produce 401', () => {
             const svc = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: createMockInstance(DelegatedAccessRulesManager)
+                delegatedAccessRulesManager: createMockInstance(DelegatedAccessRulesManager),
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             // Make the userinfo fetch fail with a transient error

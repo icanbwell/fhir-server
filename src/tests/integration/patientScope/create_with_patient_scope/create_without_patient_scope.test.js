@@ -2,7 +2,8 @@
 const condition1Resource = require('./fixtures/Condition/condition1.json');
 
 const {
-    commonBeforeEach, commonAfterEach, createTestRequest, getHeadersWithCustomPayload
+    commonBeforeEach,
+    createCallerPersonsAsync, commonAfterEach, createTestRequest, getHeadersWithCustomPayload
 } = require('../../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 const { ConfigManager } = require('../../../../utils/configManager');
@@ -28,6 +29,7 @@ class MockPatientFilterManager extends PatientFilterManager {
 describe('Condition Tests', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
     });
 
     afterEach(async () => {

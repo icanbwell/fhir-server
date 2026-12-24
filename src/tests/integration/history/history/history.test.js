@@ -8,12 +8,13 @@ const expectedObservationResourceCount1 = require('./fixtures/expected/expected_
 const expectedObservationResourceWithNextUrl = require('./fixtures/expected/expected_observation_next.json');
 const expectedObservationResourceSameLastUpdated = require('./fixtures/expected/expected_observation_same_lastUpdated.json');
 
-const { commonBeforeEach, commonAfterEach, getHeaders, getHeadersWithAdmin, createTestRequest, getTestContainer } = require('../../common');
+const { commonBeforeEach, createCallerPersonsAsync, commonAfterEach, getHeaders, getHeadersWithAdmin, createTestRequest, getTestContainer } = require('../../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
 describe('Observation Tests', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
     });
 
     afterEach(async () => {

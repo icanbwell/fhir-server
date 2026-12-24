@@ -16,6 +16,7 @@ const {DelegatedAccessRulesManager} = require('../utils/delegatedAccessRulesMana
 const {ReferenceParser} = require('../utils/referenceParser');
 const {filterToV2LetterScopes} = require('../operations/security/smartScopeParser');
 const {ForbiddenError} = require('../utils/httpErrors');
+const {CallerPersonLoader} = require('../utils/callerPersonLoader');
 
 /** Scope prefix of an all-tenant access scope, as in `access/*.*` or `access/*.read`. */
 const ALL_TENANT_ACCESS_SCOPE_PREFIX = 'access/*.';
@@ -56,11 +57,13 @@ class AuthService {
      * @param {ConfigManager} configManager
      * @param {WellKnownConfigurationManager} wellKnownConfigurationManager
      * @param {DelegatedAccessRulesManager} delegatedAccessRulesManager
+     * @param {CallerPersonLoader} callerPersonLoader
      */
     constructor({
                     configManager,
                     wellKnownConfigurationManager,
-                    delegatedAccessRulesManager
+                    delegatedAccessRulesManager,
+                    callerPersonLoader
                 }) {
         /**
          * @type {ConfigManager}
@@ -79,6 +82,12 @@ class AuthService {
          */
         this.delegatedAccessRulesManager = delegatedAccessRulesManager;
         assertTypeEquals(delegatedAccessRulesManager, DelegatedAccessRulesManager);
+
+        /**
+         * @type {CallerPersonLoader}
+         */
+        this.callerPersonLoader = callerPersonLoader;
+        assertTypeEquals(callerPersonLoader, CallerPersonLoader);
 
         this.requestTimeout = (this.configManager.externalRequestTimeoutSec || 30) * 1000;
         this.requiredJWTFields = {
@@ -478,6 +487,33 @@ class AuthService {
                     userType: context.userType
                 });
                 done(null, false, { reason: 'invalid_user_type_for_non_patient_token' });
+                return;
+            }
+        }
+        if (isUser) {
+            let callerPerson;
+            try {
+                callerPerson = await this.callerPersonLoader.loadAsync({personId: context.personIdFromJwtToken});
+            } catch (error) {
+                logError(`Error while loading the caller Person: ${error.message}`, {
+                    reason: 'person_lookup_error',
+                    error
+                });
+                error.isTransient = true;
+                error.statusCode = 503;
+                done(error);
+                return;
+            }
+            if (!callerPerson) {
+                logWarn('Auth rejected', {reason: 'person_not_found', subject});
+                const authFailureContext = {
+                    isUser,
+                    subject: context.subject,
+                    personIdFromJwtToken: context.personIdFromJwtToken,
+                    userType: context.userType,
+                    actor: context.userType ? context.actor : undefined
+                };
+                done(null, false, {reason: 'person_not_found', authFailureContext});
                 return;
             }
         }
