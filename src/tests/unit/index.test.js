@@ -173,11 +173,11 @@ describe('index.js (process entry point)', () => {
         };
     }
 
-    test('calls initSentry({ validateOpenTelemetry: true }) unconditionally, before the cluster/worker branch runs', async () => {
+    test('calls initSentry() unconditionally, before the cluster/worker branch runs', async () => {
         const { initSentryMock } = loadIndex();
         await flush();
         expect(initSentryMock).toHaveBeenCalledTimes(1);
-        expect(initSentryMock).toHaveBeenCalledWith({ validateOpenTelemetry: true });
+        expect(initSentryMock).toHaveBeenCalledWith();
     });
 
     test('worker path: runs initialize -> createContainer -> preWarm -> createServer -> kafkaClientV2.warmUpAsync -> cronTasksProcessor.initiateTasks, in that exact order', async () => {

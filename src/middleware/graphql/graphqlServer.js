@@ -13,8 +13,6 @@ const {
     ApolloServerPluginLandingPageLocalDefault
     // ApolloServerPluginLandingPageProductionDefault
 } = require('@apollo/server/plugin/landingPage/default');
-const { loadFilesSync } = require('@graphql-tools/load-files');
-const { mergeTypeDefs } = require('@graphql-tools/merge');
 const { join } = require('path');
 
 const { buildOperationOutcome } = require('../../utils/operationOutcomeBuilder');
@@ -25,6 +23,7 @@ const { getAddRequestIdToResponseHeadersPlugin } = require('./plugins/graphqlAdd
 const { getBundleMetaApolloServerPlugin } = require('./plugins/graphqlBundleMetaPlugin');
 const { getValidateMissingVariableValuesPlugin } = require('./plugins/graphqlValidateMissingVariableValuesPlugin');
 const { removeNullFromGraphQLResult } = require('../../utils/nullRemover');
+const { loadGraphqlTypeDefs } = require('../../utils/loadGraphqlTypeDefs');
 const { getSafeErrorMessage } = require('./graphqlErrorFormatter');
 const { getGraphQlErrorCode } = require('./graphqlErrorCode');
 const { getApolloServerErrorRecordingPlugin } = require('./plugins/graphqlErrorRecordingPlugin');
@@ -35,8 +34,7 @@ const resolvers = require('../../graphql/resolvers');
  * @return {Promise<e.Router>}
  */
 const graphql = async (fnGetContainer) => {
-    const typesArray = loadFilesSync(join(__dirname, '../../graphql/schemas/'), { recursive: true });
-    const typeDefs = mergeTypeDefs(typesArray);
+    const typeDefs = loadGraphqlTypeDefs(join(__dirname, '../../graphql/schemas/'));
 
     /**
      * @type {import('../../utils/simpleContainer')}
@@ -107,7 +105,7 @@ const graphql = async (fnGetContainer) => {
     const server = new ApolloServer(
         {
             // schema: schemaWithResolvers,
-            schema: buildSubgraphSchema({ typeDefs, resolvers }),
+            schema: buildSubgraphSchema([{ typeDefs, resolvers }]),
             // typeDefs: typeDefs,
             // resolvers: resolvers,
             introspection: configManagerInstance.enableGraphQLPlayground,
