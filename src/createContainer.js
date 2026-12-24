@@ -1068,6 +1068,7 @@ const createContainer = function () {
 
     container.register('createResponder', (c) => new CreateResponder({
         base64DataManager: c.base64DataManager,
+        databaseAttachmentManager: c.databaseAttachmentManager,
         identifierEnrichmentProvider: c.identifierEnrichmentProvider
     }));
 

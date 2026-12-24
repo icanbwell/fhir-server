@@ -1,8 +1,10 @@
 const { describe, test, expect, beforeEach, afterEach, jest } = require('@jest/globals');
 const httpContext = require('express-http-context');
-const { ACCESS_LOGS_ENTRY_DATA } = require('../../../../../../constants');
+const { ACCESS_LOGS_ENTRY_DATA, BLOB_OP, GRIDFS } = require('../../../../../../constants');
 const { CreateResponder } = require('../../../../../../operations/writePipeline/operations/create/responder');
 const { Base64DataManager } = require('../../../../../../dataLayer/base64DataManager');
+const { DatabaseAttachmentManager } = require('../../../../../../dataLayer/databaseAttachmentManager');
+const { WriteContext } = require('../../../../../../operations/writePipeline/writeContext');
 const {
     IdentifierEnrichmentProvider
 } = require('../../../../../../enrich/providers/identifierEnrichmentProvider');
@@ -143,6 +145,7 @@ const accessLogEntryFor = (operationOutcome) => ({
  */
 const responder = new CreateResponder({
     base64DataManager: Object.create(Base64DataManager.prototype),
+    databaseAttachmentManager: Object.create(DatabaseAttachmentManager.prototype),
     identifierEnrichmentProvider: Object.create(IdentifierEnrichmentProvider.prototype)
 });
 
@@ -368,5 +371,102 @@ describe('CreateResponder', () => {
         );
 
         expect(outcome).toStrictEqual(expected);
+    });
+
+    describe('toResponse', () => {
+        const GRIDFS_DATA = 'c3ludGhldGljLWdyaWRmcy1kYXRh';
+        const S3_DATA = 'c3ludGhldGljLXMzLWRhdGE=';
+
+        /**
+         * @returns {WriteItem}
+         */
+        const buildItem = () => {
+            const item = new WriteItem({
+                index: 0,
+                incoming: { resourceType: 'DocumentReference', id: RESOURCE_ID }
+            });
+            item.candidate = {
+                resourceType: 'DocumentReference',
+                id: RESOURCE_ID,
+                content: [{ attachment: { contentType: 'text/plain', _file_id: 'file-1' } }]
+            };
+            return item;
+        };
+
+        test('restores GridFS data before the base64 data and leaves the candidate unchanged', async () => {
+            const calls = [];
+            const databaseAttachmentManager = Object.create(DatabaseAttachmentManager.prototype);
+            databaseAttachmentManager.transformAttachments = jest.fn(async (doc, operation) => {
+                calls.push(['gridfs', operation]);
+                doc.content[0].attachment.data = GRIDFS_DATA;
+                delete doc.content[0].attachment._file_id;
+                return doc;
+            });
+            const base64DataManager = Object.create(Base64DataManager.prototype);
+            base64DataManager.transformAsync = jest.fn(async (doc, operation) => {
+                calls.push(['base64', operation, doc.content[0].attachment.data]);
+                return doc;
+            });
+            const identifierEnrichmentProvider = Object.create(IdentifierEnrichmentProvider.prototype);
+            identifierEnrichmentProvider.enrichIdentifierList = jest.fn();
+            const testResponder = new CreateResponder({
+                base64DataManager,
+                databaseAttachmentManager,
+                identifierEnrichmentProvider
+            });
+            const item = buildItem();
+            const context = new WriteContext({
+                requestInfo: { headers: {} },
+                base_version: '4_0_0',
+                parsedArgs: {},
+                smartMerge: false
+            });
+
+            const response = await testResponder.toResponse({ context, items: [item] });
+
+            expect(calls).toStrictEqual([
+                ['gridfs', GRIDFS.RETRIEVE],
+                ['base64', BLOB_OP.RETRIEVE, GRIDFS_DATA]
+            ]);
+            expect(response.content[0].attachment.data).toStrictEqual(GRIDFS_DATA);
+            expect(response.content[0].attachment._file_id).toBeUndefined();
+            expect(item.candidate.content[0].attachment._file_id).toStrictEqual('file-1');
+            expect(item.candidate.content[0].attachment.data).toBeUndefined();
+        });
+
+        test('returns data from the base64 manager when GridFS holds none', async () => {
+            const databaseAttachmentManager = Object.create(DatabaseAttachmentManager.prototype);
+            databaseAttachmentManager.transformAttachments = jest.fn(async (doc) => doc);
+            const base64DataManager = Object.create(Base64DataManager.prototype);
+            base64DataManager.transformAsync = jest.fn(async (doc) => {
+                doc.content[0].attachment.data = S3_DATA;
+                return doc;
+            });
+            const identifierEnrichmentProvider = Object.create(IdentifierEnrichmentProvider.prototype);
+            identifierEnrichmentProvider.enrichIdentifierList = jest.fn();
+            const testResponder = new CreateResponder({
+                base64DataManager,
+                databaseAttachmentManager,
+                identifierEnrichmentProvider
+            });
+            const context = new WriteContext({
+                requestInfo: { headers: {} },
+                base_version: '4_0_0',
+                parsedArgs: {},
+                smartMerge: false
+            });
+
+            const item = buildItem();
+
+            const response = await testResponder.toResponse({ context, items: [item] });
+
+            expect(databaseAttachmentManager.transformAttachments).toHaveBeenCalledWith(
+                expect.objectContaining({ resourceType: 'DocumentReference' }),
+                GRIDFS.RETRIEVE
+            );
+            expect(response.content[0].attachment.data).toStrictEqual(S3_DATA);
+            expect(item.candidate.content[0].attachment._file_id).toStrictEqual('file-1');
+            expect(item.candidate.content[0].attachment.data).toBeUndefined();
+        });
     });
 });

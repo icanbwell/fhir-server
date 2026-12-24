@@ -25,6 +25,10 @@ describe('GridFS create tests', () => {
                 .set(getHeaders())
                 .expect(201);
 
+            expect(response.body.content[0].attachment._file_id).toBeUndefined();
+            expect(response.body.content[0].attachment._blobMeta).toBeUndefined();
+            expect(response.body.content[0].attachment.data).toEqual(documentReference1Data.content[0].attachment.data);
+
             response = await request
                 .get(`/${response.headers.location}`)
                 .set(getHeaders())

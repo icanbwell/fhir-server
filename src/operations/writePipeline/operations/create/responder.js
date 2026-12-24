@@ -1,12 +1,13 @@
 const deepcopy = require('deepcopy');
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { Base64DataManager } = require('../../../../dataLayer/base64DataManager');
+const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAttachmentManager');
 const {
     IdentifierEnrichmentProvider
 } = require('../../../../enrich/providers/identifierEnrichmentProvider');
 const { FhirResourceSerializer } = require('../../../../fhir/fhirResourceSerializer');
 const { generateUUID } = require('../../../../utils/uid.util');
-const { BLOB_OP } = require('../../../../constants');
+const { BLOB_OP, GRIDFS } = require('../../../../constants');
 const { WriteItem } = require('../../writeItem');
 const { WriteContext } = require('../../writeContext');
 const { WRITE_FAILURE_STAGE } = require('../../writeFailure');
@@ -39,15 +40,21 @@ const ACCESS_LOGGED_STAGES = Object.freeze([
 class CreateResponder extends WriteResponder {
     /**
      * @param {Base64DataManager} base64DataManager
+     * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {IdentifierEnrichmentProvider} identifierEnrichmentProvider
      */
-    constructor ({ base64DataManager, identifierEnrichmentProvider }) {
+    constructor ({ base64DataManager, databaseAttachmentManager, identifierEnrichmentProvider }) {
         super();
         /**
          * @type {Base64DataManager}
          */
         this.base64DataManager = base64DataManager;
         assertTypeEquals(base64DataManager, Base64DataManager);
+        /**
+         * @type {DatabaseAttachmentManager}
+         */
+        this.databaseAttachmentManager = databaseAttachmentManager;
+        assertTypeEquals(databaseAttachmentManager, DatabaseAttachmentManager);
         /**
          * @type {IdentifierEnrichmentProvider}
          */
@@ -121,15 +128,19 @@ class CreateResponder extends WriteResponder {
     }
 
     /**
-     * Returns the written resource: a copy of the item's document with its externalized base64 data
-     * put back inline and its identifiers enriched, serialized as a FHIR resource.
+     * Returns the written resource: a copy of the item's document with its GridFS attachments and
+     * externalized base64 data put back inline and its identifiers enriched, serialized as a FHIR resource.
      * @param {WriteContext} context
      * @param {WriteItem[]} items
      * @returns {Promise<Object>}
      */
     async toResponse ({ context, items }) {
-        const document = await this.base64DataManager.transformAsync(
+        const withGridFsData = await this.databaseAttachmentManager.transformAttachments(
             deepcopy(items[0].candidate),
+            GRIDFS.RETRIEVE
+        );
+        const document = await this.base64DataManager.transformAsync(
+            withGridFsData,
             BLOB_OP.RETRIEVE,
             context.requestInfo
         );
