@@ -1,12 +1,14 @@
 const deepcopy = require('deepcopy');
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { Base64DataManager } = require('../../../../dataLayer/base64DataManager');
+const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAttachmentManager');
 const {
     IdentifierEnrichmentProvider
 } = require('../../../../enrich/providers/identifierEnrichmentProvider');
 const { FhirResourceSerializer } = require('../../../../fhir/fhirResourceSerializer');
 const { generateUUID } = require('../../../../utils/uid.util');
-const { BLOB_OP } = require('../../../../constants');
+const { BLOB_OP, GRIDFS } = require('../../../../constants');
+const { logError } = require('../../../common/logging');
 const { WriteItem } = require('../../writeItem');
 const { WriteContext } = require('../../writeContext');
 const { WRITE_FAILURE_STAGE } = require('../../writeFailure');
@@ -39,15 +41,21 @@ const ACCESS_LOGGED_STAGES = Object.freeze([
 class CreateResponder extends WriteResponder {
     /**
      * @param {Base64DataManager} base64DataManager
+     * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {IdentifierEnrichmentProvider} identifierEnrichmentProvider
      */
-    constructor ({ base64DataManager, identifierEnrichmentProvider }) {
+    constructor ({ base64DataManager, databaseAttachmentManager, identifierEnrichmentProvider }) {
         super();
         /**
          * @type {Base64DataManager}
          */
         this.base64DataManager = base64DataManager;
         assertTypeEquals(base64DataManager, Base64DataManager);
+        /**
+         * @type {DatabaseAttachmentManager}
+         */
+        this.databaseAttachmentManager = databaseAttachmentManager;
+        assertTypeEquals(databaseAttachmentManager, DatabaseAttachmentManager);
         /**
          * @type {IdentifierEnrichmentProvider}
          */
@@ -121,20 +129,50 @@ class CreateResponder extends WriteResponder {
     }
 
     /**
-     * Returns the written resource: a copy of the item's document with its externalized base64 data
-     * put back inline and its identifiers enriched, serialized as a FHIR resource.
+     * Returns the written resource: a copy of the item's document with its GridFS attachments and
+     * externalized base64 data put back inline and its identifiers enriched, serialized as a FHIR resource.
      * @param {WriteContext} context
      * @param {WriteItem[]} items
      * @returns {Promise<Object>}
      */
     async toResponse ({ context, items }) {
+        // With `Prefer: return=minimal` the response writer sends an empty body, so the attachments
+        // are not read back from GridFS (the id, version and location stay on the resource).
+        const returnsMinimal = context.requestInfo?.headers?.prefer === 'return=minimal';
+        const withGridFsData = returnsMinimal
+            ? deepcopy(items[0].candidate)
+            : await this.restoreGridFsData(items[0].candidate);
         const document = await this.base64DataManager.transformAsync(
-            deepcopy(items[0].candidate),
+            withGridFsData,
             BLOB_OP.RETRIEVE,
             context.requestInfo
         );
         this.identifierEnrichmentProvider.enrichIdentifierList(document);
         return FhirResourceSerializer.serialize(document);
+    }
+
+    /**
+     * Returns a copy of the document with its GridFS attachments read back inline. The resource is
+     * already stored when the response is built and a retried create makes a second resource, so a
+     * failed read does not fail the request: the copy is returned as it was written, without the data.
+     * @param {Object} candidate
+     * @returns {Promise<Object>}
+     */
+    async restoreGridFsData (candidate) {
+        try {
+            return await this.databaseAttachmentManager.transformAttachments(
+                deepcopy(candidate),
+                GRIDFS.RETRIEVE
+            );
+        } catch (error) {
+            logError('Create response: GridFS attachment data could not be read back, answering without it', {
+                resourceType: candidate.resourceType,
+                id: candidate.id,
+                error: error.message,
+                source: 'CreateResponder toResponse'
+            });
+            return deepcopy(candidate);
+        }
     }
 
     /**

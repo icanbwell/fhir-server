@@ -302,16 +302,19 @@ class DatabaseAttachmentManager {
                         reject(err);
                     });
 
-                    // a multi-byte character can straddle two GridFS chunks, so decode statefully
+                    // a multi-byte character can straddle two GridFS chunks, so decode statefully.
+                    // The text is collected apart from the resource and set on 'end', so a download that
+                    // fails halfway leaves the resource as it was and a retry does not append to a partial text.
                     const decoder = new StringDecoder('utf8');
+                    let text = resource.data || '';
                     downloadStream.on('data', (chunk) => {
-                        resource.data = (resource.data || '') + decoder.write(chunk);
+                        text += decoder.write(chunk);
                     });
 
                     downloadStream.on('end', () => {
-                        const trailingText = decoder.end();
-                        if (trailingText) {
-                            resource.data = (resource.data || '') + trailingText;
+                        text += decoder.end();
+                        if (text) {
+                            resource.data = text;
                         }
                         delete resource._file_id;
                         resolve(resource);
