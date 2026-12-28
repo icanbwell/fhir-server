@@ -56,15 +56,16 @@ request. On each request, `ScopesValidator` calls
 1. takes the single `Consent/<id>` entry from `actor.entitlements`;
 2. reads that Consent from `Consent_<base_version>` by `_uuid`. The id must be a uuid; a sourceId or an id with an
    authority (`<id>|<authority>`) is refused without a read;
-3. checks it in memory against the token (`consentGrantsAccess`), in this order:
+3. checks it in memory against the token (`consentGrantsAccess`), in this order. The first four are the checks
+   an Organization's attestation shares (`getProvisionRefusalReason`):
    - `status` is `active`
    - `provision.type` is `permit`
-   - `category.coding` has `system = http://www.icanbwell.com/consent-category` and a `code` in
-     `DATA_SHARING_ACCESS_CONSENT_CODES`
    - `provision.period` has a `start` or an `end`; `start <= now` when present and `end >= now` when present.
      An empty or unparseable date fails.
-   - `patient` is the proxy patient of the grantor: `Patient/person.<personIdFromJwtToken>`
    - `provision.actor[].reference` includes `act.reference`
+   - `category.coding` has `system = http://www.icanbwell.com/consent-category` and a `code` in
+     `DATA_SHARING_ACCESS_CONSENT_CODES`
+   - `patient` is the proxy patient of the grantor: `Patient/person.<personIdFromJwtToken>`
 4. builds the filtering rules from the Consent and caches them on the request's `actor`, so the Consent is
    read once per request and never across requests.
 
@@ -91,13 +92,13 @@ reference and a `reason` (the response does not carry it). The reason is the fir
 | `consent_ambiguous` | more than one Consent has that `_uuid` |
 | `consent_not_active` | `status` is not `active` |
 | `provision_not_permit` | `provision.type` is not `permit` |
-| `category_not_allowed` | no allowed data-sharing category |
 | `period_missing` | `provision.period` has neither `start` nor `end` |
 | `period_invalid` | a period date is empty or unparseable |
 | `period_not_started` | `start` is after now |
 | `period_ended` | `end` is before now |
-| `grantor_mismatch` | `patient` is not the grantor's proxy patient |
 | `actor_mismatch` | no `provision.actor` is `act.reference` |
+| `category_not_allowed` | no allowed data-sharing category |
+| `grantor_mismatch` | `patient` is not the grantor's proxy patient |
 
 A transient database error on
 either read is a 503 with a generic message. An invalid `act` claim format (when detection is enabled) is 401
@@ -107,13 +108,28 @@ Unauthorized: the `act` must be an object with `reference` and `sub` fields.
 
 The Consent read above ties a grantor **person** to a delegated actor via a `patient`-scoped Consent. That model doesn't apply when the delegated actor is an `Organization`: the authorizing Consent for that flow is an **org-level grant, established once at client onboarding, with no `patient` field at all** — it authorizes the Organization generally, not a specific person.
 
-Because that Consent can never satisfy the `patient` check above, `DelegatedAccessRulesManager.getFilteringRulesAsync` **skips the per-person Consent read entirely** when the actor reference is `Organization/<id>`. This is a deliberate trust boundary, not an oversight: the upstream token-minting service already verifies Person ownership and an active org-level Consent (`dataSharing` category, Treatment scope, matching `provision.actor`) before it ever mints the token — fhir-server trusts that mint-time verification for this actor type, the same way it trusts every other signed JWT claim, rather than re-deriving a per-person consent that was never meant to exist.
+Because that Consent can never satisfy the `patient` check above, `DelegatedAccessRulesManager.getFilteringRulesAsync` **skips the per-person Consent read entirely** when the actor reference is `Organization/<id>`. The upstream token-minting service verifies Person ownership and an active org-level Consent (`dataSharing` category, Treatment scope, matching `provision.actor`) before it mints the token. fhir-server then re-checks that Consent on every request at authentication time (see "Attestation Check on Each Request" below), so a revoked or expired attestation stops access without waiting for the token to expire.
 
 Consequences of the skip:
 - `hasValidConsentAsync` returns `true` unconditionally for an `Organization` actor — no database query, no ambiguous/no-consent rejection path.
 - No `deniedSensitiveCategories` are derived from a Consent (there is no nested `provision.provision` to walk) — the sensitive-data exclusion filter falls back to its always-on `unclassified` exclusion only (see "Filtering of Unclassified Resources" below).
 - `actor.consentPolicy` is left unset for this actor type — there is no per-person Consent reference to point at.
-- The org-level Consent named in the JWT's `entitlements` claim is unrelated to this gate (`hasValidConsentAsync` never dereferences it). It's used for three other things instead: `purposeOfEvent` resolution, populating `agent.policy` on the AuditEvent (see below), and the allowed connection types (see "Connection-Type Filtering" below) — all handled in `AuthService.processUserInfo` at authentication time, not here.
+- The org-level Consent named in the JWT's `entitlements` claim is unrelated to this gate (`hasValidConsentAsync` never dereferences it). It's read in `AuthService.processUserInfo` at authentication time instead, for four things: the attestation check below, `purposeOfEvent` resolution, populating `agent.policy` on the AuditEvent (see below), and the allowed connection types (see "Connection-Type Filtering" below).
+
+### Attestation Check on Each Request
+
+On every request, `DelegatedAccessRulesManager.resolveEntitlementConsentAsync` checks each `Consent/<id>` in an `Organization` actor's `entitlements` against the token (`getOrganizationConsentRefusalReason`). It uses the Consent it already reads for the purpose codes, so there is no extra query. The checks, in order:
+
+| Reason | Refused when |
+| --- | --- |
+| `consent_not_active` | `status` is not `active` |
+| `provision_not_permit` | `provision.type` is not `permit` |
+| `period_invalid` | a `provision.period` date is present but empty or unparseable |
+| `period_not_started` | `provision.period.start` is in the future |
+| `period_ended` | `provision.period.end` is in the past |
+| `actor_mismatch` | no `provision.actor` is `act.reference` |
+
+A Consent with no `provision.period` is unbounded, as the identity gateway treats it. There is no grantor check: the attestation has no `patient`. A refusal logs `Delegated Consent refused` and `Auth rejected` with the reason and is a Forbidden 403 `"User does not have valid permission for delegated access"`. The AuditEvent records `Forbidden: <reason>`, and the response does not include the reason. A Consent that cannot be read is unchanged: not found or ambiguous is a 401 (`delegated_actor_consent_not_found`), and a lookup failure is a 503.
 
 ## Building Filtering Rules
 
