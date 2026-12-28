@@ -29,6 +29,7 @@ const { ScopesManager } = require('../../../operations/security/scopesManager');
 const { PatientFilterManager } = require('../../../fhir/patientFilterManager');
 const { WellKnownConfigurationManager } = require('../../../utils/wellKnownConfiguration/wellKnownConfigurationManager');
 const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
+const { ForbiddenError } = require('../../../utils/httpErrors');
 const { logError, logWarn, logInfo } = require('../../../operations/common/logging');
 const superagent = require('superagent');
 
@@ -1267,6 +1268,43 @@ describe('AuthService', () => {
                 sub: 'delegate-sub',
                 consentPolicy: 'Consent/second-missing'
             });
+        });
+
+        test('refuses with a 403 carrying the reason when an Organization actor\'s Consent no longer grants access', async () => {
+            Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
+            AuthService.jwksCache = undefined;
+            AuthService.userInfoCache = undefined;
+            const refusal = new ForbiddenError('User does not have valid permission for delegated access', {
+                reason: 'period_ended'
+            });
+            mockDelegatedAccessRulesManager.resolvePurposeOfEventCodesAsync.mockRejectedValue(refusal);
+            authService = new AuthService({
+                configManager: mockConfigManager,
+                wellKnownConfigurationManager: mockWellKnownConfigManager,
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            });
+
+            const done = jest.fn();
+            await authService.processUserInfo({
+                username: 'testuser',
+                subject: 'sub1',
+                isUser: true,
+                jwt_payload: {
+                    clientFhirPersonId: 'person-1',
+                    clientFhirPatientId: 'patient-1',
+                    bwellFhirPersonId: 'bwell-person-1',
+                    bwellFhirPatientId: 'bwell-patient-1',
+                    sub: 'subject-1',
+                    act: { reference: 'Organization/org-1', sub: 'delegate-sub' },
+                    entitlements: ['Consent/2f8c1a4e-7b3d-4e9a-a6c5-0d1e2f3a4b5c']
+                },
+                done,
+                client_id: 'client1',
+                scope: 'patient/Patient.read'
+            });
+
+            expect(done).toHaveBeenCalledTimes(1);
+            expect(done).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403, reason: 'period_ended' }));
         });
 
         test.each([
