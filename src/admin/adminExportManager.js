@@ -228,7 +228,7 @@ class AdminExportManager {
                         meta: { ...req.body.meta, source: req.body.meta.source ?? exportStatusResource.meta?.source }
                     })
                 },
-                context: { enrich: [WRITE_ENRICHMENT.DATES] }
+                context: { enrich: [WRITE_ENRICHMENT.CODING_IDS, WRITE_ENRICHMENT.DATES] }
             });
 
             const validationOperationOutcome = this.resourceValidator.validateResourceMetaSync(exportResource);
