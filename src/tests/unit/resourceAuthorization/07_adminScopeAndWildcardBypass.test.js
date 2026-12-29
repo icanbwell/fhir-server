@@ -159,7 +159,6 @@ describe('Admin scope and the wildcard bypass (doc §7)', () => {
                 fhirLoggingManager: { logOperationSuccessAsync: jestGlobal.fn(), logOperationFailureAsync: jestGlobal.fn() },
                 configManager: { authEnabled: true },
                 patientScopeManager: { canWriteResourceAsync: jestGlobal.fn().mockResolvedValue(true) },
-                preSaveManager: { preSaveAsync: jestGlobal.fn(async ({ resource }) => resource) },
                 delegatedAccessScopeManager: { decideAccessAsync: jestGlobal.fn().mockResolvedValue({ allowed: true, reason: null }) }
             });
         });

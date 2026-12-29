@@ -25,9 +25,6 @@
  *  - INV-G4: conditional registrations (kafkaClient, kafkaClientV2, clickHouseClientManager, ...)
  *    must resolve to the flag-appropriate implementation, not silently default to the "real" one
  *    when a feature is disabled (which would attempt real I/O in every environment).
- *  - INV-G5: preSaveHandlers documented ordering constraint (UuidColumnHandler after
- *    SourceAssigningAuthorityColumnHandler) must hold, since getting this backwards silently
- *    corrupts every written resource's uuid field.
  */
 
 const { describe, test, expect, jest: jestObj } = require('@jest/globals');
@@ -67,8 +64,6 @@ const { SearchBundleOperation } = require('../../operations/search/searchBundle'
 const { MergeOperation } = require('../../operations/merge/merge');
 const { MergeManager } = require('../../operations/merge/mergeManager');
 const { MongoBulkWriteExecutor } = require('../../dataLayer/bulkWriteExecutors/mongoBulkWriteExecutor');
-const { SourceAssigningAuthorityColumnHandler } = require('../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
-const { UuidColumnHandler } = require('../../preSaveHandlers/handlers/uuidColumnHandler');
 const { OperationAccessManager } = require('../../utils/operationAccessManager');
 const { CMSManager } = require('../../utils/cmsManager');
 const { DelegatedAccessManager } = require('../../utils/delegatedAccessManager');
@@ -574,30 +569,17 @@ describe('createContainer', () => {
         expect(manager.adminWriteRunner).toBe(container.adminWriteRunner);
     });
 
-    test('importBatchWriter is wired to the write pipeline, the owner column handler, the import responder, the structure checker and the tracer', () => {
+    test('importBatchWriter is wired to the write pipeline, the config manager, the import responder, the structure checker and the tracer', () => {
         const container = createContainer();
         const writer = container.importBatchWriter;
         expect(writer).toBeInstanceOf(ImportBatchWriter);
         expect(writer.writePipeline).toBe(container.writePipeline);
-        expect(writer.ownerColumnHandler).toBe(container.ownerColumnHandler);
+        expect(writer.configManager).toBe(container.configManager);
         expect(writer.importResponder).toBeInstanceOf(ImportResponder);
         expect(writer.importResponder).toBe(container.importResponder);
         expect(writer.resourceStructureChecker).toBe(container.resourceStructureChecker);
         expect(container.mergeResponder.resourceStructureChecker).toBe(container.resourceStructureChecker);
         expect(writer.customTracer).toBe(container.customTracer);
-    });
-
-    test('preSaveManager orders SourceAssigningAuthorityColumnHandler before UuidColumnHandler', () => {
-        // preSave.js's factory comment: "UuidColumnHandler MUST come after
-        // SourceAssigningAuthorityColumnHandler since it uses sourceAssigningAuthority value".
-        // If a future edit reorders these, resources get uuid fields computed from a stale/absent
-        // sourceAssigningAuthority -- a silent data-quality bug.
-        const container = createContainer();
-        const handlers = container.preSaveManager.preSaveHandlers;
-        const idxSAA = handlers.findIndex((h) => h instanceof SourceAssigningAuthorityColumnHandler);
-        const idxUuid = handlers.findIndex((h) => h instanceof UuidColumnHandler);
-        expect(idxSAA).toBeGreaterThanOrEqual(0);
-        expect(idxUuid).toBeGreaterThan(idxSAA);
     });
 
     test('accessManager wires accessProviders to the shared cmsManager/delegatedAccessManager/resourceOperationAccessProvider singletons, in order', () => {

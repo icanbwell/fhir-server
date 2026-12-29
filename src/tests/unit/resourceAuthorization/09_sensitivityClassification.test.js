@@ -13,24 +13,23 @@
  *          (src/operations/security/scopesValidator.js) throws ForbiddenError.
  *   2. The `unclassified` sensitivity tag (meta.security, system .../sensitivity-category, code
  *      unclassified; SENSITIVE_CATEGORY in src/constants.js) is auto-added on write by
- *      UnclassifiedSensitivityTagHandler (src/preSaveHandlers/handlers/unclassifiedSensitivityTagHandler.js)
+ *      applySensitivityLabels (src/fhir/rootStep/sensitivityLabels.js)
  *      for resource types in configManager.resourceTypesForUnclassifiedTagging, EXCEPT:
- *        (a) when the x-suppress-unclassified-tag header / PreSaveOptions.suppressUnclassifiedTag
+ *        (a) when the x-suppress-unclassified-tag header / SensitivityLabelOptions.suppressUnclassifiedTag
  *            option is set,
  *        (b) when the resource type is not in the configured list,
  *        (c) it never double-adds the tag if the resource already carries one (or collapses
  *            duplicates down to one canonical tag if it somehow carries more than one).
  *
  * Only true external collaborators (ConfigManager) are mocked; the classes under test
- * (PatientQueryCreator, ScopesValidator, UnclassifiedSensitivityTagHandler, PreSaveOptions) are
+ * (PatientQueryCreator, ScopesValidator, applySensitivityLabels, SensitivityLabelOptions) are
  * required from their real source paths and exercised directly.
  */
 const { describe, test, expect, beforeEach, jest } = require('@jest/globals');
 
 const { PatientQueryCreator } = require('../../../operations/common/patientQueryCreator');
 const { ScopesValidator } = require('../../../operations/security/scopesValidator');
-const { UnclassifiedSensitivityTagHandler } = require('../../../preSaveHandlers/handlers/unclassifiedSensitivityTagHandler');
-const { PreSaveOptions } = require('../../../preSaveHandlers/preSaveOptions');
+const { applySensitivityLabels, SensitivityLabelOptions } = require('../../../fhir/rootStep/sensitivityLabels');
 const { RESOURCE_RESTRICTION_TAG, SENSITIVE_CATEGORY } = require('../../../constants');
 const { generateUUIDv5 } = require('../../../utils/uid.util');
 
@@ -41,7 +40,6 @@ const { ScopesManager } = require('../../../operations/security/scopesManager');
 const { FhirLoggingManager } = require('../../../operations/common/fhirLoggingManager');
 const { ConfigManager } = require('../../../utils/configManager');
 const { PatientScopeManager } = require('../../../operations/security/patientScopeManager');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { DelegatedAccessScopeManager } = require('../../../operations/security/delegatedAccessScopeManager');
 
 
@@ -134,7 +132,6 @@ describe('Resource Authorization §9 — Sensitivity classification', () => {
                 fhirLoggingManager: createMockInstance(FhirLoggingManager),
                 configManager: createMockInstance(ConfigManager),
                 patientScopeManager: createMockInstance(PatientScopeManager),
-                preSaveManager: createMockInstance(PreSaveManager),
                 delegatedAccessScopeManager: createMockInstance(DelegatedAccessScopeManager)
             });
         });
@@ -218,53 +215,51 @@ describe('Resource Authorization §9 — Sensitivity classification', () => {
         });
     });
 
-    describe('unclassified sensitivity tag — auto-added on write by UnclassifiedSensitivityTagHandler', () => {
-        /** @type {UnclassifiedSensitivityTagHandler} */
-        let handler;
-        let mockConfigManager;
-
-        function configuredFor (resourceTypes) {
-            mockConfigManager = createMockInstance(ConfigManager);
-            defineGetter(mockConfigManager, 'resourceTypesForUnclassifiedTagging', new Set(resourceTypes));
-            return mockConfigManager;
+    describe('unclassified sensitivity tag — auto-added on write by applySensitivityLabels', () => {
+        /**
+         * Applies the labels to the resource with the given tagged types and returns it.
+         */
+        function applyLabels ({ resource, options, taggedTypes = ['Observation'] }) {
+            applySensitivityLabels({
+                resource,
+                options,
+                resourceTypesForUnclassifiedTagging: new Set(taggedTypes)
+            });
+            return resource;
         }
 
         function isUnclassifiedTag (tag) {
             return tag.system === SENSITIVE_CATEGORY.SYSTEM && tag.code === SENSITIVE_CATEGORY.UNCLASSIFIED_CODE;
         }
 
-        beforeEach(() => {
-            handler = new UnclassifiedSensitivityTagHandler({ configManager: configuredFor(['Observation']) });
-        });
-
-        test('(1) adds the unclassified tag for a configured resource type when no suppress header/option is set', async () => {
+        test('(1) adds the unclassified tag for a configured resource type when no suppress header/option is set', () => {
             const resource = {
                 resourceType: 'Observation',
                 meta: { security: [{ system: 'https://www.icanbwell.com/access', code: 'tenant-a' }] }
             };
 
-            const result = await handler.preSaveAsync({ resource, options: {} });
+            const result = applyLabels({ resource, options: {} });
 
             const unclassifiedTags = result.meta.security.filter(isUnclassifiedTag);
             expect(unclassifiedTags).toHaveLength(1);
         });
 
-        test('(2a) does NOT add the tag when options.suppressUnclassifiedTag is set', async () => {
+        test('(2a) does NOT add the tag when options.suppressUnclassifiedTag is set', () => {
             const resource = {
                 resourceType: 'Observation',
                 meta: { security: [{ system: 'https://www.icanbwell.com/access', code: 'tenant-a' }] }
             };
 
-            const result = await handler.preSaveAsync({
+            const result = applyLabels({
                 resource,
-                options: new PreSaveOptions({ suppressUnclassifiedTag: true })
+                options: new SensitivityLabelOptions({ suppressUnclassifiedTag: true })
             });
 
             expect(result.meta.security.some(isUnclassifiedTag)).toBe(false);
         });
 
-        test('(2a) the x-suppress-unclassified-tag header, via the real PreSaveOptions.fromRequestInfo, suppresses the tag end-to-end', async () => {
-            const options = PreSaveOptions.fromRequestInfo({
+        test('(2a) the x-suppress-unclassified-tag header, via the real SensitivityLabelOptions.fromRequestInfo, suppresses the tag end-to-end', () => {
+            const options = SensitivityLabelOptions.fromRequestInfo({
                 scope: 'user/*.* access/*.*',
                 headers: { [SENSITIVE_CATEGORY.SUPPRESS_HEADER]: 'true' }
             });
@@ -275,24 +270,23 @@ describe('Resource Authorization §9 — Sensitivity classification', () => {
                 meta: { security: [{ system: 'https://www.icanbwell.com/access', code: 'tenant-a' }] }
             };
 
-            const result = await handler.preSaveAsync({ resource, options });
+            const result = applyLabels({ resource, options });
 
             expect(result.meta.security.some(isUnclassifiedTag)).toBe(false);
         });
 
-        test('(3) does NOT add the tag for a resource type not in the configured list', async () => {
-            handler = new UnclassifiedSensitivityTagHandler({ configManager: configuredFor(['Patient']) });
+        test('(3) does NOT add the tag for a resource type not in the configured list', () => {
             const resource = {
                 resourceType: 'Observation',
                 meta: { security: [{ system: 'https://www.icanbwell.com/access', code: 'tenant-a' }] }
             };
 
-            const result = await handler.preSaveAsync({ resource, options: {} });
+            const result = applyLabels({ resource, options: {}, taggedTypes: ['Patient'] });
 
             expect(result.meta.security.some(isUnclassifiedTag)).toBe(false);
         });
 
-        test('(4) does NOT double-add the tag when the resource is already tagged unclassified', async () => {
+        test('(4) does NOT double-add the tag when the resource is already tagged unclassified', () => {
             const existingTag = {
                 id: generateUUIDv5(`${SENSITIVE_CATEGORY.SYSTEM}|${SENSITIVE_CATEGORY.UNCLASSIFIED_CODE}`),
                 system: SENSITIVE_CATEGORY.SYSTEM,
@@ -308,12 +302,12 @@ describe('Resource Authorization §9 — Sensitivity classification', () => {
                 }
             };
 
-            const result = await handler.preSaveAsync({ resource, options: {} });
+            const result = applyLabels({ resource, options: {} });
 
             expect(result.meta.security.filter(isUnclassifiedTag)).toHaveLength(1);
         });
 
-        test('(4) collapses duplicate unclassified tags down to a single canonical one, keyed by generateUUIDv5', async () => {
+        test('(4) collapses duplicate unclassified tags down to a single canonical one, keyed by generateUUIDv5', () => {
             const resource = {
                 resourceType: 'Observation',
                 meta: {
@@ -324,7 +318,7 @@ describe('Resource Authorization §9 — Sensitivity classification', () => {
                 }
             };
 
-            const result = await handler.preSaveAsync({ resource, options: {} });
+            const result = applyLabels({ resource, options: {} });
 
             const unclassifiedTags = result.meta.security.filter(isUnclassifiedTag);
             expect(unclassifiedTags).toHaveLength(1);
@@ -333,22 +327,22 @@ describe('Resource Authorization §9 — Sensitivity classification', () => {
             );
         });
 
-        test('calling preSaveAsync twice in a row is idempotent (no accumulation of tags)', async () => {
+        test('applying the labels twice in a row is idempotent (no accumulation of tags)', () => {
             const resource = {
                 resourceType: 'Observation',
                 meta: { security: [{ system: 'https://www.icanbwell.com/access', code: 'tenant-a' }] }
             };
 
-            const once = await handler.preSaveAsync({ resource, options: {} });
-            const twice = await handler.preSaveAsync({ resource: once, options: {} });
+            const once = applyLabels({ resource, options: {} });
+            const twice = applyLabels({ resource: once, options: {} });
 
             expect(twice.meta.security.filter(isUnclassifiedTag)).toHaveLength(1);
         });
 
-        test('creates meta.security with only the unclassified tag when a configured resource type has none', async () => {
+        test('creates meta.security with only the unclassified tag when a configured resource type has none', () => {
             const resource = { resourceType: 'Observation', meta: {} };
 
-            const result = await handler.preSaveAsync({ resource, options: {} });
+            const result = applyLabels({ resource, options: {} });
 
             expect(result.meta.security).toEqual([
                 {
@@ -359,13 +353,13 @@ describe('Resource Authorization §9 — Sensitivity classification', () => {
             ]);
         });
 
-        test('pushes a plain tag object', async () => {
+        test('pushes a plain tag object', () => {
             const resource = {
                 resourceType: 'Observation',
                 meta: { security: [{ system: 'https://www.icanbwell.com/access', code: 'tenant-a' }] }
             };
 
-            const result = await handler.preSaveAsync({ resource, options: {} });
+            const result = applyLabels({ resource, options: {} });
 
             const unclassifiedTag = result.meta.security.find(isUnclassifiedTag);
             expect(unclassifiedTag).toEqual({

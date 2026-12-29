@@ -15,13 +15,8 @@ jestObj.mock('../../../../operations/common/logging', () => ({
 }));
 
 jestObj.mock('../../../../utils/uid.util', () => ({
-    generateUUID: jestObj.fn(() => 'test-uuid-1234')
-}));
-
-jestObj.mock('../../../../preSaveHandlers/preSaveOptions', () => ({
-    PreSaveOptions: {
-        fromRequestInfo: jestObj.fn((requestInfo) => ({ requestInfo }))
-    }
+    generateUUID: jestObj.fn(() => 'test-uuid-1234'),
+    isUuid: jestObj.fn((id) => id === 'test-uuid-1234')
 }));
 
 jestObj.mock('../../../../utils/k8sClient', () => ({
@@ -30,7 +25,6 @@ jestObj.mock('../../../../utils/k8sClient', () => ({
 
 const { ExportManager } = require('../../../../operations/export/exportManager');
 const { SecurityTagManager } = require('../../../../operations/common/securityTagManager');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
 const { K8sClient } = require('../../../../utils/k8sClient');
 const BaseSerializer = require('../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 
@@ -47,7 +41,6 @@ describe('ExportManager', () => {
     beforeEach(() => {
         mocks = {
             securityTagManager: createMockInstance(SecurityTagManager),
-            preSaveManager: createMockInstance(PreSaveManager),
             configManager: {
                 bulkExportS3BucketName: 'test-bucket',
                 awsRegion: 'us-east-1'
@@ -56,7 +49,6 @@ describe('ExportManager', () => {
         };
 
         mocks.securityTagManager.getSecurityTagsFromScope = jestObj.fn(() => []);
-        mocks.preSaveManager.preSaveAsync = jestObj.fn(() => Promise.resolve());
         mocks.k8sClient.createJob = jestObj.fn(() => Promise.resolve({ jobId: 'k8s-job-123' }));
 
         exportManager = new ExportManager(mocks);
@@ -65,10 +57,6 @@ describe('ExportManager', () => {
     describe('constructor', () => {
         test('assigns securityTagManager', () => {
             expect(exportManager.securityTagManager).toBe(mocks.securityTagManager);
-        });
-
-        test('assigns preSaveManager', () => {
-            expect(exportManager.preSaveManager).toBe(mocks.preSaveManager);
         });
 
         test('assigns configManager', () => {
@@ -187,10 +175,14 @@ describe('ExportManager', () => {
                 requestInfo: makeRequestInfo(),
                 args: {}
             });
-            // original owner tag + 2 access codes
-            expect(result.meta.security).toHaveLength(3);
+            // original owner tag + 2 access codes + the authority tag made from the owner tag
+            expect(result.meta.security).toHaveLength(4);
             expect(result.meta.security[1].code).toBe('bwell');
             expect(result.meta.security[2].code).toBe('client1');
+            expect(result.meta.security[3]).toMatchObject({
+                system: 'https://www.icanbwell.com/sourceAssigningAuthority',
+                code: 'bwell'
+            });
         });
 
         test('calls getSecurityTagsFromScope with correct params', async () => {
@@ -206,17 +198,18 @@ describe('ExportManager', () => {
             });
         });
 
-        test('calls preSaveAsync with the resource', async () => {
-            const requestInfo = makeRequestInfo();
-            await exportManager.generateExportStatusResourceAsync({
-                requestInfo,
+        test('sets the internal columns, with _access from the access tags of the scope', async () => {
+            mocks.securityTagManager.getSecurityTagsFromScope.mockReturnValue(['client1']);
+            const result = await exportManager.generateExportStatusResourceAsync({
+                requestInfo: makeRequestInfo(),
                 args: {}
             });
-            expect(mocks.preSaveManager.preSaveAsync).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    resource: expect.objectContaining({ id: 'test-uuid-1234' })
-                })
-            );
+            expect(result).toMatchObject({
+                _uuid: 'test-uuid-1234',
+                _sourceId: 'test-uuid-1234',
+                _access: { client1: 1 },
+                _sourceAssigningAuthority: 'bwell'
+            });
         });
 
         test('sets transactionTime to an ISO string', async () => {

@@ -7,7 +7,7 @@ const { createExtendedGroupMemberWriteError } = require('./fhirErrorFactory');
 // pipeline automatically; it is never client-writable because standard PATCH already rejects
 // any path segment starting with "_" (patchInternalFieldsValidator.js), and PUT/$merge carries
 // it forward from the current resource in resourceMerger.overWriteNonWritableFields (there's no
-// deterministic recompute for it the way UuidColumnHandler recomputes _uuid). There is no
+// deterministic recompute for it the way setUuidColumn recomputes _uuid). There is no
 // meta.tag reflection of this field -- routing (and everything else) must only ever read
 // _extended directly; a persisted meta.tag copy would be a second source of truth
 // that could drift out of sync with it.

@@ -1,6 +1,6 @@
-const deepcopy = require('deepcopy');
 const { assertTypeEquals } = require('../../../utils/assertType');
-const { AUTH_USER_TYPES, SENSITIVE_CATEGORY } = require('../../../constants');
+const { AUTH_USER_TYPES } = require('../../../constants');
+const { removeSensitivityLabels } = require('../../../fhir/rootStep/sensitivityLabels');
 const { ForbiddenError } = require('../../../utils/httpErrors');
 const { buildOperationOutcomeFromIssues } = require('../../../utils/operationOutcomeBuilder');
 const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
@@ -34,7 +34,7 @@ const { DelegatedWriteFilterGate } = require('./access/delegatedWriteFilterGate'
  * `own_consent_write` whatever the Consent grants. A write letter the Consent filters by patient
  * is also checked here: the stored resource must satisfy the filter, and so must the incoming
  * resource of an operation that takes a whole resource (create, PUT), checked on a copy that has
- * been through the pre-save handlers. A PATCH and a `$merge` have the built document checked by the
+ * its internal columns. A PATCH and a `$merge` have the built document checked by the
  * `accessOnResult` step instead. An item that passes is allowed. Every decision is recorded as a
  * log line and a metric.
  */
@@ -79,7 +79,7 @@ class DelegatedAccessCheckStep {
         }
         for (const item of items) {
             if (!item.stored) {
-                this._removeSensitivityLabels(item.incoming);
+                removeSensitivityLabels(item.incoming);
             }
         }
         const { filteringRules } = await this.delegatedAccessRulesManager.getFilteringRulesAsync({
@@ -113,25 +113,8 @@ class DelegatedAccessCheckStep {
     }
 
     /**
-     * Removes the sensitivity-category entries, compared case-insensitively, from the resource's
-     * `meta.security` when it is an array; every other entry is kept.
-     * @param {Object} resource
-     */
-    _removeSensitivityLabels (resource) {
-        if (!Array.isArray(resource?.meta?.security)) {
-            return;
-        }
-        const sensitivitySystem = SENSITIVE_CATEGORY.SYSTEM.toLowerCase();
-        resource.meta.security = resource.meta.security.filter(
-            (s) => typeof s?.system !== 'string' || s.system.toLowerCase() !== sensitivitySystem
-        );
-    }
-
-    /**
      * Returns whether the caller may access the item's stored resource by the access and patient
-     * scopes, or true when there is none. The check runs preSave on the resource it is given, so
-     * it gets a deep copy and the item's stored resource is never changed. Throws an error that is
-     * not a 403.
+     * scopes, or true when there is none. Throws an error that is not a 403.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @param {string} accessRequested
@@ -144,7 +127,7 @@ class DelegatedAccessCheckStep {
         try {
             await this.scopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes({
                 requestInfo: context.requestInfo,
-                resource: deepcopy(item.stored),
+                resource: item.stored,
                 base_version: context.base_version,
                 accessRequested
             });
@@ -213,16 +196,14 @@ class DelegatedAccessCheckStep {
      * @returns {Promise<{allowed: boolean, reason: string|null}>}
      */
     async _decideWriteFilterAsync ({ filteringRules, item, context, profile }) {
-        const { requestInfo } = context;
         const { accessRequested } = profile;
         if (item.stored) {
             const storedDecision = await this.delegatedWriteFilterGate.decideAsync({
                 filteringRules,
-                requestInfo,
                 resource: item.stored,
                 accessRequested,
                 isCreate: false,
-                preSave: false,
+                needsRootColumns: false,
                 storedSourceAssigningAuthority: item.stored._sourceAssigningAuthority
             });
             if (!storedDecision.allowed) {
@@ -234,11 +215,10 @@ class DelegatedAccessCheckStep {
         }
         return await this.delegatedWriteFilterGate.decideAsync({
             filteringRules,
-            requestInfo,
             resource: item.incoming,
             accessRequested,
             isCreate: !item.stored,
-            preSave: true,
+            needsRootColumns: true,
             storedSourceAssigningAuthority: item.stored?._sourceAssigningAuthority
         });
     }

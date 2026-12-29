@@ -8,9 +8,8 @@ const { WriteItem } = require('../writeItem');
  * `INCOMING_META` when `ResourceValidator.validateResourceMetaSync` rejects its meta, such as a
  * missing owner tag. It runs after `findExisting`, which sets `stored`. For an operation that turns
  * `findExisting` off, such as POST, `stored` stays null, so every item gets the meta check. It runs
- * before the access check: for a new resource that check runs preSave, which throws when the owner tag or source
- * assigning authority is missing, and a non-403 error there fails the whole request instead of only
- * this item. When the profile sets `itemErrorsFailItem`, an error the meta check throws for an item
+ * before the `serialize` step, which throws when the owner tag or source assigning authority is
+ * missing, and an error there fails the whole request instead of only this item. When the profile sets `itemErrorsFailItem`, an error the meta check throws for an item
  * fails only that item at `INCOMING_META`; otherwise it rejects.
  */
 class ValidateNewResourceStep {

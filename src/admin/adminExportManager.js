@@ -22,7 +22,8 @@ const { BulkExportEventProducer } = require('../utils/bulkExportEventProducer');
 const { FhirResourceSerializer } = require('../fhir/fhirResourceSerializer');
 const { FhirResourceWriteSerializer } = require('../fhir/fhirResourceWriteSerializer');
 const { FhirResourceWriteNormalizeSerializer } = require('../fhir/fhirResourceWriteNormalizeSerializer');
-const { WRITE_ENRICHMENT } = require('../fhir/writeEnrichments');
+const { WRITE_ENRICHMENT, ALL_WRITE_ENRICHMENTS } = require('../fhir/writeEnrichments');
+const { SensitivityLabelOptions } = require('../fhir/rootStep/sensitivityLabels');
 const { STORED_DOCUMENT_DATES_SERIALIZE_CONTEXT } = require('../fhir/dates/dateSerializeContexts');
 const deepcopy = require('deepcopy');
 
@@ -242,7 +243,13 @@ class AdminExportManager {
                     obj: exportStatusResource,
                     context: STORED_DOCUMENT_DATES_SERIALIZE_CONTEXT
                 }),
-                resourceToMerge: exportResource,
+                resourceToMerge: FhirResourceWriteSerializer.serialize({
+                    obj: exportResource,
+                    context: {
+                        enrich: ALL_WRITE_ENRICHMENTS,
+                        sensitivityLabelOptions: SensitivityLabelOptions.fromRequestInfo(requestInfo)
+                    }
+                }),
                 smartMerge: false,
                 incrementVersion: false
             });

@@ -4,7 +4,6 @@ const { DatabaseExportManager } = require('../../dataLayer/databaseExportManager
 const { ExportManager } = require('./exportManager');
 const { FhirLoggingManager } = require('../common/fhirLoggingManager');
 const { PostRequestProcessor } = require('../../utils/postRequestProcessor');
-const { PreSaveManager } = require('../../preSaveHandlers/preSave');
 const { ResourceValidator } = require('../common/resourceValidator');
 const { ScopesManager } = require('../security/scopesManager');
 const { ScopesValidator } = require('../security/scopesValidator');
@@ -18,7 +17,6 @@ class ExportOperation {
      * @property {ScopesManager} scopesManager
      * @property {ScopesValidator} scopesValidator
      * @property {FhirLoggingManager} fhirLoggingManager
-     * @property {PreSaveManager} preSaveManager
      * @property {ResourceValidator} resourceValidator
      * @property {ExportManager} exportManager
      * @property {PostRequestProcessor} postRequestProcessor
@@ -32,7 +30,6 @@ class ExportOperation {
         scopesManager,
         scopesValidator,
         fhirLoggingManager,
-        preSaveManager,
         resourceValidator,
         exportManager,
         postRequestProcessor,
@@ -57,12 +54,6 @@ class ExportOperation {
          */
         this.fhirLoggingManager = fhirLoggingManager;
         assertTypeEquals(fhirLoggingManager, FhirLoggingManager);
-
-        /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
-        assertTypeEquals(preSaveManager, PreSaveManager);
 
         /**
          * @type {ResourceValidator}

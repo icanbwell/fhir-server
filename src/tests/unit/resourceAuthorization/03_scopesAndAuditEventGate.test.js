@@ -26,7 +26,6 @@ const { ConfigManager } = require('../../../utils/configManager');
 const { PatientFilterManager } = require('../../../fhir/patientFilterManager');
 const { FhirLoggingManager } = require('../../../operations/common/fhirLoggingManager');
 const { PatientScopeManager } = require('../../../operations/security/patientScopeManager');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { DelegatedAccessScopeManager } = require('../../../operations/security/delegatedAccessScopeManager');
 
 const { DatabaseQueryFactory } = require('../../../dataLayer/databaseQueryFactory');
@@ -182,7 +181,6 @@ describe('Resource Authorization §3 — Scopes (SMART on FHIR)', () => {
         let mockPatientFilterManager;
         let mockFhirLoggingManager;
         let mockPatientScopeManager;
-        let mockPreSaveManager;
         let mockDelegatedAccessScopeManager;
         let scopesManager;
 
@@ -209,7 +207,6 @@ describe('Resource Authorization §3 — Scopes (SMART on FHIR)', () => {
             mockFhirLoggingManager.logOperationFailureAsync = jest.fn().mockResolvedValue(undefined);
 
             mockPatientScopeManager = createMockInstance(PatientScopeManager);
-            mockPreSaveManager = createMockInstance(PreSaveManager);
             mockDelegatedAccessScopeManager = createMockInstance(DelegatedAccessScopeManager);
 
             scopesValidator = new ScopesValidator({
@@ -217,7 +214,6 @@ describe('Resource Authorization §3 — Scopes (SMART on FHIR)', () => {
                 fhirLoggingManager: mockFhirLoggingManager,
                 configManager: mockConfigManager,
                 patientScopeManager: mockPatientScopeManager,
-                preSaveManager: mockPreSaveManager,
                 delegatedAccessScopeManager: mockDelegatedAccessScopeManager
             });
         });

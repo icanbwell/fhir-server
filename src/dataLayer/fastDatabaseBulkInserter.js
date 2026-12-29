@@ -5,14 +5,16 @@ const { PostRequestProcessor } = require('../utils/postRequestProcessor');
 const { assertTypeEquals, assertIsValid } = require('../utils/assertType');
 const { RethrownError } = require('../utils/rethrownError');
 const metrics = require('../utils/metrics');
-const { PreSaveManager } = require('../preSaveHandlers/preSave');
 const { RequestSpecificCache } = require('../utils/requestSpecificCache');
 const { ResourceMerger } = require('../operations/common/resourceMerger');
 const { ConfigManager } = require('../utils/configManager');
 const { Base64DataManager } = require('./base64DataManager');
 const { BulkInsertUpdateEntry } = require('./bulkInsertUpdateEntry');
 const { FhirRequestInfo } = require('../utils/fhirRequestInfo');
-const { PreSaveOptions } = require('../preSaveHandlers/preSaveOptions');
+const { SensitivityLabelOptions } = require('../fhir/rootStep/sensitivityLabels');
+const { assertGroupInvariant } = require('../operations/common/groupInvariant');
+const { applyRootStep } = require('../fhir/rootStep/rootStep');
+const { ROOT_STEP_ENRICHMENTS, WRITE_ENRICHMENT } = require('../fhir/writeEnrichments');
 const BundleEntryWriteSerializer = require('../fhir/writeSerializers/4_0_0/backboneElements/bundleEntry.js');
 
 const { handleClickHouseGroupPreSave } = require('../utils/clickHouseGroupPreSave');
@@ -29,7 +31,6 @@ class FastDatabaseBulkInserter {
     /**
      * Constructor
      * @param {PostRequestProcessor} postRequestProcessor
-     * @param {PreSaveManager} preSaveManager
      * @param {RequestSpecificCache} requestSpecificCache
      * @param {ResourceMerger} resourceMerger
      * @param {ConfigManager} configManager
@@ -40,7 +41,6 @@ class FastDatabaseBulkInserter {
      */
     constructor({
         postRequestProcessor,
-        preSaveManager,
         requestSpecificCache,
         resourceMerger,
         configManager,
@@ -54,12 +54,6 @@ class FastDatabaseBulkInserter {
          */
         this.postRequestProcessor = postRequestProcessor;
         assertTypeEquals(postRequestProcessor, PostRequestProcessor);
-
-        /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
-        assertTypeEquals(preSaveManager, PreSaveManager);
 
         // https://www.mongodb.com/docs/drivers/node/current/usage-examples/bulkWrite/
 
@@ -292,7 +286,8 @@ class FastDatabaseBulkInserter {
     }
 
     /**
-     * Inserts item into collection if item doesn't exists else updates the item
+     * Inserts item into collection if item doesn't exists else updates the item. The document must
+     * already be serialized for a write.
      * @param {FhirRequestInfo} requestInfo
      * @param {string} resourceType
      * @param {Object} doc
@@ -316,9 +311,6 @@ class FastDatabaseBulkInserter {
             if (!doc.meta.versionId || isNaN(parseInt(doc.meta.versionId))) {
                 doc.meta.versionId = '1';
             }
-            // Run preSave handlers FIRST (includes invariant validation)
-            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
-            doc = await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions });
             handleClickHouseGroupPreSave(doc, contextData, this.configManager);
 
             assertIsValid(doc._uuid, `No uuid found for ${doc.resourceType}/${doc.id}`);
@@ -411,7 +403,8 @@ class FastDatabaseBulkInserter {
     }
 
     /**
-     * Replaces a document with this one, skipping resourceMerger's diff-based merge
+     * Replaces a document with this one, skipping resourceMerger's diff-based merge. The document
+     * must already be serialized for a write.
      * @param {FhirRequestInfo} requestInfo
      * @param {string} resourceType
      * @param {string} uuid
@@ -431,8 +424,6 @@ class FastDatabaseBulkInserter {
         assertTypeEquals(requestInfo, FhirRequestInfo);
         const requestId = requestInfo.requestId;
         try {
-            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
-            doc = await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions });
             handleClickHouseGroupPreSave(doc, contextData, this.configManager);
 
             assertIsValid(doc._uuid, `No uuid found for ${doc.resourceType}/${doc.id}`);
@@ -536,7 +527,9 @@ class FastDatabaseBulkInserter {
     }
 
     /**
-     * Replaces a document in Mongo with this one
+     * Replaces a document in Mongo with this one. The document must already be serialized for a
+     * write. When the request already queued a write of the same resource, the document is merged
+     * into the queued one.
      * @param {FhirRequestInfo} requestInfo
      * @param {string} resourceType
      * @param {string|null} previousVersionId
@@ -560,9 +553,6 @@ class FastDatabaseBulkInserter {
         const requestId = requestInfo.requestId;
         const lastVersionId = previousVersionId;
         try {
-            // Run preSave handlers FIRST (includes invariant validation)
-            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
-            doc = await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions });
             handleClickHouseGroupPreSave(doc, contextData, this.configManager);
 
             assertIsValid(doc._uuid, `No uuid found for ${doc.resourceType}/${doc.id}`);
@@ -595,7 +585,7 @@ class FastDatabaseBulkInserter {
                     incrementVersion: false
                 });
                 if (updatedResource) {
-                    doc = updatedResource;
+                    doc = this.enrichMergedDocument({ doc: updatedResource, requestInfo });
                     previousUpdate.resource = doc;
                     previousUpdate.operation.replaceOne.replacement = doc;
                 }
@@ -627,7 +617,7 @@ class FastDatabaseBulkInserter {
                         incrementVersion: false
                     });
                     if (updatedResource) {
-                        doc = updatedResource;
+                        doc = this.enrichMergedDocument({ doc: updatedResource, requestInfo });
                         previousInsert.resource = doc;
                         previousInsert.operation.updateOne.update.$setOnInsert = doc;
                     }
@@ -666,6 +656,30 @@ class FastDatabaseBulkInserter {
                 error: e
             });
         }
+    }
+
+    /**
+     * Runs the root step and the reference enrichment on a document that was merged into a write
+     * queued by the same request, so its internal columns and labels follow the merged tags and the
+     * internal fields of its references follow the merged references.
+     * @param {Object} params
+     * @param {Object} params.doc changed in place
+     * @param {FhirRequestInfo} params.requestInfo
+     * @returns {Object} the enriched document
+     * @throws {BadRequestError} if the merge gives a Group that is not actual members
+     */
+    enrichMergedDocument({ doc, requestInfo }) {
+        assertGroupInvariant(doc);
+        applyRootStep({
+            resource: doc,
+            enrich: ROOT_STEP_ENRICHMENTS,
+            sensitivityLabelOptions: SensitivityLabelOptions.fromRequestInfo(requestInfo),
+            configManager: this.configManager
+        });
+        return FhirResourceWriteSerializer.serialize({
+            obj: doc,
+            context: { enrich: [WRITE_ENRICHMENT.REFERENCES] }
+        });
     }
 
     /**

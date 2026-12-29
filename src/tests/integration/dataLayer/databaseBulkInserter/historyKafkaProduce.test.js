@@ -5,11 +5,17 @@ const { commonBeforeEach, commonAfterEach, getTestRequestInfo } = require('../..
 const { createTestContainer } = require('../../createTestContainer');
 const { HistoryKafkaProducer } = require('../../../../dataLayer/historyKafkaProducer');
 const { MockKafkaClientV2 } = require('../../mocks/mockKafkaClientV2');
+const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../fhir/writeEnrichments');
 const deepcopy = require('deepcopy');
 
 const base_version = '4_0_0';
 const TOPIC = 'fhir_server.resource-history.events';
 const ENV_KEYS = ['ENABLE_EVENTS_KAFKA_V2', 'RESOURCE_HISTORY_KAFKA_RESOURCES', 'RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES'];
+
+/** Returns a copy of the resource serialized for a write, as the bulk inserter expects it. */
+const toWriteDoc = (resource) =>
+    FhirResourceWriteSerializer.serialize({ obj: deepcopy(resource), context: { enrich: ALL_WRITE_ENRICHMENTS } });
 
 describe('History Kafka produce (Kafka-first history)', () => {
     let savedEnv;
@@ -48,8 +54,8 @@ describe('History Kafka produce (Kafka-first history)', () => {
         const requestId = '1234';
         const requestInfo = getTestRequestInfo({ requestId });
         const inserter = container.fastDatabaseBulkInserter;
-        await inserter.insertOneAsync({ base_version, requestInfo, resourceType: 'Observation', doc: deepcopy(observation) });
-        await inserter.insertOneAsync({ base_version, requestInfo, resourceType: 'Consent', doc: deepcopy(consent) });
+        await inserter.insertOneAsync({ base_version, requestInfo, resourceType: 'Observation', doc: toWriteDoc(observation) });
+        await inserter.insertOneAsync({ base_version, requestInfo, resourceType: 'Consent', doc: toWriteDoc(consent) });
         const mergeResults = await inserter.executeAsync({ requestInfo, base_version });
         await container.postRequestProcessor.executeAsync({ requestId });
         await container.postRequestProcessor.waitTillAllRequestsDoneAsync({ timeoutInSeconds: 20 });

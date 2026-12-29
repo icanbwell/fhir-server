@@ -1,5 +1,6 @@
 const deepcopy = require('deepcopy');
 const { FhirResourceSerializer } = require('../../../../fhir/fhirResourceSerializer');
+const { withStoredAuthority } = require('../../../../fhir/rootStep/internalColumns');
 const { GRIDFS, BLOB_OP } = require('../../../../constants');
 const { WRITE_ITEM_STATUS } = require('../../writeItem');
 const { assertIsValid } = require('../../../../utils/assertType');
@@ -11,17 +12,21 @@ const { assertIsValid } = require('../../../../utils/assertType');
 
 /**
  * Returns the entry, neither created nor updated, of a document that was not written: its id,
- * uuid, source assigning authority and resource type.
+ * uuid, source assigning authority (from its tags when it was stored without the column) and
+ * resource type.
  * @param {Object} document
  * @returns {{created: boolean, updated: boolean, id: string, uuid: string, sourceAssigningAuthority: string, resourceType: string}}
  */
 function unchangedEntry (document) {
+    const { _sourceAssigningAuthority: sourceAssigningAuthority } = withStoredAuthority({
+        stored: document
+    });
     return {
         created: false,
         updated: false,
         id: document.id,
         uuid: document._uuid,
-        sourceAssigningAuthority: document._sourceAssigningAuthority,
+        sourceAssigningAuthority,
         resourceType: document.resourceType
     };
 }

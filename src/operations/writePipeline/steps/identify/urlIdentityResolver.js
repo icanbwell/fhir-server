@@ -1,7 +1,7 @@
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { ResourceValidator } = require('../../../common/resourceValidator');
-const { SourceAssigningAuthorityColumnHandler } = require('../../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
-const { UuidColumnHandler } = require('../../../../preSaveHandlers/handlers/uuidColumnHandler');
+const { ConfigManager } = require('../../../../utils/configManager');
+const { setAuthorityAndUuid } = require('../../../../fhir/rootStep/internalColumns');
 const { BadRequestError } = require('../../../../utils/httpErrors');
 const { IdParser } = require('../../../../utils/idParser');
 const { isUuid } = require('../../../../utils/uid.util');
@@ -18,25 +18,19 @@ const { WriteContext } = require('../../writeContext');
 class UrlIdentityResolver {
     /**
      * @param {ResourceValidator} resourceValidator
-     * @param {SourceAssigningAuthorityColumnHandler} sourceAssigningAuthorityColumnHandler
-     * @param {UuidColumnHandler} uuidColumnHandler
+     * @param {ConfigManager} configManager
      */
-    constructor ({ resourceValidator, sourceAssigningAuthorityColumnHandler, uuidColumnHandler }) {
+    constructor ({ resourceValidator, configManager }) {
         /**
          * @type {ResourceValidator}
          */
         this.resourceValidator = resourceValidator;
         assertTypeEquals(resourceValidator, ResourceValidator);
         /**
-         * @type {SourceAssigningAuthorityColumnHandler}
+         * @type {ConfigManager}
          */
-        this.sourceAssigningAuthorityColumnHandler = sourceAssigningAuthorityColumnHandler;
-        assertTypeEquals(sourceAssigningAuthorityColumnHandler, SourceAssigningAuthorityColumnHandler);
-        /**
-         * @type {UuidColumnHandler}
-         */
-        this.uuidColumnHandler = uuidColumnHandler;
-        assertTypeEquals(uuidColumnHandler, UuidColumnHandler);
+        this.configManager = configManager;
+        assertTypeEquals(configManager, ConfigManager);
     }
 
     /**
@@ -56,7 +50,7 @@ class UrlIdentityResolver {
      * the validator's outcome when the body has no owner or source assigning authority tag, derives
      * `_uuid` and `_sourceAssigningAuthority` from a copy of the id and the security tags, returns an
      * `IDENTITY` failure with a `BadRequestError` when the URL authority differs from the derived
-     * one, and else sets both on the body. A tag with no code makes the uuid handler throw.
+     * one, and else sets both on the body. A tag with no code makes the uuid step throw.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @returns {Promise<WriteFailure|null>}
@@ -75,7 +69,7 @@ class UrlIdentityResolver {
                 operationOutcome: missingAuthorityOutcome
             });
         }
-        const identity = await this.deriveIdentityAsync(incoming);
+        const identity = this.deriveIdentity(incoming);
         const { sourceAssigningAuthority: urlAuthority } = UrlIdentityResolver.parseUrlId(context.parsedArgs);
         if (urlAuthority && urlAuthority !== identity._sourceAssigningAuthority) {
             return new WriteFailure({
@@ -93,21 +87,23 @@ class UrlIdentityResolver {
     }
 
     /**
-     * Runs the source assigning authority and uuid column handlers on a minimal copy of the body
-     * (its id, resource type and security tags) and returns the copy with `_uuid` and
-     * `_sourceAssigningAuthority` set, leaving the body unchanged.
+     * Returns a minimal copy of the body (its id, resource type and security tags) with its
+     * `_sourceAssigningAuthority` set from the tags and its `_uuid` from that and the id, leaving
+     * the body unchanged.
      * @param {Object} incoming
-     * @returns {Promise<Object>}
+     * @returns {Object}
      */
-    async deriveIdentityAsync (incoming) {
+    deriveIdentity (incoming) {
         const minimalCopy = {
             id: incoming.id,
             resourceType: incoming.resourceType,
             meta: { security: incoming.meta.security.filter(Boolean) }
         };
-        return await this.uuidColumnHandler.preSaveAsync({
-            resource: await this.sourceAssigningAuthorityColumnHandler.preSaveAsync({ resource: minimalCopy })
+        setAuthorityAndUuid({
+            resource: minimalCopy,
+            configManager: this.configManager
         });
+        return minimalCopy;
     }
 }
 

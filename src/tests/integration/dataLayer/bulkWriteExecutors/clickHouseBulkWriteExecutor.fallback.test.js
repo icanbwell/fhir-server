@@ -49,7 +49,6 @@ describe('ClickHouseBulkWriteExecutor falls back to Mongo through the container 
         auditLogger = new AuditLogger({
             postRequestProcessor: container.postRequestProcessor,
             databaseBulkInserter: container.fastDatabaseBulkInserter,
-            preSaveManager: container.preSaveManager,
             configManager: container.configManager
         });
         const auditDb = await container.mongoDatabaseManager.getAuditDbAsync();

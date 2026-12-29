@@ -5,8 +5,7 @@ const {ScopesManager} = require('./scopesManager');
 const {FhirLoggingManager} = require('../common/fhirLoggingManager');
 const {ConfigManager} = require('../../utils/configManager');
 const {PatientScopeManager} = require('./patientScopeManager');
-const {PreSaveManager} = require('../../preSaveHandlers/preSave');
-const {PreSaveOptions} = require('../../preSaveHandlers/preSaveOptions');
+const { assertHasStoredAuthority } = require('../../fhir/rootStep/internalColumns');
 const {RESOURCE_RESTRICTION_TAG, AUTH_USER_TYPES} = require('../../constants');
 const {DelegatedAccessScopeManager} = require('./delegatedAccessScopeManager');
 const {logInfo} = require('../common/logging');
@@ -51,7 +50,6 @@ class ScopesValidator {
      * @param {FhirLoggingManager} fhirLoggingManager
      * @param {ConfigManager} configManager
      * @param {PatientScopeManager} patientScopeManager
-     * @param {PreSaveManager} preSaveManager
      * @param {DelegatedAccessScopeManager} delegatedAccessScopeManager
      */
     constructor({
@@ -59,7 +57,6 @@ class ScopesValidator {
                     fhirLoggingManager,
                     configManager,
                     patientScopeManager,
-                    preSaveManager,
                     delegatedAccessScopeManager
                 }) {
         /**
@@ -82,11 +79,6 @@ class ScopesValidator {
          */
         this.patientScopeManager = patientScopeManager;
         assertTypeEquals(patientScopeManager, PatientScopeManager);
-        /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
-        assertTypeEquals(preSaveManager, PreSaveManager);
         /**
          * @type {DelegatedAccessScopeManager}
          */
@@ -489,7 +481,10 @@ class ScopesValidator {
     }
 
     /**
-     * Throws forbidden error when access through patient scope or access scope is not allowed
+     * Throws forbidden error when access through patient scope or access scope is not allowed.
+     * Only reads the resource, which must be a stored document or a body serialized for a write. A
+     * resource whose tags give no source assigning authority is refused with an error, unless its `id`
+     * is a uuid.
      * @typedef {Object} IsAccessToResourceAllowedByAccessAndPatientScopesParams
      * @property {import('../../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @property {Resource} resource
@@ -506,9 +501,7 @@ class ScopesValidator {
                                                             }) {
         // eslint-disable-next-line no-useless-catch
         try {
-            // Run preSave to generate _uuid values for references and resource
-            const preSaveOptions = PreSaveOptions.forStoredCopy(requestInfo);
-            resource = await this.preSaveManager.preSaveAsync({resource, options: preSaveOptions});
+            assertHasStoredAuthority(resource);
             // validate access scopes for resource
             this.isAccessToResourceAllowedByAccessScopes({requestInfo, resource, accessRequested});
             // validate if resource being accessed is restricted for patient

@@ -5,7 +5,8 @@ const { BLOB_OP } = require('../../../../constants');
 const { MockS3Client } = require('../../../integration/export/mocks/s3Client');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { RequestSpecificCache } = require('../../../../utils/requestSpecificCache');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
+const { SecurityTagSystem } = require('../../../../utils/securityTagSystem');
+const { generateUUIDv5 } = require('../../../../utils/uid.util');
 const { getLogger } = require('../../../../winstonInit');
 
 // These unit tests deliberately cover ONLY the paths the Binary integration suite
@@ -17,7 +18,7 @@ const { getLogger } = require('../../../../winstonInit');
 // suite, so they are intentionally not duplicated here.
 
 // NOTE: Base64DataManager's constructor runs real `assertTypeEquals(x, Class)` (instanceof)
-// checks against configManager/requestSpecificCache/preSaveManager, so plain object stubs won't
+// checks against configManager/requestSpecificCache, so plain object stubs won't
 // satisfy it — construct real (minimally configured) instances instead.
 function makeManager() {
     const client = new MockS3Client({ bucketName: 'b', region: 'us-east-1' });
@@ -25,16 +26,44 @@ function makeManager() {
     process.env.BASE64_FIELD_DATA_THRESHOLD_KB = '0';
     const configManager = new ConfigManager();
     const requestSpecificCache = new RequestSpecificCache();
-    const preSaveManager = new PreSaveManager({ preSaveHandlers: [] });
     const mgr = new Base64DataManager({
         base64FieldCloudStorageClient: client, historyResourceCloudStorageClient: client,
-        configManager, requestSpecificCache, preSaveManager
+        configManager, requestSpecificCache
     });
     return { mgr, client };
 }
 
 describe('Base64DataManager — live-bucket write edges (unit-only)', () => {
     let ctx; beforeEach(() => { ctx = makeManager(); });
+
+    test.each([
+        ['a source assigning authority tag', ['owner', 'sourceAssigningAuthority']],
+        ['an owner tag', ['owner']],
+        ['only an access tag', ['access']]
+    ])('a resource without a _uuid and with %s is stored under the _uuid of its id and authority', async (_name, kinds) => {
+        const resource = {
+            resourceType: 'Binary', id: 'b1', data: 'QQ==',
+            meta: { security: kinds.map((kind) => ({ system: SecurityTagSystem[`${kind}`], code: 'client' })) }
+        };
+
+        await ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r1' });
+
+        const uuid = generateUUIDv5('b1|client');
+        expect(resource._uuid).toBe(uuid);
+        expect(resource._sourceAssigningAuthority).toBe('client');
+        expect(Object.keys(ctx.client.uploadedData)).toEqual([
+            `Binary_4_0_0/${uuid}/${resource._blobMeta.lastUpdated.getTime()}`
+        ]);
+    });
+
+    test('a resource with no _uuid, a source id and no tags is refused and nothing is uploaded', async () => {
+        const resource = { resourceType: 'Binary', id: 'b1', data: 'QQ==', meta: {} };
+
+        await expect(
+            ctx.mgr.transformAsync(resource, BLOB_OP.INSERT, { requestId: 'r1' })
+        ).rejects.toThrow('sourceAssigningAuthority is null for Binary/b1');
+        expect(ctx.client.uploadedData).toEqual({});
+    });
 
     test('unchanged content self-heals: uploads under a NEW key if the referenced object is missing', async () => {
         const data = 'QQ==';
@@ -965,10 +994,9 @@ describe('Base64DataManager — BLOB_OP.DELETE (unit-only)', () => {
         process.env.BASE64_FIELD_DATA_THRESHOLD_KB = '64';
         const configManager = new ConfigManager();
         const requestSpecificCache = new RequestSpecificCache();
-        const preSaveManager = new PreSaveManager({ preSaveHandlers: [] });
         const mgr = new Base64DataManager({
             base64FieldCloudStorageClient: liveClient, historyResourceCloudStorageClient: historyClient,
-            configManager, requestSpecificCache, preSaveManager
+            configManager, requestSpecificCache
         });
         return { mgr, liveClient, historyClient };
     }
@@ -1191,8 +1219,7 @@ describe('Base64DataManager — DocumentReference attachments behind their own f
                 base64FieldCloudStorageClient: s3Client,
                 historyResourceCloudStorageClient: s3Client,
                 configManager: new ConfigManager(),
-                requestSpecificCache: new RequestSpecificCache(),
-                preSaveManager: new PreSaveManager({ preSaveHandlers: [] })
+                requestSpecificCache: new RequestSpecificCache()
             });
             return { mgr, client: s3Client };
         } finally {

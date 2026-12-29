@@ -78,8 +78,8 @@ function pairWithStoredEntities(members, storedMembers) {
 
 /**
  * Returns a function giving the member uuid of an entry of the copy. A stored entry whose reference
- * the PATCH has not changed is the uuid preSave stored on it (memberUuidOf, as the member merge
- * reads it). Any other entry is computed from its current reference the way preSave will stamp
+ * the PATCH has not changed is the uuid the write serializer stored on it (memberUuidOf, as the member merge
+ * reads it). Any other entry is computed from its current reference the way the write serializer will stamp
  * it, with the owner stamped on its stored entity, else the Group's. Both are cached: a stored uuid
  * by its stored entity, a computed one by owner and reference, the only inputs of the uuid, so an
  * op that edits an entry in place can't leave a stale uuid behind.
@@ -185,8 +185,8 @@ function indexesOfMember(members, reference, memberUuidOfEntry, sourceAssigningA
  * A relative `Type/id` or `Type/id|<owner>` reference resolves to a member uuid with
  * sourceAssigningAuthority (see referenceUuidOf), so `Patient/x`, `Patient/x|<owner>` and
  * `Patient/<uuid>` match the same member. A stored entry whose reference the PATCH has not
- * changed is the member uuid preSave stored on it (see memberUuidOf, which the member merge uses
- * too). Any other entry resolves from its current entity.reference the way preSave will stamp
+ * changed is the member uuid the write serializer stored on it (see memberUuidOf, which the member merge uses
+ * too). Any other entry resolves from its current entity.reference the way the write serializer will stamp
  * it: with the owner in the reference, else the owner stamped on the stored entity, else
  * sourceAssigningAuthority. An entity an op replaced as a whole is not a stored entity. Any other
  * reference matches only the entries whose entity.reference is exactly the same string. Other
@@ -200,7 +200,7 @@ function indexesOfMember(members, reference, memberUuidOfEntry, sourceAssigningA
  * @param {Object} params.group - a copy of the Group to apply the ops to, in the form the patch is
  *   validated against; modified
  * @param {Object[]} [params.storedMembers] - the Group's member[] as stored, in the same order as
- *   group.member; read only, for the _uuid and owner preSave stamped on each entity
+ *   group.member; read only, for the _uuid and owner the write serializer stamped on each entity
  * @param {string} params.sourceAssigningAuthority - the Group's sourceAssigningAuthority
  * @returns {{patchContent: Object[], removeByEntityOpsCount: number, removedEntriesCount: number, notFoundOpsCount: number}}
  *   patchContent is the array passed in when it has no remove-by-entity op

@@ -76,9 +76,10 @@ class BaseFhirResourceSerializer {
 
     /**
      * Returns the context for the walk of a resource that `serialize` or `serializeByResourceType`
-     * was called with. For the root resource it runs the root date step, adds the conversion that
-     * step returns as `convertProperty` and the resource's own `meta` as `rootMeta`, and marks the
-     * context `insideResource`. A resource nested in it (a contained resource, a Bundle entry) keeps
+     * was called with. For the root resource it first runs the root step, which may set the
+     * `_sourceAssigningAuthority` and the `meta` that the rest reads, then the root date step. It adds
+     * the conversion the date step returns as `convertProperty` and the resource's own `meta` as
+     * `rootMeta`, and marks the context `insideResource`. A resource nested in it (a contained resource, a Bundle entry) keeps
      * the context of the root.
      * @param {Object} params
      * @param {Object} params.obj
@@ -87,6 +88,9 @@ class BaseFhirResourceSerializer {
      * @returns {Object}
      */
     static enterResource({ obj, resourceType, context }) {
+        if (!context.insideResource && resourceType) {
+            this.runRootStep({ obj, context });
+        }
         const contextWithAuthority = withSourceAssigningAuthority({ obj, resourceType, context });
         if (contextWithAuthority.insideResource) {
             return contextWithAuthority;
@@ -100,6 +104,15 @@ class BaseFhirResourceSerializer {
             insideResource: true
         };
     }
+
+    /**
+     * Prepares the root resource for a write: its internal columns, tags and labels. Does nothing
+     * here; the write serializer overrides it.
+     * @param {Object} params
+     * @param {Object} params.obj
+     * @param {Object} params.context
+     */
+    static runRootStep({ obj, context }) {}
 
     /**
      * Converts the root dates that are selected by path before the walk, and returns the conversion

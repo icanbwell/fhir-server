@@ -202,20 +202,6 @@ describe('BulkImportHandler — worker path', () => {
                     query: { identifier: parsedArgs.identifier }
                 }))
             },
-            sourceAssigningAuthorityColumnHandler: {
-                preSaveAsync: jestGlobal.fn(async ({ resource }) => {
-                    resource._sourceAssigningAuthority =
-                        resource.meta?.security?.find((t) => t.system === SecurityTagSystem.sourceAssigningAuthority)?.code ||
-                        resource.meta?.security?.find((t) => t.system === SecurityTagSystem.owner)?.code;
-                    return resource;
-                })
-            },
-            uuidColumnHandler: {
-                preSaveAsync: jestGlobal.fn(async ({ resource }) => {
-                    resource._uuid = `uuid-of-${resource.id}`;
-                    return resource;
-                })
-            },
             importBatchWriter: {
                 writeBatchAsync: jestGlobal.fn(writerAnswering({}))
             }

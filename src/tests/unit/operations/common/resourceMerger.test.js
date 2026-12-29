@@ -7,32 +7,12 @@
 const { describe, beforeEach, afterEach, it, expect, jest } = require('@jest/globals');
 
 const { ResourceMerger } = require('../../../../operations/common/resourceMerger');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
 const { GroupMemberMerger } = require('../../../../operations/common/groupMemberMerger');
 const { ConfigManager } = require('../../../../utils/configManager');
-const { PreSaveOptions } = require('../../../../preSaveHandlers/preSaveOptions');
+const { SensitivityLabelOptions } = require('../../../../fhir/rootStep/sensitivityLabels');
 const { FhirRequestInfo } = require('../../../../utils/fhirRequestInfo');
 const { AUTH_USER_TYPES } = require('../../../../constants');
-const { UnclassifiedSensitivityTagHandler } = require('../../../../preSaveHandlers/handlers/unclassifiedSensitivityTagHandler');
 const deepcopy = require('deepcopy');
-
-/**
- * Returns a PreSaveManager stand-in that gives a resource a `_uuid` when it has none and then runs
- * the real `UnclassifiedSensitivityTagHandler` with the given config.
- * @param {Object} configManager
- * @returns {PreSaveManager}
- */
-const preSaveManagerRunningLabelRule = (configManager) => {
-    const handler = new UnclassifiedSensitivityTagHandler({ configManager });
-    const preSaveManager = Object.create(PreSaveManager.prototype);
-    preSaveManager.preSaveAsync = jest.fn().mockImplementation(async ({ resource, options }) => {
-        if (!resource._uuid) {
-            resource._uuid = 'generated-uuid';
-        }
-        return await handler.preSaveAsync({ resource, options });
-    });
-    return preSaveManager;
-};
 
 jest.mock('../../../../operations/common/logging', () => ({
     logError: jest.fn(),
@@ -42,19 +22,9 @@ jest.mock('../../../../operations/common/logging', () => ({
 
 describe('ResourceMerger', () => {
     let resourceMerger;
-    let mockPreSaveManager;
 
     beforeEach(() => {
-        mockPreSaveManager = Object.create(PreSaveManager.prototype);
-        mockPreSaveManager.preSaveAsync = jest.fn().mockImplementation(async ({ resource }) => {
-            if (!resource._uuid) {
-                resource._uuid = 'generated-uuid';
-            }
-            return resource;
-        });
-
         resourceMerger = new ResourceMerger({
-            preSaveManager: mockPreSaveManager,
             groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
         });
     });
@@ -253,6 +223,51 @@ describe('ResourceMerger', () => {
         });
     });
 
+    describe('overWriteNonWritableFields on a document stored without its authority tags', () => {
+        const OWNER_SYSTEM = 'https://www.icanbwell.com/owner';
+        const SAA_SYSTEM = 'https://www.icanbwell.com/sourceAssigningAuthority';
+        const ACCESS_SYSTEM = 'https://www.icanbwell.com/access';
+        const codesOf = (resource, wantedSystem) =>
+            resource.meta.security.filter(({ system }) => system === wantedSystem).map(({ code }) => code);
+
+        it.each([
+            ['only an access tag', [{ system: ACCESS_SYSTEM, code: 'client-a' }]],
+            [
+                'no source assigning authority tag',
+                [{ system: ACCESS_SYSTEM, code: 'client-b' }, { system: OWNER_SYSTEM, code: 'client-a' }]
+            ]
+        ])('stored with %s: the update gets the authority of the stored tags, not the one it sends', (_label, security) => {
+            const currentResource = {
+                id: 'r1',
+                _uuid: 'uuid-1',
+                _sourceId: 'r1',
+                resourceType: 'Observation',
+                meta: { versionId: '1', source: 'src', security }
+            };
+            const before = deepcopy(currentResource);
+            const resourceToMerge = {
+                id: 'uuid-1',
+                _uuid: 'uuid-1',
+                _sourceId: 'uuid-1',
+                resourceType: 'Observation',
+                meta: {
+                    security: [
+                        { system: OWNER_SYSTEM, code: 'client-z' },
+                        { system: SAA_SYSTEM, code: 'client-z' }
+                    ]
+                }
+            };
+
+            const result = resourceMerger.overWriteNonWritableFields({ currentResource, resourceToMerge });
+
+            expect(codesOf(result, OWNER_SYSTEM)).toEqual(['client-a']);
+            expect(codesOf(result, SAA_SYSTEM)).toEqual(['client-a']);
+            expect(result._sourceAssigningAuthority).toBe('client-a');
+            expect(result._sourceId).toBe('r1');
+            expect(currentResource).toEqual(before);
+        });
+    });
+
     describe('overWriteNonWritableFields sensitivity tags', () => {
         const SENSITIVITY = 'https://www.icanbwell.com/sensitivity-category';
         const OWNER = { system: 'https://www.icanbwell.com/owner', code: 'client-a' };
@@ -262,9 +277,9 @@ describe('ResourceMerger', () => {
         const unclassified = { system: SENSITIVITY, code: 'unclassified' };
         const mammo = { system: SENSITIVITY, code: 'BWELL-SENS-MAMMO' };
         const sti = { system: SENSITIVITY, code: 'HL-SENS-STI' };
-        const defaultOptions = new PreSaveOptions();
-        const suppressOptions = new PreSaveOptions({ suppressUnclassifiedTag: true });
-        const delegatedOptions = new PreSaveOptions({ replaceSensitivityTags: true });
+        const defaultOptions = new SensitivityLabelOptions();
+        const suppressOptions = new SensitivityLabelOptions({ suppressUnclassifiedTag: true });
+        const delegatedOptions = new SensitivityLabelOptions({ replaceSensitivityTags: true });
 
         const stored = (security) => ({
             id: 'r1',
@@ -284,11 +299,11 @@ describe('ResourceMerger', () => {
         it.each([
             ['no options', undefined],
             ['default options', defaultOptions]
-        ])('keeps the stored unclassified tag when the update drops it (%s)', (_label, preSaveOptions) => {
+        ])('keeps the stored unclassified tag when the update drops it (%s)', (_label, sensitivityLabelOptions) => {
             const result = resourceMerger.overWriteNonWritableFields({
                 currentResource: stored([OWNER, AUTHORITY, ACCESS, unclassified]),
                 resourceToMerge: incoming([OWNER, AUTHORITY, ACCESS, OTHER]),
-                preSaveOptions
+                sensitivityLabelOptions
             });
 
             expect(securityOf(result)).toEqual(keys(OWNER, AUTHORITY, ACCESS, OTHER, unclassified));
@@ -297,11 +312,11 @@ describe('ResourceMerger', () => {
         it.each([
             ['no options', undefined],
             ['default options', defaultOptions]
-        ])('removes an unclassified tag the stored resource lacks (%s)', (_label, preSaveOptions) => {
+        ])('removes an unclassified tag the stored resource lacks (%s)', (_label, sensitivityLabelOptions) => {
             const result = resourceMerger.overWriteNonWritableFields({
                 currentResource: stored([OWNER, AUTHORITY, mammo]),
                 resourceToMerge: incoming([OWNER, AUTHORITY, mammo, sti, unclassified]),
-                preSaveOptions
+                sensitivityLabelOptions
             });
 
             expect(securityOf(result)).toEqual(keys(OWNER, AUTHORITY, mammo, sti));
@@ -309,23 +324,23 @@ describe('ResourceMerger', () => {
 
         it('compares the unclassified system case-insensitively for any caller', () => {
             const result = resourceMerger.overWriteNonWritableFields({
-                currentResource: stored([OWNER]),
-                resourceToMerge: incoming([OWNER, { system: SENSITIVITY.toUpperCase(), code: 'unclassified' }]),
-                preSaveOptions: defaultOptions
+                currentResource: stored([OWNER, AUTHORITY]),
+                resourceToMerge: incoming([OWNER, AUTHORITY, { system: SENSITIVITY.toUpperCase(), code: 'unclassified' }]),
+                sensitivityLabelOptions: defaultOptions
             });
 
-            expect(securityOf(result)).toEqual(keys(OWNER));
+            expect(securityOf(result)).toEqual(keys(OWNER, AUTHORITY));
         });
 
         it.each([
-            ['drops the stored unclassified tag', [OWNER, unclassified], [OWNER], [OWNER]],
-            ['adds unclassified', [OWNER], [OWNER, unclassified], [OWNER, unclassified]],
-            ['changes the labels', [OWNER, mammo], [OWNER, sti], [OWNER, sti]]
+            ['drops the stored unclassified tag', [OWNER, AUTHORITY, unclassified], [OWNER, AUTHORITY], [OWNER, AUTHORITY]],
+            ['adds unclassified', [OWNER, AUTHORITY], [OWNER, AUTHORITY, unclassified], [OWNER, AUTHORITY, unclassified]],
+            ['changes the labels', [OWNER, AUTHORITY, mammo], [OWNER, AUTHORITY, sti], [OWNER, AUTHORITY, sti]]
         ])('keeps the incoming tags as sent when the suppress header is honoured and the update %s', (_label, storedTags, incomingTags, expected) => {
             const result = resourceMerger.overWriteNonWritableFields({
                 currentResource: stored(storedTags),
                 resourceToMerge: incoming(incomingTags),
-                preSaveOptions: suppressOptions
+                sensitivityLabelOptions: suppressOptions
             });
 
             expect(securityOf(result)).toEqual(keys(...expected));
@@ -340,7 +355,7 @@ describe('ResourceMerger', () => {
             const result = resourceMerger.overWriteNonWritableFields({
                 currentResource: stored(storedTags),
                 resourceToMerge: incoming(incomingTags),
-                preSaveOptions: delegatedOptions
+                sensitivityLabelOptions: delegatedOptions
             });
 
             expect(securityOf(result)).toEqual(keys(...storedTags));
@@ -350,75 +365,36 @@ describe('ResourceMerger', () => {
             const changedAccess = { system: 'https://www.icanbwell.com/access', code: 'client-b' };
 
             const result = resourceMerger.overWriteNonWritableFields({
-                currentResource: stored([OWNER, ACCESS, mammo]),
-                resourceToMerge: incoming([OWNER, changedAccess, OTHER, sti]),
-                preSaveOptions: delegatedOptions
+                currentResource: stored([OWNER, AUTHORITY, ACCESS, mammo]),
+                resourceToMerge: incoming([OWNER, AUTHORITY, changedAccess, OTHER, sti]),
+                sensitivityLabelOptions: delegatedOptions
             });
 
-            expect(securityOf(result)).toEqual(keys(OWNER, changedAccess, OTHER, mammo));
+            expect(securityOf(result)).toEqual(keys(OWNER, AUTHORITY, changedAccess, OTHER, mammo));
         });
 
         it.each([
             ['default', defaultOptions, [unclassified]],
             ['delegated', delegatedOptions, [mammo, unclassified]]
-        ])('creates meta.security from the stored tags when the %s update has none', (_label, preSaveOptions, expected) => {
+        ])('creates meta.security from the stored tags when the %s update has none', (_label, sensitivityLabelOptions, expected) => {
             const result = resourceMerger.overWriteNonWritableFields({
                 currentResource: stored([mammo, unclassified]),
                 resourceToMerge: incoming(undefined),
-                preSaveOptions
+                sensitivityLabelOptions
             });
 
             expect(securityOf(result)).toEqual(keys(...expected));
         });
 
         it.each([
-            ['default', defaultOptions, [OTHER, unclassified]],
-            ['delegated', delegatedOptions, [OTHER, unclassified, mammo]]
-        ])('removes the carried tags when the stored resource has no meta.security (%s)', (_label, preSaveOptions, incomingTags) => {
-            const resourceToMerge = incoming(incomingTags);
-
-            resourceMerger.updateSensitivityTags({
-                currentResource: { resourceType: 'DiagnosticReport', meta: {} },
-                resourceToMerge,
-                preSaveOptions
-            });
-
-            expect(resourceToMerge.meta.security).toEqual([OTHER]);
-        });
-
-        it('leaves meta.security absent when neither side has it', () => {
-            const resourceToMerge = incoming(undefined);
-
-            resourceMerger.updateSensitivityTags({
-                currentResource: { resourceType: 'DiagnosticReport' },
-                resourceToMerge,
-                preSaveOptions: delegatedOptions
-            });
-
-            expect(resourceToMerge.meta.security).toBeUndefined();
-        });
-
-        it('leaves a meta.security that is not an array as sent', () => {
-            const resourceToMerge = incoming('not-an-array');
-
-            resourceMerger.updateSensitivityTags({
-                currentResource: stored([mammo]),
-                resourceToMerge,
-                preSaveOptions: delegatedOptions
-            });
-
-            expect(resourceToMerge.meta.security).toBe('not-an-array');
-        });
-
-        it.each([
             ['no options', undefined, [OWNER, unclassified, AUTHORITY, ACCESS]],
             ['default options', defaultOptions, [OWNER, unclassified, mammo, AUTHORITY, ACCESS]],
             ['delegated options', delegatedOptions, [OWNER, mammo, AUTHORITY, sti, ACCESS, OTHER]]
-        ])('leaves meta.security of an identical body in its order when stored tags are not last (%s)', (_label, preSaveOptions, security) => {
+        ])('leaves meta.security of an identical body in its order when stored tags are not last (%s)', (_label, sensitivityLabelOptions, security) => {
             const result = resourceMerger.overWriteNonWritableFields({
                 currentResource: stored(security),
                 resourceToMerge: incoming(deepcopy(security)),
-                preSaveOptions
+                sensitivityLabelOptions
             });
 
             expect(result.meta.security).toEqual(security);
@@ -437,11 +413,11 @@ describe('ResourceMerger', () => {
                 [OWNER, sti, AUTHORITY, ACCESS],
                 [OWNER, mammo, unclassified, AUTHORITY, ACCESS]
             ]
-        ])('puts the stored tags at the place of the first removed incoming tag (%s)', (_label, preSaveOptions, incomingTags, expected) => {
+        ])('puts the stored tags at the place of the first removed incoming tag (%s)', (_label, sensitivityLabelOptions, incomingTags, expected) => {
             const result = resourceMerger.overWriteNonWritableFields({
                 currentResource: stored([OWNER, mammo, unclassified, AUTHORITY, ACCESS]),
                 resourceToMerge: incoming(incomingTags),
-                preSaveOptions
+                sensitivityLabelOptions
             });
 
             expect(result.meta.security).toEqual(expected);
@@ -450,13 +426,13 @@ describe('ResourceMerger', () => {
         it.each([
             ['default', defaultOptions, [OWNER]],
             ['delegated', delegatedOptions, [OWNER, sti]]
-        ])('carries copies of the stored tags, not the stored objects (%s)', (_label, preSaveOptions, incomingTags) => {
+        ])('carries copies of the stored tags, not the stored objects (%s)', (_label, sensitivityLabelOptions, incomingTags) => {
             const currentResource = stored([OWNER, mammo, unclassified]);
 
             const result = resourceMerger.overWriteNonWritableFields({
                 currentResource,
                 resourceToMerge: incoming(incomingTags),
-                preSaveOptions
+                sensitivityLabelOptions
             });
 
             const carried = result.meta.security.find((s) => s.code === 'unclassified');
@@ -498,7 +474,7 @@ describe('ResourceMerger', () => {
             const result = resourceMerger.overWriteNonWritableFields({
                 currentResource: stored([numericSystem, mammo]),
                 resourceToMerge: incoming([noSystem, sti]),
-                preSaveOptions: delegatedOptions
+                sensitivityLabelOptions: delegatedOptions
             });
 
             expect(result.meta.security).toEqual([noSystem, mammo]);
@@ -512,7 +488,7 @@ describe('ResourceMerger', () => {
 
             /**
              * Merges a copy of a DiagnosticReport stored with the `sti` label, changed by
-             * `changeBody`, with preSave running the real label handler, for a request from a
+             * `changeBody`, with the real root step, for a request from a
              * caller of the given type. Returns the merge result and the stored document passed in.
              * @param {Object} params
              * @param {function(Object): void} params.changeBody
@@ -537,7 +513,6 @@ describe('ResourceMerger', () => {
                 changeBody(resourceToMerge);
                 const configManager = { resourceTypesForUnclassifiedTagging: new Set(taggedTypes) };
                 const merger = new ResourceMerger({
-                    preSaveManager: preSaveManagerRunningLabelRule(configManager),
                     configManager,
                     groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
                 });
@@ -819,7 +794,6 @@ describe('ResourceMerger', () => {
                 resourceTypesForUnclassifiedTagging: new Set(['Composition'])
             };
             return new ResourceMerger({
-                preSaveManager: preSaveManagerRunningLabelRule(configManager),
                 configManager,
                 groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
             });
@@ -854,7 +828,6 @@ describe('ResourceMerger', () => {
             [
                 'no config manager is injected',
                 () => new ResourceMerger({
-                    preSaveManager: mockPreSaveManager,
                     groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
                 })
             ]
@@ -893,6 +866,7 @@ describe('ResourceMerger', () => {
 
         const SENSITIVITY = 'https://www.icanbwell.com/sensitivity-category';
         const OWNER = { system: 'https://www.icanbwell.com/owner', code: 'client-a' };
+        const AUTHORITY = { system: 'https://www.icanbwell.com/sourceAssigningAuthority', code: 'client-a' };
         const unclassified = { system: SENSITIVITY, code: 'unclassified' };
         const sti = { system: SENSITIVITY, code: 'HL-SENS-STI' };
 
@@ -912,7 +886,7 @@ describe('ResourceMerger', () => {
                         versionId: '1',
                         lastUpdated: new Date('2026-01-01T00:00:00.000Z'),
                         source: 'src',
-                        security: [OWNER, unclassified]
+                        security: [OWNER, AUTHORITY, unclassified]
                     }
                 };
                 const resourceToMerge = {

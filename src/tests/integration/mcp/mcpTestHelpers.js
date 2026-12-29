@@ -11,9 +11,9 @@ const { getHeadersWithCustomPayload } = require('../common');
  * A patient-scoped caller's identity (#2481) is now matched strictly against
  * the Person collection's _uuid field, never falling back to _sourceId -- so a JWT's
  * clientFhirPersonId/bwellFhirPersonId claim must carry the Person's real _uuid, not the raw
- * FHIR `id` used to create it in a test fixture. UuidColumnHandler computes
+ * FHIR `id` used to create it in a test fixture. setUuidColumn computes
  * _uuid = generateUUIDv5(`${id}|${sourceAssigningAuthority}`) for any non-uuid id, and
- * SourceAssigningAuthorityColumnHandler falls back to the first owner security tag's code when
+ * setSourceAssigningAuthority falls back to the first owner security tag's code when
  * no explicit sourceAssigningAuthority tag is present -- which for every Person built with
  * minimalSecurity()'s default owner is 'client'. This mirrors that derivation so tests can use
  * readable ids (e.g. 'mcp-t6-person') while still presenting a JWT identity the traversal will

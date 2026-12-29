@@ -252,7 +252,7 @@ GET /4_0_0/Group?member=Patient/123
 GET /4_0_0/Group?member=Patient/123|client1
 ```
 
-Searches use enriched ClickHouse columns (`entity_reference_uuid`, `entity_reference_source_id`) set by the `referenceGlobalIdHandler` pre-save handler.
+Searches use enriched ClickHouse columns (`entity_reference_uuid`, `entity_reference_source_id`) built from the reference ids the write serializer adds (`_uuid`, `_sourceId`).
 
 **Performance:** Sub-100ms for member lookup across all Groups (uses indexed materialized view)
 

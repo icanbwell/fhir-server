@@ -1,5 +1,6 @@
 const { FhirResourceWriteSerializer } = require('../../fhir/fhirResourceWriteSerializer');
-const { PreSaveManager } = require('../../preSaveHandlers/preSave');
+const { ALL_WRITE_ENRICHMENTS } = require('../../fhir/writeEnrichments');
+const { SensitivityLabelOptions } = require('../../fhir/rootStep/sensitivityLabels');
 const { SecurityTagManager } = require('../common/securityTagManager');
 const { assertTypeEquals } = require('../../utils/assertType');
 const { SecurityTagSystem } = require('../../utils/securityTagSystem');
@@ -7,7 +8,6 @@ const { K8sClient } = require('../../utils/k8sClient');
 const { logInfo, logWarn } = require('../../operations/common/logging');
 const { ConfigManager } = require('../../utils/configManager');
 const { generateUUID } = require('../../utils/uid.util');
-const { PreSaveOptions } = require('../../preSaveHandlers/preSaveOptions');
 const { USE_EXTERNAL_STORAGE_HEADER } = require('../../utils/contextDataBuilder');
 const { isTrue } = require('../../utils/isTrue');
 
@@ -15,23 +15,17 @@ class ExportManager {
     /**
      * @typedef {Object} ConstructorParams
      * @property {SecurityTagManager} securityTagManager
-     * @property {PreSaveManager} preSaveManager
      * @property {ConfigManager} configManager
      * @property {K8sClient} k8sClient
      * @param {ConstructorParams}
      */
-    constructor({ securityTagManager, preSaveManager, configManager, k8sClient }) {
+    constructor({ securityTagManager, configManager, k8sClient }) {
         /**
          * @type {SecurityTagManager}
          */
         this.securityTagManager = securityTagManager;
         assertTypeEquals(securityTagManager, SecurityTagManager);
 
-        /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
-        assertTypeEquals(preSaveManager, PreSaveManager);
         /**
          * @type {ConfigManager}
          */
@@ -45,11 +39,14 @@ class ExportManager {
     }
 
     /**
+     * Builds the ExportStatus of an export request, with the access tags of the caller's scopes,
+     * serialized for a write.
      * @typedef {Object} GenerateExportStatusResourceAsyncParams
      * @property {import('../../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @param {Object} args
      *
      * @param {GenerateExportStatusResourceAsyncParams}
+     * @returns {Promise<Object>}
      */
     async generateExportStatusResourceAsync({ requestInfo, args }) {
         const { scope, user, originalUrl, host } = requestInfo;
@@ -72,44 +69,42 @@ class ExportManager {
         /**
          * @type {Object}
          */
-        const exportStatusResource = FhirResourceWriteSerializer.serialize({
-            obj: {
-                id: generateUUID(),
-                resourceType: 'ExportStatus',
-                meta: {
-                    security: [
-                        {
-                            system: 'https://www.icanbwell.com/owner',
-                            code: 'bwell'
-                        }
-                    ],
-                    source: 'https://www.icanbwell.com/fhir-server'
-                },
-                extension: [
-                    ...Object.entries(args)
-                        .filter(([key]) => !ignoredParams.includes(key))
-                        .map(([key, value]) => ({
-                            id: key,
-                            url: `https://icanbwell.com/codes/${key}`,
-                            valueString: value
-                        })),
-                    // Store useExternalStorage header for checking during background export
-                    ...(useExternalStorage ? [{
-                        id: 'useExternalStorage',
-                        url: 'https://icanbwell.com/codes/useExternalStorage',
-                        valueString: 'true'
-                    }] : [])
+        const exportStatusResource = {
+            id: generateUUID(),
+            resourceType: 'ExportStatus',
+            meta: {
+                security: [
+                    {
+                        system: 'https://www.icanbwell.com/owner',
+                        code: 'bwell'
+                    }
                 ],
-                scope,
-                user,
-                transactionTime: new Date().toISOString(),
-                requiresAccessToken: false,
-                status: 'accepted',
-                request: `${host.startsWith('localhost') ? 'http://' : 'https://'}${host}${originalUrl}`,
-                output: [],
-                errors: []
-            }
-        });
+                source: 'https://www.icanbwell.com/fhir-server'
+            },
+            extension: [
+                ...Object.entries(args)
+                    .filter(([key]) => !ignoredParams.includes(key))
+                    .map(([key, value]) => ({
+                        id: key,
+                        url: `https://icanbwell.com/codes/${key}`,
+                        valueString: value
+                    })),
+                // Store useExternalStorage header for checking during background export
+                ...(useExternalStorage ? [{
+                    id: 'useExternalStorage',
+                    url: 'https://icanbwell.com/codes/useExternalStorage',
+                    valueString: 'true'
+                }] : [])
+            ],
+            scope,
+            user,
+            transactionTime: new Date().toISOString(),
+            requiresAccessToken: false,
+            status: 'accepted',
+            request: `${host.startsWith('localhost') ? 'http://' : 'https://'}${host}${originalUrl}`,
+            output: [],
+            errors: []
+        };
 
         // Copy access tags from scope
         const accessCodesFromScopes = this.securityTagManager.getSecurityTagsFromScope({
@@ -125,12 +120,13 @@ class ExportManager {
             });
         });
 
-        await this.preSaveManager.preSaveAsync({
-            resource: exportStatusResource,
-            options: PreSaveOptions.fromRequestInfo(requestInfo)
+        return FhirResourceWriteSerializer.serialize({
+            obj: exportStatusResource,
+            context: {
+                enrich: ALL_WRITE_ENRICHMENTS,
+                sensitivityLabelOptions: SensitivityLabelOptions.fromRequestInfo(requestInfo)
+            }
         });
-
-        return exportStatusResource;
     }
 
     async triggerExportJob({ exportStatusResource, requestId }) {

@@ -5,7 +5,6 @@ const deepcopy = require('deepcopy');
 const { FastDatabaseBulkInserter } = require('../../../dataLayer/fastDatabaseBulkInserter');
 const { RequestSpecificCache } = require('../../../utils/requestSpecificCache');
 const { PostRequestProcessor } = require('../../../utils/postRequestProcessor');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { ResourceMerger } = require('../../../operations/common/resourceMerger');
 const { ConfigManager } = require('../../../utils/configManager');
 const { Base64DataManager } = require('../../../dataLayer/base64DataManager');
@@ -38,7 +37,6 @@ function createDeps() {
     customTracer.trace = jest.fn().mockImplementation(async ({ func }) => await func());
     return {
         postRequestProcessor,
-        preSaveManager: createPrototypedMock(PreSaveManager),
         requestSpecificCache: new RequestSpecificCache(),
         resourceMerger: createPrototypedMock(ResourceMerger),
         configManager: createPrototypedMock(ConfigManager),

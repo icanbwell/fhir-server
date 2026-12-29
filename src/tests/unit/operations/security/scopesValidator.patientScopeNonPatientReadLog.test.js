@@ -20,7 +20,6 @@ const { FhirLoggingManager } = require('../../../../operations/common/fhirLoggin
 const { ConfigManager } = require('../../../../utils/configManager');
 const { PatientFilterManager } = require('../../../../fhir/patientFilterManager');
 const { PatientScopeManager } = require('../../../../operations/security/patientScopeManager');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
 const { DelegatedAccessScopeManager } = require('../../../../operations/security/delegatedAccessScopeManager');
 
 const FLAG = 'LOG_PATIENT_SCOPE_NON_PATIENT_RESOURCE_READS';
@@ -81,7 +80,6 @@ describe('ScopesValidator patient-scoped non-patient read log', () => {
             fhirLoggingManager: createMockInstance(FhirLoggingManager),
             configManager,
             patientScopeManager: createMockInstance(PatientScopeManager),
-            preSaveManager: createMockInstance(PreSaveManager),
             delegatedAccessScopeManager: createMockInstance(DelegatedAccessScopeManager)
         });
     });

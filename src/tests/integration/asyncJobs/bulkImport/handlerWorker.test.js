@@ -1,3 +1,4 @@
+const { generateUUIDv5 } = require('../../../../utils/uid.util');
 const { commonBeforeEach, commonAfterEach, getHeaders, createTestRequest } = require('../../common');
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 const { trace } = require('@opentelemetry/api');
@@ -317,7 +318,6 @@ describe('BulkImportHandler - ImportRangeRequested (worker)', () => {
             c.register('auditLogger', (cc) => new AuditLogger({
                 postRequestProcessor: cc.postRequestProcessor,
                 databaseBulkInserter: cc.fastDatabaseBulkInserter,
-                preSaveManager: cc.preSaveManager,
                 configManager: cc.configManager
             }));
             return c;
@@ -388,7 +388,6 @@ describe('BulkImportHandler - ImportRangeRequested (worker)', () => {
             c.register('auditLogger', (cc) => new AuditLogger({
                 postRequestProcessor: cc.postRequestProcessor,
                 databaseBulkInserter: cc.fastDatabaseBulkInserter,
-                preSaveManager: cc.preSaveManager,
                 configManager: cc.configManager
             }));
             return c;
@@ -1358,7 +1357,7 @@ describe('BulkImportHandler - ImportRangeRequested (worker)', () => {
         const container = createTestContainer();
         const handler = container.bulkImportHandler;
 
-        // Pre-existing resource owned by "clientC" (the owner tag OwnerColumnHandler would
+        // Pre-existing resource owned by "clientC" (the owner tag addOwnerTag would
         // derive from an access-tag-only resource's first access code).
         await request
             .post('/4_0_0/$import')
@@ -1394,7 +1393,7 @@ describe('BulkImportHandler - ImportRangeRequested (worker)', () => {
                 resource: {
                     resourceType: 'Patient',
                     id: 'bulk-import-ine-access-only-should-not-be-created',
-                    // No owner tag -- only an access tag, which OwnerColumnHandler would
+                    // No owner tag -- only an access tag, which addOwnerTag would
                     // normally backfill to an owner tag of "clientC" during preSave (too
                     // late for the ifNoneExist existence check to see it).
                     meta: { security: [{ system: 'https://www.icanbwell.com/access', code: 'clientC' }] },
@@ -1414,6 +1413,46 @@ describe('BulkImportHandler - ImportRangeRequested (worker)', () => {
             .get('/4_0_0/Patient/bulk-import-ine-access-only-should-not-be-created')
             .set(getHeaders())
             .expect(404);
+    });
+
+    test('handleMessageAsync fails only the line with a source id and no owner or authority tag, and writes the next one', async () => {
+        const request = await createTestRequest();
+
+        await request
+            .post('/4_0_0/$import')
+            .send({ ...validParametersBody, id: 'import-consumer-no-authority' })
+            .set(getHeaders())
+            .expect(202);
+
+        const { createTestContainer } = require('../../createTestContainer');
+        const container = createTestContainer();
+        container.s3NdjsonReader.setLinesToYield([
+            {
+                resourceType: 'Patient',
+                id: 'bulk-import-no-authority',
+                meta: { security: [{ system: 'https://www.icanbwell.com/access', code: 'clientC' }] }
+            },
+            {
+                resourceType: 'Patient',
+                id: 'bulk-import-with-owner',
+                meta: { security: [{ system: 'https://www.icanbwell.com/owner', code: 'clientC' }] }
+            }
+        ]);
+
+        await container.bulkImportHandler.handleMessageAsync({
+            key: 'import-consumer-no-authority-0',
+            value: makeCloudEvent({ taskId: 'import-consumer-no-authority' }),
+            headers: []
+        });
+
+        const db = await container.mongoDatabaseManager.getClientDbAsync();
+        const stored = await db
+            .collection('Patient_4_0_0')
+            .find({ id: { $in: ['bulk-import-no-authority', 'bulk-import-with-owner'] } })
+            .toArray();
+        expect(stored.map(({ id, _uuid, _sourceAssigningAuthority }) => [id, _uuid, _sourceAssigningAuthority])).toEqual([
+            ['bulk-import-with-owner', generateUUIDv5('bulk-import-with-owner|clientC'), 'clientC']
+        ]);
     });
 
     test('handleMessageAsync only creates one resource when two ifNoneExist-wrapped lines with the same criteria land in the same unflushed batch', async () => {
@@ -1532,7 +1571,6 @@ describe('BulkImportHandler - ImportRangeRequested (worker)', () => {
             c.register('auditLogger', (cc) => new AuditLogger({
                 postRequestProcessor: cc.postRequestProcessor,
                 databaseBulkInserter: cc.fastDatabaseBulkInserter,
-                preSaveManager: cc.preSaveManager,
                 configManager: cc.configManager
             }));
             return c;

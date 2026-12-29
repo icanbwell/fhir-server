@@ -2,6 +2,7 @@ const { describe, test, expect } = require('@jest/globals');
 const { ConfigManager } = require('../../../../../utils/configManager');
 const { ResourceValidator } = require('../../../../../operations/common/resourceValidator');
 const { ValidateResultStep } = require('../../../../../operations/writePipeline/steps/validateResultStep');
+const { WRITE_FAILURE_STAGE } = require('../../../../../operations/writePipeline/writeFailure');
 const { WriteItem } = require('../../../../../operations/writePipeline/writeItem');
 const { WriteContext } = require('../../../../../operations/writePipeline/writeContext');
 
@@ -62,6 +63,24 @@ describe('ValidateResultStep', () => {
 
             expect(fullValidations).toHaveLength(1);
             expect(fullValidations[0].checkPatientReference).toBe(expected);
+        }
+    );
+
+    test.each(['update', 'insert'])(
+        'fails only the %s of a Group that is not actual and has members, before the full validation',
+        async (writeMode) => {
+            const fullValidations = [];
+            const step = buildStep({ fullValidations });
+            const group = buildItem(writeMode);
+            group.candidate = { resourceType: 'Group', id: 'group-1', actual: false, member: [{}] };
+            const other = buildItem(writeMode);
+
+            await step.runAsync({ items: [group, other], context, profile: { accessRequested: 'u' } });
+
+            expect(group.failure.stage).toBe(WRITE_FAILURE_STAGE.RESULT_VALIDATION);
+            expect(group.failure.operationOutcome.issue[0].diagnostics).toContain('FHIR invariant grp-1 violated');
+            expect(other.failure).toBeNull();
+            expect(fullValidations).toHaveLength(1);
         }
     );
 

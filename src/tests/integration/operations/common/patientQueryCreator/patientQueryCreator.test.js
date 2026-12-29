@@ -2,11 +2,9 @@ const {describe, beforeEach, afterEach, test, expect} = require('@jest/globals')
 const {commonBeforeEach, commonAfterEach, getTestRequestInfo} = require('../../../common');
 
 const {TestMongoDatabaseManager} = require('../../../testMongoDatabaseManager');
-const {PreSaveManager} = require('../../../../../preSaveHandlers/preSave');
 
 const deepmerge = require('deepmerge');
 const {mergeObject} = require('../../../../../utils/mergeHelper');
-const {UuidColumnHandler} = require('../../../../../preSaveHandlers/handlers/uuidColumnHandler');
 const {PatientFilterManager} = require('../../../../../fhir/patientFilterManager');
 const {createTestContainer} = require('../../../createTestContainer');
 

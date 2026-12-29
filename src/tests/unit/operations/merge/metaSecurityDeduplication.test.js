@@ -270,7 +270,6 @@ describe('write operations should validate meta.security size before persisting'
         // meta.security should have zero duplicates across ALL systems.
         const { ResourceMerger } = require('../../../../operations/common/resourceMerger');
         const merger = Object.create(ResourceMerger.prototype);
-        merger.preSaveManager = { preSaveAsync: jest.fn(({ resource }) => Promise.resolve(resource)) };
 
         const currentResource = {
             id: 'walgreens-loc-1',

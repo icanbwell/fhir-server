@@ -1,6 +1,5 @@
 const { describe, test, expect } = require('@jest/globals');
 const { ConfigManager } = require('../../../../../utils/configManager');
-const { PreSaveManager } = require('../../../../../preSaveHandlers/preSave');
 const { DatabaseAttachmentManager } = require('../../../../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../../../../dataLayer/base64DataManager');
 const { AttachmentsStep } = require('../../../../../operations/writePipeline/steps/attachmentsStep');
@@ -23,8 +22,6 @@ const context = new WriteContext({
  * base64 manager's `transformAsync` in `base64Calls`. Extra constructor options go in `options`.
  */
 const buildStep = ({ base64Calls, options = {} }) => {
-    const preSaveManager = Object.create(PreSaveManager.prototype);
-    preSaveManager.preSaveAsync = async ({ resource }) => resource;
     const databaseAttachmentManager = Object.create(DatabaseAttachmentManager.prototype);
     databaseAttachmentManager.transformAttachments = async (doc) => doc;
     const base64DataManager = Object.create(Base64DataManager.prototype);
@@ -33,7 +30,6 @@ const buildStep = ({ base64Calls, options = {} }) => {
         return args[0];
     };
     return new AttachmentsStep({
-        preSaveManager,
         databaseAttachmentManager,
         base64DataManager,
         attachmentScanManager: buildDisabledAttachmentScanManager(),

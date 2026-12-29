@@ -100,7 +100,8 @@ jestGlobal.mock('../../../../src/operations/common/get_all_args', () => ({
 }));
 
 jestGlobal.mock('../../../utils/uid.util', () => ({
-    generateUUID: jestGlobal.fn(() => 'generated-uuid-123')
+    generateUUID: jestGlobal.fn(() => 'generated-uuid-123'),
+    isUuid: jestGlobal.fn(() => true)
 }));
 
 // Now require the modules
@@ -126,6 +127,8 @@ BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
 function createMockInstance(ClassType) {
     return Object.create(ClassType.prototype);
 }
+
+const OWNED_META = { security: [{ system: 'https://www.icanbwell.com/owner', code: 'client' }] };
 
 describe('AdminExportManager', () => {
     let manager;
@@ -371,7 +374,7 @@ describe('AdminExportManager', () => {
                 header: jestGlobal.fn(),
                 params: { id: 'export-1' },
                 headers: {},
-                body: { resourceType: 'ExportStatus', status: 'completed' },
+                body: { resourceType: 'ExportStatus', status: 'completed', meta: OWNED_META },
                 sanitized_args: {},
                 query: {}
             };
@@ -396,7 +399,7 @@ describe('AdminExportManager', () => {
                 header: jestGlobal.fn(),
                 params: { id: 'export-1' },
                 headers: {},
-                body: { resourceType: 'ExportStatus', status: 'completed' },
+                body: { resourceType: 'ExportStatus', status: 'completed', meta: OWNED_META },
                 sanitized_args: {},
                 query: {}
             };
@@ -629,7 +632,7 @@ describe('AdminExportManager', () => {
                 header: jestGlobal.fn(),
                 params: { id: 'export-1' },
                 headers: {},
-                body: { resourceType: 'ExportStatus', status: 'completed' },
+                body: { resourceType: 'ExportStatus', status: 'completed', meta: OWNED_META },
                 sanitized_args: {},
                 query: {}
             };
@@ -663,7 +666,7 @@ describe('AdminExportManager', () => {
                 header: jestGlobal.fn(),
                 params: { id: 'export-1' },
                 headers: {},
-                body: { resourceType: 'ExportStatus', status: 'completed' },
+                body: { resourceType: 'ExportStatus', status: 'completed', meta: OWNED_META },
                 sanitized_args: {},
                 query: {}
             };
@@ -691,7 +694,7 @@ describe('AdminExportManager', () => {
                 header: jestGlobal.fn(),
                 params: { id: 'export-1' },
                 headers: {},
-                body: { resourceType: 'ExportStatus', status: 'completed' },
+                body: { resourceType: 'ExportStatus', status: 'completed', meta: OWNED_META },
                 sanitized_args: {},
                 query: {}
             };
@@ -717,7 +720,7 @@ describe('AdminExportManager', () => {
                 header: jestGlobal.fn(),
                 params: { id: 'export-1' },
                 headers: {},
-                body: { resourceType: 'ExportStatus', status: 'completed' },
+                body: { resourceType: 'ExportStatus', status: 'completed', meta: OWNED_META },
                 sanitized_args: {},
                 query: {}
             };
@@ -746,7 +749,7 @@ describe('AdminExportManager', () => {
                 header: jestGlobal.fn(),
                 params: { id: 'export-1' },
                 headers: {},
-                body: { resourceType: 'ExportStatus', status: 'completed' },
+                body: { resourceType: 'ExportStatus', status: 'completed', meta: OWNED_META },
                 sanitized_args: {},
                 query: {}
             };
@@ -807,7 +810,7 @@ describe('AdminExportManager', () => {
                 header: jestGlobal.fn(),
                 params: { id: 'export-1' },
                 headers: {},
-                body: { resourceType: 'ExportStatus', status: 'completed' },
+                body: { resourceType: 'ExportStatus', status: 'completed', meta: OWNED_META },
                 sanitized_args: {},
                 query: {}
             };

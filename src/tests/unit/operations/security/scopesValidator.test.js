@@ -5,12 +5,6 @@ const { PatientFilterManager } = require('../../../../fhir/patientFilterManager'
 const { FhirLoggingManager } = require('../../../../operations/common/fhirLoggingManager');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { PatientScopeManager } = require('../../../../operations/security/patientScopeManager');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
-const { PreSaveOptions } = require('../../../../preSaveHandlers/preSaveOptions');
-const { AccessColumnHandler } = require('../../../../preSaveHandlers/handlers/accessColumnHandler');
-const {
-    UnclassifiedSensitivityTagHandler
-} = require('../../../../preSaveHandlers/handlers/unclassifiedSensitivityTagHandler');
 const { DelegatedAccessScopeManager } = require('../../../../operations/security/delegatedAccessScopeManager');
 const { ForbiddenError, BadRequestError } = require('../../../../utils/httpErrors');
 const { ServerError } = require('../../../../middleware/fhir/utils/server.error');
@@ -27,7 +21,6 @@ describe('ScopesValidator', () => {
     let mockFhirLoggingManager;
     let mockConfigManager;
     let mockPatientScopeManager;
-    let mockPreSaveManager;
     let mockDelegatedAccessScopeManager;
 
     beforeEach(() => {
@@ -51,9 +44,6 @@ describe('ScopesValidator', () => {
         mockPatientScopeManager = createMockInstance(PatientScopeManager);
         mockPatientScopeManager.canWriteResourceAsync = jest.fn().mockResolvedValue(true);
 
-        mockPreSaveManager = createMockInstance(PreSaveManager);
-        mockPreSaveManager.preSaveAsync = jest.fn().mockImplementation(({ resource }) => Promise.resolve(resource));
-
         mockDelegatedAccessScopeManager = createMockInstance(DelegatedAccessScopeManager);
         mockDelegatedAccessScopeManager.decideAccessAsync = jest.fn().mockResolvedValue({ allowed: true, reason: null });
 
@@ -62,7 +52,6 @@ describe('ScopesValidator', () => {
             fhirLoggingManager: mockFhirLoggingManager,
             configManager: mockConfigManager,
             patientScopeManager: mockPatientScopeManager,
-            preSaveManager: mockPreSaveManager,
             delegatedAccessScopeManager: mockDelegatedAccessScopeManager
         });
     });
@@ -960,34 +949,18 @@ describe('ScopesValidator', () => {
     });
 
     describe('isAccessToResourceAllowedByAccessAndPatientScopes', () => {
-        test('should call preSaveManager before scope checks', async () => {
-            const resource = { resourceType: 'Patient', id: '123' };
-            const requestInfo = { user: 'testUser', scope: 'access/client.*', isUser: false };
-
-            await scopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes({
-                requestInfo,
-                resource,
-                base_version: '4_0_0',
-                accessRequested: 'write'
-            });
-
-            expect(mockPreSaveManager.preSaveAsync).toHaveBeenCalled();
-        });
-
-        test('runs every other preSave handler but leaves the sensitivity labels of the checked resource', async () => {
-            scopesValidator.preSaveManager = new PreSaveManager({
-                preSaveHandlers: [
-                    new AccessColumnHandler(),
-                    new UnclassifiedSensitivityTagHandler({
-                        configManager: { resourceTypesForUnclassifiedTagging: new Set(['Observation']) }
-                    })
-                ]
-            });
-            const security = [
-                { system: 'https://www.icanbwell.com/access', code: 'client' },
-                { system: 'https://www.icanbwell.com/sensitivity-category', code: 'HL-SENS-HIVST' }
-            ];
-            const resource = { resourceType: 'Observation', id: '123', meta: { security: [...security] } };
+        test('only reads the resource: it gets no tag, column or label', async () => {
+            const resource = {
+                resourceType: 'Observation',
+                id: '123',
+                meta: {
+                    security: [
+                        { system: 'https://www.icanbwell.com/access', code: 'client' },
+                        { system: 'https://www.icanbwell.com/sensitivity-category', code: 'HL-SENS-HIVST' }
+                    ]
+                }
+            };
+            const before = structuredClone(resource);
 
             await scopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes({
                 requestInfo: { user: 'testUser', scope: 'access/client.*', isUser: false, headers: {} },
@@ -996,14 +969,19 @@ describe('ScopesValidator', () => {
                 accessRequested: 'write'
             });
 
-            expect(resource.meta.security).toEqual(security);
-            expect(resource._access).toEqual({ client: 1 });
+            expect(mockScopesManager.isAccessToResourceAllowedBySecurityTags).toHaveBeenCalled();
+            expect(mockPatientScopeManager.canWriteResourceAsync).toHaveBeenCalled();
+            expect(resource).toEqual(before);
         });
 
         test('should throw when access scope check fails', async () => {
             mockScopesManager.isAccessToResourceAllowedBySecurityTags.mockReturnValue(false);
 
-            const resource = { resourceType: 'Patient', id: '123' };
+            const resource = {
+                resourceType: 'Patient',
+                id: '123',
+                meta: { security: [{ system: 'https://www.icanbwell.com/owner', code: 'client' }] }
+            };
             const requestInfo = { user: 'testUser', scope: 'access/client.*', isUser: false };
 
             await expect(scopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes({
@@ -1018,7 +996,11 @@ describe('ScopesValidator', () => {
             mockScopesManager.isAccessToResourceAllowedBySecurityTags.mockReturnValue(true);
             mockPatientScopeManager.canWriteResourceAsync.mockResolvedValue(false);
 
-            const resource = { resourceType: 'Patient', id: '123' };
+            const resource = {
+                resourceType: 'Patient',
+                id: '123',
+                meta: { security: [{ system: 'https://www.icanbwell.com/owner', code: 'client' }] }
+            };
             const requestInfo = { user: 'testUser', scope: 'access/client.*', isUser: false };
 
             await expect(scopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes({
@@ -1038,6 +1020,7 @@ describe('ScopesValidator', () => {
                 id: '123',
                 meta: {
                     security: [
+                        { system: 'https://www.icanbwell.com/owner', code: 'client' },
                         {
                             system: RESOURCE_RESTRICTION_TAG.SYSTEM,
                             code: RESOURCE_RESTRICTION_TAG.CODE

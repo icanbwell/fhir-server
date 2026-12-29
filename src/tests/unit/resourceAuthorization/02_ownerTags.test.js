@@ -250,7 +250,7 @@ describe('Owner tags (doc §2)', () => {
                     canAccessResourceWithPatientScope: jestGlobal.fn().mockReturnValue(false)
                 };
                 // Real ScopesManager feeding a real ScopesValidator - the collaborators mocked
-                // below (logging, config, patient-scope write checks, pre-save, delegated access)
+                // below (logging, config, patient-scope write checks, delegated access)
                 // are genuine external services unrelated to the access-tag-change decision itself.
                 scopesManager = new ScopesManager({
                     configManager: { authEnabled: true },
@@ -261,7 +261,6 @@ describe('Owner tags (doc §2)', () => {
                     fhirLoggingManager: { logOperationSuccessAsync: jestGlobal.fn(), logOperationFailureAsync: jestGlobal.fn() },
                     configManager: { authEnabled: true },
                     patientScopeManager: { canWriteResourceAsync: jestGlobal.fn().mockResolvedValue(true) },
-                    preSaveManager: { preSaveAsync: jestGlobal.fn(async ({ resource }) => resource) },
                     delegatedAccessScopeManager: { decideAccessAsync: jestGlobal.fn().mockResolvedValue({ allowed: true, reason: null }) }
                 });
             });

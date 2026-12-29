@@ -12,8 +12,7 @@ const { BulkImportTaskStateMachine } = require('./bulkImportTaskStateMachine');
 const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
 const { FhirRequestInfo } = require('../../../utils/fhirRequestInfo');
 const { generateUUID, isUuid } = require('../../../utils/uid.util');
-const { SourceAssigningAuthorityColumnHandler } = require('../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
-const { UuidColumnHandler } = require('../../../preSaveHandlers/handlers/uuidColumnHandler');
+const { setAuthorityAndUuid } = require('../../../fhir/rootStep/internalColumns');
 const { SecurityTagSystem } = require('../../../utils/securityTagSystem');
 const { removeUnderscoreFieldsRecursive } = require('../../../utils/removeUnderscoreFields');
 const { BWELL_PERSON_SOURCE_ASSIGNING_AUTHORITY, STRICT_SEARCH_HANDLING } = require('../../../constants');
@@ -95,8 +94,6 @@ class BulkImportHandler {
      * @property {AuditLogger} auditLogger
      * @property {R4ArgsParser} r4ArgsParser
      * @property {SearchQueryBuilder} searchQueryBuilder
-     * @property {SourceAssigningAuthorityColumnHandler} sourceAssigningAuthorityColumnHandler
-     * @property {UuidColumnHandler} uuidColumnHandler
      * @property {ImportBatchWriter} importBatchWriter writes a flush on the shared write pipeline
      *
      * @param {ConstructorParams}
@@ -113,8 +110,6 @@ class BulkImportHandler {
         auditLogger,
         r4ArgsParser,
         searchQueryBuilder,
-        sourceAssigningAuthorityColumnHandler,
-        uuidColumnHandler,
         importBatchWriter
     }) {
         this.configManager = configManager;
@@ -149,12 +144,6 @@ class BulkImportHandler {
 
         this.searchQueryBuilder = searchQueryBuilder;
         assertTypeEquals(searchQueryBuilder, SearchQueryBuilder);
-
-        this.sourceAssigningAuthorityColumnHandler = sourceAssigningAuthorityColumnHandler;
-        assertTypeEquals(sourceAssigningAuthorityColumnHandler, SourceAssigningAuthorityColumnHandler);
-
-        this.uuidColumnHandler = uuidColumnHandler;
-        assertTypeEquals(uuidColumnHandler, UuidColumnHandler);
 
         this.importBatchWriter = importBatchWriter;
         assertTypeEquals(importBatchWriter, ImportBatchWriter);
@@ -985,18 +974,20 @@ class BulkImportHandler {
                             if (isUuid(fhirResource.id)) {
                                 fhirResource._uuid = fhirResource.id;
                             } else {
-                                await this.sourceAssigningAuthorityColumnHandler.preSaveAsync({ resource: fhirResource });
-                                await this.uuidColumnHandler.preSaveAsync({ resource: fhirResource });
+                                setAuthorityAndUuid({
+                                    resource: fhirResource,
+                                    configManager: this.configManager
+                                });
                             }
 
                             let existingResource = null;
                             let ifNoneExistKey = null;
                             if (isIfNoneExistWrapper) {
                                 const securityTags = fhirResource.meta?.security || [];
-                                // Mirrors OwnerColumnHandler's own fallback rule -- a resource
-                                // may arrive with only an access tag and no owner tag yet
-                                // (OwnerColumnHandler backfills the owner from the first access
-                                // tag, but only later during preSave, after this check runs).
+                                // Mirrors addOwnerTag's own fallback rule -- a resource may
+                                // arrive with only an access tag and no owner tag yet
+                                // (addOwnerTag backfills the owner from the first access tag,
+                                // but only later in the write, after this check runs).
                                 const ownerCode = securityTags.find((tag) => tag.system === SecurityTagSystem.owner)?.code ||
                                     securityTags.find((tag) => tag.system === SecurityTagSystem.access)?.code;
 

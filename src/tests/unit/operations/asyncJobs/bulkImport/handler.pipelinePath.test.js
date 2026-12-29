@@ -33,6 +33,7 @@ const {
     ImportBatchFlushError
 } = require('../../../../../operations/writePipeline/operations/import/importBatchFlushError');
 const { SecurityTagSystem } = require('../../../../../utils/securityTagSystem');
+const { generateUUIDv5 } = require('../../../../../utils/uid.util');
 const { logInfo, logError } = require('../../../../../operations/common/logging');
 const metrics = require('../../../../../utils/metrics');
 const BaseSerializer = require('../../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
@@ -74,6 +75,13 @@ function makePatient(id) {
         meta: { security: [{ system: SecurityTagSystem.owner, code: 'client-a' }] }
     };
 }
+
+/**
+ * Returns the `_uuid` the handler gives a synthetic Patient.
+ * @param {string} id
+ * @returns {string}
+ */
+const uuidOf = (id) => generateUUIDv5(`${id}|client-a`);
 
 /**
  * Builds an ifNoneExist wrapper line around a synthetic Patient.
@@ -203,20 +211,6 @@ describe('BulkImportHandler, write pipeline path', () => {
                     query: { identifier: parsedArgs.identifier }
                 }))
             },
-            sourceAssigningAuthorityColumnHandler: {
-                preSaveAsync: jestGlobal.fn(async ({ resource }) => {
-                    resource._sourceAssigningAuthority = resource.meta?.security?.find(
-                        (t) => t.system === SecurityTagSystem.owner
-                    )?.code;
-                    return resource;
-                })
-            },
-            uuidColumnHandler: {
-                preSaveAsync: jestGlobal.fn(async ({ resource }) => {
-                    resource._uuid = `uuid-of-${resource.id}`;
-                    return resource;
-                })
-            },
             importBatchWriter: {
                 writeBatchAsync: jestGlobal.fn(writerAnswering({}))
             }
@@ -329,10 +323,10 @@ describe('BulkImportHandler, write pipeline path', () => {
             )
         ).toEqual([
             [
-                { keys: ['fhirResource', 'byteOffset'], uuid: 'uuid-of-dup', byteOffset: 0 },
-                { keys: ['fhirResource', 'byteOffset'], uuid: 'uuid-of-dup', byteOffset: 10 }
+                { keys: ['fhirResource', 'byteOffset'], uuid: uuidOf('dup'), byteOffset: 0 },
+                { keys: ['fhirResource', 'byteOffset'], uuid: uuidOf('dup'), byteOffset: 10 }
             ],
-            [{ keys: ['fhirResource', 'byteOffset'], uuid: 'uuid-of-other', byteOffset: 20 }]
+            [{ keys: ['fhirResource', 'byteOffset'], uuid: uuidOf('other'), byteOffset: 20 }]
         ]);
         expect(publishedTypes()).toEqual(['ImportRangeStarted', 'ImportRangeCompleted']);
         expect(deps.postRequestProcessor.executeAsync).toHaveBeenCalledTimes(1);
@@ -423,7 +417,7 @@ describe('BulkImportHandler, write pipeline path', () => {
                     fhirResource: {
                         resourceType: 'Patient',
                         id: 'p1',
-                        _uuid: 'uuid-of-p1',
+                        _uuid: uuidOf('p1'),
                         _sourceAssigningAuthority: 'client-a'
                     },
                     byteOffset: 30
@@ -512,7 +506,7 @@ describe('BulkImportHandler, write pipeline path', () => {
             failingCall: 2,
             readAttempts: 1,
             writerCalls: 2,
-            auditedCreates: [['uuid-of-p1', 'uuid-of-p2']]
+            auditedCreates: [[uuidOf('p1'), uuidOf('p2')]]
         }
     ])(
         'when the writer throws $name, with nothing of that batch counted',
@@ -613,7 +607,7 @@ describe('BulkImportHandler, write pipeline path', () => {
             markedPartiallyFlushed: true,
             recordedIds: ['x1', 'x2'],
             spanCounts: { created: 1, updated: 0, failed: 1 },
-            auditedCreates: [['uuid-of-x2']],
+            auditedCreates: [[uuidOf('x2')]],
             failedLineLogs: 1
         },
         {
@@ -625,7 +619,7 @@ describe('BulkImportHandler, write pipeline path', () => {
             markedPartiallyFlushed: true,
             recordedIds: ['p1', 'p2', 'x1', 'x2'],
             spanCounts: { created: 3, updated: 0, failed: 1 },
-            auditedCreates: [['uuid-of-p1', 'uuid-of-p2', 'uuid-of-x2']],
+            auditedCreates: [[uuidOf('p1'), uuidOf('p2'), uuidOf('x2')]],
             failedLineLogs: 1
         },
         {
@@ -637,7 +631,7 @@ describe('BulkImportHandler, write pipeline path', () => {
             markedPartiallyFlushed: true,
             recordedIds: ['p1', 'p2', 'x1', 'x2'],
             spanCounts: { created: 3, updated: 0, failed: 1 },
-            auditedCreates: [['uuid-of-p1', 'uuid-of-p2', 'uuid-of-x2']],
+            auditedCreates: [[uuidOf('p1'), uuidOf('p2'), uuidOf('x2')]],
             failedLineLogs: 1
         },
         {
@@ -649,7 +643,7 @@ describe('BulkImportHandler, write pipeline path', () => {
             markedPartiallyFlushed: false,
             recordedIds: ['x1', 'x2'],
             spanCounts: { created: 1, updated: 0, failed: 1 },
-            auditedCreates: [['uuid-of-x2']],
+            auditedCreates: [[uuidOf('x2')]],
             failedLineLogs: 2
         }
     ])(

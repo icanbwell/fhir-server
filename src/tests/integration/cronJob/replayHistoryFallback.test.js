@@ -1,4 +1,6 @@
 const { describe, beforeEach, afterEach, jest, test, expect } = require('@jest/globals');
+const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../fhir/writeEnrichments');
 const deepcopy = require('deepcopy');
 const { commonBeforeEach, commonAfterEach, getTestRequestInfo } = require('../common');
 const { createTestContainer } = require('../createTestContainer');
@@ -14,6 +16,10 @@ const ENV_KEYS = ['ENABLE_EVENTS_KAFKA_V2', 'RESOURCE_HISTORY_KAFKA_RESOURCES'];
 const CONFIG = {
     enabled: true, lookbackDays: 7, batchSize: 10, maxDocsPerRun: 100, maxRunSeconds: 600
 };
+
+/** Returns a copy of the resource serialized for a write, as the bulk inserter expects it. */
+const toWriteDoc = (resource) =>
+    FhirResourceWriteSerializer.serialize({ obj: deepcopy(resource), context: { enrich: ALL_WRITE_ENRICHMENTS } });
 
 describe('History fallback replay against MongoDB', () => {
     let savedEnv;
@@ -51,7 +57,7 @@ describe('History fallback replay against MongoDB', () => {
         const requestId = '1234';
         const requestInfo = getTestRequestInfo({ requestId });
         await container.fastDatabaseBulkInserter.insertOneAsync({
-            base_version, requestInfo, resourceType: 'Observation', doc: deepcopy(observation)
+            base_version, requestInfo, resourceType: 'Observation', doc: toWriteDoc(observation)
         });
         await container.fastDatabaseBulkInserter.executeAsync({ requestInfo, base_version });
         await container.postRequestProcessor.executeAsync({ requestId });

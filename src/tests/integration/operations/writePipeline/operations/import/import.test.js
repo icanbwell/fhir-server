@@ -521,6 +521,38 @@ describe('$import', () => {
         }
     });
 
+    test('a line that gives a stored Group that is not actual a member fails alone, with the reason', async () => {
+        const request = await createTestRequest();
+        await seedAsync(request, [
+            fixtureChanged('groupNotActual', (resource) => {
+                delete resource.member;
+            })
+        ]);
+
+        const { result, errors } = await runImportAsync({
+            request,
+            lines: [fixture('patient'), fixture('groupNotActual'), fixture('observation')],
+            scope: SCOPE_ALL
+        });
+
+        expect(result.map(({ created, updated }) => ({ created, updated }))).toStrictEqual([
+            { created: true, updated: false },
+            { created: false, updated: false },
+            { created: true, updated: false }
+        ]);
+        expect(errors).toHaveLength(1);
+        expect(errors[0].operationOutcome.issue).toStrictEqual([errors[0].issue]);
+        expect(errors[0].issue).toStrictEqual({
+            extension: [{ url: 'https://www.icanbwell.com/source-byte-offset', valueInteger: 100 }],
+            severity: 'error',
+            code: 'invalid',
+            details: { text: expect.stringMatching(/^FHIR invariant grp-1 violated/) },
+            diagnostics: expect.stringMatching(/^FHIR invariant grp-1 violated/),
+            expression: ['Group.actual', 'Group.member']
+        });
+        expect(JSON.stringify(errors[0])).not.toContain('Patient/');
+    });
+
     test('the bulk inserter returns one flush result for two lines of one resource in a flush', async () => {
         const request = await createTestRequest();
         const executeSpy = jest.spyOn(WritePipeline.prototype, 'executeAsync');

@@ -106,7 +106,7 @@ without calling it.
 | 4 | A create, update, patch or merge that writes a Consent of the data-sharing access category, the Consent that grants the delegate its permissions: refused whatever letters the delegate's own Consent grants for `Consent`. The incoming resource and an accessible stored resource are checked in the `delegatedAccessCheck` step. A patch body is not a resource and a smart merge combines the stored and the incoming elements, so for patch and merge the built document is checked in the `accessOnResult` step. Other Consent categories follow check 3 only | `delegatedAccessCheck` step, `DelegatedResultAccessChecker` | 403 |
 | 5 | Update, patch, merge onto a stored resource the caller may access: every sensitivity label on it is permitted by the Consent and none is denied. A label neither permitted nor denied, and `unclassified`, refuse. The resource type does not matter. A create skips this | new `delegatedAccessCheck` step | 403 |
 | 5a | A write letter (`c`, `u`) the Consent filters by patient: the stored resource, and the incoming resource of a create or a PUT, must name only patients the filter lists (see "Patient filter on a write letter"). For patch and merge the built document is checked in the `accessOnResult` step | `delegatedAccessCheck` step, `DelegatedResultAccessChecker` | 403 |
-| 6 | On the document to save: for a tagged type drop every sensitivity-category label and keep only `unclassified`; for any other type keep the stored labels on an update and save a create with none | `UnclassifiedSensitivityTagHandler` (tagged types), resource merger and `delegatedAccessCheck` step (other types) | not a refusal |
+| 6 | On the document to save: for a tagged type drop every sensitivity-category label and keep only `unclassified`; for any other type keep the stored labels on an update and save a create with none | the write serializer's root step (tagged types), resource merger and `delegatedAccessCheck` step (other types) | not a refusal |
 
 The Consent decision (check 3) runs before the scope-letter evaluation (check 2) inside
 `isScopesValidAsync`, so a request that fails both is labelled with the Consent reason, not
@@ -202,8 +202,8 @@ delegated decisions, not write outcomes: an item the step allows may still be re
 
 For a type that is tagged (in `resourceTypesForUnclassifiedTagging`), the saved document carries
 exactly one sensitivity label, `unclassified`, for every caller whose suppress header is not
-honoured, and a delegate's never is (see the next section). `UnclassifiedSensitivityTagHandler`
-does it on the document built by the pipeline, so it covers create, update, patch and `$merge`
+honoured, and a delegate's never is (see the next section). The write serializer's root step
+(`src/fhir/rootStep/sensitivityLabels.js`) does it on the document built by the pipeline, so it covers create, update, patch and `$merge`
 (including a smart merge, which would otherwise keep the stored labels), and a label the delegate
 read and sends back is dropped like any other. No delegate-specific handler is needed.
 
@@ -229,13 +229,12 @@ untouched. When the header is honoured the labels are saved as sent and nothing 
 `unclassified` never sits next to another label: it is dropped when one is present (a smart
 `$merge` can union a stored `unclassified` with a sent label), and duplicates collapse into one. A
 document whose only label is already `unclassified` keeps its `meta.security` as it is, so an
-unchanged write stays a no-op. `UnclassifiedSensitivityTagHandler` is the one place that decides
-this. A preSave on an already stored document that is not the one to save (the access check
-`ScopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes` and the base of a smart merge
-in `SmartMergeBuilder`) uses `PreSaveOptions.forStoredCopy`, which runs every other handler but
-leaves the labels as stored, so the history copy of a deleted version keeps its labels. When the
+unchanged write stays a no-op. `src/fhir/rootStep/sensitivityLabels.js` is the one place that
+decides this. The root step does not run on an already stored document that is not the one to save
+(the access check `ScopesValidator.isAccessToResourceAllowedByAccessAndPatientScopes` and the base
+of a smart merge in `SmartMergeBuilder` only read it), so the history copy of a deleted version keeps its labels. When the
 header is not honoured, labels are not a difference on any write path that updates a stored
-document, for any caller, a delegate included: `ResourceMerger.applySavedSensitivityLabels` gives a
+document, for any caller, a delegate included: `applyReplacedLabels` (same file) gives a
 copy of the stored document the labels a save gives it, and `fastMergeResourceAsync` (`$merge`,
 `$import`, PUT and the GraphQL mutations) and `PatchBuilder` compare the body with that copy. A
 write whose content matches the stored one writes no version and keeps the stored labels, whatever
@@ -259,7 +258,7 @@ document.
 
 ## `x-suppress-unclassified-tag`
 
-`PreSaveOptions.fromRequestInfo` is the one place the header is read. It honours the header only
+`SensitivityLabelOptions.fromRequestInfo` is the one place the header is read. It honours the header only
 when the token is not a user token (`isUser` is false), is not delegated, and carries `access/*.*` or `access/*.cruds`
 in its scopes. For every other caller, including a patient token, the header is ignored: the write
 goes ahead, a tagged type is saved with only `unclassified` and there is no 403. This narrows the header for all callers,
@@ -357,9 +356,9 @@ Consent id) are added when that change lands.
   adding it to both access checkers, because the two copies would drift and the check would not
   show in the step list. Rejected: putting it in `scopeCheck`, because the stored resource is not
   loaded yet.
-- **Where the sensitivity overwrite lives.** Chosen: `UnclassifiedSensitivityTagHandler`, the
-  pre-save handler on the built document, for every caller of a tagged type. Rejected: a separate
-  delegated pre-save handler, which the every-caller rule makes redundant. Rejected: the
+- **Where the sensitivity overwrite lives.** Chosen: the write
+  serializer's root step on the document to save, for every caller of a tagged type. Rejected: a separate
+  delegated step, which the every-caller rule makes redundant. Rejected: the
   `prepareBody` step, because patch skips that step and a smart merge re-adds the stored labels
   after it.
 - **How reads and writes share the Consent letter check.** Chosen: one method on

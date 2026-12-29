@@ -3,7 +3,9 @@ const { DatabaseQueryFactory } = require('../databaseQueryFactory');
 const { FastDatabaseBulkInserter } = require('../fastDatabaseBulkInserter');
 const { RemoveHelper } = require('../../operations/remove/removeHelper');
 const { FhirResourceWriteSerializer } = require('../../fhir/fhirResourceWriteSerializer');
-const { ALL_WRITE_ENRICHMENTS } = require('../../fhir/writeEnrichments');
+const { WRITE_ENRICHMENT, ROOT_STEP_ENRICHMENTS } = require('../../fhir/writeEnrichments');
+const { applyRootStep } = require('../../fhir/rootStep/rootStep');
+const { SensitivityLabelOptions } = require('../../fhir/rootStep/sensitivityLabels');
 const { ResourceLocatorFactory } = require('../../operations/common/resourceLocatorFactory');
 const { generateUUIDv5 } = require('../../utils/uid.util');
 const { GROUP_MEMBER_RESOURCE_TYPE, GROUP_MEMBER_COLLECTION_NAME } = require('../../constants');
@@ -15,6 +17,17 @@ const { recordGroupMemberMergeEntries, GROUP_MEMBER_MERGE_OUTCOME } = require('.
 const { QueryItem } = require('../../operations/graph/queryItem');
 const { MongoQuerySimplifier } = require('../../utils/mongoQuerySimplifier');
 const { ConfigManager } = require('../../utils/configManager');
+
+/**
+ * The enrichments every GroupMember document is serialized with. The root step is not one of them:
+ * it runs only on the documents that are created or updated, not on the ones a delete records.
+ * @type {ReadonlyArray<string>}
+ */
+const GROUP_MEMBER_ENRICHMENTS = Object.freeze([
+    WRITE_ENRICHMENT.REFERENCES,
+    WRITE_ENRICHMENT.CODING_IDS,
+    WRITE_ENRICHMENT.DATES
+]);
 
 /**
  * Wait before re-querying after a cascade pass that deleted nothing, doubling per consecutive such
@@ -290,6 +303,7 @@ class MongoGroupMemberRepository {
             return [];
         }
 
+        const sensitivityLabelOptions = SensitivityLabelOptions.fromRequestInfo(requestInfo);
         const outcomes = [];
         const docsToDelete = [];
         let hasBufferedWrite = false;
@@ -315,7 +329,7 @@ class MongoGroupMemberRepository {
                     groupUuid,
                     member
                 },
-                context: { enrich: ALL_WRITE_ENRICHMENTS }
+                context: { enrich: GROUP_MEMBER_ENRICHMENTS }
             });
 
             if (writeType === 'delete') {
@@ -323,6 +337,12 @@ class MongoGroupMemberRepository {
                 continue;
             }
 
+            applyRootStep({
+                resource: doc,
+                enrich: ROOT_STEP_ENRICHMENTS,
+                sensitivityLabelOptions,
+                configManager: this.configManager
+            });
             if (writeType === 'create') {
                 await this.fastDatabaseBulkInserter.insertOneAsync({
                     requestInfo,

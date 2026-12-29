@@ -3,7 +3,6 @@ const { commonBeforeEach, commonAfterEach, getTestRequestInfo } = require('../..
 
 const { TestMongoDatabaseManager } = require('../../../testMongoDatabaseManager');
 const { ConfigManager } = require('../../../../../utils/configManager');
-const { PreSaveManager } = require('../../../../../preSaveHandlers/preSave');
 
 const person1Resource = require('./fixtures/Person/person1.json');
 const personMergeResource = require('./fixtures/Person/person2.json');
@@ -13,10 +12,12 @@ const { ResourceMerger } = require('../../../../../operations/common/resourceMer
 const deepcopy = require('deepcopy');
 const deepmerge = require('deepmerge');
 const { mergeObject } = require('../../../../../utils/mergeHelper');
-const { UuidColumnHandler } = require('../../../../../preSaveHandlers/handlers/uuidColumnHandler');
 const { PatientFilterManager } = require('../../../../../fhir/patientFilterManager');
 const { GroupMemberMerger } = require('../../../../../operations/common/groupMemberMerger');
 const { generateUUIDv5 } = require('../../../../../utils/uid.util');
+const { FhirResourceWriteSerializer } = require('../../../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../../fhir/writeEnrichments');
+const BaseSerializer = require('../../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 
 describe('ResourceMerger Tests', () => {
     beforeEach(async () => {
@@ -37,18 +38,16 @@ describe('ResourceMerger Tests', () => {
             const mongoDatabaseManager = new TestMongoDatabaseManager({ configManager });
             await mongoDatabaseManager.dropDatabasesAsync();
             const resourceMerger = new ResourceMerger({
-                preSaveManager: new PreSaveManager({
-                    preSaveHandlers: [
-                        new UuidColumnHandler({
-                            configManager
-                        })
-                    ]
-                }),
                 patientFilterManager: new PatientFilterManager(),
                 groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
             });
-            const currentResource = deepcopy(person1Resource);
-            const resourceToMerge = deepcopy(personMergeResource);
+            BaseSerializer.setConfigManager(configManager);
+            const [currentResource, resourceToMerge] = [person1Resource, personMergeResource].map((person) =>
+                FhirResourceWriteSerializer.serialize({
+                    obj: deepcopy(person),
+                    context: { enrich: ALL_WRITE_ENRICHMENTS }
+                })
+            );
 
             // first try merge of the raw json
             let mergedObject = deepmerge(person1Resource, personMergeResource);
@@ -142,7 +141,6 @@ describe('ResourceMerger Tests', () => {
             ]
         ])('%s', async (_label, storedMembers, incomingMembers, expectedMembers) => {
             const resourceMerger = new ResourceMerger({
-                preSaveManager: new PreSaveManager({ preSaveHandlers: [] }),
                 groupMemberMerger: new GroupMemberMerger({ configManager: new ConfigManager() })
             });
 

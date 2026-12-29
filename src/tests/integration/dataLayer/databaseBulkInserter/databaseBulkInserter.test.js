@@ -7,6 +7,8 @@ const { ChangeEventProducer } = require('../../../../utils/changeEventProducer')
 const { Collection, MongoInvalidArgumentError } = require('mongodb');
 const { PostSaveProcessor } = require('../../../../dataLayer/postSaveProcessor');
 const { MONGO_ERROR } = require('../../../../constants');
+const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../fhir/writeEnrichments');
 const deepcopy = require('deepcopy');
 
 
@@ -35,6 +37,10 @@ class MockChangeEventProducer extends ChangeEventProducer {
         });
     }
 }
+
+/** Returns a copy of the resource serialized for a write, as the bulk inserter expects it. */
+const toWriteDoc = (resource) =>
+    FhirResourceWriteSerializer.serialize({ obj: deepcopy(resource), context: { enrich: ALL_WRITE_ENRICHMENTS } });
 
 describe('databaseBulkInserter Tests', () => {
     beforeEach(async () => {
@@ -79,13 +85,13 @@ describe('databaseBulkInserter Tests', () => {
                 base_version,
                 requestInfo,
                 resourceType: 'Observation',
-                doc: deepcopy(observation)
+                doc: toWriteDoc(observation)
             });
             await databaseBulkInserter.insertOneAsync({
                 base_version,
                 requestInfo,
                 resourceType: 'Consent',
-                doc: deepcopy(consent)
+                doc: toWriteDoc(consent)
             });
 
             // now execute the bulk inserts
@@ -187,13 +193,13 @@ describe('databaseBulkInserter Tests', () => {
                 base_version,
                 requestInfo,
                 resourceType: 'Observation',
-                doc: deepcopy(observation)
+                doc: toWriteDoc(observation)
             });
             await databaseBulkInserter.insertOneAsync({
                 base_version,
                 requestInfo,
                 resourceType: 'Consent',
-                doc: deepcopy(consent)
+                doc: toWriteDoc(consent)
             });
 
             // now execute the bulk inserts
@@ -270,14 +276,14 @@ describe('databaseBulkInserter Tests', () => {
                 base_version,
                 requestInfo,
                 resourceType: 'Observation',
-                doc: deepcopy(observation)
+                doc: toWriteDoc(observation)
             });
 
             await databaseBulkInserter.insertOneAsync({
                 base_version,
                 requestInfo,
                 resourceType: 'Consent',
-                doc: deepcopy(consent)
+                doc: toWriteDoc(consent)
             });
 
             // now execute the bulk inserts
@@ -431,7 +437,7 @@ describe('databaseBulkInserter Tests', () => {
                     base_version,
                     requestInfo,
                     resourceType,
-                    doc,
+                    doc: toWriteDoc(doc),
                     contextData
                 });
 

@@ -2,8 +2,8 @@ const deepcopy = require('deepcopy');
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { DelegatedAccessRulesManager } = require('../../../../utils/delegatedAccessRulesManager');
 const { allowDecision } = require('../../../../utils/delegatedAccessDecision');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
-const { PreSaveOptions } = require('../../../../preSaveHandlers/preSaveOptions');
+const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { WRITE_ENRICHMENT } = require('../../../../fhir/writeEnrichments');
 const { NestedPropertyReader } = require('../../../../utils/nestedPropertyReader');
 const { ID_FIELD, patientValueOf } = require('../../../../utils/delegatedWriteFilterParser');
 const { enrichReference } = require('../../../../utils/referenceEnricher');
@@ -22,43 +22,37 @@ const REFERENCE_SUFFIX = '.reference';
 class DelegatedWriteFilterGate {
     /**
      * @param {DelegatedAccessRulesManager} delegatedAccessRulesManager
-     * @param {PreSaveManager} preSaveManager
      */
-    constructor ({ delegatedAccessRulesManager, preSaveManager }) {
+    constructor ({ delegatedAccessRulesManager }) {
         /**
          * @type {DelegatedAccessRulesManager}
          */
         this.delegatedAccessRulesManager = delegatedAccessRulesManager;
         assertTypeEquals(delegatedAccessRulesManager, DelegatedAccessRulesManager);
-        /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
-        assertTypeEquals(preSaveManager, PreSaveManager);
     }
 
     /**
-     * Decides whether the resource satisfies the filters of the write letters. `preSave` is for a
-     * resource that has not been through the pre-save handlers (the incoming resource of a create
-     * or an update): it runs on a copy, so the resource passed in is not changed.
+     * Decides whether the resource satisfies the filters of the write letters. `needsRootColumns` is
+     * for a resource that has not been serialized for the write yet (the incoming resource of a
+     * create or an update): a copy of it is serialized to get its `_uuid` and
+     * `_sourceAssigningAuthority`, so the resource passed in is not changed. An error in that
+     * serialization is thrown, so it never allows the write.
      * @param {Object} params
      * @param {Object|null} params.filteringRules
-     * @param {import('../../../../utils/fhirRequestInfo').FhirRequestInfo} params.requestInfo
      * @param {Object} params.resource
      * @param {string} params.accessRequested
      * @param {boolean} params.isCreate whether this write creates the resource
-     * @param {boolean} params.preSave
+     * @param {boolean} params.needsRootColumns
      * @param {string} [params.storedSourceAssigningAuthority] the stored resource's authority, used
      *  when the resource being written carries no owner or source assigning authority tag of its own
      * @returns {Promise<{allowed: boolean, reason: string|null}>}
      */
     async decideAsync ({
         filteringRules,
-        requestInfo,
         resource,
         accessRequested,
         isCreate,
-        preSave,
+        needsRootColumns,
         storedSourceAssigningAuthority
     }) {
         const filters = this.delegatedAccessRulesManager.getWriteFilters({
@@ -70,10 +64,10 @@ class DelegatedWriteFilterGate {
         if (filters.length === 0) {
             return allowDecision();
         }
-        const readable = preSave
-            ? await this.preSaveManager.preSaveAsync({
-                resource: deepcopy(resource),
-                options: PreSaveOptions.forStoredCopy(requestInfo)
+        const readable = needsRootColumns
+            ? FhirResourceWriteSerializer.serialize({
+                obj: deepcopy(resource),
+                context: { enrich: [WRITE_ENRICHMENT.ROOT_COLUMNS] }
             })
             : resource;
         return this.delegatedAccessRulesManager.decideWriteFilter({

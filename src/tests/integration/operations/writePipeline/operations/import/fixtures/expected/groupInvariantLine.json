@@ -13,39 +13,41 @@
         "resourceType": "OperationOutcome",
         "issue": [
           {
-            "extension": [
-              {
-                "url": "https://www.icanbwell.com/source-byte-offset",
-                "valueInteger": 100
-              }
-            ],
             "severity": "error",
-            "code": "exception",
+            "code": "invalid",
             "details": {
               "text": "FHIR invariant grp-1 violated: Can only have members if actual = true. A Group with actual=false is a definition, not an actual list of entities."
             },
             "diagnostics": "FHIR invariant grp-1 violated: Can only have members if actual = true. A Group with actual=false is a definition, not an actual list of entities.",
             "expression": [
-              "Group"
+              "Group.actual",
+              "Group.member"
+            ],
+            "extension": [
+              {
+                "url": "https://www.icanbwell.com/source-byte-offset",
+                "valueInteger": 100
+              }
             ]
           }
         ]
       },
       "issue": {
-        "extension": [
-          {
-            "url": "https://www.icanbwell.com/source-byte-offset",
-            "valueInteger": 100
-          }
-        ],
         "severity": "error",
-        "code": "exception",
+        "code": "invalid",
         "details": {
           "text": "FHIR invariant grp-1 violated: Can only have members if actual = true. A Group with actual=false is a definition, not an actual list of entities."
         },
         "diagnostics": "FHIR invariant grp-1 violated: Can only have members if actual = true. A Group with actual=false is a definition, not an actual list of entities.",
         "expression": [
-          "Group"
+          "Group.actual",
+          "Group.member"
+        ],
+        "extension": [
+          {
+            "url": "https://www.icanbwell.com/source-byte-offset",
+            "valueInteger": 100
+          }
         ]
       },
       "created": false,
@@ -70,39 +72,41 @@
         "resourceType": "OperationOutcome",
         "issue": [
           {
-            "extension": [
-              {
-                "url": "https://www.icanbwell.com/source-byte-offset",
-                "valueInteger": 100
-              }
-            ],
             "severity": "error",
-            "code": "exception",
+            "code": "invalid",
             "details": {
               "text": "FHIR invariant grp-1 violated: Can only have members if actual = true. A Group with actual=false is a definition, not an actual list of entities."
             },
             "diagnostics": "FHIR invariant grp-1 violated: Can only have members if actual = true. A Group with actual=false is a definition, not an actual list of entities.",
             "expression": [
-              "Group"
+              "Group.actual",
+              "Group.member"
+            ],
+            "extension": [
+              {
+                "url": "https://www.icanbwell.com/source-byte-offset",
+                "valueInteger": 100
+              }
             ]
           }
         ]
       },
       "issue": {
-        "extension": [
-          {
-            "url": "https://www.icanbwell.com/source-byte-offset",
-            "valueInteger": 100
-          }
-        ],
         "severity": "error",
-        "code": "exception",
+        "code": "invalid",
         "details": {
           "text": "FHIR invariant grp-1 violated: Can only have members if actual = true. A Group with actual=false is a definition, not an actual list of entities."
         },
         "diagnostics": "FHIR invariant grp-1 violated: Can only have members if actual = true. A Group with actual=false is a definition, not an actual list of entities.",
         "expression": [
-          "Group"
+          "Group.actual",
+          "Group.member"
+        ],
+        "extension": [
+          {
+            "url": "https://www.icanbwell.com/source-byte-offset",
+            "valueInteger": 100
+          }
         ]
       },
       "created": false,
@@ -265,8 +269,8 @@
               ]
             }
           ],
-          "_sourceAssigningAuthority": "client-a",
           "_uuid": "bc87f85d-3ee5-5e63-bae8-e30c6cd3abf1",
+          "_sourceAssigningAuthority": "client-a",
           "_sourceId": "import-patient-1",
           "_access": {
             "client-a": 1
@@ -317,8 +321,8 @@
               }
             ]
           },
-          "_sourceAssigningAuthority": "client-a",
           "_uuid": "9d1147ad-0f6e-5765-8ed7-18386e814b53",
+          "_sourceAssigningAuthority": "client-a",
           "_sourceId": "import-observation-1",
           "_access": {
             "client-a": 1

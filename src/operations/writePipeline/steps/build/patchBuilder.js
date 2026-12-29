@@ -1,8 +1,12 @@
 const deepcopy = require('deepcopy');
 const { validate } = require('fast-json-patch');
 const { assertTypeEquals } = require('../../../../utils/assertType');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
-const { PreSaveOptions } = require('../../../../preSaveHandlers/preSaveOptions');
+const {
+    SensitivityLabelOptions,
+    applyReplacedLabels
+} = require('../../../../fhir/rootStep/sensitivityLabels');
+const { applyRootStep } = require('../../../../fhir/rootStep/rootStep');
+const { withStoredAuthority } = require('../../../../fhir/rootStep/internalColumns');
 const { ResourceMerger } = require('../../../common/resourceMerger');
 const { GroupMemberMerger } = require('../../../common/groupMemberMerger');
 const { unchangedStoredEntries } = require('../../../common/groupMemberDedupe');
@@ -11,8 +15,9 @@ const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAtt
 const { Base64DataManager } = require('../../../../dataLayer/base64DataManager');
 const { FhirResourceWriteNormalizeSerializer } = require('../../../../fhir/fhirResourceWriteNormalizeSerializer');
 const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
-const { WRITE_ENRICHMENT } = require('../../../../fhir/writeEnrichments');
+const { WRITE_ENRICHMENT, ROOT_STEP_ENRICHMENTS } = require('../../../../fhir/writeEnrichments');
 const { BadRequestError } = require('../../../../utils/httpErrors');
+const { ConfigManager } = require('../../../../utils/configManager');
 const { removeUnderscoreFieldsRecursive } = require('../../../../utils/removeUnderscoreFields');
 const { validateResource } = require('../../../../utils/validator.util');
 const { recordValidationFailure, VALIDATION_STAGE, PATH } = require('../../../../utils/metrics');
@@ -24,7 +29,7 @@ const { WriteContext } = require('../../writeContext');
 /**
  * The builder for the `buildDocument` step of a PATCH, per item: prepares the writes to a Group's
  * members kept outside the document, then applies the rest of the JSON Patch to a hydrated copy of
- * the stored document, reverts the fields a write may not change, runs preSave, keeps one entry
+ * the stored document, reverts the fields a write may not change, runs the root step, keeps one entry
  * per member of an embedded Group, checks the patched document against the FHIR schema before it
  * is normalized and bumps the version when anything changed. When the sensitivity labels are
  * replaced on save, the hydrated copy is compared with the labels a save gives it, so a patch that
@@ -34,30 +39,25 @@ class PatchBuilder {
     /**
      * Keeps the collaborators the PATCH build uses and checks that each has the expected type.
      * @param {ResourceMerger} resourceMerger
-     * @param {PreSaveManager} preSaveManager
      * @param {GroupMemberMerger} groupMemberMerger
      * @param {GroupMemberPatchStrategy} groupMemberPatchStrategy
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
+     * @param {ConfigManager} configManager
      */
     constructor ({
         resourceMerger,
-        preSaveManager,
         groupMemberMerger,
         groupMemberPatchStrategy,
         databaseAttachmentManager,
-        base64DataManager
+        base64DataManager,
+        configManager
     }) {
         /**
          * @type {ResourceMerger}
          */
         this.resourceMerger = resourceMerger;
         assertTypeEquals(resourceMerger, ResourceMerger);
-        /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
-        assertTypeEquals(preSaveManager, PreSaveManager);
         /**
          * @type {GroupMemberMerger}
          */
@@ -78,6 +78,11 @@ class PatchBuilder {
          */
         this.base64DataManager = base64DataManager;
         assertTypeEquals(base64DataManager, Base64DataManager);
+        /**
+         * @type {ConfigManager}
+         */
+        this.configManager = configManager;
+        assertTypeEquals(configManager, ConfigManager);
     }
 
     /**
@@ -108,7 +113,11 @@ class PatchBuilder {
             return schemaFailure;
         }
         const resource = this.enrichAndMergeMembers({ hydrated, resource: patched, requestInfo });
-        this.resourceMerger.applySavedSensitivityLabels({ resource: hydrated, requestInfo });
+        applyReplacedLabels({
+            resource: hydrated,
+            options: SensitivityLabelOptions.fromRequestInfo(requestInfo),
+            resourceTypesForUnclassifiedTagging: this.configManager.resourceTypesForUnclassifiedTagging
+        });
         item.appliedPatch = await this.appliedPatchAsync({ hydrated, resource });
         item.candidate = null;
         if (item.appliedPatch.length > 0 || this.hasMemberWritesToMake(item.memberWrites)) {
@@ -132,7 +141,8 @@ class PatchBuilder {
      * remove-by-entity operations rewritten into index removes (see
      * GroupMemberPatchStrategy.resolveEmbeddedRemoveByEntityOps). For any other resource,
      * `memberWrites` is null and every operation is returned as it is. The member type is only
-     * worked out when the patch has member operations.
+     * worked out when the patch has member operations. A Group stored without
+     * `_sourceAssigningAuthority` takes the one its own tags give.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @returns {Promise<Object[]>}
@@ -149,16 +159,20 @@ class PatchBuilder {
             return item.patch;
         }
         const { memberOps, nonMemberOps } = memberOpsResult;
+        const foundResource = withStoredAuthority({
+            stored: item.stored,
+            configManager: this.configManager
+        });
         const groupMemberType = this.groupMemberPatchStrategy.determineGroupMemberType({
             requestInfo,
-            foundResource: item.stored
+            foundResource
         });
         if (groupMemberType === 'extended') {
             const { pendingMemberWrites, hasPendingMemberWrites, sourceAssigningAuthority } =
                 await this.groupMemberPatchStrategy.prepareExtendedMemberWrites({
                     base_version,
                     memberOperations: memberOps,
-                    foundResource: item.stored
+                    foundResource
                 });
             item.memberWrites = {
                 type: 'extended',
@@ -174,7 +188,7 @@ class PatchBuilder {
                 this.groupMemberPatchStrategy.prepareClickHouseMemberWrites({
                     resourceType,
                     memberOperations: memberOps,
-                    foundResource: item.stored
+                    foundResource
                 });
             item.memberWrites = {
                 type: 'externalStorage',
@@ -186,7 +200,7 @@ class PatchBuilder {
         if (groupMemberType === 'embedded') {
             return this.groupMemberPatchStrategy.resolveEmbeddedRemoveByEntityOps({
                 patchContent: item.patch,
-                foundResource: item.stored
+                foundResource
             });
         }
         return item.patch;
@@ -210,8 +224,8 @@ class PatchBuilder {
     /**
      * Validates the patch against the hydrated document, throwing a `BadRequestError` with the
      * first error, then applies it to a copy, reverts the fields a write may not change when the
-     * document has `meta` and runs preSave. Returns the patched document, which still has any
-     * field FHIR does not define, so the schema check sees it.
+     * document has `meta` and runs the root step on it. Returns the patched document, which still
+     * has any field FHIR does not define, so the schema check sees it.
      * @param {Object} hydrated
      * @param {Object[]} effectivePatch
      * @param {import('../../../../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
@@ -228,22 +242,25 @@ class PatchBuilder {
                 : errors;
             throw new BadRequestError(error);
         }
-        let resource = this.resourceMerger.fastApplyPatch({
+        const resource = this.resourceMerger.fastApplyPatch({
             currentResource: deepcopy(hydrated),
             patchContent: deepcopy(effectivePatch)
         });
-        const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
+        const sensitivityLabelOptions = SensitivityLabelOptions.fromRequestInfo(requestInfo);
         if (hydrated.meta) {
             this.resourceMerger.overWriteNonWritableFields({
                 currentResource: hydrated,
                 resourceToMerge: resource,
-                preSaveOptions
+                sensitivityLabelOptions
             });
         }
-        return await this.preSaveManager.preSaveAsync({
+        applyRootStep({
             resource,
-            options: preSaveOptions
+            enrich: ROOT_STEP_ENRICHMENTS,
+            sensitivityLabelOptions,
+            configManager: this.configManager
         });
+        return resource;
     }
 
     /**

@@ -34,7 +34,6 @@ const { ExportOperation } = require('../../../../operations/export/export');
 const { ScopesManager } = require('../../../../operations/security/scopesManager');
 const { ScopesValidator } = require('../../../../operations/security/scopesValidator');
 const { FhirLoggingManager } = require('../../../../operations/common/fhirLoggingManager');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
 const { ResourceValidator } = require('../../../../operations/common/resourceValidator');
 const { ExportManager } = require('../../../../operations/export/exportManager');
 const { PostRequestProcessor } = require('../../../../utils/postRequestProcessor');
@@ -57,7 +56,6 @@ describe('ExportOperation', () => {
             scopesManager: createMockInstance(ScopesManager),
             scopesValidator: createMockInstance(ScopesValidator),
             fhirLoggingManager: createMockInstance(FhirLoggingManager),
-            preSaveManager: createMockInstance(PreSaveManager),
             resourceValidator: createMockInstance(ResourceValidator),
             exportManager: createMockInstance(ExportManager),
             postRequestProcessor: createMockInstance(PostRequestProcessor),

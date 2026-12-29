@@ -5,7 +5,7 @@ paths:
 
 # File and folder naming
 
-- New `.js` files and new folders under `src/` use camelCase (`kafkaClientV2.js`, `preSaveHandlers/`,
+- New `.js` files and new folders under `src/` use camelCase (`kafkaClientV2.js`, `rootStep/`,
   `manageKafkaV2Topic.js`), never snake_case or kebab-case. Classes keep the file name of the class
   in camelCase.
 - A test uses the name of the file it covers plus `.test.js`, in the matching folder under

@@ -1,5 +1,7 @@
 const { describe, test, expect, jest, beforeEach, afterEach } = require('@jest/globals');
 const { FastDatabaseBulkInserter } = require('../../../../../dataLayer/fastDatabaseBulkInserter');
+const { assertGroupInvariant } = require('../../../../../operations/common/groupInvariant');
+const { RethrownError } = require('../../../../../utils/rethrownError');
 const { ConfigManager } = require('../../../../../utils/configManager');
 const { WriteStep } = require('../../../../../operations/writePipeline/steps/writeStep');
 const { VersionedWriter } = require('../../../../../operations/writePipeline/steps/write/versionedWriter');
@@ -128,6 +130,29 @@ describe('WriteStep', () => {
         expect(items[1].failure.stage).toBe(WRITE_FAILURE_STAGE.WRITE);
         expect(items[1].failure.error.message).toBe('Error updating: resource_uuid=uuid-1');
         expect(items[1].failure.error.nested.message).toBe('queueing patient-1 failed');
+    });
+
+    test.each(['insert', 'update'])('gives a Group invariant error of an %s as the failure, with its own message', async (writeMode) => {
+        const databaseBulkInserter = buildDatabaseBulkInserter({ events: [] });
+        const refuseAsync = async () => {
+            try {
+                assertGroupInvariant({ resourceType: 'Group', actual: false, member: [{}] });
+            } catch (error) {
+                throw new RethrownError({ error });
+            }
+        };
+        databaseBulkInserter.mergeOneAsync = refuseAsync;
+        databaseBulkInserter.insertOneAsync = refuseAsync;
+        const step = new WriteStep({
+            writer: new VersionedWriter({ databaseBulkInserter }),
+            configManager: new ConfigManager()
+        });
+        const item = buildItem({ index: 0, writeMode });
+
+        await step.runAsync({ items: [item], context });
+
+        expect(item.failure.stage).toBe(WRITE_FAILURE_STAGE.WRITE);
+        expect(item.failure.error.message).toContain('FHIR invariant grp-1 violated');
     });
 
     test("afterFlushAsync calls the writer's hook with the items and results", async () => {

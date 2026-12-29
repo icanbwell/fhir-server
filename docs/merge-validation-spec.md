@@ -136,6 +136,6 @@ If a batch contains multiple entries that resolve to the same resource (matched 
 | Reference validation | `src/utils/referenceValidator.js` |
 | Scope & access checks | `src/operations/security/scopesValidator.js`, `src/operations/merge/validators/writeAllowedByScopesValidator.js` |
 | Bundle / Parameters unpacking | `src/operations/merge/validators/bundleResourceValidator.js`, `src/operations/merge/validators/parameterResourceValidator.js` |
-| Pre-save enrichment | `src/preSaveHandlers/handlers/` |
+| Write enrichment | `src/fhir/writeEnrichments.js`, `src/fhir/rootStep/` |
 | Middleware checks | `src/middleware/contentType-validation.middleware.js`, `src/middleware/forbidForUserTypes.middleware.js` |
 | Configuration defaults | `src/utils/configManager.js` |

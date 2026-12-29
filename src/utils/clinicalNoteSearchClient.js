@@ -39,7 +39,7 @@ class ClinicalNoteSearchClient {
      * with no tenant discriminator in the join condition itself (review.md §E), letting one
      * tenant's `_content` search pick up an unrelated same-sourceId resource belonging to another
      * tenant/SAA as a false-positive candidate. Resolving to `_uuid` here (the same
-     * `generateUUIDv5(\`${id}|${sourceAssigningAuthority}\`)` scheme `uuidColumnHandler.js` uses to
+     * `generateUUIDv5(\`${id}|${sourceAssigningAuthority}\`)` scheme `setUuidColumn` uses to
      * populate `_uuid` in the first place) closes that: a candidate whose chunk has no
      * `sourceAssigningAuthority` tag is dropped rather than guessed at.
      * @param {Object} params

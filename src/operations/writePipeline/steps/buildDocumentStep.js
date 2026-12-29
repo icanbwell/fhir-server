@@ -1,6 +1,7 @@
 const { assertIsValid, assertTypeEquals } = require('../../../utils/assertType');
 const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
-const { WRITE_ENRICHMENT } = require('../../../fhir/writeEnrichments');
+const { WRITE_ENRICHMENT, ROOT_STEP_ENRICHMENTS } = require('../../../fhir/writeEnrichments');
+const { SensitivityLabelOptions } = require('../../../fhir/rootStep/sensitivityLabels');
 const { ConfigManager } = require('../../../utils/configManager');
 const { runInChunks } = require('../runInChunks');
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../writeFailure');
@@ -14,7 +15,11 @@ const { WriteContext } = require('../writeContext');
  * values itself), so converting them again would change nothing.
  * @type {ReadonlyArray<string>}
  */
-const CANDIDATE_ENRICHMENTS = Object.freeze([WRITE_ENRICHMENT.REFERENCES, WRITE_ENRICHMENT.CODING_IDS]);
+const CANDIDATE_ENRICHMENTS = Object.freeze([
+    WRITE_ENRICHMENT.REFERENCES,
+    WRITE_ENRICHMENT.CODING_IDS,
+    ...ROOT_STEP_ENRICHMENTS
+]);
 
 /**
  * The `buildDocument` step, per item: has the builder build each item's new document from its
@@ -22,8 +27,9 @@ const CANDIDATE_ENRICHMENTS = Object.freeze([WRITE_ENRICHMENT.REFERENCES, WRITE_
  * the `serialize` step. The candidate of an update is write-serialized again once it is built,
  * with its references enriched, because the merge or the patch applies only the FHIR fields of the
  * body to the stored document, so a reference it adds has no `_uuid` yet and one it changes keeps
- * the old one. A failure the builder returns fails only that item, and an error it throws, or that
- * the serialization throws, fails only that item at the `BUILD` stage.
+ * the old one, and because the internal columns and labels must follow the tags the merge left. A
+ * failure the builder returns fails only that item, and an error it throws, or that the
+ * serialization throws, fails only that item at the `BUILD` stage.
  */
 class BuildDocumentStep {
     /**
@@ -71,7 +77,10 @@ class BuildDocumentStep {
             if (!failure && item.candidate && item.writeMode === 'update') {
                 item.candidate = FhirResourceWriteSerializer.serialize({
                     obj: item.candidate,
-                    context: { enrich: CANDIDATE_ENRICHMENTS }
+                    context: {
+                        enrich: CANDIDATE_ENRICHMENTS,
+                        sensitivityLabelOptions: SensitivityLabelOptions.fromRequestInfo(context.requestInfo)
+                    }
                 });
             }
         } catch (error) {

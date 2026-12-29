@@ -1,7 +1,5 @@
 const { assertTypeEquals } = require('../../../utils/assertType');
 const { ConfigManager } = require('../../../utils/configManager');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
-const { PreSaveOptions } = require('../../../preSaveHandlers/preSaveOptions');
 const { DatabaseAttachmentManager } = require('../../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../../dataLayer/base64DataManager');
 const { AttachmentScanManager } = require('../../../attachmentScan/attachmentScanManager');
@@ -16,7 +14,7 @@ const { WriteContext } = require('../writeContext');
 
 /**
  * The `attachments` step, per item with a built document: gets the document ready to store. It
- * runs preSave, hands the document to `DatabaseAttachmentManager` and `Base64DataManager`, which
+ * hands the document to `DatabaseAttachmentManager` and `Base64DataManager`, which
  * store its attachment and base64 data where configured, and builds the hybrid-storage context data
  * for the write. For an update it also keeps the stored ClickHouse Group members on the document
  * and drops duplicate `meta.security` tags. It runs after every check, so attachments are only
@@ -28,7 +26,6 @@ const { WriteContext } = require('../writeContext');
  */
 class AttachmentsStep {
     /**
-     * @param {PreSaveManager} preSaveManager
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
      * @param {AttachmentScanManager} attachmentScanManager
@@ -37,18 +34,12 @@ class AttachmentsStep {
      *        `{ alwaysCreateNew: true }`; when false (the default), it is called without options
      */
     constructor ({
-        preSaveManager,
         databaseAttachmentManager,
         base64DataManager,
         attachmentScanManager,
         configManager,
         alwaysCreateNewBase64 = false
     }) {
-        /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
-        assertTypeEquals(preSaveManager, PreSaveManager);
         /**
          * @type {DatabaseAttachmentManager}
          */
@@ -110,7 +101,7 @@ class AttachmentsStep {
     }
 
     /**
-     * Prepares the item's document: preSave, attachments, base64 data and the hybrid-storage
+     * Prepares the item's document: attachments, base64 data and the hybrid-storage
      * context data. An update also keeps the stored ClickHouse members (see
      * `keepStoredClickHouseMembers`) and drops duplicate `meta.security` tags. Sets `candidate` and
      * `contextData`, and wraps an error in a `RethrownError` that names the document's `_uuid`.
@@ -123,8 +114,6 @@ class AttachmentsStep {
         const isUpdate = item.writeMode === 'update';
         let doc = item.candidate;
         try {
-            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
-            doc = await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions });
             if (!item.attachmentsScanned) {
                 await this.attachmentScanManager.scanAsync({
                     resource: doc,

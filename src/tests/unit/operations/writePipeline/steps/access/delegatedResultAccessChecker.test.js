@@ -244,11 +244,10 @@ describe('DelegatedResultAccessChecker', () => {
             expect(failures).toStrictEqual([null]);
             expect(delegatedWriteFilterGate.decideAsync).toHaveBeenCalledWith({
                 filteringRules: FILTERING_RULES,
-                requestInfo: expect.objectContaining({ actor: ACTOR }),
                 resource: candidate,
                 accessRequested: 'u',
                 isCreate,
-                preSave: false
+                needsRootColumns: false
             });
         });
 

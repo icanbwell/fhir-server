@@ -7,7 +7,6 @@ const { assertTypeEquals } = require('./assertType');
 const { SecurityTagSystem } = require('./securityTagSystem');
 const { logError } = require('../operations/common/logging');
 const { Mutex } = require('async-mutex');
-const { PreSaveManager } = require('../preSaveHandlers/preSave');
 const { ConfigManager } = require('./configManager');
 const { FhirResourceWriteSerializer } = require('../fhir/fhirResourceWriteSerializer');
 const { ALL_WRITE_ENRICHMENTS } = require('../fhir/writeEnrichments');
@@ -39,7 +38,6 @@ class AuditLogger {
      * @typedef {Object} params
      * @property {PostRequestProcessor} postRequestProcessor
      * @property {import('../dataLayer/fastDatabaseBulkInserter').FastDatabaseBulkInserter} databaseBulkInserter
-     * @property {PreSaveManager} preSaveManager
      * @property {ConfigManager} configManager
      * @property {string} base_version
      *
@@ -48,12 +46,10 @@ class AuditLogger {
     constructor({
         postRequestProcessor,
         databaseBulkInserter,
-        preSaveManager,
         configManager,
         base_version = '4_0_0'
     }) {
         assertTypeEquals(postRequestProcessor, PostRequestProcessor);
-        assertTypeEquals(preSaveManager, PreSaveManager);
         assertTypeEquals(configManager, ConfigManager);
 
         /**
@@ -65,10 +61,6 @@ class AuditLogger {
          * @type {import('../dataLayer/fastDatabaseBulkInserter').FastDatabaseBulkInserter}
          */
         this.databaseBulkInserter = databaseBulkInserter;
-        /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
 
         /**
          * @type {{doc: Object, requestInfo: import('./fhirRequestInfo').FhirRequestInfo}[]}
@@ -289,7 +281,6 @@ class AuditLogger {
                 outcome,
                 outcomeDesc
             });
-            await this.preSaveManager.preSaveAsync({ resource: doc });
             const serialized = FhirResourceWriteSerializer.serialize({
                 obj: doc,
                 context: { enrich: ALL_WRITE_ENRICHMENTS }
@@ -420,7 +411,6 @@ class AuditLogger {
             errorMessage,
             extraParams
         });
-        await this.preSaveManager.preSaveAsync({ resource: doc });
         const serialized = FhirResourceWriteSerializer.serialize({
             obj: doc,
             context: { enrich: ALL_WRITE_ENRICHMENTS }

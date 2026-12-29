@@ -21,7 +21,6 @@ const { BLOB_OP, BINARY_DATA_VALUE_PLACEHOLDER } = require('../../../constants')
 
 // Minimal mock classes that pass assertTypeEquals via inheritance
 const { ConfigManager } = require('../../../utils/configManager');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { CloudStorageClient } = require('../../../utils/cloudStorageClient');
 
 function createMockConfigManager(overrides = {}) {
@@ -49,16 +48,9 @@ function createMockCloudStorageClient() {
     return client;
 }
 
-function createMockPreSaveManager() {
-    const mgr = Object.create(PreSaveManager.prototype);
-    mgr.preSaveAsync = jestGlobal.fn().mockImplementation(async ({ resource }) => resource);
-    return mgr;
-}
-
 function createBase64DataManager(overrides = {}) {
     const configManager = overrides.configManager || createMockConfigManager();
     const requestSpecificCache = overrides.requestSpecificCache || new RequestSpecificCache();
-    const preSaveManager = overrides.preSaveManager || createMockPreSaveManager();
     const base64FieldCloudStorageClient = overrides.base64FieldCloudStorageClient || createMockCloudStorageClient();
     const historyResourceCloudStorageClient = overrides.historyResourceCloudStorageClient || createMockCloudStorageClient();
 
@@ -66,8 +58,7 @@ function createBase64DataManager(overrides = {}) {
         base64FieldCloudStorageClient,
         historyResourceCloudStorageClient,
         configManager,
-        requestSpecificCache,
-        preSaveManager
+        requestSpecificCache
     });
 }
 
@@ -75,19 +66,16 @@ describe('Base64DataManager', () => {
     let requestSpecificCache;
     let base64FieldCloudStorageClient;
     let historyResourceCloudStorageClient;
-    let preSaveManager;
     let manager;
 
     beforeEach(() => {
         requestSpecificCache = new RequestSpecificCache();
         base64FieldCloudStorageClient = createMockCloudStorageClient();
         historyResourceCloudStorageClient = createMockCloudStorageClient();
-        preSaveManager = createMockPreSaveManager();
         manager = createBase64DataManager({
             requestSpecificCache,
             base64FieldCloudStorageClient,
-            historyResourceCloudStorageClient,
-            preSaveManager
+            historyResourceCloudStorageClient
         });
     });
 
@@ -151,26 +139,6 @@ describe('Base64DataManager', () => {
             expect(result.data).toBe(smallData);
             expect(result._blobMeta).toBeUndefined();
             expect(base64FieldCloudStorageClient.uploadAsync).not.toHaveBeenCalled();
-        });
-
-        test('runs preSave when resource has no _uuid', async () => {
-            const largeData = 'x'.repeat(2000);
-            const resource = {
-                resourceType: 'Binary',
-                data: largeData,
-                id: 'bin-1',
-                meta: { lastUpdated: new Date('2024-01-01') }
-            };
-            preSaveManager.preSaveAsync.mockImplementation(async ({ resource: r }) => {
-                r._uuid = 'generated-uuid';
-                return r;
-            });
-            const requestInfo = { requestId: 'req-1' };
-
-            await manager.transformAsync(resource, BLOB_OP.INSERT, requestInfo);
-
-            expect(preSaveManager.preSaveAsync).toHaveBeenCalled();
-            expect(resource._uuid).toBe('generated-uuid');
         });
 
         test('hash-unchanged content is not re-uploaded when live object exists', async () => {

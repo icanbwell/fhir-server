@@ -111,11 +111,10 @@ class DelegatedResultAccessChecker {
             ? refuseDecision(DELEGATED_ACCESS_REASON.OWN_CONSENT_WRITE)
             : await this.delegatedWriteFilterGate.decideAsync({
                 filteringRules,
-                requestInfo,
                 resource: item.candidate,
                 accessRequested,
                 isCreate: !item.stored,
-                preSave: false,
+                needsRootColumns: false,
                 storedSourceAssigningAuthority: item.stored?._sourceAssigningAuthority
             });
         if (decision.allowed) {

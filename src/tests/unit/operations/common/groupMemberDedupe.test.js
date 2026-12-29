@@ -33,7 +33,7 @@ function storedEntry(reference, uuid, owner = SAA) {
 
 /** The entries as the write serializer's reference enrichment stamps them */
 async function savedEntries(references) {
-    const group = { resourceType: 'Group', id: 'group-1', _sourceAssigningAuthority: SAA, member: references.map((reference) => member(reference)) };
+    const group = { resourceType: 'Group', id: 'group-1', actual: true, _sourceAssigningAuthority: SAA, member: references.map((reference) => member(reference)) };
     return FhirResourceWriteSerializer.serialize({ obj: group, context: { enrich: ALL_WRITE_ENRICHMENTS } }).member;
 }
 
@@ -164,7 +164,7 @@ describe('mergeDuplicateMembers', () => {
     });
 });
 
-describe('mergeDuplicateMembers with entity._uuid stamped by preSave', () => {
+describe('mergeDuplicateMembers with entity._uuid stamped by the write serializer', () => {
     const referenceForms = [
         'Patient/a',
         `Patient/a|${SAA}`,
@@ -177,7 +177,7 @@ describe('mergeDuplicateMembers with entity._uuid stamped by preSave', () => {
     const savedUuidOf = async (reference) => (await savedEntries([reference]))[0].entity._uuid;
 
     test.each(referenceForms.flatMap((first) => referenceForms.map((second) => [first, second])))(
-        '%s and %s are one member exactly when preSave gives them the same _uuid, stamped or not',
+        '%s and %s are one member exactly when the write serializer gives them the same _uuid, stamped or not',
         async (first, second) => {
             const sameUuid = (await savedUuidOf(first)) === (await savedUuidOf(second));
 

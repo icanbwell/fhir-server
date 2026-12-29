@@ -1064,8 +1064,15 @@ describe('ResourceValidator', () => {
             expect(Object.getPrototypeOf(savedDoc)).toBe(Object.prototype);
             expect(savedDoc.resourceType).toBe('StructureDefinition');
             expect(savedDoc.meta.security).toEqual([
-                { id: expect.any(String), system: 'https://www.icanbwell.com/owner', code: 'profile' }
+                { id: expect.any(String), system: 'https://www.icanbwell.com/owner', code: 'profile' },
+                {
+                    id: expect.any(String),
+                    system: 'https://www.icanbwell.com/sourceAssigningAuthority',
+                    code: 'profile'
+                }
             ]);
+            expect(savedDoc._sourceAssigningAuthority).toBe('profile');
+            expect(savedDoc._uuid).toEqual(expect.any(String));
             expect(savedDoc.meta.source).toBe('http://example.com/profile');
             expect(mockRemoteFhirValidator.updateProfileAsync).toHaveBeenCalledTimes(1);
             const uploaded = mockRemoteFhirValidator.updateProfileAsync.mock.calls[0][0].profileJson;

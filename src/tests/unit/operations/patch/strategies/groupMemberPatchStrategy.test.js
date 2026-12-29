@@ -621,7 +621,7 @@ describe('GroupMemberPatchStrategy', () => {
         test.each([
             ['Patient/y', []],
             ['Patient/y|other-owner', [{ op: 'remove', path: '/member/0' }]]
-        ])('%s resolves a stored entry with the owner preSave stamped on it', (reference, expected) => {
+        ])('%s resolves a stored entry with the owner the write serializer stamped on it', (reference, expected) => {
             const foundResource = {
                 ...embeddedFoundResource(),
                 member: [{

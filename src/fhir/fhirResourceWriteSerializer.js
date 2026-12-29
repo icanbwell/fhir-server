@@ -3,9 +3,21 @@ const { RethrownError } = require('../utils/rethrownError');
 const { WRITE_ENRICHMENT, isWriteEnrichmentOn } = require('./writeEnrichments');
 const { DATE_FORM } = require('./dates/dateForm');
 const { toDateForm, stringifyDate } = require('./dates/instantValue');
+const { applyRootStep } = require('./rootStep/rootStep');
 const { convertListedDates, convertInstantNamed } = require('./dates/pathDateRule');
 
 let BaseSerializer;
+
+/**
+ * Returns the config manager the serializers use, if one was set
+ * @returns {import('../utils/configManager').ConfigManager|undefined}
+ */
+function getConfigManager() {
+    if (!BaseSerializer) {
+        BaseSerializer = require('./writeSerializers/4_0_0/customSerializers/baseSerializer');
+    }
+    return BaseSerializer.configManager;
+}
 
 /**
  * Returns whether the serializers select date fields by their FHIR field type instead of the path
@@ -13,10 +25,7 @@ let BaseSerializer;
  * @returns {boolean}
  */
 function isDateFieldsFromFieldTypesOn() {
-    if (!BaseSerializer) {
-        BaseSerializer = require('./writeSerializers/4_0_0/customSerializers/baseSerializer');
-    }
-    return Boolean(BaseSerializer.configManager && BaseSerializer.configManager.dateFieldsFromFieldTypes);
+    return Boolean(getConfigManager()?.dateFieldsFromFieldTypes);
 }
 
 /**
@@ -35,6 +44,23 @@ function isFieldTypeDateRuleOn(context) {
  */
 class FhirResourceWriteSerializer extends BaseFhirResourceSerializer {
     static serializerMethod = 'writeSerialize';
+
+    /**
+     * Runs the parts of the root step the caller asked for (`context.enrich`) on the root resource,
+     * in place, with the options of the request in `context.sensitivityLabelOptions`
+     * @param {Object} params
+     * @param {Object} params.obj
+     * @param {Object} params.context
+     * @throws {Error} if `_uuid` cannot be made because there is no source assigning authority
+     */
+    static runRootStep({ obj, context }) {
+        applyRootStep({
+            resource: obj,
+            enrich: context.enrich,
+            sensitivityLabelOptions: context.sensitivityLabelOptions,
+            configManager: getConfigManager()
+        });
+    }
 
     /**
      * When the caller asked for dates, converts the root dates that are selected by path and returns

@@ -1,8 +1,6 @@
 const { describe, test, expect, jest, beforeAll, afterAll } = require('@jest/globals');
 const deepcopy = require('deepcopy');
 const { ConfigManager } = require('../../../../../../utils/configManager');
-const { PreSaveManager } = require('../../../../../../preSaveHandlers/preSave');
-const { PreSaveOptions } = require('../../../../../../preSaveHandlers/preSaveOptions');
 const { ResourceMerger } = require('../../../../../../operations/common/resourceMerger');
 const { GroupMemberMerger } = require('../../../../../../operations/common/groupMemberMerger');
 const { GroupMemberPatchStrategy } = require('../../../../../../operations/patch/strategies/groupMemberPatchStrategy');
@@ -20,7 +18,6 @@ const { generateUUIDv5 } = require('../../../../../../utils/uid.util');
 const { FhirResourceWriteSerializer } = require('../../../../../../fhir/fhirResourceWriteSerializer');
 const { ALL_WRITE_ENRICHMENTS } = require('../../../../../../fhir/writeEnrichments');
 const BaseSerializer = require('../../../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
-const { UnclassifiedSensitivityTagHandler } = require('../../../../../../preSaveHandlers/handlers/unclassifiedSensitivityTagHandler');
 
 BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: ['Resource'] });
 
@@ -142,9 +139,8 @@ const buildBase64Manager = (transformAsync = async (resource) => resource) => {
 };
 
 /**
- * Builds the builder with the real merger, member merger and member strategy, a preSave that runs
- * only the real sensitivity label handler (which changes nothing unless `taggedTypes` lists the
- * type), and fakes at the boundaries: the attachment managers, the post-save handler factory
+ * Builds the builder with the real merger, member merger, member strategy and root step (which
+ * changes no sensitivity label unless `taggedTypes` lists the type), and fakes at the boundaries: the attachment managers, the post-save handler factory
  * (a ClickHouse handler for Group only when `clickHouseGroup` is set), the bulk inserter and the
  * Group member repository, whose resolved writes are `resolvedMemberWrites`.
  * @param {boolean} enableExtendedGroup
@@ -153,10 +149,7 @@ const buildBase64Manager = (transformAsync = async (resource) => resource) => {
  * @param {DatabaseAttachmentManager} databaseAttachmentManager
  * @param {Base64DataManager} base64DataManager
  * @param {string[]} taggedTypes the types tagged `unclassified` on write
- * The preSave fake and the real member merger's `mergeMembers` record their calls, in order, in
- * `callLog`.
- * @returns {{builder: PatchBuilder, configManager: ConfigManager, preSaveManager: PreSaveManager,
- *     callLog: string[], clickHouseHandler: Object, bulkInserter: Object,
+ * @returns {{builder: PatchBuilder, configManager: ConfigManager, clickHouseHandler: Object, bulkInserter: Object,
  *     mongoGroupMemberRepository: Object}}
  */
 const buildBuilder = ({
@@ -171,20 +164,8 @@ const buildBuilder = ({
     Object.defineProperty(configManager, 'resourceTypesForUnclassifiedTagging', {
         get: () => new Set(taggedTypes)
     });
-    const labelHandler = new UnclassifiedSensitivityTagHandler({ configManager });
-    const callLog = [];
-    const preSaveManager = Object.create(PreSaveManager.prototype);
-    preSaveManager.preSaveAsync = jest.fn(async ({ resource, options }) => {
-        callLog.push('preSave');
-        return await labelHandler.preSaveAsync({ resource, options });
-    });
     const groupMemberMerger = new GroupMemberMerger({ configManager });
-    const realMergeMembers = groupMemberMerger.mergeMembers.bind(groupMemberMerger);
-    jest.spyOn(groupMemberMerger, 'mergeMembers').mockImplementation((args) => {
-        callLog.push('mergeMembers');
-        return realMergeMembers(args);
-    });
-    const resourceMerger = new ResourceMerger({ preSaveManager, configManager, groupMemberMerger });
+    const resourceMerger = new ResourceMerger({ configManager, groupMemberMerger });
     const clickHouseHandler = { writeEventsAsync: jest.fn() };
     const bulkInserter = { replaceOneAsync: jest.fn(), executeAsync: jest.fn() };
     const mongoGroupMemberRepository = {
@@ -201,17 +182,15 @@ const buildBuilder = ({
     });
     const builder = new PatchBuilder({
         resourceMerger,
-        preSaveManager,
         groupMemberMerger,
         groupMemberPatchStrategy,
         databaseAttachmentManager,
-        base64DataManager
+        base64DataManager,
+        configManager
     });
     return {
         builder,
         configManager,
-        preSaveManager,
-        callLog,
         clickHouseHandler,
         bulkInserter,
         mongoGroupMemberRepository
@@ -608,23 +587,37 @@ describe('PatchBuilder', () => {
         ]);
     });
 
-    test('runs preSave once on the patched resource with the request options, before the member merge', async () => {
+    test.each([
+        { name: 'replaced with unclassified', headers: {}, expected: ['unclassified'] },
+        {
+            name: 'kept when the suppress header is honoured',
+            headers: { [SENSITIVE_CATEGORY.SUPPRESS_HEADER]: 'true' },
+            expected: ['HL-SENS-HIVST']
+        }
+    ])('the internal columns follow the patched tags and a patched label is $name', async ({ headers, expected }) => {
+        const { meta } = storedPatient();
+        const security = [
+            ...meta.security.filter(({ system }) => system !== ACCESS_SYSTEM),
+            { system: ACCESS_SYSTEM, code: 'other' },
+            { system: SENSITIVE_CATEGORY.SYSTEM, code: 'HL-SENS-HIVST' }
+        ];
         const item = buildItem({
-            stored: storedPatient(),
-            patch: [{ op: 'replace', path: '/gender', value: 'female' }]
+            stored: storedPatient({ _access: { owner: 1 } }),
+            patch: [{ op: 'replace', path: '/meta/security', value: security }]
         });
-        const { builder, preSaveManager, callLog } = buildBuilder();
-        const context = buildContext({ [SENSITIVE_CATEGORY.SUPPRESS_HEADER]: 'true' });
+        const { builder } = buildBuilder({ taggedTypes: ['Patient'] });
 
-        await builder.buildAsync({ item, context });
+        const failure = await builder.buildAsync({ item, context: buildContext(headers) });
 
-        expect(preSaveManager.preSaveAsync).toHaveBeenCalledTimes(1);
-        const [{ resource, options }] = preSaveManager.preSaveAsync.mock.calls[0];
-        expect(resource).toBe(item.candidate);
-        expect(resource.gender).toBe('female');
-        expect(options).toEqual(PreSaveOptions.fromRequestInfo(context.requestInfo));
-        expect(options.suppressUnclassifiedTag).toBe(true);
-        expect(callLog).toEqual(['preSave', 'mergeMembers']);
+        expect(failure).toBeNull();
+        expect(item.candidate._access).toEqual({ other: 1 });
+        expect(item.candidate._sourceId).toBe(item.stored.id);
+        expect(
+            item.candidate.meta.security
+                .filter(({ system }) => system === SENSITIVE_CATEGORY.SYSTEM)
+                .map(({ code }) => code)
+        ).toEqual(expected);
+        expect(item.stored._access).toEqual({ owner: 1 });
     });
 
     test('an embedded Group stored with a repeated member keeps one entry for it', async () => {

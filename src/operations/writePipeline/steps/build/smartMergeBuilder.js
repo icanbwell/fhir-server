@@ -1,10 +1,9 @@
 const moment = require('moment-timezone');
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { ConfigManager } = require('../../../../utils/configManager');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
-const { PreSaveOptions } = require('../../../../preSaveHandlers/preSaveOptions');
 const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
 const { WRITE_ENRICHMENT } = require('../../../../fhir/writeEnrichments');
+const { withStoredAuthority } = require('../../../../fhir/rootStep/internalColumns');
 const { ResourceMerger } = require('../../../common/resourceMerger');
 const { GroupMemberMerger } = require('../../../common/groupMemberMerger');
 const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAttachmentManager');
@@ -31,7 +30,6 @@ const MISSING_SOURCE_TAG_MESSAGE = 'Unable to merge resource. Missing either met
  */
 class SmartMergeBuilder {
     /**
-     * @param {PreSaveManager} preSaveManager
      * @param {ResourceMerger} resourceMerger
      * @param {ConfigManager} configManager
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
@@ -40,7 +38,6 @@ class SmartMergeBuilder {
      * @param {GroupMemberMerger} groupMemberMerger
      */
     constructor ({
-        preSaveManager,
         resourceMerger,
         configManager,
         databaseAttachmentManager,
@@ -48,11 +45,6 @@ class SmartMergeBuilder {
         attachmentScanManager,
         groupMemberMerger
     }) {
-        /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
-        assertTypeEquals(preSaveManager, PreSaveManager);
         /**
          * @type {ResourceMerger}
          */
@@ -101,9 +93,11 @@ class SmartMergeBuilder {
     }
 
     /**
-     * Runs preSave on the stored document and gives its references their `_uuid`, `_sourceId` and
+     * Gives the references of the stored document their `_uuid`, `_sourceId` and
      * `_sourceAssigningAuthority` (dropping the extensions that carried them), so a stored reference
-     * equals the same reference in the body. The stored document is already loaded with its dates
+     * equals the same reference in the body. The authority is the stored document's, from its tags
+     * when it was stored without `_sourceAssigningAuthority`, or else the body's; the stored
+     * document gets no tag or column it lacks, so the merge writes them. The stored document is already loaded with its dates
      * in the string form, so they are not converted again. It then merges the
      * entries of a member the stored Group lists more than once (every stored entry is an older
      * entry, so none counts toward the per-member entry limit), then merges the body into it with
@@ -119,12 +113,16 @@ class SmartMergeBuilder {
     async buildFromStoredAsync ({ item, context }) {
         const { requestInfo, smartMerge } = context;
         const incoming = item.incoming;
-        item.stored = await this.preSaveManager.preSaveAsync({
-            resource: item.stored, options: PreSaveOptions.forStoredCopy(requestInfo)
+        const { _sourceAssigningAuthority: storedAuthority } = withStoredAuthority({
+            stored: item.stored,
+            configManager: this.configManager
         });
         item.stored = FhirResourceWriteSerializer.serialize({
             obj: item.stored,
-            context: { enrich: [WRITE_ENRICHMENT.REFERENCES] }
+            context: {
+                enrich: [WRITE_ENRICHMENT.REFERENCES],
+                sourceAssigningAuthority: storedAuthority ?? incoming._sourceAssigningAuthority
+            }
         });
         item.stored = this.groupMemberMerger.mergeMembers({
             resource: item.stored,

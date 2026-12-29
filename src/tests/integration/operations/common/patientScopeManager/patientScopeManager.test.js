@@ -9,8 +9,7 @@ const expectedConditionResources = require('./fixtures/expected/expected_conditi
 
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 const {
-    commonBeforeEach, commonAfterEach, getHeaders, createTestRequest, mockHttpContext, getTestContainer,
-    getTestRequestInfo
+    commonBeforeEach, commonAfterEach, getHeaders, createTestRequest, mockHttpContext, getTestContainer
 } = require('../../../common');
 const { createTestContainer } = require('../../../createTestContainer');
 const deepcopy = require('deepcopy');
@@ -20,12 +19,12 @@ const { FhirResourceWriteSerializer } = require('../../../../../fhir/fhirResourc
 const { ALL_WRITE_ENRICHMENTS } = require('../../../../../fhir/writeEnrichments');
 
 /**
- * Gives every reference of the resource its `_uuid`, `_sourceId` and `_sourceAssigningAuthority`, in
- * place, as the write serializer does when a resource is written.
+ * Gives the resource its internal columns, and every reference its `_uuid`, `_sourceId` and
+ * `_sourceAssigningAuthority`, in place, as the write serializer does when a resource is written.
  * @param {Object} resource
  * @returns {Object}
  */
-const enrichReferences = (resource) => Object.assign(
+const serializeForWrite = (resource) => Object.assign(
     resource,
     FhirResourceWriteSerializer.serialize({ obj: resource, context: { enrich: ALL_WRITE_ENRICHMENTS } })
 );
@@ -51,16 +50,13 @@ describe('PatientScopeManager Tests', () => {
             const container = createTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /** @type {PatientFilterManager} */
             const patientFilterManager = container.patientFilterManager;
             /** @type {Object} */
             const patient = deepcopy(patient1Resource);
 
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: patient });
+            serializeForWrite(patient);
             const patientFilterProperty = patientFilterManager.getPatientPropertyForResource({
                 resourceType: patient.resourceType
             });
@@ -73,16 +69,12 @@ describe('PatientScopeManager Tests', () => {
             const container = createTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /** @type {PatientFilterManager} */
             const patientFilterManager = container.patientFilterManager;
             /** @type {Object} */
             const condition = deepcopy(condition1Resource);
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
-            enrichReferences(condition);
+            serializeForWrite(condition);
             const patientFilterProperty = patientFilterManager.getPatientPropertyForResource({
                 resourceType: condition.resourceType
             });
@@ -101,13 +93,10 @@ describe('PatientScopeManager Tests', () => {
             const container = createTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /** @type {Object} */
             const patient = deepcopy(patient1Resource);
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: patient });
+            serializeForWrite(patient);
             const patientUuid = generateUUIDv5(`${patient1Resource.id}|${patient1Resource.meta.security[0].code}`);
             // now do the test
             /** @type {boolean} */
@@ -122,13 +111,10 @@ describe('PatientScopeManager Tests', () => {
             const container = createTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /** @type {Object} */
             const patient = deepcopy(patient1Resource);
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: patient });
+            serializeForWrite(patient);
             const patientUuid = generateUUIDv5(`${patient1Resource.id}|${patient1Resource.meta.security[0].code}`);
             // now do the test
             /** @type {boolean} */
@@ -143,13 +129,10 @@ describe('PatientScopeManager Tests', () => {
             const container = createTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /** @type {Object} */
             const patient = deepcopy(patient1Resource);
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: patient });
+            serializeForWrite(patient);
             const patientUuid = generateUUIDv5(`123|${patient1Resource.meta.security[0].code}`);
             // now do the test
             /** @type {boolean} */
@@ -164,13 +147,10 @@ describe('PatientScopeManager Tests', () => {
             const container = createTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /** @type {Object} */
             const patient = deepcopy(patient1Resource);
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: patient });
+            serializeForWrite(patient);
             const patientUuid = generateUUIDv5(`123|${patient1Resource.meta.security[0].code}`);
             const patientUuid2 = generateUUIDv5(`456|${patient1Resource.meta.security[0].code}`);
             // now do the test
@@ -190,14 +170,10 @@ describe('PatientScopeManager Tests', () => {
             const container = createTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /** @type {Object} */
             const condition = deepcopy(condition1Resource);
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
-            enrichReferences(condition);
+            serializeForWrite(condition);
             const patientReference = condition.subject.reference;
             const patientId = patientReference.split('/')[1];
             const patientUuid = generateUUIDv5(`${patientId}|${condition.meta.security[0].code}`);
@@ -214,14 +190,10 @@ describe('PatientScopeManager Tests', () => {
             const container = createTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /** @type {Object} */
             const condition = deepcopy(condition1Resource);
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
-            enrichReferences(condition);
+            serializeForWrite(condition);
             const patientReference = condition.subject.reference;
             const patientId = patientReference.split('/')[1];
             const patientUuid = generateUUIDv5(`${patientId}|${condition.meta.security[0].code}`);
@@ -238,14 +210,10 @@ describe('PatientScopeManager Tests', () => {
             const container = createTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /** @type {Object} */
             const condition = deepcopy(condition1Resource);
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
-            enrichReferences(condition);
+            serializeForWrite(condition);
             const patientUuid = generateUUIDv5(`123|${condition.meta.security[0].code}`);
             // now do the test
             /** @type {boolean} */
@@ -260,14 +228,10 @@ describe('PatientScopeManager Tests', () => {
             const container = createTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /** @type {Object} */
             const condition = deepcopy(condition1Resource);
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
-            enrichReferences(condition);
+            serializeForWrite(condition);
             const patientUuid = generateUUIDv5(`123|${patient1Resource.meta.security[0].code}`);
             const patientUuid2 = generateUUIDv5(`456|${patient1Resource.meta.security[0].code}`);
             // now do the test
@@ -290,8 +254,6 @@ describe('PatientScopeManager Tests', () => {
             const container = getTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /**
              * @type {PostRequestProcessor}
              */
@@ -307,10 +269,8 @@ describe('PatientScopeManager Tests', () => {
 
             /** @type {Object} */
             const condition = deepcopy(condition1Resource);
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
-            enrichReferences(condition);
+            serializeForWrite(condition);
             // now do the test
             /** @type {boolean} */
             const writeAllowed = await patientScopeManager.canWriteResourceAsync({
@@ -330,8 +290,6 @@ describe('PatientScopeManager Tests', () => {
             const container = getTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /**
              * @type {PostRequestProcessor}
              */
@@ -348,10 +306,8 @@ describe('PatientScopeManager Tests', () => {
             /** @type {Object} */
             const condition = deepcopy(condition1Resource);
             condition.subject.reference = 'Patient/patient2';
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
-            enrichReferences(condition);
+            serializeForWrite(condition);
             // now do the test
             /** @type {boolean} */
             const writeAllowed = await patientScopeManager.canWriteResourceAsync({
@@ -371,8 +327,6 @@ describe('PatientScopeManager Tests', () => {
             const container = getTestContainer();
             /** @type {PatientScopeManager} */
             const patientScopeManager = container.patientScopeManager;
-            /** @type {PreSaveManager} */
-            const preSaveManager = container.preSaveManager;
             /**
              * @type {PostRequestProcessor}
              */
@@ -389,10 +343,8 @@ describe('PatientScopeManager Tests', () => {
             /** @type {Object} */
             const condition = deepcopy(condition1Resource);
             condition.subject.reference = 'Patient/patient2';
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
             // generate all the uuids
-            await preSaveManager.preSaveAsync({ base_version, requestInfo, resource: condition });
-            enrichReferences(condition);
+            serializeForWrite(condition);
             // now do the test
             /** @type {boolean} */
             const writeAllowed = await patientScopeManager.canWriteResourceAsync({

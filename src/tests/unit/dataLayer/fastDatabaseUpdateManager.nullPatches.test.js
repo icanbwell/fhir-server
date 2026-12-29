@@ -14,7 +14,6 @@ function defineGetter(obj, prop, value) {
 
 const { ResourceLocatorFactory } = require('../../../operations/common/resourceLocatorFactory');
 const { ResourceMerger } = require('../../../operations/common/resourceMerger');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { DatabaseQueryFactory } = require('../../../dataLayer/databaseQueryFactory');
 const { ConfigManager } = require('../../../utils/configManager');
 const { Base64DataManager } = require('../../../dataLayer/base64DataManager');
@@ -60,9 +59,6 @@ function createFastDatabaseUpdateManager(overrides = {}) {
     });
     resourceMerger.fastUpdateMeta = jestGlobal.fn().mockImplementation(({ patched_resource_incoming }) => patched_resource_incoming);
 
-    const preSaveManager = createPrototypedMock(PreSaveManager);
-    preSaveManager.preSaveAsync = jestGlobal.fn().mockImplementation(async ({ resource }) => resource);
-
     const databaseQueryFactory = createPrototypedMock(DatabaseQueryFactory);
     const mockDatabaseQueryManager = {
         fastFindOneAsync: jestGlobal.fn().mockResolvedValue(null)
@@ -82,7 +78,6 @@ function createFastDatabaseUpdateManager(overrides = {}) {
     const inst = new FastDatabaseUpdateManager({
         resourceLocatorFactory,
         resourceMerger,
-        preSaveManager,
         resourceType: overrides.resourceType || 'Patient',
         base_version: '4_0_0',
         databaseQueryFactory,

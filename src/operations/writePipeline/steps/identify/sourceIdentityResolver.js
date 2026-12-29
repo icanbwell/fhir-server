@@ -1,6 +1,6 @@
 const { assertTypeEquals } = require('../../../../utils/assertType');
-const { SourceAssigningAuthorityColumnHandler } = require('../../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
-const { UuidColumnHandler } = require('../../../../preSaveHandlers/handlers/uuidColumnHandler');
+const { ConfigManager } = require('../../../../utils/configManager');
+const { setAuthorityAndUuid } = require('../../../../fhir/rootStep/internalColumns');
 const { isUuid } = require('../../../../utils/uid.util');
 const { WriteFailure } = require('../../writeFailure');
 const { WriteItem } = require('../../writeItem');
@@ -11,26 +11,20 @@ const { WriteItem } = require('../../writeItem');
  */
 class SourceIdentityResolver {
     /**
-     * @param {SourceAssigningAuthorityColumnHandler} sourceAssigningAuthorityColumnHandler
-     * @param {UuidColumnHandler} uuidColumnHandler
+     * @param {ConfigManager} configManager
      */
-    constructor ({ sourceAssigningAuthorityColumnHandler, uuidColumnHandler }) {
+    constructor ({ configManager }) {
         /**
-         * @type {SourceAssigningAuthorityColumnHandler}
+         * @type {ConfigManager}
          */
-        this.sourceAssigningAuthorityColumnHandler = sourceAssigningAuthorityColumnHandler;
-        assertTypeEquals(sourceAssigningAuthorityColumnHandler, SourceAssigningAuthorityColumnHandler);
-        /**
-         * @type {UuidColumnHandler}
-         */
-        this.uuidColumnHandler = uuidColumnHandler;
-        assertTypeEquals(uuidColumnHandler, UuidColumnHandler);
+        this.configManager = configManager;
+        assertTypeEquals(configManager, ConfigManager);
     }
 
     /**
-     * Sets `_uuid` to the id when the id is a UUID; otherwise runs the source assigning authority
-     * and uuid column handlers, which set `_sourceAssigningAuthority` and `_uuid`. Mutates
-     * `item.incoming` and returns null; if a handler throws, only this item fails.
+     * Sets `_uuid` to the id when the id is a UUID; otherwise sets `_sourceAssigningAuthority`
+     * from the security tags and `_uuid` from it and the id. Mutates `item.incoming` and returns
+     * null; an error, such as an id with no source assigning authority, fails only this item.
      * @param {WriteItem} item
      * @returns {Promise<WriteFailure|null>}
      */
@@ -39,8 +33,10 @@ class SourceIdentityResolver {
             item.incoming._uuid = item.incoming.id;
             return null;
         }
-        item.incoming = await this.sourceAssigningAuthorityColumnHandler.preSaveAsync({ resource: item.incoming });
-        item.incoming = await this.uuidColumnHandler.preSaveAsync({ resource: item.incoming });
+        setAuthorityAndUuid({
+            resource: item.incoming,
+            configManager: this.configManager
+        });
         return null;
     }
 }

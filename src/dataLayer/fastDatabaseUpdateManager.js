@@ -6,8 +6,9 @@ const { ConfigManager } = require('../utils/configManager');
 const { DatabaseQueryFactory } = require('./databaseQueryFactory');
 const { FhirRequestInfo } = require('../utils/fhirRequestInfo');
 const { logTraceSystemEventAsync } = require('../operations/common/systemEventLogging');
-const { PreSaveManager } = require('../preSaveHandlers/preSave');
-const { PreSaveOptions } = require('../preSaveHandlers/preSaveOptions');
+const { SensitivityLabelOptions } = require('../fhir/rootStep/sensitivityLabels');
+const { assertGroupInvariant } = require('../operations/common/groupInvariant');
+const { applyRootStep } = require('../fhir/rootStep/rootStep');
 const { ReadPreference } = require('mongodb');
 const { ResourceLocatorFactory } = require('../operations/common/resourceLocatorFactory');
 const { ResourceMerger } = require('../operations/common/resourceMerger');
@@ -18,7 +19,7 @@ const { logInfo } = require('../operations/common/logging');
 const { PreconditionFailedError } = require('../utils/httpErrors');
 const { normalizeETag } = require('../utils/ifMatchHelper');
 const { FhirResourceWriteSerializer } = require('../fhir/fhirResourceWriteSerializer');
-const { WRITE_ENRICHMENT } = require('../fhir/writeEnrichments');
+const { WRITE_ENRICHMENT, ROOT_STEP_ENRICHMENTS } = require('../fhir/writeEnrichments');
 const {
     STORED_DOCUMENT_SERIALIZE_CONTEXT,
     STORAGE_DATES_SERIALIZE_CONTEXT
@@ -29,7 +30,6 @@ class FastDatabaseUpdateManager {
      * Constructor
      * @param {ResourceLocatorFactory} resourceLocatorFactory
      * @param {ResourceMerger} resourceMerger
-     * @param {PreSaveManager} preSaveManager
      * @param {string} resourceType
      * @param {string} base_version
      * @param {DatabaseQueryFactory} databaseQueryFactory
@@ -38,7 +38,6 @@ class FastDatabaseUpdateManager {
     constructor({
         resourceLocatorFactory,
         resourceMerger,
-        preSaveManager,
         resourceType,
         base_version,
         databaseQueryFactory,
@@ -71,12 +70,6 @@ class FastDatabaseUpdateManager {
         assertTypeEquals(resourceMerger, ResourceMerger);
 
         /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
-        assertTypeEquals(preSaveManager, PreSaveManager);
-
-        /**
          * @type {DatabaseQueryFactory}
          */
         this.databaseQueryFactory = databaseQueryFactory;
@@ -98,16 +91,14 @@ class FastDatabaseUpdateManager {
     }
 
     /**
-     * Inserts a resource into the database
+     * Inserts a resource into the database. The document must already be serialized for a write with
+     * the root step; only its dates are converted here.
      * @param {Object} params
      * @param {Object} params.doc
-     * @param {FhirRequestInfo} [params.requestInfo]
      * @return {Promise<Object>}
      */
-    async insertOneAsync({ doc, requestInfo }) {
+    async insertOneAsync({ doc }) {
         try {
-            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
-            doc = await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions });
             const collection = await this.resourceLocator.getCollectionForResourceAsync(doc);
             if (!doc.meta.versionId || isNaN(parseInt(doc.meta.versionId))) {
                 doc.meta.versionId = '1';
@@ -123,19 +114,17 @@ class FastDatabaseUpdateManager {
     }
 
     /**
-     * Replaces the stored resource that has the same _uuid
+     * Replaces the stored resource that has the same _uuid. The document must already be serialized
+     * for a write with the root step; only its dates are converted here.
      * @param {Object} params
      * @param {Object} params.doc
-     * @param {FhirRequestInfo} [params.requestInfo]
      * @return {Promise<void>}
      */
-    async updateOneAsync({ doc, requestInfo }) {
+    async updateOneAsync({ doc }) {
         try {
-            const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
-            const preSavedDoc = await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions });
-            const collection = await this.resourceLocator.getCollectionForResourceAsync(preSavedDoc);
-            FhirResourceWriteSerializer.serialize({ obj: preSavedDoc, context: STORAGE_DATES_SERIALIZE_CONTEXT });
-            await collection.replaceOne({ _uuid: { $eq: preSavedDoc._uuid } }, preSavedDoc);
+            const collection = await this.resourceLocator.getCollectionForResourceAsync(doc);
+            FhirResourceWriteSerializer.serialize({ obj: doc, context: STORAGE_DATES_SERIALIZE_CONTEXT });
+            await collection.replaceOne({ _uuid: { $eq: doc._uuid } }, doc);
         } catch (e) {
             throw new RethrownError({
                 error: e,
@@ -145,7 +134,9 @@ class FastDatabaseUpdateManager {
     }
 
     /**
-     * Inserts a resource into the database
+     * Merges a document into the stored one and replaces that, or inserts the document when nothing is
+     * stored. The document must already be serialized for a write; the root step runs again on the
+     * merged document, so its internal columns and labels follow the merged tags.
      * Return value of null means no replacement was necessary since the data in the db is the same
      * @param {FhirRequestInfo} requestInfo
      * @param {Object} doc
@@ -155,9 +146,8 @@ class FastDatabaseUpdateManager {
      */
     async replaceOneAsync({ requestInfo, doc, smartMerge = true, ifMatchVersionIds = [] }) {
         assertTypeEquals(requestInfo, FhirRequestInfo);
-        const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
+        const sensitivityLabelOptions = SensitivityLabelOptions.fromRequestInfo(requestInfo);
         doc = this.toStoredDocumentForm(deepcopy(doc));
-        doc = await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions });
 
         /**
          * @type {import('mongodb').FindOptions}
@@ -209,7 +199,7 @@ class FastDatabaseUpdateManager {
                 if (ifMatchVersionIds.length > 0) {
                     throwIfMatchOnMissingResource();
                 }
-                return { savedResource: await this.insertOneAsync({ doc, requestInfo }) };
+                return { savedResource: await this.insertOneAsync({ doc }) };
             }
             assertIfMatchSatisfied(resourceInDatabase);
             let ownResource = this.base64DataManager.snapshotOwnDocument(doc, resourceInDatabase);
@@ -236,8 +226,15 @@ class FastDatabaseUpdateManager {
             let runsLeft = this.configManager.replaceRetries || 10;
             const originalDatabaseVersion = parseInt(doc.meta.versionId);
             while (runsLeft > 0) {
+                assertGroupInvariant(doc);
+                applyRootStep({
+                    resource: doc,
+                    enrich: ROOT_STEP_ENRICHMENTS,
+                    sensitivityLabelOptions,
+                    configManager: this.configManager
+                });
                 const updatedDoc = FhirResourceWriteSerializer.serialize({
-                    obj: await this.preSaveManager.preSaveAsync({ resource: doc, options: preSaveOptions }),
+                    obj: doc,
                     context: { enrich: [WRITE_ENRICHMENT.REFERENCES] }
                 });
                 FhirResourceWriteSerializer.serialize({ obj: updatedDoc, context: STORAGE_DATES_SERIALIZE_CONTEXT });

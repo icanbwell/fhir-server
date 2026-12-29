@@ -2,8 +2,14 @@ const deepEqual = require('fast-deep-equal');
 const moment = require('moment-timezone');
 const { compare, applyPatch } = require('fast-json-patch');
 const { FhirRequestInfo } = require('../../utils/fhirRequestInfo');
-const { PreSaveManager } = require('../../preSaveHandlers/preSave');
-const { PreSaveOptions } = require('../../preSaveHandlers/preSaveOptions');
+const {
+    SensitivityLabelOptions,
+    applyReplacedLabels,
+    carryStoredLabels
+} = require('../../fhir/rootStep/sensitivityLabels');
+const { applyRootStep } = require('../../fhir/rootStep/rootStep');
+const { withStoredAuthority } = require('../../fhir/rootStep/internalColumns');
+const { ROOT_STEP_ENRICHMENTS } = require('../../fhir/writeEnrichments');
 const { assertTypeEquals, assertIsValid } = require('../../utils/assertType');
 const { getFirstElementOrNull } = require('../../utils/list.util');
 const { mergeObject } = require('../../utils/mergeHelper');
@@ -15,8 +21,6 @@ const deepcopy = require('deepcopy');
 const { logInfo } = require('./logging');
 const { FhirResourceWriteNormalizeSerializer } = require('../../fhir/fhirResourceWriteNormalizeSerializer');
 const { DELETE, RETRIEVE } = require('../../constants').GRIDFS;
-const { SENSITIVE_CATEGORY } = require('../../constants');
-const { UnclassifiedSensitivityTagHandler } = require('../../preSaveHandlers/handlers/unclassifiedSensitivityTagHandler');
 
 /**
  * @typedef {Object} UpdateSecurityTagProps
@@ -29,47 +33,8 @@ const { UnclassifiedSensitivityTagHandler } = require('../../preSaveHandlers/han
  * @typedef {Object} OverWriteNonWritableFieldsProp
  * @property {Object} currentResource
  * @property {Object} resourceToMerge
- * @property {PreSaveOptions} [preSaveOptions]
+ * @property {SensitivityLabelOptions} [sensitivityLabelOptions]
  */
-
-/**
- * @typedef {Object} UpdateSensitivityTagsProp
- * @property {Object} currentResource
- * @property {Object} resourceToMerge
- * @property {PreSaveOptions} [preSaveOptions]
- */
-
-/**
- * Returns whether a `meta.security` entry is in the sensitivity-category system, comparing the
- * system case-insensitively.
- * @param {Object} entry
- * @returns {boolean}
- */
-const isSensitivityTag = (entry) =>
-    typeof entry?.system === 'string' &&
-    entry.system.toLowerCase() === SENSITIVE_CATEGORY.SYSTEM.toLowerCase();
-
-/**
- * Returns whether a `meta.security` entry is the `unclassified` sensitivity-category tag.
- * @param {Object} entry
- * @returns {boolean}
- */
-const isUnclassifiedTag = (entry) =>
-    isSensitivityTag(entry) && entry.code === SENSITIVE_CATEGORY.UNCLASSIFIED_CODE;
-
-/**
- * Returns whether two lists of `meta.security` entries hold the same system and code pairs,
- * compared exactly and as a set.
- * @param {Object[]} left
- * @param {Object[]} right
- * @returns {boolean}
- */
-const sameTagKeys = (left, right) => {
-    const keyOf = (entry) => `${entry.system}|${entry.code}`;
-    const leftKeys = new Set(left.map(keyOf));
-    const rightKeys = new Set(right.map(keyOf));
-    return leftKeys.size === rightKeys.size && [...leftKeys].every((key) => rightKeys.has(key));
-};
 
 /**
  * @typedef {Object} CompareObjectsProp
@@ -104,18 +69,12 @@ class ResourceMerger {
     /**
      * constructor
      * @typedef {Object} Params
-     * @property {PreSaveManager} preSaveManager
      * @property {import('../../utils/configManager').ConfigManager|null} [configManager]
      * @property {GroupMemberMerger} groupMemberMerger
      *
      * @param {Params}
      */
-    constructor ({ preSaveManager, configManager = null, groupMemberMerger }) {
-        /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
-        assertTypeEquals(preSaveManager, PreSaveManager);
+    constructor ({ configManager = null, groupMemberMerger }) {
         /**
          * @type {import('../../utils/configManager').ConfigManager|null}
          */
@@ -173,76 +132,21 @@ class ResourceMerger {
     }
 
     /**
-     * Keeps the stored resource's sensitivity-category tags on an update. When the suppress header
-     * is sent and honoured the update's tags are kept as sent. When the labels are replaced on save
-     * (see `sensitivityLabelsReplacedOnSave`) nothing is changed either: the preSave that follows
-     * gives the update exactly one `unclassified` where its first label is, and moving the tag here
-     * would only change its position, which an in-order comparison sees. For a delegated caller every
-     * sensitivity-category tag of the update is governed, for any other caller, or when no options
-     * are given, only the `unclassified` tag is. When the governed tags of the update already match
-     * the stored ones (same system and code, as a set) `meta.security` is left as sent, so an
-     * unchanged body stays unchanged. Otherwise the governed tags of the update are removed and
-     * copies of the stored ones are put where the first removed tag was, or at the end. Every
-     * other `meta.security` entry is kept as sent, and a `meta.security` that is present but not
-     * an array is left alone.
-     * @param {UpdateSensitivityTagsProp}
-     */
-    updateSensitivityTags ({ currentResource, resourceToMerge, preSaveOptions }) {
-        if (
-            preSaveOptions?.suppressUnclassifiedTag === true ||
-            this.sensitivityLabelsReplacedOnSave({ resourceType: currentResource.resourceType, preSaveOptions })
-        ) {
-            return;
-        }
-        const isCarried = preSaveOptions?.replaceSensitivityTags === true
-            ? isSensitivityTag
-            : isUnclassifiedTag;
-        const storedSecurity = currentResource.meta?.security;
-        const storedTags = Array.isArray(storedSecurity)
-            ? storedSecurity.filter(isCarried).map((s) => ({ ...s }))
-            : [];
-        const incomingSecurity = resourceToMerge.meta.security;
-        if (incomingSecurity === undefined || incomingSecurity === null) {
-            if (storedTags.length > 0) {
-                resourceToMerge.meta.security = storedTags;
-            }
-            return;
-        }
-        if (!Array.isArray(incomingSecurity)) {
-            return;
-        }
-        if (sameTagKeys(incomingSecurity.filter(isCarried), storedTags)) {
-            return;
-        }
-        const security = [];
-        let storedTagsPlaced = false;
-        for (const entry of incomingSecurity) {
-            if (!isCarried(entry)) {
-                security.push(entry);
-            } else if (!storedTagsPlaced) {
-                security.push(...storedTags);
-                storedTagsPlaced = true;
-            }
-        }
-        if (!storedTagsPlaced) {
-            security.push(...storedTags);
-        }
-        resourceToMerge.meta.security = security;
-    }
-
-    /**
      * Overwrites resourceToMerge with currentResources fields which should not be updated,
      * including the stored sensitivity-category tags the caller may not change
-     * (see `updateSensitivityTags`)
+     * (see `carryStoredLabels`), and sets `_sourceId` to the stored one, or to the stored `id`
+     * when there is none. The owner and source assigning authority come from the stored
+     * tags, also when the document was stored without them (see `withStoredAuthority`).
      * @param {OverWriteNonWritableFieldsProp}
      * @returns {Object}
      */
-    overWriteNonWritableFields ({ currentResource, resourceToMerge, preSaveOptions }) {
+    overWriteNonWritableFields ({ currentResource, resourceToMerge, sensitivityLabelOptions }) {
         // create metadata structure if not present
         if (!resourceToMerge.meta) {
             resourceToMerge.meta = {};
         }
         resourceToMerge.id = currentResource.id;
+        resourceToMerge._sourceId = currentResource._sourceId || currentResource.id;
         resourceToMerge.meta.versionId = currentResource.meta.versionId;
         resourceToMerge.meta.lastUpdated = currentResource.meta.lastUpdated;
         resourceToMerge.meta.source = currentResource.meta.source;
@@ -251,17 +155,31 @@ class ResourceMerger {
         }
 
         // Override sourceAssigningAuthority and owner in meta security
+        if (!Array.isArray(currentResource.meta?.security)) {
+            throw new Error(
+                `sourceAssigningAuthority is null for ${currentResource.resourceType}/${currentResource.id}`
+            );
+        }
+        const storedWithAuthority = withStoredAuthority({
+            stored: currentResource,
+            configManager: this.configManager
+        });
         this.updateSecurityTag({
             system: SecurityTagSystem.sourceAssigningAuthority,
-            currentResource,
+            currentResource: storedWithAuthority,
             resourceToMerge
         });
         this.updateSecurityTag({
             system: SecurityTagSystem.owner,
-            currentResource,
+            currentResource: storedWithAuthority,
             resourceToMerge
         });
-        this.updateSensitivityTags({ currentResource, resourceToMerge, preSaveOptions });
+        carryStoredLabels({
+            stored: currentResource,
+            resource: resourceToMerge,
+            options: sensitivityLabelOptions,
+            resourceTypesForUnclassifiedTagging: this.configManager?.resourceTypesForUnclassifiedTagging
+        });
 
         // deduplicate meta.security by system+code
         if (resourceToMerge.meta && resourceToMerge.meta.security && Array.isArray(resourceToMerge.meta.security)) {
@@ -402,50 +320,6 @@ class ResourceMerger {
     }
 
     /**
-     * Returns whether the sensitivity labels of a document of this type are replaced with only
-     * `unclassified` on save for the request: the type is tagged `unclassified` on write and the
-     * suppress header is not honoured.
-     * @param {Object} params
-     * @param {string} params.resourceType
-     * @param {PreSaveOptions|undefined} params.preSaveOptions the request's options
-     * @returns {boolean}
-     */
-    sensitivityLabelsReplacedOnSave ({ resourceType, preSaveOptions }) {
-        return (
-            this.configManager?.resourceTypesForUnclassifiedTagging?.has(resourceType) === true &&
-            preSaveOptions?.suppressUnclassifiedTag !== true
-        );
-    }
-
-    /**
-     * Gives the resource the sensitivity labels a save gives it, exactly one `unclassified`, when
-     * they are replaced on save for the request (see `sensitivityLabelsReplacedOnSave`); otherwise
-     * leaves it as it is. `meta` is created when absent, and a `meta.security` that is present but
-     * not an array is left alone. Changes the resource in place and returns it, so callers pass a
-     * copy of a stored document: comparing that copy with a body whose labels preSave replaced the
-     * same way means the labels are never a difference.
-     * @param {Object} params
-     * @param {Object} params.resource
-     * @param {FhirRequestInfo} params.requestInfo
-     * @returns {Object}
-     */
-    applySavedSensitivityLabels ({ resource, requestInfo }) {
-        const replacedOnSave = this.sensitivityLabelsReplacedOnSave({
-            resourceType: resource.resourceType,
-            preSaveOptions: PreSaveOptions.fromRequestInfo(requestInfo)
-        });
-        const security = resource.meta?.security;
-        if (!replacedOnSave || (security !== undefined && security !== null && !Array.isArray(security))) {
-            return resource;
-        }
-        if (!resource.meta) {
-            resource.meta = {};
-        }
-        resource.meta.security = UnclassifiedSensitivityTagHandler.onlyUnclassified(security ?? []);
-        return resource;
-    }
-
-    /**
      * Updated meta of the resource with meta of current resource
      * @param {UpdateMetaProp}
      * @returns {Object}
@@ -511,9 +385,11 @@ class ResourceMerger {
 
     /**
      * Merges two resources and returns either a merged resource or null (if there were no changes)
-     * Note: Make sure to run preSave on the updatedResource before inserting/updating the resource into database
+     * The body must already be serialized for a write, so it has its `_uuid`. Once it has the stored
+     * tags, the root step runs on it again, because the comparison reads what that step sets.
+     * Note: Make sure to run the root step on the updatedResource before inserting/updating the resource into database
      * When the sensitivity labels are replaced on save, the stored document is compared, and the merged
-     * resource built, from a copy with the labels a save gives it (see `applySavedSensitivityLabels`), so a
+     * resource built, from a copy with the labels a save gives it (see `applyReplacedLabels`), so a
      * body that differs only in its labels is no change and a merged resource carries only `unclassified`.
      * @param {FhirRequestInfo} requestInfo
      * @param {Resource} currentResource
@@ -541,21 +417,22 @@ class ResourceMerger {
         }
     ) {
         assertTypeEquals(requestInfo, FhirRequestInfo);
-        const preSaveOptions = PreSaveOptions.fromRequestInfo(requestInfo);
-        // confirm the resource has been run through preSave
-        if (!resourceToMerge._uuid) {
-            resourceToMerge = await this.preSaveManager.preSaveAsync({ resource: resourceToMerge, options: preSaveOptions });
-        }
-        assertIsValid(resourceToMerge._uuid, 'resource._uuid is required.  Be sure to run preSave on the resource before calling this method.');
+        const sensitivityLabelOptions = SensitivityLabelOptions.fromRequestInfo(requestInfo);
+        assertIsValid(resourceToMerge._uuid, 'resource._uuid is required.  Be sure to serialize the resource for a write before calling this method.');
         /**
          * @type {string}
          */
         const original_source = resourceToMerge?.meta?.source;
 
         // overwrite fields that should not be changed once resource is created
-        resourceToMerge = this.overWriteNonWritableFields({ currentResource, resourceToMerge, preSaveOptions });
+        resourceToMerge = this.overWriteNonWritableFields({ currentResource, resourceToMerge, sensitivityLabelOptions });
 
-        resourceToMerge = await this.preSaveManager.preSaveAsync({ resource: resourceToMerge, options: preSaveOptions });
+        applyRootStep({
+            resource: resourceToMerge,
+            enrich: ROOT_STEP_ENRICHMENTS,
+            sensitivityLabelOptions,
+            configManager: this.configManager
+        });
 
         // for speed, first check if the incoming resource is exactly the same. Skipped when a
         // configured base64 leaf is externalized on currentResource — the naive comparison can't
@@ -566,8 +443,11 @@ class ResourceMerger {
             return { updatedResource: null, mergedObject: keepMergedObject ? resourceToMerge : undefined };
         }
 
-        let currentResourceWithAttachmentData = this.applySavedSensitivityLabels({
-            resource: deepcopy(currentResource), requestInfo
+        const { resourceTypesForUnclassifiedTagging } = this.configManager ?? {};
+        let currentResourceWithAttachmentData = applyReplacedLabels({
+            resource: deepcopy(currentResource),
+            options: sensitivityLabelOptions,
+            resourceTypesForUnclassifiedTagging
         });
         if (databaseAttachmentManager) {
             await databaseAttachmentManager.transformAttachments(
@@ -642,7 +522,11 @@ class ResourceMerger {
         }
 
         let patched_resource_incoming = this.fastApplyPatch({
-            currentResource: this.applySavedSensitivityLabels({ resource: deepcopy(currentResource), requestInfo }),
+            currentResource: applyReplacedLabels({
+                resource: deepcopy(currentResource),
+                options: sensitivityLabelOptions,
+                resourceTypesForUnclassifiedTagging
+            }),
             patchContent: deepcopy(patchContent)
         });
 

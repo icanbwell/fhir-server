@@ -70,7 +70,7 @@ function hasExternalStorageMemberTag(doc) {
 
 /**
  * Handles all ClickHouse-related pre-save modifications for Group resources.
- * Called from FastDatabaseBulkInserter after preSaveManager runs.
+ * Called from FastDatabaseBulkInserter on a document already serialized for a write.
  *
  * @param {Object} doc - The Group resource being saved
  * @param {Object|null} contextData - Context data with useExternalStorage and other flags

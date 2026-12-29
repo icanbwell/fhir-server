@@ -169,7 +169,7 @@ function entryIndexesOfRepeatedMembers(memberUuids) {
  * _sourceAssigningAuthority when it has one, and the Group's otherwise.
  *
  * An entity._uuid on the entry is that uuid and is used as it is: POST, PUT and $merge drop every
- * `_` field a client sends, and every write merges members only after preSave has stamped
+ * `_` field a client sends, and every write merges members only after the write serializer has stamped
  * _uuid from the current reference, or before any _uuid is set (a Group being created). An entry
  * with no _uuid has its uuid computed.
  *
@@ -200,7 +200,7 @@ function referenceUuidOf(entity, sourceAssigningAuthority) {
     if (!resourceType || !id || otherSegments.length > 0) {
         return null;
     }
-    // enrichMemberReferences keeps the _uuid of an entity preSave has stamped, and computes it
+    // enrichMemberReferences keeps the _uuid of an entity the write serializer has stamped, and computes it
     // otherwise. Only the fields it reads are copied, so the entity is not modified.
     const { _uuid, _sourceId, _sourceAssigningAuthority } = entity;
     const referenceToEnrich = [{ entity: { reference, _uuid, _sourceId, _sourceAssigningAuthority } }];

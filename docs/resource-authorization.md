@@ -377,10 +377,10 @@ sensitivity grounds.
   `unclassified`; `SENSITIVE_CATEGORY` in `src/constants.js`) — for resource types listed in
   `configManager.resourceTypesForUnclassifiedTagging` (env `UNCLASSIFIED_TAGGING_RESOURCES`),
   every create and update by any caller is saved with exactly one sensitivity-category label,
-  `unclassified`, by `unclassifiedSensitivityTagHandler`
-  (`src/preSaveHandlers/handlers/unclassifiedSensitivityTagHandler.js`): every other label sent or
+  `unclassified`, by `applySensitivityLabels`
+  (`src/fhir/rootStep/sensitivityLabels.js`): every other label sent or
   stored is dropped. A writer can keep its own labels with the `x-suppress-unclassified-tag` header
-  (`PreSaveOptions.suppressUnclassifiedTag`), which `PreSaveOptions.fromRequestInfo` honours only
+  (`SensitivityLabelOptions.suppressUnclassifiedTag`), which `SensitivityLabelOptions.fromRequestInfo` honours only
   for a non-user, non-delegated token carrying `access/*.*` or `access/*.cruds` and ignores for every other caller (the
   write goes ahead with only `unclassified`); even then `unclassified` never sits next to another
   label. On any other type a delegated update keeps the stored labels (§10), and an update by any
@@ -524,7 +524,7 @@ sequenceDiagram
    Consent grants for `Consent`. A write letter (`c`, `u`) the Consent filters by patient is also
    checked: the stored and the incoming resource, or the built document of a patch or `$merge`, must
    name only the patients the filter lists (`write_filter_not_satisfied`). A delegate cannot choose the labels it saves: on a
-   tagged type `UnclassifiedSensitivityTagHandler` saves only `unclassified`, as for every caller
+   tagged type `applySensitivityLabels` saves only `unclassified`, as for every caller
    whose suppress header is not honoured; on any other type an update keeps the stored labels
    (`ResourceMerger.overWriteNonWritableFields`). The result is that a resource a delegate writes on a
    tagged type is `unclassified`, so a later delegated update is refused until it is re-tagged.
