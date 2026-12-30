@@ -30,7 +30,8 @@ class GroupMemberMerger {
 
     /**
      * @param {Object} params
-     * @param {Object} params.resource - run through preSave, so _sourceAssigningAuthority is set;
+     * @param {Object} params.resource - serialized for a write or stored, so _sourceAssigningAuthority or
+     *   each member entity's own one is set;
      *   its member[] is replaced when entries are merged
      * @param {import('../../utils/fhirRequestInfo').FhirRequestInfo} [params.requestInfo]
      * @param {{has: function(Object): boolean}} [params.olderEntries] - see mergeDuplicateMembers

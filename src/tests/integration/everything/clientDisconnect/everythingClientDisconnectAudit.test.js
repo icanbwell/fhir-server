@@ -43,7 +43,6 @@ describe('$everything audit events by outcome', () => {
             container.register('auditLogger', (c) => new AuditLogger({
                 postRequestProcessor: c.postRequestProcessor,
                 databaseBulkInserter: c.fastDatabaseBulkInserter,
-                preSaveManager: c.preSaveManager,
                 configManager: c.configManager
             }));
             return container;

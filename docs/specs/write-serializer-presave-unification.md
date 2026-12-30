@@ -226,16 +226,17 @@ transforms mutate the working copy), `:652-653` (`applyPatch` mutates its target
 The serializer gets the preSave handlers' work as a **root step**: it runs once, on the resource
 `serialize` or `serializeByResourceType` is called with, before the walk, and never on a
 `contained` resource or a Bundle entry (the handlers never ran on those). In the chain's order
-(`createContainer.js:363`), after the Group invariant (see "Group invariant"):
+(`createContainer.js:363`):
 
 1. `_sourceId` and removal of the sourceId identifier (`SourceIdColumnHandler`)
 2. `_access` (`AccessColumnHandler`)
 3. owner tag (`OwnerColumnHandler`)
 4. source assigning authority tag and `_sourceAssigningAuthority`
    (`SourceAssigningAuthorityColumnHandler`)
-5. sensitivity labels (`UnclassifiedSensitivityTagHandler`)
-6. `_uuid` and removal of the uuid identifier (`UuidColumnHandler`); it asserts
+5. `_uuid` and removal of the uuid identifier (`UuidColumnHandler`); it asserts
    `sourceAssigningAuthority is null for <type>/<id>` as today
+6. sensitivity labels (`UnclassifiedSensitivityTagHandler`). The chain set them before `_uuid`;
+   neither reads the other
 
 The reference enrichment already reads `_sourceAssigningAuthority` at the start of `serialize`, so
 it comes after step 4. That is why `SerializeStep.deriveSourceAssigningAuthorityAsync` runs the
@@ -243,22 +244,28 @@ owner and source assigning authority handlers by hand today. That code becomes t
 fallback to the stored document's authority for a body with no tags stays in the step.
 
 Each part is a named enrichment in `src/fhir/writeEnrichments.js`, next to `references` and
-`codingIds`, so a caller asks for exactly what it needs: for example `ROOT_COLUMNS` (steps 1 to 4
-and 6), `SENSITIVITY_LABELS` (step 5) and `DATES` (see "Dates in `writeSerialize`").
+`codingIds`, so a caller asks for exactly what it needs: for example `ROOT_COLUMNS` (steps 1 to 5),
+`SENSITIVITY_LABELS` (step 6) and `DATES` (see "Dates in `writeSerialize`").
 `ALL_WRITE_ENRICHMENTS` keeps meaning everything, with dates in the `string` direction. The flush
 asks for `DATES` alone, in the `date` direction.
 
-There is no fallback that prepares a document a caller forgot to prepare: `fastMergeResourceAsync`
-and the bulk inserter assume their input was serialized. Every writer outside the pipeline
-serializes with every enrichment itself, before it merges or queues the document (see "Callers"). The request options the handlers read today (`suppressUnclassifiedTag`,
+There is no fallback that prepares a document a caller forgot to prepare: the bulk inserter assumes
+its input was serialized. Two places change a document after it was serialized and run the root
+step again, as a direct call that does not walk the document. `fastMergeResourceAsync` copies stored
+tags onto the body and then compares, so it runs it on the body in between. A merge that happens
+after Build (two entries for one resource in a request, a replay after a version conflict) runs it
+on the merged document, with the reference enrichment, so `_access` always follows the saved access
+tags and the internal fields of a reference follow the reference. Every writer outside the
+pipeline serializes with every enrichment itself, before it merges or queues the document (see "Callers"). The request options the handlers read today (`suppressUnclassifiedTag`,
 `replaceSensitivityTags`, `leaveSensitivityTags`) go in the serializer context, built from
-`requestInfo` by today's `PreSaveOptions` logic (kept as a plain options builder, renamed if it no
-longer fits). The coding id config (`preSaveCodingIdUpdateResources`) and
+`requestInfo` by today's `PreSaveOptions` logic, renamed `SensitivityLabelOptions`. A caller that must leave
+the labels alone does not ask for `SENSITIVITY_LABELS`, so `leaveSensitivityTags` is dropped. The coding id config (`preSaveCodingIdUpdateResources`) and
 `resourceTypesForUnclassifiedTagging` are read from `BaseSerializer.configManager`, which the
 serializers already hold.
 
-The handler code moves into small functions (under `src/fhir/` or `src/utils/`, the builder picks)
-that the root step calls, one per handler, so each keeps its unit tests. The handler classes,
+The handler code moves into functions in `src/fhir/rootStep/`: `internalColumns.js` (the columns, the
+owner and authority tags, and `_uuid`), `sensitivityLabels.js` (the labels and the request options
+that decide them), and `rootStep.js`, which calls the parts a caller asks for. The handler classes,
 `PreSaveHandler`, `PreSaveManager` and its container registration are deleted, along with every
 `preSaveManager` constructor parameter.
 
@@ -280,8 +287,9 @@ Every current preSave caller, and what replaces it:
 | `adminExportManager.js:220-242` (ExportStatus, relied on the preSave inside `fastMergeResourceAsync`) | chain, inside the merge | serialize with every enrichment before the merge |
 | `databaseExportManager.js:83/117`, `resourceValidator.js:741` (profile cache), via `fastDatabaseUpdateManager` | chain, inside the update manager | serialize with every enrichment before calling the update manager; the update manager converts the dates before its write |
 | `accessLogger.js:366` | none today | unchanged; the flush skips access log operations |
-| `base64DataManager.js:162` (needs `_uuid` to build a key) | chain | the uuid root-step function (with SAA first) |
+| `base64DataManager.js:162` (needs `_uuid` to build a key) | chain | the root-step functions for the owner tag, the authority and the uuid, in that order |
 | `createAccessIndexFieldRunner.js:79-112` (admin backfill) | individual handlers | the matching root-step functions |
+| `mongoGroupMemberRepository.js` (GroupMember rows) | chain, inside the bulk inserter | serialize with references, coding ids and dates, then the root step for the columns and tags GroupMember has today |
 | `databaseUpdateFactory.js` | passes the manager on | parameter removed |
 
 ### Stored documents are not re-derived
@@ -296,12 +304,11 @@ announce".
 
 ### Group invariant
 
-`GroupInvariantHandler` (grp-1: a Group with `actual` not true has no members) only throws a 400.
-It becomes the first part of the root step, with today's message and `BadRequestError`, so it runs
-wherever a document is serialized for a write: the body at Serialize and the candidate at
-`buildDocumentStep.js:63`, whatever steps a profile turns off (PATCH and the admin profiles turn
-off Validate incoming, admin link cleanup also Validate result). An error it throws fails the item
-at the stage of the serialize call (Serialize or Build), as other serializer errors do.
+`GroupInvariantHandler` (grp-1: a Group with `actual` not true has no members) only throws a 400. It
+is a validation, so it leaves the serializer: Validate result checks the built document
+(`src/operations/common/groupInvariant.js`) and fails only that item, with an `OperationOutcome` that
+names the rule. Two writes are built after that step and check the document themselves: two entries of
+one request that are merged into one queued write, and a write retried after a version conflict.
 
 It no longer runs on the stored document (today the scope check's hidden preSave runs it there), so
 a stored Group that already breaks grp-1 can be written again, and a write that fixes it succeeds.
@@ -315,6 +322,7 @@ a stored Group that already breaks grp-1 can be written again, and a write that 
 - 7 Access before build: no longer changes the stored doc or the body.
 - 5 Find existing: the stored doc is loaded in string form (dates other than `meta.lastUpdated`).
 - 8 Build: the candidate is serialized once more as today; it stays in string form.
+- 9 Validate result: also checks the Group invariant.
 - 12 Write: the flush serializes each document in the `date` direction, in place, before the
   operations go to Mongo, history and ClickHouse.
 
@@ -323,13 +331,39 @@ a stored Group that already breaks grp-1 can be written again, and a write that 
 With the flag **off**:
 
 - **Unchanged resends of legacy documents write a version.** A stored document missing an owner
-  tag, a source assigning authority tag, the `unclassified` label rules of today, or an internal
-  column the root step adds, is written on a resend with the same data, gets a new version, and is
-  brought up to date. Today such a resend writes nothing.
-- **Group invariant failures come from the serializer.** Same status, message and
-  `OperationOutcome`. Today a write to a stored Group that breaks grp-1 gets a 400 at the access
-  stage, before anything else is checked; now only the body and the result are checked, so a write
-  that fixes such a Group succeeds, and one that doesn't fails at the Serialize or Build stage.
+  tag or a source assigning authority tag is written on a resend with the same data, gets a new
+  version, and is brought up to date. Today such a resend writes nothing. A document that lacks only
+  an internal column (`_access`, `_sourceId`, `_sourceAssigningAuthority`) or differs only in its
+  sensitivity labels still writes nothing, because the comparison ignores both; the column is added
+  by the next write that changes something.
+- **A stored Group that breaks grp-1 can be fixed or deleted.** Today every write to it, and a DELETE,
+  is refused, because the scope check runs the invariant on the stored document. Now only the
+  document to save is checked, so sending such a Group again unchanged writes nothing and is no error.
+- **A `$merge` that creates a Group that breaks grp-1 fails only that entry.** Today the whole request is
+  a 400 and nothing is written. POST, PUT and PATCH still answer 400 with the same message.
+- **A `$merge` that sends members without `actual` for a stored Group with `actual: true` is accepted.**
+  Today that entry is refused, because the body alone is checked.
+- **The issue of a `$merge` or `$import` entry refused for grp-1 has the code `invalid` and names
+  `Group.actual` and `Group.member`.** Today it has the code `exception`
+  and names the Group, and for an update in `$import` its text holds the whole Group.
+- **`_access` follows the access tags when one `$merge` names a resource by its id in one entry and
+  by its uuid in another.** Entries with the same id are combined before the write and are not
+  affected. Today the access tag that only the second entry sends is saved without its `_access`
+  code. If the merge
+  of the two gives a Group that breaks grp-1, that entry now fails with the grp-1 message; today the
+  Group is saved.
+- **When those two entries change a reference, its internal fields follow it.** Today the stored
+  `_uuid` and `_sourceId` can still name the first entry's Patient, and an added reference has none.
+- **An unchanged PUT of a document that still stores a sourceId or uuid `identifier` writes one new
+  version without it.** An unchanged `$merge` writes nothing.
+- **DELETE removes the document that was asked for when its tags no longer give its `_uuid`.** Today
+  the access check recomputes the `_uuid` of such a document from its tags, so the DELETE removes
+  another document with the recomputed `_uuid`, or nothing, and still reports one deleted.
+- **An access check no longer changes the document it checks.** The history row of a DELETE holds the
+  document as it was stored. A DELETE leaves out a document stored without a `_uuid`, as today, but
+  no longer writes a history row or audit entry for it. A document with a source
+  id whose tags give no source assigning authority is still refused by the check, as today.
+- **ExportStatus updates and cached remote profiles are saved with enriched references.**
 - **A PATCH or PUT that changes only `meta.lastUpdated` writes no version.** `meta.lastUpdated` is
   not writable and the diff ignores it (see "`meta.lastUpdated` stays a `Date`"). Today such a
   request writes a new version.
@@ -423,8 +457,8 @@ Two PRs, each releasable on its own:
    docs and the body in the `string` direction, the flush and the update manager's direct writes in
    the `date` direction; `DateColumnHandler` out of the chain; the reverse passes and their copies
    removed; consumers before the flush updated.
-2. **Serializer root step.** The other handlers move into the serializer, the Group invariant joins
-   the root step, every caller in the table above changes, and `PreSaveManager` is deleted.
+2. **Serializer root step.** The other handlers move into the serializer, the Group invariant
+   moves to Validate result, every caller in the table above changes, and `PreSaveManager` is deleted.
 
 ## Follow-ups
 

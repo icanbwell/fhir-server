@@ -2,7 +2,6 @@ const { describe, test, expect, jest, beforeAll, beforeEach } = require('@jest/g
 const { AuditLogger } = require('../../../utils/auditLogger');
 const { PostRequestProcessor } = require('../../../utils/postRequestProcessor');
 const { FastDatabaseBulkInserter } = require('../../../dataLayer/fastDatabaseBulkInserter');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { ConfigManager } = require('../../../utils/configManager');
 const BaseSerializer = require('../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 
@@ -32,7 +31,6 @@ function createTestAuditEvent(id) {
 describe('AuditLogger', () => {
     let mockPostRequestProcessor;
     let mockDatabaseBulkInserter;
-    let mockPreSaveManager;
     let mockConfigManager;
 
     beforeAll(() => {
@@ -50,12 +48,6 @@ describe('AuditLogger', () => {
         mockDatabaseBulkInserter.getOperationForResourceAsync = jest.fn().mockReturnValue({});
         mockDatabaseBulkInserter.executeAsync = jest.fn().mockResolvedValue([]);
 
-        mockPreSaveManager = Object.create(PreSaveManager.prototype);
-        mockPreSaveManager.preSaveAsync = jest.fn().mockImplementation(async ({ resource }) => {
-            resource._sourceAssigningAuthority = 'test-authority';
-            return resource;
-        });
-
         mockConfigManager = Object.create(ConfigManager.prototype);
         Object.defineProperty(mockConfigManager, 'enableAccessAuditEvent', { get: () => true });
         Object.defineProperty(mockConfigManager, 'maxIdsPerAuditEvent', { get: () => 50 });
@@ -66,7 +58,6 @@ describe('AuditLogger', () => {
         return new AuditLogger({
             postRequestProcessor: mockPostRequestProcessor,
             databaseBulkInserter: mockDatabaseBulkInserter,
-            preSaveManager: mockPreSaveManager,
             configManager: config
         });
     }

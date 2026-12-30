@@ -1,4 +1,10 @@
 const { describe, test, expect, jest } = require('@jest/globals');
+
+jest.mock('../../../../../../fhir/rootStep/internalColumns', () => {
+    const actual = jest.requireActual('../../../../../../fhir/rootStep/internalColumns');
+    return { ...actual, addOwnerTag: jest.fn(actual.addOwnerTag) };
+});
+
 const { MergeResultEntry } = require('../../../../../../operations/common/mergeResultEntry');
 const { MergeManager } = require('../../../../../../operations/merge/mergeManager');
 const { ScopesManager } = require('../../../../../../operations/security/scopesManager');
@@ -12,7 +18,7 @@ const { WriteContext } = require('../../../../../../operations/writePipeline/wri
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../../../../../../operations/writePipeline/writeFailure');
 const { WriteItem } = require('../../../../../../operations/writePipeline/writeItem');
 const { WritePipeline } = require('../../../../../../operations/writePipeline/writePipeline');
-const { OwnerColumnHandler } = require('../../../../../../preSaveHandlers/handlers/ownerColumnHandler');
+const { addOwnerTag } = require('../../../../../../fhir/rootStep/internalColumns');
 const { ConfigManager } = require('../../../../../../utils/configManager');
 const { CustomTracer } = require('../../../../../../utils/customTracer');
 const { SecurityTagSystem } = require('../../../../../../utils/securityTagSystem');
@@ -169,7 +175,7 @@ const ownerCodesOf = (resource) =>
  * Builds the writer with a fake pipeline that records each call in `calls` and each context it
  * gets in `contexts`, runs `process` on the active items in `processAsync`, as the pipeline's steps
  * get only active items, and returns or throws from
- * `execute` in `executeAsync`. The owner backfill is the real handler, also recorded in `calls`,
+ * `execute` in `executeAsync`. The owner backfill is the real function, also recorded in `calls`,
  * except that it throws `backfillError` for the resource whose id is `backfillErrorFor`.
  */
 const buildWriter = ({ process, execute, backfillErrorFor = null, backfillError = null }) => {
@@ -198,18 +204,17 @@ const buildWriter = ({ process, execute, backfillErrorFor = null, backfillError 
         calls.push({ call: 'executeAsync' });
         return execute();
     });
-    const ownerColumnHandler = new OwnerColumnHandler({ configManager: new ConfigManager() });
-    const backfill = ownerColumnHandler.preSaveAsync.bind(ownerColumnHandler);
-    jest.spyOn(ownerColumnHandler, 'preSaveAsync').mockImplementation(async (args) => {
-        calls.push({ call: 'ownerBackfill', id: args.resource.id, args: Object.keys(args) });
+    const { addOwnerTag: backfill } = jest.requireActual('../../../../../../fhir/rootStep/internalColumns');
+    addOwnerTag.mockImplementation((args) => {
+        calls.push({ call: 'ownerBackfill', id: args.resource.id });
         if (args.resource.id === backfillErrorFor) {
             throw backfillError;
         }
-        return await backfill(args);
+        backfill(args);
     });
     const writer = new ImportBatchWriter({
         writePipeline,
-        ownerColumnHandler,
+        configManager: new ConfigManager(),
         importResponder: new ImportResponder(),
         resourceStructureChecker: new ResourceStructureChecker({
             mergeManager: Object.create(MergeManager.prototype),
@@ -225,7 +230,7 @@ const buildWriter = ({ process, execute, backfillErrorFor = null, backfillError 
  * `processAsync` once with the given items, then `executeAsync` once.
  */
 const pipelineCalls = (items) => [
-    ...items.map(({ id }) => ({ call: 'ownerBackfill', id, args: ['resource'] })),
+    ...items.map(({ id }) => ({ call: 'ownerBackfill', id })),
     { call: 'processAsync', isImportProfile: true, items },
     { call: 'executeAsync' }
 ];
@@ -600,9 +605,9 @@ describe('ImportBatchWriter', () => {
         });
 
         expect(calls).toStrictEqual([
-            { call: 'ownerBackfill', id: UUID_A, args: ['resource'] },
-            { call: 'ownerBackfill', id: UUID_B, args: ['resource'] },
-            { call: 'ownerBackfill', id: UUID_C, args: ['resource'] },
+            { call: 'ownerBackfill', id: UUID_A },
+            { call: 'ownerBackfill', id: UUID_B },
+            { call: 'ownerBackfill', id: UUID_C },
             {
                 call: 'processAsync',
                 isImportProfile: true,

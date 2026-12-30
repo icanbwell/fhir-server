@@ -124,7 +124,6 @@ describe('Person $access-history Tests', () => {
             c.register('auditLogger', (cont) => new AuditLogger({
                 postRequestProcessor: cont.postRequestProcessor,
                 databaseBulkInserter: cont.fastDatabaseBulkInserter,
-                preSaveManager: cont.preSaveManager,
                 configManager: cont.configManager
             }));
             return c;

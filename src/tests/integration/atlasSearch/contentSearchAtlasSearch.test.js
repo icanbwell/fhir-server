@@ -62,7 +62,7 @@ class TestMongoDatabaseManagerWithFhirNotes extends TestMongoDatabaseManager {
  * Inserts a `clinical-notes` chunk whose debug.resource_reference/SAA match a merged
  * DocumentReference exactly, so ClinicalNoteSearchClient resolves it to that resource's real
  * `_uuid` (generateUUIDv5(`${sourceId}|${sourceAssigningAuthority}`), the same scheme
- * uuidColumnHandler.js uses when the resource itself was saved).
+ * setUuidColumn uses when the resource itself was saved).
  * @param {import('mongodb').Collection} collection
  * @param {{sourceId: string, sourceAssigningAuthority: string, text: string}} params
  * @returns {Promise<void>}

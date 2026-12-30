@@ -1,10 +1,6 @@
 const { describe, test, expect, jest, beforeAll, afterAll } = require('@jest/globals');
 const deepcopy = require('deepcopy');
 const { ConfigManager } = require('../../../../../../utils/configManager');
-const { PreSaveManager } = require('../../../../../../preSaveHandlers/preSave');
-const { SourceAssigningAuthorityColumnHandler } = require('../../../../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
-const { UuidColumnHandler } = require('../../../../../../preSaveHandlers/handlers/uuidColumnHandler');
-const { OwnerColumnHandler } = require('../../../../../../preSaveHandlers/handlers/ownerColumnHandler');
 const { ResourceMerger } = require('../../../../../../operations/common/resourceMerger');
 const { GroupMemberMerger } = require('../../../../../../operations/common/groupMemberMerger');
 const { DatabaseAttachmentManager } = require('../../../../../../dataLayer/databaseAttachmentManager');
@@ -44,7 +40,7 @@ const OTHER_PATIENT_UUID = generateUUIDv5('patient-2|owner');
 const OLD_PATIENT_UUID = generateUUIDv5('patient-old|owner');
 
 /**
- * Builds a synthetic stored document of the given type and id: the identity fields preSave adds,
+ * Builds a synthetic stored document of the given type and id: the identity fields the root step adds,
  * an owner, access and source assigning authority tag, version 2 and a stored `lastUpdated`.
  * @param {string} resourceType
  * @param {string} id
@@ -67,7 +63,7 @@ const stored = ({ resourceType, id, ...fields }) => ({
 });
 
 /**
- * Builds a stored reference to the Patient with the uuid, with the global id fields preSave adds.
+ * Builds a stored reference to the Patient with the uuid, with the global id fields the serializer adds.
  * @param {string} uuid
  * @returns {Object}
  */
@@ -131,7 +127,7 @@ const buildMetaValidator = (configManager) => {
 
 /**
  * Builds the admin builder with the real insert, smart merge and replace builders, which use the
- * real merger and pre-save handlers with GridFS and base64 storage off, and spies on each of the
+ * real merger and root step with GridFS and base64 storage off, and spies on each of the
  * three so a test can see which one built the item. The admin builder reads the stored document
  * back in through the given GridFS and base64 managers, by default the same ones, with storage off,
  * and checks a new Person's meta with the real meta check.
@@ -141,28 +137,20 @@ const buildMetaValidator = (configManager) => {
  */
 const buildAdminBuilder = (patientFilterManager = new PatientFilterManager(), hydration = {}) => {
     const configManager = buildConfigManager();
-    const preSaveManager = new PreSaveManager({
-        preSaveHandlers: [
-            new SourceAssigningAuthorityColumnHandler({ configManager }),
-            new UuidColumnHandler()
-        ]
-    });
     const groupMemberMerger = new GroupMemberMerger({ configManager });
-    const resourceMerger = new ResourceMerger({ preSaveManager, configManager, groupMemberMerger });
+    const resourceMerger = new ResourceMerger({ configManager, groupMemberMerger });
     const databaseAttachmentManager = new DatabaseAttachmentManager({
         mongoDatabaseManager: Object.create(MongoDatabaseManager.prototype),
         configManager
     });
     const base64DataManager = new Base64DataManager({
         configManager,
-        requestSpecificCache: Object.create(RequestSpecificCache.prototype),
-        preSaveManager
+        requestSpecificCache: Object.create(RequestSpecificCache.prototype)
     });
     const postSaveHandlerFactory = Object.create(PostSaveHandlerFactory.prototype);
     postSaveHandlerFactory.getHandlers = () => [];
     const insertBuilder = new InsertBuilder({ groupMemberMerger });
     const smartMergeBuilder = new SmartMergeBuilder({
-        preSaveManager,
         resourceMerger,
         configManager,
         databaseAttachmentManager,
@@ -192,8 +180,7 @@ const buildAdminBuilder = (patientFilterManager = new PatientFilterManager(), hy
         databaseAttachmentManager: hydration.databaseAttachmentManager ?? databaseAttachmentManager,
         base64DataManager: hydration.base64DataManager ?? base64DataManager,
         resourceValidator: buildMetaValidator(configManager),
-        ownerColumnHandler: new OwnerColumnHandler({ configManager }),
-        sourceAssigningAuthorityColumnHandler: new SourceAssigningAuthorityColumnHandler({ configManager })
+        configManager
     });
     return { adminBuilder, spies };
 };
@@ -449,7 +436,7 @@ describe('AdminBuilder', () => {
             }
         },
         {
-            name: 'rewritePatientReference points the patient field at the id as sent, keeps its global id fields for preSave, and is built by the replace as the next version',
+            name: 'rewritePatientReference points the patient field at the id as sent, keeps its global id fields for the serializer, and is built by the replace as the next version',
             item: () => buildItem({
                 kind: 'rewritePatientReference',
                 target: OBSERVATION,
@@ -746,8 +733,8 @@ describe('AdminBuilder', () => {
 
     test.each([
         {
-            name: 'no owner tag',
-            security: [{ system: ACCESS_SYSTEM, code: 'owner' }],
+            name: 'no owner or access tag',
+            security: [],
             expectedText: /is missing a security access tag/
         },
         {
@@ -777,6 +764,30 @@ describe('AdminBuilder', () => {
         expect(calledBuilders(result.spies)).toStrictEqual([]);
         expect(result.item.candidate).toBeNull();
         expect(result.context.requestInfo.method).toBe(UNSET_METHOD);
+    });
+
+    test('a Person created from a Patient with only an access tag gets its owner and authority, and the Patient is not changed', async () => {
+        const patient = {
+            ...deepcopy(linkedPatient),
+            meta: { ...deepcopy(linkedPatient.meta), security: [{ system: ACCESS_SYSTEM, code: 'owner' }] }
+        };
+        const patientBefore = deepcopy(patient);
+
+        const result = await build(buildItem({
+            kind: 'addLink',
+            target: PERSON,
+            linkTarget: PATIENT,
+            storedDoc: null,
+            linked: [{ resourceType: 'Patient', resource: patient }]
+        }), undefined, UNSET_METHOD);
+
+        expect(result.failure).toBeNull();
+        expect(result.item.candidate.meta.security.map(({ system, code }) => ({ system, code }))).toStrictEqual([
+            { system: ACCESS_SYSTEM, code: 'owner' },
+            { system: OWNER_SYSTEM, code: 'owner' },
+            { system: 'https://www.icanbwell.com/sourceAssigningAuthority', code: 'owner' }
+        ]);
+        expect(patient).toStrictEqual(patientBefore);
     });
 
     test('an unknown change kind fails the item with a 400 at BUILD and builds nothing', async () => {
@@ -973,7 +984,7 @@ describe('AdminBuilder', () => {
         { name: 'its plain id', id: 'patient-1' },
         { name: 'its _uuid', id: PATIENT_UUID },
         { name: 'its id|authority', id: 'patient-1|owner' }
-    ])('rewritePatientReference to a Patient sent by $name sets the reference to the id as sent and leaves the global id fields to preSave', async ({ id }) => {
+    ])('rewritePatientReference to a Patient sent by $name sets the reference to the id as sent and leaves the global id fields to the serializer', async ({ id }) => {
         const result = await build(buildItem({
             kind: 'rewritePatientReference',
             target: OBSERVATION,

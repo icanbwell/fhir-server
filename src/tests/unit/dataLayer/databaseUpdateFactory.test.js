@@ -15,7 +15,6 @@ jestObj.mock('../../../dataLayer/fastDatabaseUpdateManager', () => ({
         _base_version: params.base_version,
         resourceLocatorFactory: params.resourceLocatorFactory,
         resourceMerger: params.resourceMerger,
-        preSaveManager: params.preSaveManager,
         databaseQueryFactory: params.databaseQueryFactory,
         configManager: params.configManager,
         base64DataManager: params.base64DataManager,
@@ -27,7 +26,6 @@ const { DatabaseUpdateFactory } = require('../../../dataLayer/databaseUpdateFact
 const { FastDatabaseUpdateManager } = require('../../../dataLayer/fastDatabaseUpdateManager');
 const { ResourceLocatorFactory } = require('../../../operations/common/resourceLocatorFactory');
 const { ResourceMerger } = require('../../../operations/common/resourceMerger');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { DatabaseQueryFactory } = require('../../../dataLayer/databaseQueryFactory');
 const { ConfigManager } = require('../../../utils/configManager');
 const { Base64DataManager } = require('../../../dataLayer/base64DataManager');
@@ -36,7 +34,6 @@ const { assertTypeEquals } = require('../../../utils/assertType');
 describe('DatabaseUpdateFactory', () => {
     let mockResourceLocatorFactory;
     let mockResourceMerger;
-    let mockPreSaveManager;
     let mockDatabaseQueryFactory;
     let mockConfigManager;
     let mockBase64DataManager;
@@ -50,9 +47,6 @@ describe('DatabaseUpdateFactory', () => {
         mockResourceMerger = Object.create(ResourceMerger.prototype);
         mockResourceMerger.fastMergeResourceAsync = jestObj.fn();
 
-        mockPreSaveManager = Object.create(PreSaveManager.prototype);
-        mockPreSaveManager.preSaveAsync = jestObj.fn();
-
         mockDatabaseQueryFactory = Object.create(DatabaseQueryFactory.prototype);
         mockDatabaseQueryFactory.createQuery = jestObj.fn();
 
@@ -65,7 +59,6 @@ describe('DatabaseUpdateFactory', () => {
         return new DatabaseUpdateFactory({
             resourceLocatorFactory: overrides.resourceLocatorFactory || mockResourceLocatorFactory,
             resourceMerger: overrides.resourceMerger || mockResourceMerger,
-            preSaveManager: overrides.preSaveManager || mockPreSaveManager,
             databaseQueryFactory: overrides.databaseQueryFactory || mockDatabaseQueryFactory,
             configManager: overrides.configManager || mockConfigManager,
             base64DataManager: overrides.base64DataManager || mockBase64DataManager
@@ -78,7 +71,6 @@ describe('DatabaseUpdateFactory', () => {
 
             expect(factory.resourceLocatorFactory).toBe(mockResourceLocatorFactory);
             expect(factory.resourceMerger).toBe(mockResourceMerger);
-            expect(factory.preSaveManager).toBe(mockPreSaveManager);
             expect(factory.databaseQueryFactory).toBe(mockDatabaseQueryFactory);
             expect(factory.configManager).toBe(mockConfigManager);
             expect(factory.base64DataManager).toBe(mockBase64DataManager);
@@ -89,16 +81,15 @@ describe('DatabaseUpdateFactory', () => {
 
             expect(assertTypeEquals).toHaveBeenCalledWith(mockResourceLocatorFactory, ResourceLocatorFactory);
             expect(assertTypeEquals).toHaveBeenCalledWith(mockResourceMerger, ResourceMerger);
-            expect(assertTypeEquals).toHaveBeenCalledWith(mockPreSaveManager, PreSaveManager);
             expect(assertTypeEquals).toHaveBeenCalledWith(mockDatabaseQueryFactory, DatabaseQueryFactory);
             expect(assertTypeEquals).toHaveBeenCalledWith(mockConfigManager, ConfigManager);
             expect(assertTypeEquals).toHaveBeenCalledWith(mockBase64DataManager, Base64DataManager);
         });
 
-        test('should call assertTypeEquals exactly 6 times', () => {
+        test('should call assertTypeEquals exactly 5 times', () => {
             createFactory();
 
-            expect(assertTypeEquals).toHaveBeenCalledTimes(6);
+            expect(assertTypeEquals).toHaveBeenCalledTimes(5);
         });
     });
 
@@ -118,7 +109,6 @@ describe('DatabaseUpdateFactory', () => {
             expect(FastDatabaseUpdateManager).toHaveBeenCalledWith({
                 resourceLocatorFactory: mockResourceLocatorFactory,
                 resourceMerger: mockResourceMerger,
-                preSaveManager: mockPreSaveManager,
                 databaseQueryFactory: mockDatabaseQueryFactory,
                 configManager: mockConfigManager,
                 base64DataManager: mockBase64DataManager,
@@ -183,7 +173,6 @@ describe('DatabaseUpdateFactory', () => {
             const calls = FastDatabaseUpdateManager.mock.calls;
             expect(calls[0][0].resourceLocatorFactory).toBe(calls[1][0].resourceLocatorFactory);
             expect(calls[0][0].resourceMerger).toBe(calls[1][0].resourceMerger);
-            expect(calls[0][0].preSaveManager).toBe(calls[1][0].preSaveManager);
             expect(calls[0][0].configManager).toBe(calls[1][0].configManager);
         });
     });

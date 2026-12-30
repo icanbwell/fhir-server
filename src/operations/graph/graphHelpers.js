@@ -2193,6 +2193,15 @@ class GraphHelper {
                     continue;
                 }
 
+                if (!resource._uuid) {
+                    logWarn(
+                        `Skipping deletion of ${resultResourceType}/${resource.id} in graph delete: ` +
+                        `it is stored without a _uuid`,
+                        {source: 'GraphHelpers.deleteGraphAsync'}
+                    );
+                    continue;
+                }
+
                 await this.removeHelper.deleteManyAsync({
                     requestInfo,
                     resources: [resource],

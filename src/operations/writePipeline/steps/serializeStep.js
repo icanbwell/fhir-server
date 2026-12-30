@@ -1,55 +1,34 @@
 const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
 const { ALL_WRITE_ENRICHMENTS } = require('../../../fhir/writeEnrichments');
-const { assertTypeEquals } = require('../../../utils/assertType');
-const { OwnerColumnHandler } = require('../../../preSaveHandlers/handlers/ownerColumnHandler');
-const {
-    SourceAssigningAuthorityColumnHandler
-} = require('../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
+const { SensitivityLabelOptions } = require('../../../fhir/rootStep/sensitivityLabels');
 const { SecurityTagSystem } = require('../../../utils/securityTagSystem');
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../writeFailure');
 const { WriteItem } = require('../writeItem');
 const { WriteContext } = require('../writeContext');
 
 /**
- * The `serialize` step, per item: replaces each body with its write-serialized form, in place,
- * with every reference given its `_uuid`, `_sourceId` and `_sourceAssigningAuthority`. It runs
- * after the meta check and before the access check, which reads the enriched references. Each
- * body first gets its `_sourceAssigningAuthority` from the owner and source assigning authority
- * handlers, in the order the preSave chain runs them, or from the stored document when it has no
- * tags. When the profile sets `itemErrorsFailItem`, an error the serialization throws fails only
- * that item at the `BUILD` stage; otherwise it rejects.
+ * The `serialize` step, per item: replaces each body with its write-serialized form, in place, with
+ * every enrichment: the internal columns, the owner and source assigning authority tags, the
+ * sensitivity labels, the dates, and the `_uuid`, `_sourceId` and `_sourceAssigningAuthority` of every
+ * reference. It runs after the meta check and before the access check, which reads the enriched
+ * references. A body with no tags gets the authority of the stored document. When the
+ * profile sets `itemErrorsFailItem`, an error the serialization throws fails only that item at
+ * `BUILD`, otherwise it rejects.
  */
 class SerializeStep {
     /**
-     * @param {OwnerColumnHandler} ownerColumnHandler
-     * @param {SourceAssigningAuthorityColumnHandler} sourceAssigningAuthorityColumnHandler
-     */
-    constructor ({ ownerColumnHandler, sourceAssigningAuthorityColumnHandler }) {
-        /**
-         * @type {OwnerColumnHandler}
-         */
-        this.ownerColumnHandler = ownerColumnHandler;
-        assertTypeEquals(ownerColumnHandler, OwnerColumnHandler);
-        /**
-         * @type {SourceAssigningAuthorityColumnHandler}
-         */
-        this.sourceAssigningAuthorityColumnHandler = sourceAssigningAuthorityColumnHandler;
-        assertTypeEquals(sourceAssigningAuthorityColumnHandler, SourceAssigningAuthorityColumnHandler);
-    }
-
-    /**
-     * Sets the body's `_sourceAssigningAuthority` from its `meta.security` tags, the way the
-     * preSave chain does, so a value a client sent never decides it. A body with no tags (an update
-     * by UUID id) takes the authority of the stored document, which is the one the merge would copy onto it.
+     * Gives a body with no source assigning authority or owner tag (an update by UUID id) the
+     * authority of the stored document, which is the one the merge would copy onto it. The
+     * serializer replaces it when the body's tags give one.
      * @param {WriteItem} item
-     * @returns {Promise<void>}
+     * @returns {void}
      */
-    async deriveSourceAssigningAuthorityAsync ({ item }) {
+    useStoredSourceAssigningAuthority ({ item }) {
         const body = item.incoming;
-        await this.ownerColumnHandler.preSaveAsync({ resource: body });
-        await this.sourceAssigningAuthorityColumnHandler.preSaveAsync({ resource: body });
         const hasTags = (body.meta?.security || []).some(
-            (tag) => tag.system === SecurityTagSystem.sourceAssigningAuthority
+            (tag) =>
+                tag.system === SecurityTagSystem.sourceAssigningAuthority ||
+                tag.system === SecurityTagSystem.owner
         );
         if (!hasTags && item.stored?._sourceAssigningAuthority) {
             body._sourceAssigningAuthority = item.stored._sourceAssigningAuthority;
@@ -64,12 +43,16 @@ class SerializeStep {
      * @returns {Promise<void>}
      */
     async runAsync ({ items, context, profile }) {
+        const sensitivityLabelOptions = SensitivityLabelOptions.fromRequestInfo(context.requestInfo);
         for (const item of items) {
             try {
-                await this.deriveSourceAssigningAuthorityAsync({ item });
+                this.useStoredSourceAssigningAuthority({ item });
                 item.incoming = FhirResourceWriteSerializer.serialize({
                     obj: item.incoming,
-                    context: { enrich: ALL_WRITE_ENRICHMENTS }
+                    context: {
+                        enrich: ALL_WRITE_ENRICHMENTS,
+                        sensitivityLabelOptions
+                    }
                 });
             } catch (error) {
                 if (profile?.itemErrorsFailItem !== true) {

@@ -5,7 +5,9 @@
 const WRITE_ENRICHMENT = Object.freeze({
     REFERENCES: 'references',
     CODING_IDS: 'codingIds',
-    DATES: 'dates'
+    DATES: 'dates',
+    ROOT_COLUMNS: 'rootColumns',
+    SENSITIVITY_LABELS: 'sensitivityLabels'
 });
 
 /**
@@ -13,6 +15,16 @@ const WRITE_ENRICHMENT = Object.freeze({
  * @type {ReadonlyArray<string>}
  */
 const ALL_WRITE_ENRICHMENTS = Object.freeze(Object.values(WRITE_ENRICHMENT));
+
+/**
+ * The enrichments of the root step, for a caller that runs it again on a document that was already
+ * serialized and has changed since.
+ * @type {ReadonlyArray<string>}
+ */
+const ROOT_STEP_ENRICHMENTS = Object.freeze([
+    WRITE_ENRICHMENT.ROOT_COLUMNS,
+    WRITE_ENRICHMENT.SENSITIVITY_LABELS
+]);
 
 /**
  * Returns whether the serializer should run the enrichment for this context. With no
@@ -29,4 +41,4 @@ function isWriteEnrichmentOn(context, enrichment) {
     return context.enrich.includes(enrichment);
 }
 
-module.exports = { WRITE_ENRICHMENT, ALL_WRITE_ENRICHMENTS, isWriteEnrichmentOn };
+module.exports = { WRITE_ENRICHMENT, ALL_WRITE_ENRICHMENTS, ROOT_STEP_ENRICHMENTS, isWriteEnrichmentOn };

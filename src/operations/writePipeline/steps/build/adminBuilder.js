@@ -4,12 +4,11 @@ const { PatientFilterManager } = require('../../../../fhir/patientFilterManager'
 const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAttachmentManager');
 const { Base64DataManager } = require('../../../../dataLayer/base64DataManager');
 const { ResourceValidator } = require('../../../common/resourceValidator');
-const { OwnerColumnHandler } = require('../../../../preSaveHandlers/handlers/ownerColumnHandler');
-const {
-    SourceAssigningAuthorityColumnHandler
-} = require('../../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
 const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
 const { ALL_WRITE_ENRICHMENTS } = require('../../../../fhir/writeEnrichments');
+const { SensitivityLabelOptions } = require('../../../../fhir/rootStep/sensitivityLabels');
+const { withStoredAuthority } = require('../../../../fhir/rootStep/internalColumns');
+const { ConfigManager } = require('../../../../utils/configManager');
 const { BadRequestError } = require('../../../../utils/httpErrors');
 const { generateUUID } = require('../../../../utils/uid.util');
 const { GRIDFS: { RETRIEVE }, BLOB_OP } = require('../../../../constants');
@@ -44,8 +43,8 @@ const REFERENCE_SUFFIX = '.reference';
  * The body of a link removal or a patient reference rewrite is built from a copy of the stored
  * document with its GridFS attachments and its base64 data kept in cloud storage read back in, as
  * PATCH does, because the replace builder treats data the body leaves out as removed. The builder
- * itself never writes `item.stored`; the composed builders may (the smart merge builder replaces it
- * with its pre-saved copy).
+ * itself never writes `item.stored`; the composed builders may (the smart merge builder enriches its
+ * references).
  *
  * Before a build it sets the request method the history entry records, as the old admin writer
  * does: `POST` for the new Person and `PATCH` for a change to a stored resource. A no-op leaves the
@@ -65,8 +64,7 @@ class AdminBuilder {
      * @param {DatabaseAttachmentManager} databaseAttachmentManager
      * @param {Base64DataManager} base64DataManager
      * @param {ResourceValidator} resourceValidator
-     * @param {OwnerColumnHandler} ownerColumnHandler
-     * @param {SourceAssigningAuthorityColumnHandler} sourceAssigningAuthorityColumnHandler
+     * @param {ConfigManager} configManager
      */
     constructor ({
         insertBuilder,
@@ -76,8 +74,7 @@ class AdminBuilder {
         databaseAttachmentManager,
         base64DataManager,
         resourceValidator,
-        ownerColumnHandler,
-        sourceAssigningAuthorityColumnHandler
+        configManager
     }) {
         /**
          * @type {InsertBuilder}
@@ -115,15 +112,10 @@ class AdminBuilder {
         this.resourceValidator = resourceValidator;
         assertTypeEquals(resourceValidator, ResourceValidator);
         /**
-         * @type {OwnerColumnHandler}
+         * @type {ConfigManager}
          */
-        this.ownerColumnHandler = ownerColumnHandler;
-        assertTypeEquals(ownerColumnHandler, OwnerColumnHandler);
-        /**
-         * @type {SourceAssigningAuthorityColumnHandler}
-         */
-        this.sourceAssigningAuthorityColumnHandler = sourceAssigningAuthorityColumnHandler;
-        assertTypeEquals(sourceAssigningAuthorityColumnHandler, SourceAssigningAuthorityColumnHandler);
+        this.configManager = configManager;
+        assertTypeEquals(configManager, ConfigManager);
         /**
          * @type {Map<string, function(Object): Promise<WriteFailure|null>>}
          */
@@ -155,7 +147,7 @@ class AdminBuilder {
 
     /**
      * Adds a link to the change's `linkTarget`, named `<Type>/<id>` by the id the caller sent, as
-     * the old admin path does; preSave adds the link's `_uuid`, `_sourceId` and
+     * the old admin path does; the serializer adds the link's `_uuid`, `_sourceId` and
      * `_sourceAssigningAuthority`. With no stored target it creates a new Person linked to the
      * Patient. With a stored target it is a no-op when a stored link's `reference` or `_uuid` is
      * that reference (the match a link removal uses); else it appends the link to a copy of the
@@ -177,11 +169,7 @@ class AdminBuilder {
             return this._noChange(item);
         }
         document.link = [...links, { target: { reference } }];
-        await this._deriveSourceAssigningAuthorityAsync({ document });
-        item.incoming = FhirResourceWriteSerializer.serialize({
-            obj: document,
-            context: { enrich: ALL_WRITE_ENRICHMENTS }
-        });
+        item.incoming = this._serializeForWrite({ document, context });
         this._setRequestMethod({ context, method: 'PATCH' });
         return await this.smartMergeBuilder.buildAsync({ item, context });
     }
@@ -189,19 +177,24 @@ class AdminBuilder {
     /**
      * Builds a new Person as the item's body, as the old admin path does: a generated uuid as its
      * `id` and `_uuid`, a generated `meta.id`, the loaded Patient's `meta.source` and a copy of its
-     * `meta.security`, and one link `Patient/<id>` by the id the caller sent. Checks its meta with
+     * `meta.security`, and one link `Patient/<id>` by the id the caller sent. A Patient stored without
+     * its owner or source assigning authority tag gives the Person the ones its own tags give; the
+     * loaded Patient is not changed. Checks its meta with
      * the validator's meta check (meta.source when required, one owner tag, no empty security
      * system or code), because the admin profiles turn off the step that checks a new resource's
      * meta, and returns a `BUILD` failure carrying the check's OperationOutcome (a 400) when it
-     * fails, with nothing built. Otherwise gives it its `_sourceAssigningAuthority` from the owner and
-     * source assigning authority handlers, serializes it again with its references enriched, and
-     * has the insert builder build it.
+     * fails, with nothing built. Otherwise serializes it again with every enrichment, and has the
+     * insert builder build it.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @returns {Promise<WriteFailure|null>}
      */
     async _buildNewPersonAsync ({ item, context }) {
         const [{ resource: patient }] = item.linked;
+        const { meta: patientMeta } = withStoredAuthority({
+            stored: patient,
+            configManager: this.configManager
+        });
         const personId = generateUUID();
         const person = {
             resourceType: 'Person',
@@ -209,8 +202,8 @@ class AdminBuilder {
             _uuid: personId,
             meta: {
                 id: generateUUID(),
-                source: patient.meta?.source,
-                security: deepcopy(patient.meta?.security)
+                source: patientMeta?.source,
+                security: deepcopy(patientMeta?.security)
             },
             link: [{ target: { reference: this._referenceTo(item.adminChange.linkTarget) } }]
         };
@@ -223,12 +216,7 @@ class AdminBuilder {
                 operationOutcome: metaOutcome
             });
         }
-        await this.ownerColumnHandler.preSaveAsync({ resource: item.incoming });
-        await this.sourceAssigningAuthorityColumnHandler.preSaveAsync({ resource: item.incoming });
-        item.incoming = FhirResourceWriteSerializer.serialize({
-            obj: item.incoming,
-            context: { enrich: ALL_WRITE_ENRICHMENTS }
-        });
+        item.incoming = this._serializeForWrite({ document: item.incoming, context });
         this._setRequestMethod({ context, method: 'POST' });
         return await this.insertBuilder.buildAsync({ item, context });
     }
@@ -286,11 +274,7 @@ class AdminBuilder {
         }
         const document = await this._hydratedStoredAsync({ item, context });
         document.link = document.link.filter((link) => !pointsToLinkTarget(link));
-        await this._deriveSourceAssigningAuthorityAsync({ document });
-        item.incoming = FhirResourceWriteSerializer.serialize({
-            obj: document,
-            context: { enrich: ALL_WRITE_ENRICHMENTS }
-        });
+        item.incoming = this._serializeForWrite({ document, context });
         this._setRequestMethod({ context, method: 'PATCH' });
         return await this.replaceBuilder.buildAsync({ item, context });
     }
@@ -298,7 +282,7 @@ class AdminBuilder {
     /**
      * Sets the `reference` of the patient field of a hydrated copy of the stored document to
      * `Patient/<id as sent>`, as today, and has the replace builder build it. The field's `_uuid`,
-     * `_sourceId` and `_sourceAssigningAuthority` are left as stored, so preSave recomputes them
+     * `_sourceId` and `_sourceAssigningAuthority` are left as stored, so the serializer recomputes them
      * from the new reference and the stored authority. A no-op when the field's `reference` already
      * is that text, and when the resource has no single patient reference that can be rewritten;
      * both checks run on the stored document, before anything is read back in, copied into the
@@ -315,28 +299,27 @@ class AdminBuilder {
         }
         const document = await this._hydratedStoredAsync({ item, context });
         this._rewritablePatientReference(document).reference = reference;
-        await this._deriveSourceAssigningAuthorityAsync({ document });
-        item.incoming = FhirResourceWriteSerializer.serialize({
-            obj: document,
-            context: { enrich: ALL_WRITE_ENRICHMENTS }
-        });
+        item.incoming = this._serializeForWrite({ document, context });
         this._setRequestMethod({ context, method: 'PATCH' });
         return await this.replaceBuilder.buildAsync({ item, context });
     }
 
     /**
-     * Gives a copy of a stored document the `_sourceAssigningAuthority` it lacks (a document stored
-     * before the column existed) from its `meta.security` tags, with the owner and source assigning
-     * authority handlers, so its references can be enriched. A document that has the value is left as it is.
+     * Serializes a document built for the write, in place, with every enrichment and the options of
+     * the request, as the `serialize` step does with a request body. A document stored without its
+     * internal columns or its owner or source assigning authority tag gets them from its own tags.
      * @param {Object} document
-     * @returns {Promise<void>}
+     * @param {WriteContext} context
+     * @returns {Object}
      */
-    async _deriveSourceAssigningAuthorityAsync ({ document }) {
-        if (document._sourceAssigningAuthority) {
-            return;
-        }
-        await this.ownerColumnHandler.preSaveAsync({ resource: document });
-        await this.sourceAssigningAuthorityColumnHandler.preSaveAsync({ resource: document });
+    _serializeForWrite ({ document, context }) {
+        return FhirResourceWriteSerializer.serialize({
+            obj: document,
+            context: {
+                enrich: ALL_WRITE_ENRICHMENTS,
+                sensitivityLabelOptions: SensitivityLabelOptions.fromRequestInfo(context.requestInfo)
+            }
+        });
     }
 
     /**

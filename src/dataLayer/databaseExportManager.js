@@ -1,6 +1,8 @@
 const moment = require('moment-timezone');
 const deepcopy = require('deepcopy');
 const { FhirResourceWriteSerializer } = require('../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../fhir/writeEnrichments');
+const { SensitivityLabelOptions } = require('../fhir/rootStep/sensitivityLabels');
 const { DatabaseQueryFactory } = require('./databaseQueryFactory');
 const { RethrownError } = require('../utils/rethrownError');
 const { assertTypeEquals, assertIsValid } = require('../utils/assertType');
@@ -70,6 +72,19 @@ class DatabaseExportManager {
     }
 
     /**
+     * Returns a copy of the ExportStatus serialized for a write with every enrichment. The options are
+     * the default ones, because a background worker that updates an ExportStatus has no request.
+     * @param {Object} exportStatusResource
+     * @returns {Object}
+     */
+    serializeCopyForWrite(exportStatusResource) {
+        return FhirResourceWriteSerializer.serialize({
+            obj: deepcopy(exportStatusResource),
+            context: { enrich: ALL_WRITE_ENRICHMENTS, sensitivityLabelOptions: new SensitivityLabelOptions() }
+        });
+    }
+
+    /**
      * @typedef {Object} InsertExportStatusAsyncParams
      * @property {Object} exportStatusResource
      * @property {string} requestId
@@ -86,7 +101,7 @@ class DatabaseExportManager {
             });
 
             await databaseUpdateManager.insertOneAsync({
-                doc: FhirResourceWriteSerializer.serialize({ obj: deepcopy(exportStatusResource) })
+                doc: this.serializeCopyForWrite(exportStatusResource)
             });
             await this.postSaveProcessor.afterSaveAsync({
                 requestId,
@@ -120,7 +135,7 @@ class DatabaseExportManager {
             });
 
             await databaseUpdateManager.updateOneAsync({
-                doc: FhirResourceWriteSerializer.serialize({ obj: deepcopy(exportStatusResource) })
+                doc: this.serializeCopyForWrite(exportStatusResource)
             });
         } catch (err) {
             throw new RethrownError({

@@ -76,7 +76,10 @@
           },
           {
             "entity": {
-              "reference": "Patient/import-member-4"
+              "reference": "Patient/import-member-4",
+              "_uuid": "Patient/79e8541b-ffa9-523e-be57-8a837b9adff9",
+              "_sourceId": "Patient/import-member-4",
+              "_sourceAssigningAuthority": "client-a"
             }
           }
         ],
@@ -147,7 +150,10 @@
             },
             {
               "entity": {
-                "reference": "Patient/import-member-4"
+                "reference": "Patient/import-member-4",
+                "_uuid": "Patient/79e8541b-ffa9-523e-be57-8a837b9adff9",
+                "_sourceId": "Patient/import-member-4",
+                "_sourceAssigningAuthority": "client-a"
               }
             }
           ],

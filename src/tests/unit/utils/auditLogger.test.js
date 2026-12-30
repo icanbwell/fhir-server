@@ -33,7 +33,6 @@ jestGlobal.mock('../../../dataLayer/bulkWriteRequestContext', () => ({
 
 const { AuditLogger, sanitizeOutcomeDesc } = require('../../../utils/auditLogger');
 const { PostRequestProcessor } = require('../../../utils/postRequestProcessor');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { ALL_WRITE_ENRICHMENTS } = require('../../../fhir/writeEnrichments');
 const { ConfigManager } = require('../../../utils/configManager');
 const { logError } = require('../../../operations/common/logging');
@@ -49,7 +48,6 @@ describe('AuditLogger', () => {
     let auditLogger;
     let mockPostRequestProcessor;
     let mockDatabaseBulkInserter;
-    let mockPreSaveManager;
     let mockConfigManager;
 
     beforeEach(() => {
@@ -60,9 +58,6 @@ describe('AuditLogger', () => {
             executeAsync: jestGlobal.fn().mockResolvedValue([])
         };
 
-        mockPreSaveManager = createMockInstance(PreSaveManager);
-        mockPreSaveManager.preSaveAsync = jestGlobal.fn().mockImplementation(({ resource }) => resource);
-
         mockConfigManager = createMockInstance(ConfigManager);
         Object.defineProperty(mockConfigManager, 'maxIdsPerAuditEvent', { get: () => 1000, configurable: true });
         Object.defineProperty(mockConfigManager, 'enableAccessAuditEvent', { get: () => true, configurable: true });
@@ -71,7 +66,6 @@ describe('AuditLogger', () => {
         auditLogger = new AuditLogger({
             postRequestProcessor: mockPostRequestProcessor,
             databaseBulkInserter: mockDatabaseBulkInserter,
-            preSaveManager: mockPreSaveManager,
             configManager: mockConfigManager,
             base_version: '4_0_0'
         });

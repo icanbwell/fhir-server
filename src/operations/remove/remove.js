@@ -205,6 +205,13 @@ class RemoveOperation {
                         requestInfo, resource, base_version, accessRequested
                     });
 
+                    if (!resource._uuid) {
+                        logWarn(
+                            `Skipping deletion of ${resource.resourceType}/${resource.id}: it is stored without a _uuid`,
+                            {source: 'RemoveOperation.removeAsync'}
+                        );
+                        continue;
+                    }
                     resourceIdsToDelete.push(resource._uuid);
                     resourceArrayToDelete.push(resource);
                 } catch (err) {

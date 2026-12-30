@@ -22,7 +22,6 @@ const { ScopesValidator } = require('../../../../operations/security/scopesValid
 const { ScopesManager } = require('../../../../operations/security/scopesManager');
 const { PatientScopeManager } = require('../../../../operations/security/patientScopeManager');
 const { PatientFilterManager } = require('../../../../fhir/patientFilterManager');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
 const { FhirLoggingManager } = require('../../../../operations/common/fhirLoggingManager');
 const { DelegatedAccessScopeManager } = require('../../../../operations/security/delegatedAccessScopeManager');
 const { ConfigManager } = require('../../../../utils/configManager');
@@ -51,11 +50,6 @@ describe('Merge write authorization with patient-scoped tokens', () => {
         patientScopeManager.patientFilterManager = patientFilterManager;
         patientScopeManager.getPatientIdsFromScopeAsync = jestGlobal.fn().mockResolvedValue(['my-patient']);
 
-        const mockPreSaveManager = createMockInstance(PreSaveManager);
-        mockPreSaveManager.preSaveAsync = jestGlobal.fn().mockImplementation(
-            ({ resource }) => Promise.resolve(resource)
-        );
-
         const mockFhirLoggingManager = createMockInstance(FhirLoggingManager);
         mockFhirLoggingManager.logOperationFailureAsync = jestGlobal.fn().mockResolvedValue(undefined);
 
@@ -72,7 +66,6 @@ describe('Merge write authorization with patient-scoped tokens', () => {
             fhirLoggingManager: mockFhirLoggingManager,
             configManager: mockConfigManager,
             patientScopeManager,
-            preSaveManager: mockPreSaveManager,
             delegatedAccessScopeManager: mockDelegatedAccessScopeManager
         });
     });

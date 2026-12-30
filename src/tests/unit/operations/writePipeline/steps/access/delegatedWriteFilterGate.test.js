@@ -1,6 +1,8 @@
-const { describe, test, expect, jest } = require('@jest/globals');
+const { afterEach, describe, test, expect, jest } = require('@jest/globals');
 
 const { DELEGATED_ACCESS } = require('../../../../../../constants');
+const { FhirResourceWriteSerializer } = require('../../../../../../fhir/fhirResourceWriteSerializer');
+const { WRITE_ENRICHMENT } = require('../../../../../../fhir/writeEnrichments');
 const { DelegatedAccessRulesManager } = require('../../../../../../utils/delegatedAccessRulesManager');
 const {
     DelegatedWriteFilterGate
@@ -14,6 +16,7 @@ const PATIENT_1 = `Patient/${UUID_1}`;
 const PROXY_2 = `Patient/person.${UUID_2}`;
 const AUTHORITY = 'client';
 const SOURCE_ID = 'synthetic-source-id-1';
+const META = { security: [{ system: 'https://www.icanbwell.com/owner', code: AUTHORITY }] };
 const REFUSED = { allowed: false, reason: 'write_filter_not_satisfied' };
 const ALLOWED = { allowed: true, reason: null };
 
@@ -57,20 +60,11 @@ const rulesOn = (resourceType, parameter, letters, references) => {
 };
 
 /**
- * Builds the gate over the real rules manager and a pre-save manager that does what the real one
- * does to a resource being written: it gives the resource its own source assigning authority and
- * leaves the references alone, because their `_uuid` is written later, by the write serializer.
+ * Builds the gate over the real rules manager and spies on the real write serializer.
  */
 const gateOver = (manager) => {
-    const gate = Object.create(DelegatedWriteFilterGate.prototype);
-    gate.delegatedAccessRulesManager = manager;
-    gate.preSaveManager = {
-        preSaveAsync: jest.fn(async ({ resource }) => {
-            resource._sourceAssigningAuthority = AUTHORITY;
-            return resource;
-        })
-    };
-    return gate;
+    jest.spyOn(FhirResourceWriteSerializer, 'serialize');
+    return new DelegatedWriteFilterGate({ delegatedAccessRulesManager: manager });
 };
 
 /**
@@ -83,10 +77,15 @@ const observationFor = (id, withUuid = false) => observationReferencing(`Patient
  */
 const observationReferencing = (reference, withUuid = false) => ({
     resourceType: 'QuestionnaireResponse',
+    meta: META,
     subject: { reference, ...(withUuid ? { _uuid: reference } : {}) }
 });
 
 describe('DelegatedWriteFilterGate', () => {
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
     describe('decideAsync', () => {
         test.each([
             { name: 'a create for a listed patient', accessRequested: 'c', isCreate: true, uuid: UUID_1, expected: ALLOWED },
@@ -100,11 +99,10 @@ describe('DelegatedWriteFilterGate', () => {
 
             const decision = await gate.decideAsync({
                 filteringRules: rules,
-                requestInfo: {},
                 resource: observationFor(uuid),
                 accessRequested,
                 isCreate,
-                preSave: true
+                needsRootColumns: true
             });
 
             expect(decision).toEqual(expected);
@@ -116,33 +114,50 @@ describe('DelegatedWriteFilterGate', () => {
 
             const decision = await gate.decideAsync({
                 filteringRules: rules,
-                requestInfo: {},
                 resource: observationFor(UUID_2),
                 accessRequested: 'u',
                 isCreate: false,
-                preSave: true
+                needsRootColumns: true
             });
 
             expect(decision).toEqual(ALLOWED);
-            expect(gate.preSaveManager.preSaveAsync).not.toHaveBeenCalled();
+            expect(FhirResourceWriteSerializer.serialize).not.toHaveBeenCalled();
         });
 
-        test('runs pre-save on a copy and leaves the resource it was given unchanged', async () => {
+        test('serializes a copy and leaves the resource it was given unchanged', async () => {
             const { manager, rules } = rulesFor(['c'], PATIENT_1);
             const gate = gateOver(manager);
             const resource = observationFor(UUID_1);
 
             await gate.decideAsync({
                 filteringRules: rules,
-                requestInfo: {},
                 resource,
                 accessRequested: 'c',
                 isCreate: true,
-                preSave: true
+                needsRootColumns: true
             });
 
-            expect(resource._sourceAssigningAuthority).toBeUndefined();
-            expect(gate.preSaveManager.preSaveAsync).toHaveBeenCalledTimes(1);
+            expect(resource).toEqual(observationFor(UUID_1));
+            const [{ obj, context }] = FhirResourceWriteSerializer.serialize.mock.calls[0];
+            expect(obj).not.toBe(resource);
+            expect(obj._sourceAssigningAuthority).toBe(AUTHORITY);
+            expect(context).toEqual({ enrich: [WRITE_ENRICHMENT.ROOT_COLUMNS] });
+        });
+
+        test('throws, and so never allows the write, when the resource cannot be given its columns', async () => {
+            const { manager, rules } = rulesFor(['c'], PATIENT_1);
+            const gate = gateOver(manager);
+            const { meta, ...withoutAuthority } = observationFor(UUID_1);
+
+            await expect(
+                gate.decideAsync({
+                    filteringRules: rules,
+                    resource: { ...withoutAuthority, id: SOURCE_ID },
+                    accessRequested: 'c',
+                    isCreate: true,
+                    needsRootColumns: true
+                })
+            ).rejects.toThrow('sourceAssigningAuthority is null');
         });
 
         test.each([
@@ -155,11 +170,10 @@ describe('DelegatedWriteFilterGate', () => {
 
             const decision = await gate.decideAsync({
                 filteringRules: rules,
-                requestInfo: {},
                 resource: observationFor(subject),
                 accessRequested: 'c',
                 isCreate: true,
-                preSave: true
+                needsRootColumns: true
             });
 
             expect(decision).toEqual(expected);
@@ -176,11 +190,10 @@ describe('DelegatedWriteFilterGate', () => {
 
             const decision = await gate.decideAsync({
                 filteringRules: rules,
-                requestInfo: {},
                 resource: observationReferencing(reference),
                 accessRequested: 'c',
                 isCreate: true,
-                preSave: true
+                needsRootColumns: true
             });
 
             expect(decision).toEqual(expected);
@@ -207,16 +220,16 @@ describe('DelegatedWriteFilterGate', () => {
             const gate = gateOver(manager);
             const appointment = {
                 resourceType: 'Appointment',
+                meta: META,
                 participant: actors.map((reference) => ({ actor: { reference, _uuid: reference } }))
             };
 
             const decision = await gate.decideAsync({
                 filteringRules: rules,
-                requestInfo: {},
                 resource: appointment,
                 accessRequested: 'c',
                 isCreate: true,
-                preSave: false
+                needsRootColumns: false
             });
 
             expect(decision).toEqual(expected);
@@ -231,11 +244,10 @@ describe('DelegatedWriteFilterGate', () => {
 
             const decision = await gate.decideAsync({
                 filteringRules: rules,
-                requestInfo: {},
                 resource: observationReferencing(`Patient/${SOURCE_ID}`),
                 accessRequested: 'c',
                 isCreate: true,
-                preSave: true
+                needsRootColumns: true
             });
 
             expect(decision).toEqual(expected);
@@ -246,6 +258,7 @@ describe('DelegatedWriteFilterGate', () => {
             const gate = gateOver(manager);
             const appointment = {
                 resourceType: 'Appointment',
+                meta: META,
                 participant: [
                     { actor: { reference: PATIENT_1 } },
                     { actor: { reference: `Patient/${SOURCE_ID}` } }
@@ -254,31 +267,29 @@ describe('DelegatedWriteFilterGate', () => {
 
             const decision = await gate.decideAsync({
                 filteringRules: rules,
-                requestInfo: {},
                 resource: appointment,
                 accessRequested: 'c',
                 isCreate: true,
-                preSave: true
+                needsRootColumns: true
             });
 
             expect(decision).toEqual(REFUSED);
         });
 
-        test('reads a resource that has been through pre-save without running it again', async () => {
+        test('reads a resource that has its columns without serializing it', async () => {
             const { manager, rules } = rulesFor(['u'], PATIENT_1);
             const gate = gateOver(manager);
 
             const decision = await gate.decideAsync({
                 filteringRules: rules,
-                requestInfo: {},
                 resource: observationFor(UUID_1, true),
                 accessRequested: 'u',
                 isCreate: false,
-                preSave: false
+                needsRootColumns: false
             });
 
             expect(decision).toEqual(ALLOWED);
-            expect(gate.preSaveManager.preSaveAsync).not.toHaveBeenCalled();
+            expect(FhirResourceWriteSerializer.serialize).not.toHaveBeenCalled();
         });
     });
 });

@@ -83,7 +83,6 @@ describe('Person and Patient $everything Audit Logging Tests', () => {
                         new AuditLogger({
                             postRequestProcessor: c.postRequestProcessor,
                             databaseBulkInserter: c.fastDatabaseBulkInserter,
-                            preSaveManager: c.preSaveManager,
                             configManager: c.configManager
                         })
                 );
@@ -204,7 +203,6 @@ describe('Person and Patient $everything Audit Logging Tests', () => {
                         new AuditLogger({
                             postRequestProcessor: c.postRequestProcessor,
                             databaseBulkInserter: c.fastDatabaseBulkInserter,
-                            preSaveManager: c.preSaveManager,
                             configManager: c.configManager
                         })
                 );
@@ -291,7 +289,6 @@ describe('Person and Patient $everything Audit Logging Tests', () => {
                         new AuditLogger({
                             postRequestProcessor: c.postRequestProcessor,
                             databaseBulkInserter: c.fastDatabaseBulkInserter,
-                            preSaveManager: c.preSaveManager,
                             configManager: c.configManager
                         })
                 );

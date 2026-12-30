@@ -9,6 +9,14 @@ class FhirResourceWriteNormalizeSerializer extends FhirResourceWriteSerializer {
     static serializerMethod = 'writeNormalize';
 
     /**
+     * Leaves the root resource as it is: normalizing runs no enrichment
+     * @param {Object} params
+     * @param {Object} params.obj
+     * @param {Object} params.context
+     */
+    static runRootStep({ obj, context }) {}
+
+    /**
      * Leaves the dates of the root resource as they are: normalizing runs no enrichment
      * @param {Object} params
      * @param {Object} params.obj

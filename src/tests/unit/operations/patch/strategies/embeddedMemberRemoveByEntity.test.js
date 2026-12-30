@@ -170,7 +170,7 @@ describe('resolveRemoveByEntityOps', () => {
 
     describe('a stored entry stamped with another owner', () => {
         // the working copy is normalized, so its entities carry no _ fields; the stamped owner
-        // comes from storedMembers, as preSave keeps it for a reference with no |owner
+        // comes from storedMembers, as the write serializer keeps it for a reference with no |owner
         const storedMembers = [
             {
                 entity: {

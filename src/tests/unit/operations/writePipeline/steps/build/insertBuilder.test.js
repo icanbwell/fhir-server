@@ -23,7 +23,7 @@ const buildContext = () => new WriteContext({
 });
 
 /**
- * Builds an item whose body is a synthetic resource, with the `_sourceAssigningAuthority` preSave
+ * Builds an item whose body is a synthetic resource, with the `_sourceAssigningAuthority` the root step
  * sets.
  */
 const buildItem = (incoming) => new WriteItem({

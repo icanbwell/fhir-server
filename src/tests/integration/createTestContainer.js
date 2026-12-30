@@ -48,7 +48,6 @@ const createTestContainer = function (fnUpdateContainer) {
         {
             postRequestProcessor: c.postRequestProcessor,
             databaseBulkInserter: c.fastDatabaseBulkInserter,
-            preSaveManager: c.preSaveManager,
             configManager: c.configManager
         }));
     container.register('mongoDatabaseManager', (c) => new TestMongoDatabaseManager({

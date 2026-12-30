@@ -1,5 +1,6 @@
 const { assertIsValid, assertTypeEquals } = require('../../../utils/assertType');
 const { ConfigManager } = require('../../../utils/configManager');
+const { isGroupInvariantError } = require('../../common/groupInvariant');
 const { RethrownError } = require('../../../utils/rethrownError');
 const { runInOrderInChunks } = require('../runInChunks');
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../writeFailure');
@@ -91,7 +92,8 @@ class WriteStep {
 
     /**
      * Has the writer queue the item's update, and wraps an error it throws in a `RethrownError`
-     * that names the document's `_uuid`.
+     * that names the document's `_uuid`. A Group invariant error is thrown as it is, so the item's
+     * result gives the reason.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @returns {Promise<void>}
@@ -100,6 +102,9 @@ class WriteStep {
         try {
             await this.writer.queueUpdateAsync({ item, context });
         } catch (e) {
+            if (isGroupInvariantError(e)) {
+                throw e;
+            }
             throw new RethrownError({
                 message: `Error updating: resource_uuid=${item.candidate._uuid}`,
                 error: e
@@ -109,7 +114,8 @@ class WriteStep {
 
     /**
      * Has the writer queue the item's insert, and wraps an error it throws in a `RethrownError`
-     * that names the document's `_uuid`.
+     * that names the document's `_uuid`. A Group invariant error is thrown as it is, so the item's
+     * result gives the reason.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @returns {Promise<void>}
@@ -118,6 +124,9 @@ class WriteStep {
         try {
             await this.writer.queueInsertAsync({ item, context });
         } catch (e) {
+            if (isGroupInvariantError(e)) {
+                throw e;
+            }
             throw new RethrownError({
                 message: `Error inserting: resource_uuid=${item.candidate._uuid}`,
                 error: e

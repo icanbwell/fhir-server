@@ -4,7 +4,6 @@ const { AccessTagChangeChecker } = require('../../../../../../operations/writePi
 const { ScopesValidator } = require('../../../../../../operations/security/scopesValidator');
 const { ScopesManager } = require('../../../../../../operations/security/scopesManager');
 const { PatientScopeManager } = require('../../../../../../operations/security/patientScopeManager');
-const { PreSaveManager } = require('../../../../../../preSaveHandlers/preSave');
 const { ConfigManager } = require('../../../../../../utils/configManager');
 const { PatientFilterManager } = require('../../../../../../fhir/patientFilterManager');
 const { SecurityTagSystem } = require('../../../../../../utils/securityTagSystem');
@@ -77,7 +76,6 @@ const buildScopesValidator = () => {
         patientFilterManager: new PatientFilterManager()
     });
     scopesValidator.patientScopeManager = patientScopeManager;
-    scopesValidator.preSaveManager = new PreSaveManager({ preSaveHandlers: [] });
     return scopesValidator;
 };
 

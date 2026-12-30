@@ -2,8 +2,6 @@ const { describe, test, expect } = require('@jest/globals');
 const deepcopy = require('deepcopy');
 const { ConfigManager } = require('../../../../../../utils/configManager');
 const { ResourceValidator } = require('../../../../../../operations/common/resourceValidator');
-const { SourceAssigningAuthorityColumnHandler } = require('../../../../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
-const { UuidColumnHandler } = require('../../../../../../preSaveHandlers/handlers/uuidColumnHandler');
 const { ParsedArgs } = require('../../../../../../operations/query/parsedArgs');
 const { ParsedArgsItem } = require('../../../../../../operations/query/parsedArgsItem');
 const { QueryParameterValue } = require('../../../../../../operations/query/queryParameterValue');
@@ -37,15 +35,12 @@ const buildParsedArgs = (urlId) => new ParsedArgs({
 });
 
 /**
- * Builds the resolver with the real validator method and the real column handlers.
+ * Builds the resolver with the real validator method and the real config manager.
  * @returns {UrlIdentityResolver}
  */
 const buildResolver = () => new UrlIdentityResolver({
     resourceValidator: Object.create(ResourceValidator.prototype),
-    sourceAssigningAuthorityColumnHandler: new SourceAssigningAuthorityColumnHandler({
-        configManager: new ConfigManager()
-    }),
-    uuidColumnHandler: new UuidColumnHandler()
+    configManager: new ConfigManager()
 });
 
 /**

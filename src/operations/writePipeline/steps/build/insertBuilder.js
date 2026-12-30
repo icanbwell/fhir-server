@@ -24,8 +24,8 @@ class InsertBuilder {
 
     /**
      * Sets the body's `meta.versionId` to '1' and `meta.lastUpdated` to now, merges the entries of
-     * a Group member the body lists more than once (the access check before the build has already
-     * run preSave on it), then sets `candidate` to the body and `writeMode` to 'insert'. Returns
+     * a Group member the body lists more than once (the `serialize` step has already set its
+     * internal columns), then sets `candidate` to the body and `writeMode` to 'insert'. Returns
      * null: it has no check that can fail. Throws a `BadRequestError`, which fails only this item,
      * when the body sends more entries for one member than the limit allows.
      * @param {WriteItem} item

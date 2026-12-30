@@ -102,7 +102,7 @@
   at that risk, `fhir-notes-vector-store` gained a companion `patient_uuid` field
   (icanbwell/fhir-notes-vector-store#80), computed via `UuidGenerator.generate_uuid_v5` — a utility
   that repo already had and already used for its note `key` field, just not applied to `patient_id`
-  on its own until now, and which produces the *identical* value to `uuidColumnHandler.js`'s
+  on its own until now, and which produces the *identical* value to `internalColumns.js`'s
   `_uuid` independently, since `uuid.NAMESPACE_OID` is a standard, non-secret RFC 4122 constant.
   On the fhir-server side: `accessViaPatientScopes`/`getPatientIdsFromScopeAsync` are now resolved
   ahead of `buildContentSearchIdFilterAsync` (previously resolved only inside the
@@ -341,7 +341,7 @@ to decide *whether* they can see it.
      (`minimumShouldMatch: 1`) since either form correctly identifies the same patient.
      `patient_uuid` is a companion field fhir-notes-vector-store added (PR #80 there), computed via
      the exact same `uuid.NAMESPACE_OID` + `"{id}|{sourceAssigningAuthority}"` scheme
-     `uuidColumnHandler.js` uses for `_uuid` — both sides compute the identical value independently
+     `internalColumns.js` uses for `_uuid` — both sides compute the identical value independently
      from data each already has, no cross-service ID mapping needed. **Caveat**: documents indexed
      before `patient_uuid` existed won't have it until reindexed, so a uuid-shaped patientId will
      silently miss content from those not-yet-reindexed chunks; a temporary condition that resolves
@@ -349,7 +349,7 @@ to decide *whether* they can see it.
    - Extracts each match's raw sourceId from `debug.resource_reference` (stripping the resourceType
      prefix) and its `sourceAssigningAuthority` from `debug.resource.meta.security`, then resolves
      the pair to a `_uuid` via `generateUUIDv5(\`${sourceId}|${sourceAssigningAuthority}\`)` — the
-     same scheme `uuidColumnHandler.js` uses to populate `_uuid` in the first place — before
+     same scheme `internalColumns.js` uses to populate `_uuid` in the first place — before
      returning the (deduped) candidate list. A raw `debug.resource_reference` sourceId is only
      unique per `(resourceType, sourceAssigningAuthority)`, not globally (see
      [Why raw ids aren't enough](#why-raw-ids-arent-enough) above); returning it directly would let

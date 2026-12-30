@@ -7,22 +7,10 @@ const { WriteContext } = require('../../../../../operations/writePipeline/writeC
 const { WRITE_FAILURE_STAGE } = require('../../../../../operations/writePipeline/writeFailure');
 const { generateUUIDv5 } = require('../../../../../utils/uid.util');
 const { ALL_WRITE_ENRICHMENTS } = require('../../../../../fhir/writeEnrichments');
-const { ConfigManager } = require('../../../../../utils/configManager');
-const { OwnerColumnHandler } = require('../../../../../preSaveHandlers/handlers/ownerColumnHandler');
-const {
-    SourceAssigningAuthorityColumnHandler
-} = require('../../../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
+const { BadRequestError } = require('../../../../../utils/httpErrors');
+const { SENSITIVE_CATEGORY } = require('../../../../../constants');
 
-/**
- * Builds the step with the real owner and source assigning authority handlers.
- */
-const buildStep = () => {
-    const configManager = new ConfigManager();
-    return new SerializeStep({
-        ownerColumnHandler: new OwnerColumnHandler({ configManager }),
-        sourceAssigningAuthorityColumnHandler: new SourceAssigningAuthorityColumnHandler({ configManager })
-    });
-};
+const buildStep = () => new SerializeStep();
 
 const SAA_SYSTEM = 'https://www.icanbwell.com/sourceAssigningAuthority';
 const OWNER_SYSTEM = 'https://www.icanbwell.com/owner';
@@ -101,6 +89,43 @@ describe('SerializeStep authority of the body', () => {
     });
 });
 
+describe('SerializeStep sensitivity labels of the body', () => {
+    const label = { system: SENSITIVE_CATEGORY.SYSTEM, code: 'HL-SENS-HIVST' };
+
+    beforeAll(() => {
+        BaseSerializer.setConfigManager({
+            preSaveCodingIdUpdateResources: [],
+            resourceTypesForUnclassifiedTagging: new Set(['Observation'])
+        });
+    });
+
+    test.each([
+        { name: 'replaces them with unclassified', headers: {}, expected: ['unclassified'] },
+        {
+            name: 'keeps them when the suppress header is honoured',
+            headers: { [SENSITIVE_CATEGORY.SUPPRESS_HEADER]: 'true' },
+            expected: ['HL-SENS-HIVST']
+        }
+    ])('$name', async ({ headers, expected }) => {
+        const [item] = buildItems();
+        item.incoming.meta = { security: [{ system: OWNER_SYSTEM, code: 'authorityA' }, label] };
+        const context = new WriteContext({
+            requestInfo: { requestId: 'request-1', headers, scope: 'user/*.* access/*.*' },
+            base_version: '4_0_0',
+            parsedArgs: {},
+            smartMerge: true
+        });
+
+        await buildStep().runAsync({ items: [item], context, profile: {} });
+
+        expect(
+            item.incoming.meta.security
+                .filter(({ system }) => system === SENSITIVE_CATEGORY.SYSTEM)
+                .map(({ code }) => code)
+        ).toEqual(expected);
+    });
+});
+
 describe('SerializeStep', () => {
     beforeAll(() => {
         BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
@@ -126,7 +151,7 @@ describe('SerializeStep', () => {
         });
     });
 
-    test('serializes with every write enrichment on', async () => {
+    test('serializes with every write enrichment on and the options of the request', async () => {
         const spy = jest.spyOn(FhirResourceWriteSerializer, 'serialize');
 
         await buildStep().runAsync({
@@ -135,7 +160,12 @@ describe('SerializeStep', () => {
             profile: {}
         });
 
-        expect(spy).toHaveBeenCalledWith(expect.objectContaining({ context: { enrich: ALL_WRITE_ENRICHMENTS } }));
+        expect(spy).toHaveBeenCalledWith(expect.objectContaining({
+                context: {
+                    enrich: ALL_WRITE_ENRICHMENTS,
+                    sensitivityLabelOptions: { suppressUnclassifiedTag: false, replaceSensitivityTags: false }
+                }
+            }));
     });
 
     test.each([
@@ -245,4 +275,19 @@ describe('SerializeStep', () => {
             expect(items[2].status).toBe(WRITE_ITEM_STATUS.ACTIVE);
         }
     );
+
+    test('a 400 error fails the item at the BUILD stage', async () => {
+        jest.spyOn(FhirResourceWriteSerializer, 'serialize').mockImplementation(() => {
+            throw new BadRequestError(new Error('synthetic bad request'));
+        });
+        const [item] = buildItems();
+
+        await buildStep().runAsync({
+            items: [item],
+            context: buildContext(),
+            profile: { itemErrorsFailItem: true }
+        });
+
+        expect(item.failure.stage).toBe(WRITE_FAILURE_STAGE.BUILD);
+    });
 });

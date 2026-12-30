@@ -4,6 +4,7 @@ const { createTestContainer } = require('../../createTestContainer');
 const { ChangeEventProducer } = require('../../../../utils/changeEventProducer');
 const { generateUUIDv5 } = require('../../../../utils/uid.util');
 const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../fhir/writeEnrichments');
 const { FhirResourceSerializer } = require('../../../../fhir/fhirResourceSerializer');
 const { buildBundleEntry } = require('../../../../utils/bundleEntryBuilder');
 const deepcopy = require('deepcopy');
@@ -34,7 +35,10 @@ const withoutIdentityExtensions = (value) => {
     );
 };
 
-const toWriteDoc = (resource) => FhirResourceWriteSerializer.serialize({ obj: deepcopy(resource) });
+const toWriteDoc = (resource) => FhirResourceWriteSerializer.serialize({
+    obj: deepcopy(resource),
+    context: { enrich: ALL_WRITE_ENRICHMENTS }
+});
 
 const toComparable = (doc) => {
     const copy = deepcopy(doc);

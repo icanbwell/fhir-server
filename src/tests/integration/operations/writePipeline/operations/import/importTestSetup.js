@@ -375,7 +375,6 @@ const createImportContainer = (lines, { realByteOffsets = false } = {}) => {
         c.register('auditLogger', (cc) => new AuditLogger({
             postRequestProcessor: cc.postRequestProcessor,
             databaseBulkInserter: cc.fastDatabaseBulkInserter,
-            preSaveManager: cc.preSaveManager,
             configManager: cc.configManager
         }));
         return c;

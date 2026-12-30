@@ -18,7 +18,7 @@ const { FhirRequestInfo } = require('../utils/fhirRequestInfo');
  *   - History writes (which would also read userRequestId/method) are
  *     skipped: mongoBulkWriteExecutor short-circuits for both
  *     `resourceType === 'AuditEvent'` and `isAccessLogOperation === true`.
- *   - PreSaveOptions header reads only fire on update-retry paths, which
+ *   - SensitivityLabelOptions header reads only fire on update-retry paths, which
  *     pure-insert logger flushes don't hit.
  *
  * If the history-skip guards in mongoBulkWriteExecutor are ever removed,

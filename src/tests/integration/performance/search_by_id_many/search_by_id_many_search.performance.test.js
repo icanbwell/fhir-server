@@ -6,13 +6,13 @@ const {
     commonAfterEach,
     getHeaders,
     getHeadersNdJson,
-    createTestRequest, getTestContainer, getTestRequestInfo
+    createTestRequest, getTestContainer
 } = require('../../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { ResponseChunkParser } = require('../responseChunkParser');
-const { assertTypeEquals } = require('../../../../utils/assertType');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
+const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../../fhir/writeEnrichments');
 
 class MockConfigManagerStreaming extends ConfigManager {
     get defaultSortId () {
@@ -78,17 +78,10 @@ describe('seach by id many performance', () => {
                  */
                 const container = getTestContainer();
 
-                /**
-                 * @type {PreSaveManager}
-                 */
-                const preSaveManager = container.preSaveManager;
-                assertTypeEquals(preSaveManager, PreSaveManager);
-                const requestInfo = getTestRequestInfo({ requestId: '1234' });
                 for (const entry of bundle.entry) {
-                    entry.resource = await preSaveManager.preSaveAsync({
-                        base_version,
-                        requestInfo,
-                        resource: entry.resource
+                    entry.resource = FhirResourceWriteSerializer.serialize({
+                        obj: entry.resource,
+                        context: { enrich: ALL_WRITE_ENRICHMENTS }
                     });
                 }
 

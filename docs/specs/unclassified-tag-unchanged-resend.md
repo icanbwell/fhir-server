@@ -3,7 +3,7 @@
 ## Intent
 
 A client that sends the same document again must not create a new version. For a type tagged
-`unclassified` on write, the body was given only `unclassified` by preSave before it was compared
+`unclassified` on write, the body was given only `unclassified` before it was compared
 with the stored document, while the stored copy kept the labels the classifier gave it. So every
 unchanged write after classification looked changed: it wrote a version that replaced the
 classifier's label with `unclassified`, and the classifier wrote another version after it.
@@ -39,7 +39,7 @@ saved with only `unclassified`, as before. Delegated refusals do not change.
 2. Run the same label rule on the stored copy as on the body (chosen). Labels never decide whether
    a non-honoured write is a change. One rule, no flag, and it covers every caller of the merger.
 3. Decide labels only in `AttachmentsStep` and leave them everywhere else. No builder changes, but
-   every preSave caller outside the pipeline would stop setting labels unless it opted in, which
+   every writer outside the pipeline would stop setting labels unless it opted in, which
    could silently save documents without `unclassified`.
 
 Approach 2 also closes a downgrade path: a labels-only write without the header can no longer
@@ -47,12 +47,11 @@ replace a classifier's label with `unclassified`.
 
 ## Design
 
-- `ResourceMerger.applySavedSensitivityLabels` returns the stored document copy it is given as it
-  is, unless the type is tagged and the suppress header is not honoured
-  (`sensitivityLabelsReplacedOnSave`); then it replaces that copy's labels with
-  `UnclassifiedSensitivityTagHandler.onlyUnclassified`, the static method the handler's preSave
-  uses, so the two cannot drift.
-- `updateSensitivityTags` changes nothing when the labels are replaced on save. The preSave that
+- `applyReplacedLabels` (`src/fhir/rootStep/sensitivityLabels.js`) returns the stored document copy
+  it is given as it is, unless the type is tagged and the suppress header is not honoured; then it
+  replaces that copy's labels with exactly one `unclassified`. The root step of the write
+  serializer calls the same function on the document to save, so the two cannot drift.
+- `carryStoredLabels` (same file) changes nothing when the labels are replaced on save. The root step that
   follows gives the update exactly one `unclassified` where its first label is; moving the tag there
   would only change its position, which an in-order comparison sees.
 - `fastMergeResourceAsync` uses that copy as the stored document from the start, which covers
@@ -64,8 +63,7 @@ replace a classifier's label with `unclassified`.
   keep the labels as stored: the copy exists only inside the comparison.
 - Removed, since the rule makes them unneeded: the `compareSentSensitivityLabels` option and its
   `SmartMergeBuilder` caller, `savesAsStored` and its helpers, and the `leaveSensitivityTags` early
-  return in `updateSensitivityTags`. `PreSaveOptions.forStoredCopy` stays for the access checks and
-  the smart merge's preSave of the stored document.
+  return in the carry-over of the stored labels.
 
 Two edges that do not change: a resource stored with no sensitivity label keeps none until its
 content changes, as an identical resend already did; and with PUT or `smartMerge=false`, or a

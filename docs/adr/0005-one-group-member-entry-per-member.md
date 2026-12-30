@@ -87,7 +87,7 @@ write paths, and `resolveMemberWrite` on the extended PATCH path.
   distinct extensions), so the limit keeps one write from holding a request thread. Rejections are
   counted with `outcome` `rejected`.
 - Cost: a write that creates a Group hashes each member reference once (about 120 ms for 50,000
-  members). A write over a stored Group reuses the `entity._uuid` preSave sets (about 10 ms for
+  members). A write over a stored Group reuses the `entity._uuid` the write serializer sets (about 10 ms for
   50,000 members).
 
 ## Pros and Cons of the Options

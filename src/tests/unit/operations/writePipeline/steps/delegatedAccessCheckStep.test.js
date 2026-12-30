@@ -88,7 +88,7 @@ const buildRulesManager = ({ filteringRules = buildFilteringRules() } = {}) => {
 };
 
 /**
- * Builds a scopes validator whose access check, which runs preSave and reads the database, is
+ * Builds a scopes validator whose access check, which reads the database, is
  * replaced: it allows by default, or runs the given implementation.
  */
 const buildScopesValidator = (check = async () => {}) => {
@@ -98,15 +98,9 @@ const buildScopesValidator = (check = async () => {}) => {
 };
 
 /**
- * Builds the real write filter gate over the given rules manager. The pre-save manager is the
- * database-free boundary and is not reached for a Consent with no write filter.
+ * Builds the real write filter gate over the given rules manager.
  */
-const buildGate = (manager) => {
-    const gate = Object.create(DelegatedWriteFilterGate.prototype);
-    gate.delegatedAccessRulesManager = manager;
-    gate.preSaveManager = { preSaveAsync: jest.fn(async ({ resource }) => resource) };
-    return gate;
-};
+const buildGate = (manager) => new DelegatedWriteFilterGate({ delegatedAccessRulesManager: manager });
 
 /**
  * Builds the step over the real rules manager and runs it for a delegated request.
@@ -262,15 +256,10 @@ describe('DelegatedAccessCheckStep', () => {
         expect(recordedReasons()).toStrictEqual(['no_consent', 'no_consent']);
     });
 
-    test('checks access to a deep copy of each stored resource and leaves the stored resource untouched', async () => {
+    test('checks access to each stored resource as it is stored', async () => {
         const stored = storedWithLabels('BWELL-SENS-MAMMO');
-        const before = JSON.parse(JSON.stringify(stored));
-        let checkedResource;
-        const scopesValidator = buildScopesValidator(async ({ resource }) => {
-            checkedResource = JSON.parse(JSON.stringify(resource));
-            resource.meta.security.length = 0;
-            resource.changedByPreSave = true;
-        });
+        const before = structuredClone(stored);
+        const scopesValidator = buildScopesValidator();
         const items = [buildItem(0, stored), buildItem(1)];
 
         await runDelegated({ items, scopesValidator });
@@ -281,10 +270,7 @@ describe('DelegatedAccessCheckStep', () => {
         expect(requestInfo).toMatchObject({ requestId: 'request-1', actor: ACTOR });
         expect(base_version).toBe('4_0_0');
         expect(accessRequested).toBe('u');
-        expect(resource).not.toBe(stored);
-        expect(resource.meta).not.toBe(stored.meta);
-        expect(checkedResource).toStrictEqual(before);
-        expect(items[0].stored).toBe(stored);
+        expect(resource).toBe(stored);
         expect(stored).toStrictEqual(before);
         expect(items[0].status).toBe(WRITE_ITEM_STATUS.ACTIVE);
         expect(recordedReasons()).toStrictEqual([null, null]);
@@ -530,6 +516,7 @@ describe('DelegatedAccessCheckStep', () => {
         const forPatient = (uuid) => ({
             resourceType: 'Observation',
             id: 'id-1',
+            meta: { security: [{ system: 'https://www.icanbwell.com/owner', code: 'tenant-a' }] },
             subject: { reference: `Patient/${uuid}`, _uuid: `Patient/${uuid}` }
         });
 

@@ -1,5 +1,8 @@
 # Reference enrichment in the write serializer
 
+> The preSave chain this document describes was later replaced by the root step of the write
+> serializer (`docs/specs/write-serializer-presave-unification.md`).
+
 ## Why
 
 Every write walks the whole resource to add `_uuid`, `_sourceId` and `_sourceAssigningAuthority` to

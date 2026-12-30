@@ -10,7 +10,8 @@ jestObj.mock('../../../utils/assertType', () => ({
 
 // Mock uid.util
 jestObj.mock('../../../utils/uid.util', () => ({
-    isUuid: jestObj.fn()
+    isUuid: jestObj.fn(),
+    generateUUIDv5: jestObj.fn()
 }));
 
 // Mock moment-timezone
@@ -26,9 +27,13 @@ jestObj.mock('moment-timezone', () => {
 const { DatabaseExportManager } = require('../../../dataLayer/databaseExportManager');
 const { isUuid } = require('../../../utils/uid.util');
 const { assertIsValid } = require('../../../utils/assertType');
+const { SecurityTagSystem } = require('../../../utils/securityTagSystem');
 const BaseSerializer = require('../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 
 BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
+
+const OWNER_TAG = { system: SecurityTagSystem.owner, code: 'bwell' };
+const ACCESS_TAG = { system: SecurityTagSystem.access, code: 'client' };
 
 describe('DatabaseExportManager', () => {
     let manager;
@@ -142,13 +147,14 @@ describe('DatabaseExportManager', () => {
         let mockExportStatusResource;
 
         beforeEach(() => {
+            isUuid.mockReturnValue(true);
             mockExportStatusResource = {
                 id: 'export-1',
                 resourceType: 'ExportStatus',
                 status: 'accepted',
                 request: 'https://example.com/4_0_0/$export',
                 _uuid: 'export-1',
-                meta: { lastUpdated: null }
+                meta: { lastUpdated: null, security: [OWNER_TAG] }
             };
         });
 
@@ -171,7 +177,7 @@ describe('DatabaseExportManager', () => {
             });
         });
 
-        test('inserts a serialized copy that keeps request and internal fields and has empty output and errors arrays', async () => {
+        test('inserts a serialized copy that keeps request, has the internal fields and has empty output and errors arrays', async () => {
             await manager.insertExportStatusAsync({
                 exportStatusResource: mockExportStatusResource,
                 requestId: 'req-1'
@@ -184,7 +190,12 @@ describe('DatabaseExportManager', () => {
                 status: 'accepted',
                 request: 'https://example.com/4_0_0/$export',
                 _uuid: 'export-1',
-                meta: { lastUpdated: mockExportStatusResource.meta.lastUpdated },
+                _sourceId: 'export-1',
+                _sourceAssigningAuthority: 'bwell',
+                meta: {
+                    lastUpdated: mockExportStatusResource.meta.lastUpdated,
+                    security: [OWNER_TAG, { ...OWNER_TAG, system: SecurityTagSystem.sourceAssigningAuthority }]
+                },
                 output: [],
                 errors: []
             });
@@ -230,13 +241,14 @@ describe('DatabaseExportManager', () => {
         let mockExportStatusResource;
 
         beforeEach(() => {
+            isUuid.mockReturnValue(true);
             mockExportStatusResource = {
                 id: 'export-1',
                 resourceType: 'ExportStatus',
                 status: 'in-progress',
                 request: 'https://example.com/4_0_0/$export',
                 _uuid: 'export-1',
-                meta: { lastUpdated: null, versionId: '2' }
+                meta: { lastUpdated: null, versionId: '2', security: [OWNER_TAG, ACCESS_TAG] }
             };
         });
 
@@ -273,10 +285,14 @@ describe('DatabaseExportManager', () => {
             expect(doc).not.toBe(mockExportStatusResource);
             expect(doc.request).toStrictEqual('https://example.com/4_0_0/$export');
             expect(doc._uuid).toStrictEqual('export-1');
+            expect(doc._access).toStrictEqual({ client: 1 });
+            expect(doc._sourceAssigningAuthority).toStrictEqual('bwell');
             expect(doc.meta.versionId).toStrictEqual('3');
             expect(doc.output).toStrictEqual([{ type: 'Patient', url: 's3://bucket/Patient.ndjson' }]);
             expect(doc.errors).toStrictEqual([]);
             expect(mockExportStatusResource.errors).toBeUndefined();
+            expect(mockExportStatusResource._access).toBeUndefined();
+            expect(mockExportStatusResource.meta.security).toStrictEqual([OWNER_TAG, ACCESS_TAG]);
         });
 
         test('throws RethrownError when updateOneAsync fails', async () => {

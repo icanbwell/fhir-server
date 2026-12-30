@@ -2,6 +2,7 @@ const deepcopy = require('deepcopy');
 const { assertTypeEquals } = require('../../../utils/assertType');
 const { ConfigManager } = require('../../../utils/configManager');
 const { ResourceValidator } = require('../../common/resourceValidator');
+const { groupInvariantOutcome } = require('../../common/groupInvariant');
 const { FhirResourceWriteNormalizeSerializer } = require('../../../fhir/fhirResourceWriteNormalizeSerializer');
 const { runInChunks } = require('../runInChunks');
 const { WriteFailure, WRITE_FAILURE_STAGE } = require('../writeFailure');
@@ -10,7 +11,8 @@ const { WriteContext } = require('../writeContext');
 
 /**
  * The `validateResult` step, per item with a built document: validates the built document
- * (`candidate`) and fails the item at `RESULT_VALIDATION`. Checks that compare the body with the
+ * (`candidate`) and fails the item at `RESULT_VALIDATION`. A Group that is not `actual` and has members
+ * is refused here, so it fails only its own item. Checks that compare the body with the
  * stored document belong here, after the access check, so nothing about a stored document reaches a
  * caller who can't access it. `checkPatientReference` (default true) is passed to
  * `validateResourceAsync`; false skips its patient reference check, for an operation that checks
@@ -72,9 +74,11 @@ class ValidateResultStep {
     async validateOneAsync ({ item, context, accessRequested, operation }) {
         let failure = null;
         try {
-            const operationOutcome = item.writeMode === 'update'
-                ? await this.validateUpdateAsync({ item, context, accessRequested, operation })
-                : await this.validateInsertAsync({ item, context, accessRequested, operation });
+            const operationOutcome = groupInvariantOutcome(item.candidate) ?? (
+                item.writeMode === 'update'
+                    ? await this.validateUpdateAsync({ item, context, accessRequested, operation })
+                    : await this.validateInsertAsync({ item, context, accessRequested, operation })
+            );
             if (operationOutcome) {
                 failure = new WriteFailure({
                     stage: WRITE_FAILURE_STAGE.RESULT_VALIDATION,

@@ -3,8 +3,7 @@ const deepcopy = require('deepcopy');
 const { assertTypeEquals } = require('../utils/assertType');
 const { ConfigManager } = require('../utils/configManager');
 const { RequestSpecificCache } = require('../utils/requestSpecificCache');
-const { PreSaveManager } = require('../preSaveHandlers/preSave');
-const { PreSaveOptions } = require('../preSaveHandlers/preSaveOptions');
+const { addOwnerTag, setAuthorityAndUuid } = require('../fhir/rootStep/internalColumns');
 const { RethrownError } = require('../utils/rethrownError');
 const { BLOB_OP, BINARY_DATA_VALUE_PLACEHOLDER } = require('../constants');
 const { logError, logInfo, logWarn } = require('../operations/common/logging');
@@ -77,16 +76,14 @@ class Base64DataManager {
      *        Live-bucket client (current-version bytes). Non-null only when the feature is enabled.
      * @param {import('../utils/cloudStorageClient').CloudStorageClient|null} deps.historyResourceCloudStorageClient
      *        History-bucket client (per-version bytes). Non-null only when the feature is enabled.
-     * @param {ConfigManager} deps.configManager Supplies `enableBase64FieldCloudStorage` and
-     *        `base64FieldDataThresholdKB`.
+     * @param {ConfigManager} deps.configManager Supplies `enableBase64FieldCloudStorage`,
+     *        `base64FieldDataThresholdKB` and the types whose security tags get a coding id.
      * @param {RequestSpecificCache} deps.requestSpecificCache Backs the two per-request stashes.
-     * @param {PreSaveManager} deps.preSaveManager Populates `_uuid` before a key is built on paths
-     *        where preSave hasn't run yet (INSERT).
      */
-    constructor ({ base64FieldCloudStorageClient, historyResourceCloudStorageClient, configManager, requestSpecificCache, preSaveManager }) {
+    constructor ({ base64FieldCloudStorageClient, historyResourceCloudStorageClient, configManager, requestSpecificCache }) {
         assertTypeEquals(configManager, ConfigManager);
         assertTypeEquals(requestSpecificCache, RequestSpecificCache);
-        assertTypeEquals(preSaveManager, PreSaveManager);
+        this.configManager = configManager;
         this.enableBase64FieldCloudStorage = configManager.enableBase64FieldCloudStorage;
         this.base64FieldDataThresholdKB = configManager.base64FieldDataThresholdKB;
         this.enableForDocumentReference = configManager.enableBase64FieldCloudStorageForDocumentReference;
@@ -105,7 +102,6 @@ class Base64DataManager {
         this.base64FieldCloudStorageClient = base64FieldCloudStorageClient;
         this.historyResourceCloudStorageClient = historyResourceCloudStorageClient;
         this.requestSpecificCache = requestSpecificCache;
-        this.preSaveManager = preSaveManager;
         this.resourcePaths = base64DataResources;
 
     }
@@ -123,7 +119,7 @@ class Base64DataManager {
      * @param {Object} resource - mutated in place and returned.
      * @param {string} operation - `BLOB_OP.INSERT` / `BLOB_OP.RETRIEVE` / `BLOB_OP.DELETE`; any
      *        other value is a no-op.
-     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} [requestInfo] - enables the preSave
+     * @param {import('../utils/fhirRequestInfo').FhirRequestInfo} [requestInfo] - enables the
      *        `_uuid` step (INSERT) and the per-request stashes; RETRIEVE still works without it.
      * @param {{alwaysCreateNew?: boolean, historyRead?: boolean}} [options] - `alwaysCreateNew: true`
      *        (INSERT; PUT/PATCH, which have no version check) always uploads a fresh live object
@@ -156,13 +152,8 @@ class Base64DataManager {
                 this._dropReplacedPointers(resource, entry);
             }
         } else if (operation === BLOB_OP.INSERT) {
-            // Keys are derived from `_uuid`; on create/update paths preSave hasn't populated it yet.
-            // preSave is idempotent, so running it here (and again later) is safe.
             if (!resource._uuid && requestInfo) {
-                await this.preSaveManager.preSaveAsync({
-                    resource,
-                    options: PreSaveOptions.fromRequestInfo(requestInfo)
-                });
+                this._setUuidForKeys(resource);
             }
             for (const entry of entries) {
                 await this._processEntry(resource, entry, requestInfo, options.alwaysCreateNew);
@@ -180,6 +171,20 @@ class Base64DataManager {
             }
         }
         return resource;
+    }
+
+    /**
+     * Sets the `_uuid` the storage keys are built from, on a resource that does not have one yet. It
+     * depends on the source assigning authority, which may come from the owner tag, which may come
+     * from the first access tag, so those are set first.
+     * @param {Object} resource - mutated in place.
+     * @returns {void}
+     * @throws {Error} if the `id` is not a uuid and the resource has no source assigning authority
+     * @private
+     */
+    _setUuidForKeys (resource) {
+        addOwnerTag({ resource, configManager: this.configManager });
+        setAuthorityAndUuid({ resource, configManager: this.configManager });
     }
 
     /**

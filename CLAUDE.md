@@ -126,7 +126,7 @@ All dependency wiring is in `src/createContainer.js` (~130+ services registered 
 - `src/middleware/` - Express middleware (auth, validation, error handling, GraphQL)
 - `src/dataLayer/` - Database abstraction (MongoDB bulk ops, cursors, history, attachments)
 - `src/enrich/` - Resource enrichment before response (IDs, references, global IDs)
-- `src/preSaveHandlers/` - Processing before database writes
+- `src/fhir/rootStep/` - Internal columns, owner/authority tags and sensitivity labels the write serializer adds before database writes
 - `src/queryRewriters/` - Query optimization (patient proxy, access index rewriting)
 - `src/strategies/` - Passport authentication strategies
 - `src/indexes/` - MongoDB index definitions; custom indexes go in `src/indexes/customIndexes.js`

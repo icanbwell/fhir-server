@@ -14,13 +14,18 @@ jestObj.mock('../../../operations/common/logging', () => ({
 const { FastDatabaseUpdateManager } = require('../../../dataLayer/fastDatabaseUpdateManager');
 const { ResourceLocatorFactory } = require('../../../operations/common/resourceLocatorFactory');
 const { ResourceMerger } = require('../../../operations/common/resourceMerger');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { DatabaseQueryFactory } = require('../../../dataLayer/databaseQueryFactory');
 const { ConfigManager } = require('../../../utils/configManager');
 const { Base64DataManager } = require('../../../dataLayer/base64DataManager');
 const { FhirRequestInfo } = require('../../../utils/fhirRequestInfo');
 const { RethrownError } = require('../../../utils/rethrownError');
 const { generateUUIDv5 } = require('../../../utils/uid.util');
+const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../../fhir/writeEnrichments');
+const { SecurityTagSystem } = require('../../../utils/securityTagSystem');
+const BaseSerializer = require('../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
+
+BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
 
 function createPrototypedMock(RealClass) {
     return Object.create(RealClass.prototype);
@@ -69,9 +74,6 @@ function createManager(overrides = {}) {
     });
     resourceMerger.fastUpdateMeta = jestObj.fn().mockImplementation(({ patched_resource_incoming }) => patched_resource_incoming);
 
-    const preSaveManager = createPrototypedMock(PreSaveManager);
-    preSaveManager.preSaveAsync = jestObj.fn().mockImplementation(async ({ resource }) => resource);
-
     const databaseQueryFactory = createPrototypedMock(DatabaseQueryFactory);
     const mockDatabaseQueryManager = {
         fastFindOneAsync: jestObj.fn().mockResolvedValue(null)
@@ -91,7 +93,6 @@ function createManager(overrides = {}) {
     const inst = new FastDatabaseUpdateManager({
         resourceLocatorFactory,
         resourceMerger,
-        preSaveManager,
         resourceType: overrides.resourceType || 'Patient',
         base_version: '4_0_0',
         databaseQueryFactory,
@@ -105,7 +106,6 @@ function createManager(overrides = {}) {
             collection: mockCollection,
             resourceLocator: mockResourceLocator,
             resourceMerger,
-            preSaveManager,
             databaseQueryFactory,
             databaseQueryManager: mockDatabaseQueryManager,
             configManager,
@@ -113,6 +113,22 @@ function createManager(overrides = {}) {
         }
     };
 }
+
+/**
+ * Builds a Patient that has been serialized for a write by a caller with an access tag only.
+ */
+function createSerializedDoc() {
+    return FhirResourceWriteSerializer.serialize({
+        obj: {
+            resourceType: 'Patient',
+            id: 'synthetic-patient',
+            meta: { versionId: '1', security: [{ system: SecurityTagSystem.access, code: 'client' }] }
+        },
+        context: { enrich: ALL_WRITE_ENRICHMENTS }
+    });
+}
+
+const MERGED_UUID = '00000000-0000-4000-8000-000000000011';
 
 describe('FastDatabaseUpdateManager', () => {
     let manager;
@@ -138,22 +154,10 @@ describe('FastDatabaseUpdateManager', () => {
     });
 
     describe('insertOneAsync', () => {
-        test('calls preSaveManager.preSaveAsync before insertion', async () => {
-            const doc = createMockDoc();
-            const requestInfo = createMockFhirRequestInfo();
-
-            await manager.insertOneAsync({ doc, requestInfo });
-
-            expect(mocks.preSaveManager.preSaveAsync).toHaveBeenCalledWith(
-                expect.objectContaining({ resource: doc })
-            );
-        });
-
         test('calls collection.insertOne with the doc', async () => {
             const doc = createMockDoc({ versionId: '3' });
-            const requestInfo = createMockFhirRequestInfo();
 
-            await manager.insertOneAsync({ doc, requestInfo });
+            await manager.insertOneAsync({ doc });
 
             expect(mocks.collection.insertOne).toHaveBeenCalledWith(doc);
         });
@@ -161,89 +165,94 @@ describe('FastDatabaseUpdateManager', () => {
         test('sets versionId to 1 when versionId is missing', async () => {
             const doc = createMockDoc();
             doc.meta.versionId = undefined;
-            const requestInfo = createMockFhirRequestInfo();
 
-            const result = await manager.insertOneAsync({ doc, requestInfo });
+            const result = await manager.insertOneAsync({ doc });
             expect(result.meta.versionId).toBe('1');
         });
 
         test('sets versionId to 1 when versionId is NaN', async () => {
             const doc = createMockDoc({ versionId: 'abc' });
-            const requestInfo = createMockFhirRequestInfo();
 
-            const result = await manager.insertOneAsync({ doc, requestInfo });
+            const result = await manager.insertOneAsync({ doc });
             expect(result.meta.versionId).toBe('1');
         });
 
         test('preserves valid numeric versionId', async () => {
             const doc = createMockDoc({ versionId: '7' });
-            const requestInfo = createMockFhirRequestInfo();
 
-            const result = await manager.insertOneAsync({ doc, requestInfo });
+            const result = await manager.insertOneAsync({ doc });
             expect(result.meta.versionId).toBe('7');
         });
 
         test('returns the inserted doc', async () => {
             const doc = createMockDoc({ id: 'pat-123' });
-            const requestInfo = createMockFhirRequestInfo();
 
-            const result = await manager.insertOneAsync({ doc, requestInfo });
+            const result = await manager.insertOneAsync({ doc });
             expect(result.id).toBe('pat-123');
         });
 
         test('throws RethrownError when collection.insertOne fails', async () => {
             mocks.collection.insertOne.mockRejectedValue(new Error('DB write failed'));
             const doc = createMockDoc();
-            const requestInfo = createMockFhirRequestInfo();
 
             await expect(
-                manager.insertOneAsync({ doc, requestInfo })
+                manager.insertOneAsync({ doc })
             ).rejects.toThrow();
         });
 
-        test('throws RethrownError when preSaveAsync fails', async () => {
-            mocks.preSaveManager.preSaveAsync.mockRejectedValue(new Error('preSave error'));
-            const doc = createMockDoc();
-            const requestInfo = createMockFhirRequestInfo();
+        test('keeps the internal columns, tags and labels of the serialized document', async () => {
+            const doc = createSerializedDoc();
+            const { _access, _sourceId, _uuid, _sourceAssigningAuthority, meta: { security } } = structuredClone(doc);
 
-            await expect(
-                manager.insertOneAsync({ doc, requestInfo })
-            ).rejects.toThrow();
+            await manager.insertOneAsync({ doc });
+
+            expect(mocks.collection.insertOne.mock.calls[0][0]).toMatchObject({
+                _access, _sourceId, _uuid, _sourceAssigningAuthority, meta: { security }
+            });
         });
     });
 
     describe('updateOneAsync', () => {
         test('replaces the stored document that has the same _uuid', async () => {
             const doc = createMockDoc({ id: 'p1', _uuid: 'u1', versionId: '2' });
-            const requestInfo = createMockFhirRequestInfo();
 
-            await manager.updateOneAsync({ doc, requestInfo });
+            await manager.updateOneAsync({ doc });
 
             expect(mocks.collection.replaceOne).toHaveBeenCalledTimes(1);
             expect(mocks.collection.replaceOne).toHaveBeenCalledWith({ _uuid: { $eq: 'u1' } }, doc);
         });
 
-        test('calls preSaveManager before replacing', async () => {
-            const doc = createMockDoc({ id: 'p2', _uuid: 'u2', versionId: '3' });
-            const requestInfo = createMockFhirRequestInfo();
+        test('keeps the internal columns, tags and labels of the serialized document', async () => {
+            const doc = createSerializedDoc();
+            const { _access, _sourceId, _uuid, _sourceAssigningAuthority, meta: { security } } = structuredClone(doc);
 
-            await manager.updateOneAsync({ doc, requestInfo });
+            await manager.updateOneAsync({ doc });
 
-            expect(mocks.preSaveManager.preSaveAsync).toHaveBeenCalledTimes(1);
-            expect(mocks.preSaveManager.preSaveAsync.mock.invocationCallOrder[0])
-                .toBeLessThan(mocks.collection.replaceOne.mock.invocationCallOrder[0]);
+            expect(mocks.collection.replaceOne.mock.calls[0][1]).toMatchObject({
+                _access, _sourceId, _uuid, _sourceAssigningAuthority, meta: { security }
+            });
         });
 
         test('throws RethrownError when collection.replaceOne fails', async () => {
             mocks.collection.replaceOne.mockRejectedValue(new Error('DB update failed'));
             const doc = createMockDoc({ id: 'p3', _uuid: 'u3', versionId: '1' });
-            const requestInfo = createMockFhirRequestInfo();
 
-            await expect(manager.updateOneAsync({ doc, requestInfo })).rejects.toThrow(RethrownError);
+            await expect(manager.updateOneAsync({ doc })).rejects.toThrow(RethrownError);
         });
     });
 
     describe('replaceOneAsync', () => {
+        test('an insert because nothing is stored keeps the internal columns, tags and labels of the serialized document', async () => {
+            const doc = createSerializedDoc();
+            const { _access, _sourceId, _uuid, _sourceAssigningAuthority, meta: { security } } = structuredClone(doc);
+
+            await manager.replaceOneAsync({ requestInfo: createMockFhirRequestInfo(), doc });
+
+            expect(mocks.collection.insertOne.mock.calls[0][0]).toMatchObject({
+                _access, _sourceId, _uuid, _sourceAssigningAuthority, meta: { security }
+            });
+        });
+
         test('inserts when no existing resource in database', async () => {
             const doc = createMockDoc({ _uuid: 'new-uuid', versionId: '1' });
             const requestInfo = createMockFhirRequestInfo();
@@ -344,9 +353,9 @@ describe('FastDatabaseUpdateManager', () => {
         });
 
         test('uses filter with _uuid and previous versionId for replaceOne', async () => {
-            const doc = createMockDoc({ _uuid: 'u1', versionId: '1' });
-            const existingDoc = createMockDoc({ _uuid: 'u1', versionId: '1' });
-            const mergedDoc = createMockDoc({ _uuid: 'u1', versionId: '2' });
+            const doc = createMockDoc({ id: MERGED_UUID, _uuid: MERGED_UUID, versionId: '1' });
+            const existingDoc = createMockDoc({ id: MERGED_UUID, _uuid: MERGED_UUID, versionId: '1' });
+            const mergedDoc = createMockDoc({ id: MERGED_UUID, _uuid: MERGED_UUID, versionId: '2' });
             const requestInfo = createMockFhirRequestInfo();
 
             mocks.databaseQueryManager.fastFindOneAsync.mockResolvedValue(existingDoc);
@@ -365,15 +374,15 @@ describe('FastDatabaseUpdateManager', () => {
             const filterUsed = mocks.collection.replaceOne.mock.calls[0][0];
             // versionId is '2', so previousVersionId = 1
             expect(filterUsed).toEqual({
-                $and: [{ _uuid: 'u1' }, { 'meta.versionId': '1' }]
+                $and: [{ _uuid: MERGED_UUID }, { 'meta.versionId': '1' }]
             });
         });
 
         test('uses only _uuid filter when previousVersionId is 0 or less', async () => {
-            const doc = createMockDoc({ _uuid: 'u1', versionId: '1' });
-            const existingDoc = createMockDoc({ _uuid: 'u1', versionId: '1' });
+            const doc = createMockDoc({ id: MERGED_UUID, _uuid: MERGED_UUID, versionId: '1' });
+            const existingDoc = createMockDoc({ id: MERGED_UUID, _uuid: MERGED_UUID, versionId: '1' });
             // mergedDoc with versionId '1' means previousVersionId = 0
-            const mergedDoc = createMockDoc({ _uuid: 'u1', versionId: '1' });
+            const mergedDoc = createMockDoc({ id: MERGED_UUID, _uuid: MERGED_UUID, versionId: '1' });
             const requestInfo = createMockFhirRequestInfo();
 
             mocks.databaseQueryManager.fastFindOneAsync.mockResolvedValue(existingDoc);
@@ -390,7 +399,7 @@ describe('FastDatabaseUpdateManager', () => {
             });
 
             const filterUsed = mocks.collection.replaceOne.mock.calls[0][0];
-            expect(filterUsed).toEqual({ _uuid: 'u1' });
+            expect(filterUsed).toEqual({ _uuid: MERGED_UUID });
         });
 
         test('retries when matchedCount is 0 and re-reads from database', async () => {

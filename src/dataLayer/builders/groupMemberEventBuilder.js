@@ -16,7 +16,7 @@ const { v4: uuidv4 } = require('uuid');
 class GroupMemberEventBuilder {
     /**
      * Extracts and validates source_assigning_authority from owner_tags
-     * Matches MongoDB's sourceAssigningAuthorityColumnHandler behavior
+     * Matches how setSourceAssigningAuthority picks the owner tag for the MongoDB document
      *
      * @param {Array<string>} ownerTags - Owner tag codes
      * @param {string} groupId - Group ID for error logging

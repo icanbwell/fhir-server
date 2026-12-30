@@ -7,7 +7,7 @@ paths:
   - "src/dataLayer/**"
   - "src/utils/**"
   - "src/enrich/**"
-  - "src/preSaveHandlers/**"
+  - "src/fhir/rootStep/**"
   - "src/fhir/**"
   - "src/graphql/**"
   - "src/graphqlv2/**"

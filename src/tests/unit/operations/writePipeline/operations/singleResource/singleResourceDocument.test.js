@@ -109,6 +109,16 @@ describe('singleResourceDocument', () => {
             });
         });
 
+        test('takes the source assigning authority from the tags of a document stored without the column', () => {
+            const document = {
+                ...patientAt('1'),
+                meta: { security: [{ system: 'https://www.icanbwell.com/sourceAssigningAuthority', code: 'client' }] }
+            };
+            delete document._sourceAssigningAuthority;
+
+            expect(unchangedEntry(document).sourceAssigningAuthority).toBe('client');
+        });
+
         test('leaves out of the entry what the document does not have', () => {
             expect(unchangedEntry({ resourceType: 'Patient', id: RESOURCE_ID })).toStrictEqual({
                 created: false,

@@ -46,7 +46,6 @@ describes conflict handling by the resolver, the one-by-one replay does that job
 ## Non-goals
 
 - DELETE, delete-by-query and `$graph` DELETE. They are not touched.
-- Fewer preSave runs. The new path may run preSave as often as the pieces it reuses do.
 - Fixing behavior the new path has to reproduce. Issues found while mapping the flows are tracked
   separately.
 - Other writers: the `$import` kickoff Task insert, the bulk-import Task state writes
@@ -126,9 +125,11 @@ Any of these is a failure even if the code works:
      while its switch is off (the other is the admin missing-parameter 400, see "Admin"), and turning
      the switch off does not undo it.
 - **Scope letter per operation.** Each operation requires the same scope letter it does today.
-- **preSave is unchanged.**
+- **The write serializer prepares each document.** Its root step fills the internal columns, the
+  owner and source assigning authority tags and the sensitivity labels (see
+  `docs/specs/write-serializer-presave-unification.md`).
 - **Shared building blocks keep today's behavior**, because the old path depends on them: the scopes
-  validator, resource validator, resource merger, preSave manager, database bulk loader, fast
+  validator, resource validator, resource merger, database bulk loader, fast
   database bulk inserter and bulk write executors, the attachment and base64 data managers, and the
   audit logger. When the new path needs different behavior, it lives in new code or behind a new
   opt-in parameter whose default is today's behavior and which existing callers never pass.
@@ -185,21 +186,22 @@ Every operation runs these steps in this order:
    passes, with the sensitivity labels the delegate sent removed from its body first. It does
    nothing for any other caller. No profile can turn it off: a profile that lists
    it in `off` stops the boot
-6b. **Serialize**: write-serialize each body, in place, and give every reference its `_uuid`,
-   `_sourceId` and `_sourceAssigningAuthority`, and put its dates in string form. A body with no
-   `_sourceAssigningAuthority` yet (an item with a UUID id) first gets it from the owner and
-   source assigning authority handlers.
+6b. **Serialize**: write-serialize each body, in place, with every enrichment: the root step (the
+   internal columns, the owner and source assigning authority tags and the
+   sensitivity labels), the internal fields of every reference, and the dates in string form. A
+   body with no tags takes the authority of its stored doc.
    PATCH and the admin operations turn it off: PATCH has no body, and the admin builders build
    their own documents
 7. **Access before build** (stored doc, and for PUT, POST, merge and import also the incoming
-   body: its access and its access-tag change)
+   body: its access and its access-tag change). It does not change the stored doc or the body
 7a. **Validate against stored** (PUT only, and temporary): `validateResourceAsync` on the body
    with the stored doc, before the build. Every other operation turns it off
 8. **Build new doc**: the candidate of an update is write-serialized again once it is built, with
    its references enriched, because the merge and the patch apply only the FHIR fields of the body
    to the stored doc, so a reference they add has no `_uuid` and one they change keeps the old one.
    The candidate stays in string form
-9. **Validate result**: checks on the built doc, including `validateResourceAsync` (the Group
+9. **Validate result**: checks on the built doc: the Group invariant (a Group that is not `actual` has
+   no members), and `validateResourceAsync` (the Group
    member limit, the schema of the write-serialized doc, and Person.link)
 10. **Access on result** (`accessOnResult`): the access-tag change from the stored doc to the
    built doc, removals counted. On for PATCH; off for POST, PUT and `$merge`, which check the
@@ -213,10 +215,9 @@ Every operation runs these steps in this order:
 
 **Why this order (found while planning `$merge`).**
 - **"Validate incoming" and "validate new resource" come before "access before build".** For a new
-  resource, the access check runs preSave, which asserts on a missing owner tag or source assigning
-  authority, and `WriteAllowedByScopesValidator` rethrows anything that isn't a 403. With the access
-  check first, a `$merge` create with a UUID id and no owner tag would fail the whole request with a
-  500 instead of getting today's per-resource 400 from the meta check.
+  resource, "serialize" has to run before the access check, and it asserts on a missing source
+  assigning authority. The meta check comes before both, so a `$merge` create with a UUID id and no
+  owner tag gets its per-resource 400 from the meta check instead of that assertion.
 - **"Serialize" comes after "validate new resource" and before "access before build".** The access
   check's patient-scope check reads the enriched reference `_uuid`, so the body is enriched first.
   The enrichment asserts a missing source assigning authority, and the meta check has to give its
@@ -354,9 +355,8 @@ A step records a failure as a neutral value: which check failed, the OperationOu
 and the item's identity at that moment. The responder turns that value into the operation's result
 or thrown error.
 
-**Validate result before access on result (my call).** The access check runs preSave, which asserts
-on a missing owner tag or source assigning authority. Validating the meta first means a malformed
-document gets the validation error rather than an assertion. This differs from today only for PATCH
+**Validate result before access on result (my call).** A malformed document gets the validation
+error rather than an access error. This differs from today only for PATCH
 requests that fail both the access-tag check and validation; that falls under accepted difference 1.
 
 **Side effects.** Where the pipeline controls ordering, attachment writes happen after every check,
@@ -406,7 +406,7 @@ Group details that must be kept: Group member writes happen before the Group wri
 the ClickHouse member post-save stays synchronous inside the write.
 
 A Group keeps one entry per member on every write, as the old paths do (`GroupMemberMerger`). In
-`$merge`, the build merges the stored Group's own repeated entries first, after its preSave, so a
+`$merge`, the build merges the stored Group's own repeated entries first, so a
 body that changes nothing else still equals the stored Group and writes nothing. It merges a new
 Group's entries after stamping the version and before validation, so the per-member entry limit
 fails only that item. A write that sends its members to ClickHouse keeps `member[]` as sent. The
@@ -424,7 +424,7 @@ names five variants:
 - `buildDocument: 'patch'` (`PatchBuilder`) never modifies the stored doc. It prepares the Group's
   member writes (see the table below), applies the rest of the patch to a copy of the stored doc
   with its GridFS attachments and base64 data read back in, reverts the fields a write may not
-  change, runs preSave, keeps one entry per member of an embedded Group, and checks the patched doc
+  change, runs the root step, keeps one entry per member of an embedded Group, and checks the patched doc
   against the schema before it is normalized. So a PATCH that adds a field FHIR does not define is
   rejected with the schema 400, as before; the normalized copy that "validate result" checks has
   already dropped the field. It bumps the version when the doc or a pending member write changed.
@@ -625,7 +625,7 @@ is true for the two create operations and false for the other three. History row
   `resourceId` any leading resource type (`Encounter/<id>`), as today. The id is kept as the
   literal text sent and is looked up through the same access filter as a `_uuid`, by the search
   `id` parameter: a `_uuid` matches `_uuid`; a plain id matches `id` (today the remove operations
-  and `updatePatientReference` match `_sourceId`, which preSave sets from `id`, so it is the same
+  and `updatePatientReference` match `_sourceId`, which the root step sets from `id`, so it is the same
   resource); `id|authority` matches the `_uuid` the server gives it, as the search API reads an
   `_id` value (today only `updatePatientReference` does that; the other lookups never match it).
   The linked id of the two remove operations is not looked up: it is matched as today, on a link
@@ -658,7 +658,7 @@ is true for the two create operations and false for the other three. History row
   the caller can't access, or a bare id more than one accessible resource has gets a 400 with the
   check's issue (`not-found`, `forbidden` or `multiple-matches`), where today it is written
   unchecked. An `access/*` caller skips that check, as on the other operations.
-- An added link names the target as sent (`<Type>/<id as sent>`), as today, and preSave adds its
+- An added link names the target as sent (`<Type>/<id as sent>`), as today, and the write serializer adds its
   `_uuid`, `_sourceId` and `_sourceAssigningAuthority`. It is already in place when a stored link's
   reference or `_uuid` is that text (today the reference only). Removing a link matches it the
   same way, as today, so a link added by an id can be removed by the same id. The Person.link
@@ -702,7 +702,7 @@ is true for the two create operations and false for the other three. History row
   patient reference, for every caller (`validatePatientReference` in `resourceValidator.js`). The
   `adminPatientReference` profile turns that one check off, for `updatePatientReference` only. As
   today, the new Patient is not looked up or access-checked, the field's `reference` is set to
-  `Patient/<patientId as sent>` and nothing else on it is changed, so preSave recomputes its
+  `Patient/<patientId as sent>` and nothing else on it is changed, so the write serializer recomputes its
   `_uuid`, `_sourceId` and `_sourceAssigningAuthority` from that reference and the stored
   authority. It is a no-op when the field's `reference` already is that text.
 - **`updatePatientReference` no-ops and errors.** These write nothing and answer HTTP 200 with

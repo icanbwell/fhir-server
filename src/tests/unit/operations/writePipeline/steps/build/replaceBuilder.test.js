@@ -1,9 +1,9 @@
 const { describe, test, expect } = require('@jest/globals');
 const deepcopy = require('deepcopy');
 const { ConfigManager } = require('../../../../../../utils/configManager');
-const { PreSaveManager } = require('../../../../../../preSaveHandlers/preSave');
-const { SourceAssigningAuthorityColumnHandler } = require('../../../../../../preSaveHandlers/handlers/sourceAssigningAuthorityColumnHandler');
-const { UuidColumnHandler } = require('../../../../../../preSaveHandlers/handlers/uuidColumnHandler');
+const { FhirResourceWriteSerializer } = require('../../../../../../fhir/fhirResourceWriteSerializer');
+const { ROOT_STEP_ENRICHMENTS } = require('../../../../../../fhir/writeEnrichments');
+const BaseSerializer = require('../../../../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 const { ResourceMerger } = require('../../../../../../operations/common/resourceMerger');
 const { GroupMemberMerger } = require('../../../../../../operations/common/groupMemberMerger');
 const { DatabaseAttachmentManager } = require('../../../../../../dataLayer/databaseAttachmentManager');
@@ -19,6 +19,8 @@ const { WriteContext } = require('../../../../../../operations/writePipeline/wri
 const { WRITE_FAILURE_STAGE } = require('../../../../../../operations/writePipeline/writeFailure');
 const { generateUUIDv5 } = require('../../../../../../utils/uid.util');
 const { buildDisabledAttachmentScanManager } = require('../../../../attachmentScan/disabledAttachmentScanManager');
+
+BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: [] });
 
 const OWNER_SYSTEM = 'https://www.icanbwell.com/owner';
 const SAA_SYSTEM = 'https://www.icanbwell.com/sourceAssigningAuthority';
@@ -47,7 +49,7 @@ const body = ({ resourceType = 'Patient', id = 'resource-1', ...fields }) => ({
 
 /**
  * Builds the stored form of a body: its identity fields, the source assigning authority tag the
- * pre-save handlers add, and the given version and stored `lastUpdated`.
+ * root step adds, and the given version and stored `lastUpdated`.
  * @param {Object} resource
  * @param {string|null} versionId - null leaves the stored doc without a versionId
  * @param {Object} extra
@@ -76,7 +78,7 @@ const buildConfigManager = () => {
 };
 
 /**
- * Builds the builder with the real merger, pre-save handlers and attachment managers (GridFS and
+ * Builds the builder with the real merger, root step and attachment managers (GridFS and
  * base64 storage are off), and a post-save handler factory that returns a ClickHouse handler for
  * Group only when `clickHouseGroup` is set.
  * @param {boolean} clickHouseGroup
@@ -84,18 +86,12 @@ const buildConfigManager = () => {
  */
 const buildBuilder = ({ clickHouseGroup }) => {
     const configManager = buildConfigManager();
-    const preSaveManager = new PreSaveManager({
-        preSaveHandlers: [
-            new SourceAssigningAuthorityColumnHandler({ configManager }),
-            new UuidColumnHandler()
-        ]
-    });
     const groupMemberMerger = new GroupMemberMerger({ configManager });
     const postSaveHandlerFactory = Object.create(PostSaveHandlerFactory.prototype);
     postSaveHandlerFactory.getHandlers = (resourceType) =>
         clickHouseGroup && resourceType === 'Group' ? [{ name: 'clickHouseGroupHandler' }] : [];
     return new ReplaceBuilder({
-        resourceMerger: new ResourceMerger({ preSaveManager, configManager, groupMemberMerger }),
+        resourceMerger: new ResourceMerger({ configManager, groupMemberMerger }),
         databaseAttachmentManager: new DatabaseAttachmentManager({
             mongoDatabaseManager: Object.create(MongoDatabaseManager.prototype),
             configManager
@@ -103,8 +99,7 @@ const buildBuilder = ({ clickHouseGroup }) => {
         attachmentScanManager: buildDisabledAttachmentScanManager(),
         base64DataManager: new Base64DataManager({
             configManager,
-            requestSpecificCache: Object.create(RequestSpecificCache.prototype),
-            preSaveManager
+            requestSpecificCache: Object.create(RequestSpecificCache.prototype)
         }),
         postSaveHandlerFactory,
         insertBuilder: new InsertBuilder({ groupMemberMerger }),
@@ -148,6 +143,7 @@ const build = async ({ storedDoc, headers, incoming, clickHouseGroup = false, fi
         parsedArgs: {},
         smartMerge: false
     });
+    FhirResourceWriteSerializer.serialize({ obj: incoming, context: { enrich: ROOT_STEP_ENRICHMENTS } });
     const failure = await buildBuilder({ clickHouseGroup }).buildAsync({ item, context });
     if (failure) {
         return {

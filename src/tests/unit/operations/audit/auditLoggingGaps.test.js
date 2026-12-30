@@ -49,7 +49,6 @@ jest.mock('../../../../dataLayer/bulkWriteRequestContext', () => {
 
 const { AuditLogger } = require('../../../../utils/auditLogger');
 const { PostRequestProcessor } = require('../../../../utils/postRequestProcessor');
-const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
 const { ConfigManager } = require('../../../../utils/configManager');
 
 function createMockInstance(ClassType) {
@@ -80,8 +79,6 @@ function createAuditLogger(configOverrides = {}) {
         getOperationForResourceAsync: jest.fn().mockReturnValue({ op: 'insert' }),
         executeAsync: jest.fn().mockResolvedValue([])
     };
-    const mockPreSaveManager = createMockInstance(PreSaveManager);
-    mockPreSaveManager.preSaveAsync = jest.fn().mockImplementation(({ resource }) => resource);
 
     const mockConfigManager = createMockInstance(ConfigManager);
     Object.defineProperty(mockConfigManager, 'maxIdsPerAuditEvent', {
@@ -102,7 +99,6 @@ function createAuditLogger(configOverrides = {}) {
     return new AuditLogger({
         postRequestProcessor: mockPostRequestProcessor,
         databaseBulkInserter: mockDatabaseBulkInserter,
-        preSaveManager: mockPreSaveManager,
         configManager: mockConfigManager,
         base_version: '4_0_0'
     });

@@ -14,7 +14,6 @@ function defineGetter(obj, prop, value) {
 }
 
 const { PostRequestProcessor } = require('../../../utils/postRequestProcessor');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { ResourceMerger } = require('../../../operations/common/resourceMerger');
 const { ConfigManager } = require('../../../utils/configManager');
 const { Base64DataManager } = require('../../../dataLayer/base64DataManager');
@@ -33,8 +32,6 @@ function createMockFhirRequestInfo(overrides = {}) {
 function createFastInserter(overrides = {}) {
     const postRequestProcessor = createPrototypedMock(PostRequestProcessor);
     postRequestProcessor.add = jestGlobal.fn();
-    const preSaveManager = createPrototypedMock(PreSaveManager);
-    preSaveManager.preSaveAsync = jestGlobal.fn().mockImplementation(async ({ resource }) => resource);
     const requestSpecificCache = overrides.requestSpecificCache || new RequestSpecificCache();
     const resourceMerger = createPrototypedMock(ResourceMerger);
     resourceMerger.fastMergeResourceAsync = jestGlobal.fn().mockResolvedValue({ updatedResource: null });
@@ -57,7 +54,6 @@ function createFastInserter(overrides = {}) {
 
     const inst = new FastDatabaseBulkInserter({
         postRequestProcessor,
-        preSaveManager,
         requestSpecificCache,
         resourceMerger,
         configManager,

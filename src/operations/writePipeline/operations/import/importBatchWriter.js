@@ -1,6 +1,7 @@
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { CustomTracer } = require('../../../../utils/customTracer');
-const { OwnerColumnHandler } = require('../../../../preSaveHandlers/handlers/ownerColumnHandler');
+const { ConfigManager } = require('../../../../utils/configManager');
+const { addOwnerTag } = require('../../../../fhir/rootStep/internalColumns');
 const { ParsedArgs } = require('../../../query/parsedArgs');
 const { WritePipeline } = require('../../writePipeline');
 const { WriteContext } = require('../../writeContext');
@@ -38,14 +39,14 @@ const BASE_VERSION = '4_0_0';
 class ImportBatchWriter {
     /**
      * @param {WritePipeline} writePipeline
-     * @param {OwnerColumnHandler} ownerColumnHandler
+     * @param {ConfigManager} configManager
      * @param {ImportResponder} importResponder
      * @param {ResourceStructureChecker} resourceStructureChecker
      * @param {CustomTracer} customTracer
      */
     constructor ({
         writePipeline,
-        ownerColumnHandler,
+        configManager,
         importResponder,
         resourceStructureChecker,
         customTracer
@@ -56,10 +57,10 @@ class ImportBatchWriter {
         this.writePipeline = writePipeline;
         assertTypeEquals(writePipeline, WritePipeline);
         /**
-         * @type {OwnerColumnHandler}
+         * @type {ConfigManager}
          */
-        this.ownerColumnHandler = ownerColumnHandler;
-        assertTypeEquals(ownerColumnHandler, OwnerColumnHandler);
+        this.configManager = configManager;
+        assertTypeEquals(configManager, ConfigManager);
         /**
          * @type {ImportResponder}
          */
@@ -102,7 +103,7 @@ class ImportBatchWriter {
                 new WriteItem({ index, incoming: fhirResource, importLine: { byteOffset } })
         );
         for (const item of items) {
-            await this.backfillOwnerAsync(item);
+            this.backfillOwner(item);
             delete item.incoming.meta?.versionId;
         }
         this.resourceStructureChecker.failItemsWithStructuralError({
@@ -147,11 +148,14 @@ class ImportBatchWriter {
      * Backfills the item's owner tag from its first access tag, and fails the item at the
      * `IDENTITY` stage with the error the backfill throws, so only that line fails.
      * @param {WriteItem} item
-     * @returns {Promise<void>}
+     * @returns {void}
      */
-    async backfillOwnerAsync (item) {
+    backfillOwner (item) {
         try {
-            await this.ownerColumnHandler.preSaveAsync({ resource: item.incoming });
+            addOwnerTag({
+                resource: item.incoming,
+                configManager: this.configManager
+            });
         } catch (error) {
             item.fail({
                 failure: new WriteFailure({

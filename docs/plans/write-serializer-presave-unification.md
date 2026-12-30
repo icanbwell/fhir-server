@@ -342,7 +342,9 @@ committed by the user).
   `accessColumn.js`, `ownerTag.js`, `sourceAssigningAuthorityTag.js`, `sensitivityLabels.js`,
   `uuidColumn.js`, and `rootStep.js`
 - Move: `src/preSaveHandlers/preSaveOptions.js` → `src/fhir/rootStep/rootStepOptions.js`, class renamed
-  `RootStepOptions`, same static methods
+  `RootStepOptions`, with `suppressUnclassifiedTag`, `replaceSensitivityTags`,
+  `canSuppressUnclassifiedTag` and `fromRequestInfo`. `leaveSensitivityTags` and `forStoredCopy` are
+  dropped: a caller that must leave the labels alone does not ask for `SENSITIVITY_LABELS`
 - Test: `src/tests/unit/fhir/rootStep/*.test.js`, moved from `src/tests/unit/preSaveHandlers/**`
   (one per part) plus `rootStep.test.js`
 
@@ -353,9 +355,9 @@ committed by the user).
   - `setSourceIdColumn(resource)`, `setAccessColumn(resource)`
   - `addOwnerTag({ resource, codingIdResourceTypes })`
   - `setSourceAssigningAuthority({ resource, codingIdResourceTypes })`
-  - `applySensitivityLabels({ resource, options, resourceTypesForUnclassifiedTagging })`, plus the
-    static helper `onlyUnclassified(security)` that `resourceMerger.applySavedSensitivityLabels`
-    uses today
+  - `applySensitivityLabels({ resource, options, resourceTypesForUnclassifiedTagging })`, plus
+    `applyReplacedLabels`, `carryStoredLabels` and `removeSensitivityLabels`, which the resource
+    merger, the PATCH builder and the delegated access step call
   - `setUuidColumn(resource)`
   - `applyRootStep({ resource, enrich, options, configManager })` in `rootStep.js`: when
     `ROOT_COLUMNS` is on, runs in this order `assertGroupInvariant`, `setSourceIdColumn`,
@@ -385,7 +387,28 @@ are untouched; a Group with `actual: false` and members throws before any field 
 - Modify: `src/operations/writePipeline/steps/buildDocumentStep.js:63`: pass `rootStepOptions` from the request
 - Modify: `steps/identify/sourceIdentityResolver.js:42-43`, `urlIdentityResolver.js:108-109`, `operations/import/importBatchWriter.js:154`, `steps/build/adminBuilder.js:226-227/338-339`: call the root-step functions
 - Remove the preSave calls: `src/operations/security/scopesValidator.js:509-511` (and its `preSaveManager`), `smartMergeBuilder.js:132-134`, `resourceMerger.js:544/555`, `patchBuilder.js:244` (serialize the patched doc with every enrichment instead), `attachmentsStep.js:127`, `fastDatabaseBulkInserter.js:320/434/564`, `fastDatabaseUpdateManager.js:106/130/153/236`, `delegatedWriteFilterGate.js:74` (serialize the copy with `ROOT_COLUMNS` and the options instead)
-- Test: `src/tests/integration/operations/rootStep/legacyResend.test.js`, `src/tests/integration/operations/rootStep/groupInvariant.test.js`
+- Test: `src/tests/integration/operations/rootStep/legacyResend.test.js`, `src/tests/integration/operations/rootStep/groupInvariant.test.js`, `src/tests/integration/operations/rootStep/accessColumn.test.js`
+
+**Where the plain list above is not enough:**
+- `applyRootStep` runs before `withSourceAssigningAuthority`, on the root resource only, and before
+  `rootMeta` is read, because it can create `meta`.
+- `resourceMerger.fastMergeResourceAsync` compares before the next serialize, and
+  `overWriteNonWritableFields` changes the tags the root step reads. Its two preSave calls become
+  one direct `applyRootStep` call (both parts, the request's options) right after
+  `overWriteNonWritableFields`. It is not a walk. The `_uuid` assertion stays before it.
+- `buildDocumentStep` serializes the candidate with `ROOT_COLUMNS` and `SENSITIVITY_LABELS` as well,
+  so `_access` follows the merged access tags.
+- A merge after Build must not leave `_access` behind its tags: the same-request merges in
+  `fastDatabaseBulkInserter.mergeOneAsync` and the merge loop of
+  `fastDatabaseUpdateManager.replaceOneAsync` run the root step on the merged document.
+- `smartMergeBuilder` enriches the references of a stored document that may have no
+  `_sourceAssigningAuthority`: it passes `sourceAssigningAuthority` in the context, the stored value
+  or else the body's, and does not change the stored document.
+- `mongoGroupMemberRepository` lists `REFERENCES`, `CODING_IDS` and `DATES` instead of
+  `ALL_WRITE_ENRICHMENTS`, so GroupMember documents do not change.
+- Every caller of the bulk inserter's `insertOneAsync`, `replaceOneAsync` and `mergeOneAsync` that is
+  not the write pipeline is listed and checked: it must hand over a document that has been through
+  the root step.
 
 **Interfaces:**
 - Consumes: Task 6's `applyRootStep`, `RootStepOptions`, enrichment names.
@@ -395,7 +418,13 @@ are untouched; a Group with `actual: false` and members throws before any field 
 
 `legacyResend.test.js`: insert straight into Mongo an `Observation` with an access tag but no owner
 or source assigning authority tag (and its `_uuid`, `_sourceId`, `_access`); `$merge` it unchanged:
-version `'2'`, stored doc now has the owner and source assigning authority tags. Same for PUT.
+version `'2'`, stored doc now has the owner and source assigning authority tags. Same for PUT. One
+row stores the document without `_sourceAssigningAuthority` and with a reference: the `$merge`
+succeeds. One row lacks only `_access`: an unchanged resend writes nothing.
+
+`accessColumn.test.js`, `test.each` over PUT, `$merge`, PATCH, two `$merge` entries for one resource in
+one request, and a `$merge` replayed after a version conflict: after a write that changes the access
+tags, the keys of the stored `_access` are exactly the codes of the stored access tags.
 
 `groupInvariant.test.js`, `test.each` over POST, PUT, `$merge`, PATCH (adding a member to a Group
 with `actual: false`): 400 with today's grp-1 message. A stored Group with `actual: false` and
@@ -418,7 +447,7 @@ members (inserted straight into Mongo) PATCHed to remove all members: 200.
 - Modify: `src/admin/runners/createAccessIndexFieldRunner.js:79-112`, `src/operations/asyncJobs/bulkImport/handler.js:988-989`: the matching root-step functions
 - Modify: `src/dataLayer/databaseUpdateFactory.js` and every constructor that takes `preSaveManager` (`grep -rn preSaveManager src`): remove the parameter and its `assertTypeEquals`
 - Modify: `src/createContainer.js`: remove the `preSaveManager`, `uuidColumnHandler`, `sourceAssigningAuthorityColumnHandler` registrations and every `preSaveManager:` argument
-- Modify: `src/operations/common/resourceMerger.js` `applySavedSensitivityLabels`: use `onlyUnclassified` from Task 6
+- Modify: `src/operations/common/resourceMerger.js` its label methods move to `sensitivityLabels.js` (Task 6)
 - Modify: `src/tests/integration/createTestContainer.js` and any test that builds a handler or the manager
 - Delete: `src/preSaveHandlers/` and `src/tests/unit/preSaveHandlers/`; move the integration tests under `src/tests/integration/operations/preSave` to `src/tests/integration/operations/rootStep`, asserting through writes instead of calling the manager
 - Test: `src/tests/integration/operations/rootStep/outsidePipelineWriters.test.js`

@@ -11,6 +11,8 @@ const { ScopesManager } = require('../security/scopesManager');
 const { PatientWriteRestrictions } = require('../security/patientWriteRestrictions');
 const { FhirResourceSerializer } = require('../../fhir/fhirResourceSerializer');
 const { FhirResourceWriteSerializer } = require('../../fhir/fhirResourceWriteSerializer');
+const { ALL_WRITE_ENRICHMENTS } = require('../../fhir/writeEnrichments');
+const { SensitivityLabelOptions } = require('../../fhir/rootStep/sensitivityLabels');
 const { buildOperationOutcome, buildOperationOutcomeFromIssues } = require('../../utils/operationOutcomeBuilder');
 const { assertTypeEquals } = require('../../utils/assertType');
 const { logError } = require('./logging');
@@ -792,7 +794,11 @@ class ResourceValidator {
 
             if (profileJson) {
                 const profileResourceNew = FhirResourceWriteSerializer.serialize({
-                    obj: this.createProfileResourceFromJson({profileJson})
+                    obj: this.createProfileResourceFromJson({profileJson}),
+                    context: {
+                        enrich: ALL_WRITE_ENRICHMENTS,
+                        sensitivityLabelOptions: SensitivityLabelOptions.fromRequestInfo(requestInfo)
+                    }
                 });
                 const { savedResource } = await databaseUpdateManager.replaceOneAsync({
                     requestInfo,

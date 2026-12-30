@@ -9,6 +9,7 @@ const { isUuid, generateUUIDv5 } = require('../../utils/uid.util');
 const { PatientFilterManager } = require('../../fhir/patientFilterManager');
 const { PERSON_PROXY_PREFIX, HTTP_CONTEXT_KEYS } = require('../../constants');
 const { ReferenceParser } = require('../../utils/referenceParser');
+const { withStoredUuid } = require('../../fhir/rootStep/internalColumns');
 const httpContext = require('express-http-context');
 
 class PatientScopeManager {
@@ -230,14 +231,15 @@ class PatientScopeManager {
     }
 
     /**
-     * Gets whether the user can write the given resource with the given patient scope
+     * Gets whether the user can write the given resource with the given patient scope. A document
+     * stored without a `_uuid` is checked with the one its `id` and tags give it.
      * @param {string[] | null} patientIds
      * @param {Resource} resource
      * @return {Promise<boolean>}
+     * @throws {Error} if the resource has no `_uuid` and none can be made
      */
     async canWriteResourceWithAllowedPatientIdsAsync ({ patientIds, resource }) {
-        // confirm the resource has been run through preSave
-        assertIsValid(resource._uuid, 'resource._uuid is required.  Be sure to run preSave on the resource before calling this method.');
+        resource = withStoredUuid(resource);
 
         /** @type {string} */
         const resourceType = resource.resourceType;
@@ -289,7 +291,8 @@ class PatientScopeManager {
     }
 
     /**
-     * returns whether this resource can be written based on permissions in the patient scope
+     * returns whether this resource can be written based on permissions in the patient scope. A
+     * document stored without a `_uuid` is checked with the one its `id` and tags give it.
      * @param {string} base_version
      * @param {boolean | null} isUser
      * @param {string|null} personIdFromJwtToken
@@ -298,6 +301,7 @@ class PatientScopeManager {
      * @param {string} [user] Present when called via isAccessToResourceAllowedByPatientScopes(), which
      *   spreads the full FhirRequestInfo (including `user`) into this call.
      * @returns {Promise<boolean>}
+     * @throws {Error} if the resource has no `_uuid` and none can be made
      */
     async canWriteResourceAsync ({
         base_version,
@@ -332,6 +336,8 @@ class PatientScopeManager {
             // names other patients)
             return false;
         }
+
+        resource = withStoredUuid(resource);
 
         let personProperty = this.patientFilterManager.getPersonPropertyForResource({resourceType: resource.resourceType});
         // if access to resource is via person

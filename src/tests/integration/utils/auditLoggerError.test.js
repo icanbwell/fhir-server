@@ -2,14 +2,12 @@ const { describe, test, expect, jest, beforeAll, beforeEach } = require('@jest/g
 const { AuditLogger } = require('../../../utils/auditLogger');
 const { PostRequestProcessor } = require('../../../utils/postRequestProcessor');
 const { FastDatabaseBulkInserter } = require('../../../dataLayer/fastDatabaseBulkInserter');
-const { PreSaveManager } = require('../../../preSaveHandlers/preSave');
 const { ConfigManager } = require('../../../utils/configManager');
 const BaseSerializer = require('../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 
 describe('AuditLogger Error Audit', () => {
     let mockPostRequestProcessor;
     let mockDatabaseBulkInserter;
-    let mockPreSaveManager;
     let mockConfigManager;
 
     beforeAll(() => {
@@ -27,12 +25,6 @@ describe('AuditLogger Error Audit', () => {
         mockDatabaseBulkInserter.getOperationForResourceAsync = jest.fn().mockReturnValue({});
         mockDatabaseBulkInserter.executeAsync = jest.fn().mockResolvedValue([]);
 
-        mockPreSaveManager = Object.create(PreSaveManager.prototype);
-        mockPreSaveManager.preSaveAsync = jest.fn().mockImplementation(async ({ resource }) => {
-            resource._sourceAssigningAuthority = 'test-authority';
-            return resource;
-        });
-
         mockConfigManager = Object.create(ConfigManager.prototype);
         Object.defineProperty(mockConfigManager, 'enableAccessAuditEvent', { get: () => true, configurable: true });
         Object.defineProperty(mockConfigManager, 'maxIdsPerAuditEvent', { get: () => 50, configurable: true });
@@ -43,7 +35,6 @@ describe('AuditLogger Error Audit', () => {
         return new AuditLogger({
             postRequestProcessor: mockPostRequestProcessor,
             databaseBulkInserter: mockDatabaseBulkInserter,
-            preSaveManager: mockPreSaveManager,
             configManager: config
         });
     }
@@ -227,8 +218,9 @@ describe('AuditLogger Error Audit', () => {
                 errorMessage: 'Forbidden'
             });
 
-            expect(mockPreSaveManager.preSaveAsync).toHaveBeenCalledTimes(1);
             expect(logger.queue.length).toBe(1);
+            expect(logger.queue[0].doc._access).toEqual({ bwell: 1 });
+            expect(logger.queue[0].doc._uuid).toBe(logger.queue[0].doc.id);
             expect(logger.queue[0].doc.outcome).toBe('4');
         });
 

@@ -2,7 +2,6 @@ const { FastDatabaseUpdateManager } = require('./fastDatabaseUpdateManager');
 const { ResourceLocatorFactory } = require('../operations/common/resourceLocatorFactory');
 const { assertTypeEquals } = require('../utils/assertType');
 const { ResourceMerger } = require('../operations/common/resourceMerger');
-const { PreSaveManager } = require('../preSaveHandlers/preSave');
 const { DatabaseQueryFactory } = require('./databaseQueryFactory');
 const { ConfigManager } = require('../utils/configManager');
 const { Base64DataManager } = require('./base64DataManager');
@@ -12,7 +11,6 @@ class DatabaseUpdateFactory {
      * constructor
      * @param {ResourceLocatorFactory} resourceLocatorFactory
      * @param {ResourceMerger} resourceMerger
-     * @param {PreSaveManager} preSaveManager
      * @param {DatabaseQueryFactory} databaseQueryFactory
      * @param {ConfigManager} configManager
      * @param {import('./base64DataManager').Base64DataManager} base64DataManager
@@ -21,7 +19,6 @@ class DatabaseUpdateFactory {
         {
             resourceLocatorFactory,
             resourceMerger,
-            preSaveManager,
             databaseQueryFactory,
             configManager,
             base64DataManager
@@ -38,12 +35,6 @@ class DatabaseUpdateFactory {
          */
         this.resourceMerger = resourceMerger;
         assertTypeEquals(resourceMerger, ResourceMerger);
-
-        /**
-         * @type {PreSaveManager}
-         */
-        this.preSaveManager = preSaveManager;
-        assertTypeEquals(preSaveManager, PreSaveManager);
 
         /**
          * @type {DatabaseQueryFactory}
@@ -75,7 +66,6 @@ class DatabaseUpdateFactory {
             {
                 resourceLocatorFactory: this.resourceLocatorFactory,
                 resourceMerger: this.resourceMerger,
-                preSaveManager: this.preSaveManager,
                 databaseQueryFactory: this.databaseQueryFactory,
                 configManager: this.configManager,
                 base64DataManager: this.base64DataManager,
