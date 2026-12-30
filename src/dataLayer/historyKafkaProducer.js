@@ -94,18 +94,23 @@ class HistoryKafkaProducer {
             }
             const topic = this.configManager.resourceHistoryKafkaTopic;
             const batchSize = batchSizeOverride ?? this.configManager.resourceHistoryKafkaBatchSize;
+            const maxBytes = this.configManager.resourceHistoryKafkaBatchMaxBytes;
             const compression = getKafkaCompressionType(this.configManager.kafkaProducerCompression);
-            for (let i = 0; i < operations.length; i += batchSize) {
+            let i = 0;
+            while (i < operations.length) {
+                const { end, messages } = this._nextChunk({ operations, start: i, batchSize, maxBytes });
                 const brokerFailed = await this._produceChunkAsync({
                     resourceType,
-                    operations: operations.slice(i, i + batchSize),
+                    operations: operations.slice(i, end),
+                    messages,
                     requestId,
                     topic,
                     compression,
                     failedOperations
                 });
+                i = end;
                 if (brokerFailed && stopOnBrokerFailure) {
-                    const skipped = operations.slice(i + batchSize);
+                    const skipped = operations.slice(i);
                     if (skipped.length > 0) {
                         failedOperations.push(...skipped);
                         metrics.recordHistoryKafkaProduce(resourceType, skipped.length, false, 0);
@@ -147,16 +152,55 @@ class HistoryKafkaProducer {
     }
 
     /**
+     * Takes operations from `start` until the message count reaches `batchSize` or the next message would
+     * push the chunk past `maxBytes` of uncompressed value. A chunk always holds at least one message, so a
+     * single message over `maxBytes` goes alone. An operation that cannot be converted ends the chunk, or
+     * is a chunk of its own (`messages` null) so that _produceChunkAsync reports it without failing its neighbours.
      * @param {Object} params
+     * @param {import('./bulkInsertUpdateEntry').BulkInsertUpdateEntry[]} params.operations
+     * @param {number} params.start
+     * @param {number} params.batchSize
+     * @param {number} params.maxBytes
+     * @returns {{end: number, messages: import('kafkajs').Message[]|null}} `end` is exclusive
+     * @private
+     */
+    _nextChunk ({ operations, start, batchSize, maxBytes }) {
+        const messages = [];
+        let bytes = 0;
+        let end = start;
+        while (end < operations.length && messages.length < batchSize) {
+            let message;
+            try {
+                message = this._toMessage(operations[end]);
+            } catch (err) {
+                if (messages.length === 0) {
+                    return { end: end + 1, messages: null };
+                }
+                break;
+            }
+            const size = Buffer.byteLength(message.value);
+            if (messages.length > 0 && bytes + size > maxBytes) {
+                break;
+            }
+            messages.push(message);
+            bytes += size;
+            end++;
+        }
+        return { end, messages };
+    }
+
+    /**
+     * @param {Object} params
+     * @param {import('kafkajs').Message[]|null} [params.messages] the converted `operations`, when the caller already has them
      * @returns {Promise<boolean>} true when the chunk failed for a reason other than its own contents
      * (broker unavailable, retries used up, timeout), so the remaining chunks would likely fail too
      * @private
      */
-    async _produceChunkAsync ({ resourceType, operations, requestId, topic, compression, failedOperations }) {
+    async _produceChunkAsync ({ resourceType, operations, messages: converted = null, requestId, topic, compression, failedOperations }) {
         const start = process.hrtime.bigint();
-        let messages;
+        let messages = converted;
         try {
-            messages = operations.map((op) => this._toMessage(op));
+            messages = messages ?? operations.map((op) => this._toMessage(op));
         } catch (err) {
             this._recordFailure({ resourceType, count: operations.length, requestId, topic, err, start });
             failedOperations.push(...operations);

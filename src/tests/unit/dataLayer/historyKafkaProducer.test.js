@@ -10,7 +10,7 @@ const metrics = require('../../../utils/metrics');
 
 const ENV_KEYS = [
     'ENABLE_EVENTS_KAFKA_V2', 'RESOURCE_HISTORY_KAFKA_RESOURCES', 'RESOURCE_HISTORY_MONGO_DISABLED_RESOURCES',
-    'RESOURCE_HISTORY_KAFKA_TOPIC', 'RESOURCE_HISTORY_KAFKA_BATCH_SIZE', 'KAFKA_PRODUCER_TIMEOUT_MS', 'KAFKA_PRODUCER_COMPRESSION'
+    'RESOURCE_HISTORY_KAFKA_TOPIC', 'RESOURCE_HISTORY_KAFKA_BATCH_SIZE', 'RESOURCE_HISTORY_KAFKA_BATCH_MAX_BYTES', 'KAFKA_PRODUCER_TIMEOUT_MS', 'KAFKA_PRODUCER_COMPRESSION'
 ];
 
 const historyOperation = (resourceType, uuid) => ({
@@ -162,6 +162,53 @@ describe('HistoryKafkaProducer', () => {
         const calls = kafkaClientV2.sendCloudEventMessageAsync.mock.calls.map((c) => c[0]);
         expect(calls.map((c) => c.messages.length)).toEqual([2, 2, 1]);
         expect(calls.every((c) => c.topic === 'test.history')).toBe(true);
+    });
+
+    describe('batches bounded by bytes', () => {
+        const paddedOperation = (uuid, padBytes) => {
+            const operation = historyOperation('Observation', uuid);
+            operation.operation.insertOne.document.resource.note = 'x'.repeat(padBytes);
+            return operation;
+        };
+        const valueBytes = (operation) => Buffer.byteLength(producer._toMessage(operation).value);
+        const sentSizes = () => kafkaClientV2.sendCloudEventMessageAsync.mock.calls.map((c) => c[0].messages.length);
+
+        test.each([
+            ['2.5 messages of room: bytes close the batch before the count', 2.5, 50, [2, 2, 1]],
+            ['room for all: the count closes the batch', 100, 3, [3, 2]],
+            ['room for exactly one', 1, 50, [1, 1, 1, 1, 1]],
+            ['less room than one message: each goes alone', 0.1, 50, [1, 1, 1, 1, 1]]
+        ])('%s', async (_name, messagesOfRoom, batchSize, expectedSizes) => {
+            const operations = ['a', 'b', 'c', 'd', 'e'].map((u) => paddedOperation(u, 1000));
+            const oneMessage = valueBytes(operations[0]);
+            setEnv({ RESOURCE_HISTORY_KAFKA_BATCH_MAX_BYTES: String(Math.floor(oneMessage * messagesOfRoom)) });
+            const failed = await producer.produceAsync({ resourceType: 'Observation', operations, requestId: 'r1', batchSize });
+            expect(failed).toEqual([]);
+            expect(sentSizes()).toEqual(expectedSizes);
+        });
+
+        test('a message larger than the byte cap is sent alone and its neighbours still batch', async () => {
+            const operations = [paddedOperation('a', 100), paddedOperation('b', 100), paddedOperation('big', 20000), paddedOperation('c', 100)];
+            setEnv({ RESOURCE_HISTORY_KAFKA_BATCH_MAX_BYTES: String(valueBytes(operations[0]) * 3) });
+            const failed = await producer.produceAsync({ resourceType: 'Observation', operations, requestId: 'r1' });
+            expect(failed).toEqual([]);
+            expect(sentSizes()).toEqual([2, 1, 1]);
+        });
+
+        test('an operation that cannot be converted fails alone and the rest is still produced', async () => {
+            const unconvertible = historyOperation('Observation', 'bad');
+            delete unconvertible.operation.insertOne.document.resource.meta;
+            const operations = [historyOperation('Observation', 'a'), unconvertible, historyOperation('Observation', 'b')];
+            const failed = await producer.produceAsync({ resourceType: 'Observation', operations, requestId: 'r1' });
+            expect(failed).toEqual([unconvertible]);
+            expect(sentSizes()).toEqual([1, 1]);
+            expect(recordSpy).toHaveBeenCalledWith('Observation', 1, false, expect.any(Number));
+        });
+
+        test.each([['0'], ['-5'], ['abc'], ['']])('invalid RESOURCE_HISTORY_KAFKA_BATCH_MAX_BYTES=%j falls back to 4 MiB', (value) => {
+            setEnv({ RESOURCE_HISTORY_KAFKA_BATCH_MAX_BYTES: value });
+            expect(new ConfigManager().resourceHistoryKafkaBatchMaxBytes).toBe(4 * 1024 * 1024);
+        });
     });
 
     test('a batchSize passed to produceAsync overrides RESOURCE_HISTORY_KAFKA_BATCH_SIZE', async () => {
