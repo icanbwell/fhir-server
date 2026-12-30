@@ -1,4 +1,4 @@
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../../utils/copyDocument');
 const { assertTypeEquals } = require('../../../utils/assertType');
 const { ConfigManager } = require('../../../utils/configManager');
 const { ResourceValidator } = require('../../common/resourceValidator');
@@ -77,7 +77,7 @@ class ValidateAgainstStoredStep {
         const incoming = item.incoming;
         let failure = null;
         try {
-            const resourceToValidate = deepcopy(incoming);
+            const resourceToValidate = copyDocument(incoming);
             FhirResourceWriteNormalizeSerializer.serialize({ obj: resourceToValidate });
             const operationOutcome = await this.resourceValidator.validateResourceAsync({
                 accessRequested,

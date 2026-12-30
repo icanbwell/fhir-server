@@ -242,7 +242,7 @@ const { HistoryClickHouseRepository } = require('./dataLayer/repositories/histor
 const { HistoryReadRouter } = require('./operations/history/historyReadRouter');
 const { AccessHistoryOperation } = require('./operations/accessHistory/accessHistory');
 const { BaseSerializer } = require('./fhir/writeSerializers/4_0_0/customSerializers');
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('./utils/copyDocument');
 
 /**
  * Builds a write pipeline step that loads the stored document in bulk and hides what the
@@ -1077,7 +1077,7 @@ const createContainer = function () {
         configManager: c.configManager,
         postSaveProcessor: c.postSaveProcessor,
         postRequestProcessor: c.postRequestProcessor,
-        cloneResource: (resource) => deepcopy(resource),
+        cloneResource: (resource) => copyDocument(resource),
         createUpdateManager: ({resourceType, base_version}) =>
             c.databaseUpdateFactory.createFastDatabaseUpdateManager({resourceType, base_version}),
         base64DataManager: c.base64DataManager

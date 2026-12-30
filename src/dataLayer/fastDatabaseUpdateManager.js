@@ -14,7 +14,7 @@ const { ResourceLocatorFactory } = require('../operations/common/resourceLocator
 const { ResourceMerger } = require('../operations/common/resourceMerger');
 const { RethrownError } = require('../utils/rethrownError');
 const { Base64DataManager } = require('./base64DataManager');
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../utils/copyDocument');
 const { logInfo } = require('../operations/common/logging');
 const { PreconditionFailedError } = require('../utils/httpErrors');
 const { normalizeETag } = require('../utils/ifMatchHelper');
@@ -147,7 +147,7 @@ class FastDatabaseUpdateManager {
     async replaceOneAsync({ requestInfo, doc, smartMerge = true, ifMatchVersionIds = [] }) {
         assertTypeEquals(requestInfo, FhirRequestInfo);
         const sensitivityLabelOptions = SensitivityLabelOptions.fromRequestInfo(requestInfo);
-        doc = this.toStoredDocumentForm(deepcopy(doc));
+        doc = this.toStoredDocumentForm(copyDocument(doc));
 
         /**
          * @type {import('mongodb').FindOptions}
@@ -373,13 +373,13 @@ class FastDatabaseUpdateManager {
      * current DB resource, used when the diff saw no field change but this request's externalized
      * data still diverges (the divergent leaf is reconciled onto it afterward). Built from
      * `currentResource` because a null diff means the non-`data` fields already match. Arrow field to
-     * keep `this` bound; uses `fastUpdateMeta` + `deepcopy` (the plain-object flavor).
+     * keep `this` bound; uses `fastUpdateMeta` + `copyDocument` (the plain-object flavor).
      * @param {Object} currentResource
      * @returns {Object}
      * @private
      */
     _forceBase64Write = (currentResource) => this.resourceMerger.fastUpdateMeta({
-        patched_resource_incoming: deepcopy(currentResource),
+        patched_resource_incoming: copyDocument(currentResource),
         currentResource,
         original_source: currentResource?.meta?.source,
         incrementVersion: true

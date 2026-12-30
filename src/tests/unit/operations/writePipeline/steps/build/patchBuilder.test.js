@@ -1,5 +1,7 @@
 const { describe, test, expect, jest, beforeAll, afterAll } = require('@jest/globals');
 const deepcopy = require('deepcopy');
+const { validate } = require('fast-json-patch');
+const { FhirResourceWriteNormalizeSerializer } = require('../../../../../../fhir/fhirResourceWriteNormalizeSerializer');
 const { ConfigManager } = require('../../../../../../utils/configManager');
 const { ResourceMerger } = require('../../../../../../operations/common/resourceMerger');
 const { GroupMemberMerger } = require('../../../../../../operations/common/groupMemberMerger');
@@ -544,6 +546,58 @@ describe('PatchBuilder', () => {
 
         expect(failure).toBeNull();
         expect(item.candidate.gender).toBe('female');
+    });
+
+    test.each([
+        ['a valid patch', [{ op: 'replace', path: '/gender', value: 'female' }], undefined],
+        ['operations that depend on each other', [
+            { op: 'add', path: '/contact', value: [] },
+            { op: 'add', path: '/contact/-', value: { gender: 'male' } },
+            { op: 'copy', from: '/contact/0', path: '/contact/1' },
+            { op: 'move', from: '/contact/1', path: '/contact/0' }
+        ], undefined],
+        ['a path that is missing', [{ op: 'replace', path: '/birthDate', value: '2000-01-01' }], 'OPERATION_PATH_UNRESOLVABLE'],
+        ['a second operation that fails', [
+            { op: 'remove', path: '/gender' },
+            { op: 'remove', path: '/gender' }
+        ], 'OPERATION_PATH_UNRESOLVABLE'],
+        ['a test that fails', [{ op: 'test', path: '/gender', value: 'female' }], 'TEST_OPERATION_FAILED'],
+        ['a test of the last update', [{ op: 'test', path: '/meta/lastUpdated', value: STORED_LAST_UPDATED }], undefined],
+        ['a test of another last update', [
+            { op: 'test', path: '/meta/lastUpdated', value: '2023-01-01T00:00:00.000Z' }
+        ], 'TEST_OPERATION_FAILED'],
+        ['a test of an internal field', [{ op: 'test', path: '/_sourceId', value: 'patient-1' }], 'TEST_OPERATION_FAILED'],
+        ['an unknown operation', [{ op: 'change', path: '/gender', value: 'female' }], 'OPERATION_OP_INVALID'],
+        ['an add without a value', [{ op: 'add', path: '/gender' }], 'OPERATION_VALUE_REQUIRED'],
+        ['an add with an undefined value', [{ op: 'add', path: '/gender', value: undefined }], 'OPERATION_VALUE_REQUIRED'],
+        ['a path that is not a pointer', [{ op: 'remove', path: 'gender' }], 'OPERATION_PATH_INVALID'],
+        ['an index outside the array', [{ op: 'add', path: '/name/9', value: {} }], 'OPERATION_VALUE_OUT_OF_BOUNDS'],
+        ['a patch that is not an array', { op: 'remove', path: '/gender' }, 'SEQUENCE_NOT_AN_ARRAY']
+    ])('patchErrorOf gives the same error as validate of fast-json-patch for %s', (_name, effectivePatch, name) => {
+        const { builder } = buildBuilder();
+        const hydrated = storedPatient();
+        hydrated.meta.lastUpdated = new Date(STORED_LAST_UPDATED);
+        const before = deepcopy({ hydrated, effectivePatch });
+        const expected = validate(
+            effectivePatch,
+            FhirResourceWriteNormalizeSerializer.serialize({ obj: deepcopy(hydrated) })
+        );
+
+        const error = builder.patchErrorOf({ hydrated, effectivePatch });
+
+        expect(error?.name).toBe(name);
+        expect(error?.message).toBe(expected?.message);
+        expect(error?.index).toBe(expected?.index);
+        expect({ hydrated, effectivePatch }).toStrictEqual(before);
+    });
+
+    test('patchErrorOf throws an error that is not about the patch', () => {
+        const { builder } = buildBuilder();
+
+        expect(() => builder.patchErrorOf({
+            hydrated: storedPatient(),
+            effectivePatch: [{ op: 'add', path: '/__proto__/admin', value: true }]
+        })).toThrow(TypeError);
     });
 
     test('hydrates a copy of the stored document before validating and applying the patch', async () => {

@@ -478,7 +478,9 @@ class FastDatabaseBulkInserter {
     }
 
     /**
-     * Inserts item into history collection
+     * Queues the history entry of a document. The document must already be serialized for a write,
+     * as it is stored, and must be a copy that nothing else uses: the entry holds it, without the
+     * `_id` Mongo may have added. Only the entry around it is serialized here.
      * @param {string} base_version
      * @param {FhirRequestInfo} requestInfo
      * @param {string} resourceType
@@ -491,17 +493,19 @@ class FastDatabaseBulkInserter {
         const userRequestId = requestInfo.userRequestId;
         const method = requestInfo.method;
         try {
-            const historyResource = {
-                id: doc._uuid,
-                resource: doc,
-                request: {
-                    id: userRequestId,
-                    method,
-                    url: `/${base_version}/${resourceType}/${doc.id}`
-                }
-            }
-
-            FhirResourceWriteSerializer.serialize({obj: historyResource, SerializerClass: BundleEntryWriteSerializer});
+            const { id, request } = FhirResourceWriteSerializer.serialize({
+                obj: {
+                    id: doc._uuid,
+                    request: {
+                        id: userRequestId,
+                        method,
+                        url: `/${base_version}/${resourceType}/${doc.id}`
+                    }
+                },
+                SerializerClass: BundleEntryWriteSerializer
+            });
+            delete doc._id;
+            const historyResource = { id, resource: doc, request };
 
             // stamped once here (Mongo Date, ms precision) so retries of this bulk op reuse the same value
             historyResource._recorded = new Date();

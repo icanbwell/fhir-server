@@ -8,7 +8,7 @@ const { FhirResourceWriteNormalizeSerializer } = require('../../../fhir/fhirReso
 const { logInfo } = require('../../common/logging');
 const { recordGroupMemberRemoveByEntity, GROUP_MEMBER_REMOVE_BY_ENTITY_OUTCOME } = require('../../../utils/metrics');
 const { isRemoveByEntityOp, resolveRemoveByEntityOps } = require('./embeddedMemberRemoveByEntity');
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../../utils/copyDocument');
 
 /**
  * Strategy for handling Group.member PATCH operations
@@ -156,7 +156,7 @@ class GroupMemberPatchStrategy {
             notFoundOpsCount
         } = resolveRemoveByEntityOps({
             patchContent,
-            group: FhirResourceWriteNormalizeSerializer.serialize({ obj: deepcopy(foundResource) }),
+            group: FhirResourceWriteNormalizeSerializer.serialize({ obj: copyDocument(foundResource) }),
             storedMembers: foundResource.member,
             sourceAssigningAuthority: foundResource._sourceAssigningAuthority
         });

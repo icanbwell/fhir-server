@@ -1,4 +1,4 @@
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../../../utils/copyDocument');
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { Base64DataManager } = require('../../../../dataLayer/base64DataManager');
 const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAttachmentManager');
@@ -140,7 +140,7 @@ class CreateResponder extends WriteResponder {
         // are not read back from GridFS (the id, version and location stay on the resource).
         const returnsMinimal = context.requestInfo?.headers?.prefer === 'return=minimal';
         const withGridFsData = returnsMinimal
-            ? deepcopy(items[0].candidate)
+            ? copyDocument(items[0].candidate)
             : await this.restoreGridFsData(items[0].candidate);
         const document = await this.base64DataManager.transformAsync(
             withGridFsData,
@@ -161,7 +161,7 @@ class CreateResponder extends WriteResponder {
     async restoreGridFsData (candidate) {
         try {
             return await this.databaseAttachmentManager.transformAttachments(
-                deepcopy(candidate),
+                copyDocument(candidate),
                 GRIDFS.RETRIEVE
             );
         } catch (error) {
@@ -171,7 +171,7 @@ class CreateResponder extends WriteResponder {
                 error: error.message,
                 source: 'CreateResponder toResponse'
             });
-            return deepcopy(candidate);
+            return copyDocument(candidate);
         }
     }
 

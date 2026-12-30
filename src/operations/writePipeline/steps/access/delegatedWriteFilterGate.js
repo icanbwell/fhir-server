@@ -1,4 +1,4 @@
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../../../utils/copyDocument');
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { DelegatedAccessRulesManager } = require('../../../../utils/delegatedAccessRulesManager');
 const { allowDecision } = require('../../../../utils/delegatedAccessDecision');
@@ -66,7 +66,7 @@ class DelegatedWriteFilterGate {
         }
         const readable = needsRootColumns
             ? FhirResourceWriteSerializer.serialize({
-                obj: deepcopy(resource),
+                obj: copyDocument(resource),
                 context: { enrich: [WRITE_ENRICHMENT.ROOT_COLUMNS] }
             })
             : resource;
@@ -128,7 +128,7 @@ class DelegatedWriteFilterGate {
             return patientValueOf(reference.reference);
         }
         const enriched = enrichReference({
-            reference: deepcopy(reference),
+            reference: copyDocument(reference),
             sourceAssigningAuthority: authority
         });
         return patientValueOf(enriched._uuid);

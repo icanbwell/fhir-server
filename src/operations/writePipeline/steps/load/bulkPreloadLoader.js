@@ -1,4 +1,4 @@
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../../../utils/copyDocument');
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { DatabaseBulkLoader } = require('../../../../dataLayer/databaseBulkLoader');
 const { DatabaseQueryFactory } = require('../../../../dataLayer/databaseQueryFactory');
@@ -51,7 +51,7 @@ class BulkPreloadLoader {
         const assignedStored = new Set();
         for (const item of items) {
             const stored = await this.findStoredAsync({ resource: item.incoming, requestId, base_version });
-            item.stored = stored && assignedStored.has(stored) ? deepcopy(stored) : stored;
+            item.stored = stored && assignedStored.has(stored) ? copyDocument(stored) : stored;
             if (stored) {
                 assignedStored.add(stored);
             }

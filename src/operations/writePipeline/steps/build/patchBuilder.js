@@ -1,5 +1,5 @@
-const deepcopy = require('deepcopy');
-const { validate } = require('fast-json-patch');
+const { copyDocument } = require('../../../../utils/copyDocument');
+const { applyPatch, deepClone, JsonPatchError } = require('fast-json-patch');
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const {
     SensitivityLabelOptions,
@@ -216,13 +216,40 @@ class PatchBuilder {
      */
     async hydrateStoredAsync ({ stored, effectivePatch, requestInfo }) {
         const hydrated = await this.databaseAttachmentManager.transformAttachments(
-            deepcopy(stored), RETRIEVE, effectivePatch
+            copyDocument(stored), RETRIEVE, effectivePatch
         );
         return await this.base64DataManager.transformAsync(hydrated, BLOB_OP.RETRIEVE, requestInfo);
     }
 
     /**
-     * Validates the patch against the hydrated document, throwing a `BadRequestError` with the
+     * Returns the error of the first operation that is malformed or cannot be applied to the
+     * normalized hydrated document, or null when the whole patch applies. It does what `validate`
+     * of `fast-json-patch` does, without the second copy of the document that `validate` makes: the
+     * patch is tried on the normalized copy, which nothing else uses. As in the JSON copy of
+     * `validate`, `meta.lastUpdated` is a string there. Any other error is thrown.
+     * @param {Object} params
+     * @param {Object} params.hydrated not changed
+     * @param {Object[]} params.effectivePatch not changed
+     * @returns {JsonPatchError|null}
+     */
+    patchErrorOf ({ hydrated, effectivePatch }) {
+        const document = FhirResourceWriteNormalizeSerializer.serialize({ obj: copyDocument(hydrated) });
+        if (document.meta?.lastUpdated) {
+            document.meta.lastUpdated = deepClone(document.meta.lastUpdated);
+        }
+        try {
+            applyPatch(document, deepClone(effectivePatch), true);
+            return null;
+        } catch (error) {
+            if (error instanceof JsonPatchError) {
+                return error;
+            }
+            throw error;
+        }
+    }
+
+    /**
+     * Checks that the patch applies to the hydrated document, throwing a `BadRequestError` with the
      * first error, then applies it to a copy, reverts the fields a write may not change when the
      * document has `meta` and runs the root step on it. Returns the patched document, which still
      * has any field FHIR does not define, so the schema check sees it.
@@ -232,19 +259,13 @@ class PatchBuilder {
      * @returns {Promise<Object>}
      */
     async applyPatchAsync ({ hydrated, effectivePatch, requestInfo }) {
-        const errors = validate(
-            effectivePatch,
-            FhirResourceWriteNormalizeSerializer.serialize({ obj: deepcopy(hydrated) })
-        );
-        if (errors) {
-            const error = Array.isArray(errors) && errors.length && errors.find(e => !!e)
-                ? errors.find(e => !!e)
-                : errors;
-            throw new BadRequestError(error);
+        const patchError = this.patchErrorOf({ hydrated, effectivePatch });
+        if (patchError) {
+            throw new BadRequestError(patchError);
         }
         const resource = this.resourceMerger.fastApplyPatch({
-            currentResource: deepcopy(hydrated),
-            patchContent: deepcopy(effectivePatch)
+            currentResource: copyDocument(hydrated),
+            patchContent: copyDocument(effectivePatch)
         });
         const sensitivityLabelOptions = SensitivityLabelOptions.fromRequestInfo(requestInfo);
         if (hydrated.meta) {
@@ -300,7 +321,7 @@ class PatchBuilder {
      * @returns {Promise<WriteFailure|null>}
      */
     async schemaFailureAsync ({ stored, resource, requestInfo }) {
-        const resourceToValidate = deepcopy(resource);
+        const resourceToValidate = copyDocument(resource);
         removeUnderscoreFieldsRecursive(resourceToValidate);
         delete resourceToValidate.meta?.lastUpdated;
         const operationOutcome = validateResource({
@@ -335,7 +356,7 @@ class PatchBuilder {
      * @returns {Promise<Object[]>}
      */
     async appliedPatchAsync ({ hydrated, resource }) {
-        const mergedObject = deepcopy(resource);
+        const mergedObject = copyDocument(resource);
         FhirResourceWriteNormalizeSerializer.serialize({ obj: hydrated });
         FhirResourceWriteNormalizeSerializer.serialize({ obj: mergedObject });
         return this.resourceMerger.compareObjects({ currentObject: hydrated, mergedObject });
