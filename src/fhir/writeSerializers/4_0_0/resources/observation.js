@@ -223,8 +223,8 @@ class ObservationSerializer extends BaseSerializer {
             }
             return this.#configCache['effectiveTiming'];
         },
-        effectiveInstant: null,
-        issued: null,
+        effectiveInstant: () => ({ serializeFunction: 'serializeInstant' }),
+        issued: () => ({ serializeFunction: 'serializeInstant' }),
         performer: () => {
             if (!this.#configCache['performer']) {
                 if (!ReferenceSerializer) {
@@ -634,8 +634,8 @@ class ObservationSerializer extends BaseSerializer {
             }
             return this.#configCache['effectiveTiming'];
         },
-        effectiveInstant: null,
-        issued: null,
+        effectiveInstant: () => ({ serializeFunction: 'serializeInstant' }),
+        issued: () => ({ serializeFunction: 'serializeInstant' }),
         performer: () => {
             if (!this.#configCache['performer']) {
                 if (!ReferenceSerializer) {

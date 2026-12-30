@@ -1,6 +1,7 @@
 const { commonBeforeEach, commonAfterEach, getHeaders, createTestRequest, getTestContainer } = require('../common');
 const { describe, beforeEach, afterEach, test, expect, jest } = require('@jest/globals');
 const { MockK8sClient } = require('./mocks/k8sClient');
+const { generateUUIDv5 } = require('../../../utils/uid.util');
 
 describe('ExportStatus stored document', () => {
     beforeEach(async () => {
@@ -117,6 +118,75 @@ describe('ExportStatus stored document', () => {
         const after = await collection.findOne({ _uuid: exportStatusId });
         expect(after.status).toStrictEqual('in-progress');
         expect(after.meta.source).toStrictEqual(before.meta.source);
+    });
+
+    test('an admin update returns the coding ids, and sent again without them writes no new version', async () => {
+        const savedCodingIdResources = process.env.PRE_SAVE_CODING_ID_UPDATE_RESOURCES;
+        process.env.PRE_SAVE_CODING_ID_UPDATE_RESOURCES = 'ExportStatus';
+        try {
+            const { request, exportStatusId, collection } = await createExport();
+            const before = await collection.findOne({ _uuid: exportStatusId });
+            const putAsync = () =>
+                request
+                    .put(`/admin/ExportStatus/${exportStatusId}`)
+                    .set(getHeaders('admin/*.* user/*.* access/*.*'))
+                    .send({
+                        resourceType: 'ExportStatus',
+                        id: exportStatusId,
+                        meta: {
+                            source: before.meta.source,
+                            security: [
+                                ...before.meta.security.map(({ system, code }) => ({ system, code })),
+                                { system: 'https://www.icanbwell.com/vendor', code: 'synthetic-vendor' }
+                            ]
+                        },
+                        status: 'in-progress'
+                    })
+                    .expect(200);
+
+            const firstResponse = await putAsync();
+            const updated = await collection.findOne({ _uuid: exportStatusId });
+            await putAsync();
+
+            expect(firstResponse.body.meta.security.map(({ code }) => code)).toContain('synthetic-vendor');
+            for (const { system, code, id } of firstResponse.body.meta.security) {
+                expect(id).toStrictEqual(generateUUIDv5(`${system}|${code}`));
+            }
+            expect(updated.meta.versionId).toStrictEqual('2');
+            expect(await collection.findOne({ _uuid: exportStatusId })).toStrictEqual(updated);
+        } finally {
+            if (savedCodingIdResources === undefined) {
+                delete process.env.PRE_SAVE_CODING_ID_UPDATE_RESOURCES;
+            } else {
+                process.env.PRE_SAVE_CODING_ID_UPDATE_RESOURCES = savedCodingIdResources;
+            }
+        }
+    });
+
+    test('an unchanged admin update that sends an instant extension value again writes no new version', async () => {
+        const { request, exportStatusId, collection } = await createExport();
+        const before = await collection.findOne({ _uuid: exportStatusId });
+        const putAsync = () =>
+            request
+                .put(`/admin/ExportStatus/${exportStatusId}`)
+                .set(getHeaders('admin/*.* user/*.* access/*.*'))
+                .send({
+                    resourceType: 'ExportStatus',
+                    id: exportStatusId,
+                    meta: { source: before.meta.source, security: before.meta.security },
+                    status: 'in-progress',
+                    extension: [
+                        { url: 'http://example.com/checked', valueInstant: '2020-01-01T00:00:00Z' }
+                    ]
+                })
+                .expect(200);
+
+        await putAsync();
+        await putAsync();
+
+        const after = await collection.findOne({ _uuid: exportStatusId });
+        expect(after.meta.versionId).toStrictEqual('2');
+        expect(after.extension[0].valueInstant).toStrictEqual(new Date('2020-01-01T00:00:00.000Z'));
     });
 
     test('admin search with _elements projects ExportStatus properties', async () => {

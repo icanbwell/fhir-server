@@ -94,7 +94,7 @@ class SubscriptionSerializer extends BaseSerializer {
             }
             return this.#configCache['contact'];
         },
-        end: null,
+        end: () => ({ serializeFunction: 'serializeInstant' }),
         reason: null,
         criteria: null,
         error: null,
@@ -189,7 +189,7 @@ class SubscriptionSerializer extends BaseSerializer {
             }
             return this.#configCache['contact'];
         },
-        end: null,
+        end: () => ({ serializeFunction: 'serializeInstant' }),
         reason: null,
         criteria: null,
         error: null,

@@ -32,7 +32,9 @@ class BaseSerializer {
     }
 
     /**
-     * Base serialize method that serializes an object based on the provided propertyToSerializerMap
+     * Base serialize method that serializes an object based on the provided propertyToSerializerMap.
+     * `context.convertProperty`, when set, is applied to each kept value before its serializer entry.
+     * A serializer entry also receives the object that holds the value, as `parent`.
      * @param {BaseFhirResourceSerializer} serializerClass
      * @param {Object} propertyToSerializerMap
      * @param {*} obj
@@ -40,8 +42,9 @@ class BaseSerializer {
      * @param {Function} isEmpty
      */
     baseSerialize(serializerClass, propertyToSerializerMap, obj, context, isEmpty = this.isEmptyFunction) {
+        const convertProperty = context?.convertProperty;
         Object.keys(obj).forEach((propertyName) => {
-            const value = obj[propertyName];
+            let value = obj[propertyName];
             // Remove property if not defined in the serializer map
             if (!(propertyName in propertyToSerializerMap)) {
                 delete obj[propertyName];
@@ -54,6 +57,14 @@ class BaseSerializer {
                 return;
             }
 
+            if (convertProperty) {
+                const converted = convertProperty(propertyName, value);
+                if (converted !== value) {
+                    value = converted;
+                    obj[propertyName] = value;
+                }
+            }
+
             const propertyConfigFunc = propertyToSerializerMap[propertyName];
             if (!propertyConfigFunc) {
                 return;
@@ -62,6 +73,7 @@ class BaseSerializer {
             const propertyConfig = propertyConfigFunc();
             const serializedValue = serializerClass[propertyConfig.serializeFunction]({
                 obj: value,
+                parent: obj,
                 SerializerClass: propertyConfig.serializerClass,
                 context
             });

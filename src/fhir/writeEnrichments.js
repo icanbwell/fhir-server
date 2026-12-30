@@ -4,7 +4,8 @@
  */
 const WRITE_ENRICHMENT = Object.freeze({
     REFERENCES: 'references',
-    CODING_IDS: 'codingIds'
+    CODING_IDS: 'codingIds',
+    DATES: 'dates'
 });
 
 /**

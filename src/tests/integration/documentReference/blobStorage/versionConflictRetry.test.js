@@ -509,6 +509,47 @@ describe('DocumentReference attachments when a write loses a version conflict an
         expect(contentView(read)).toEqual(['e:Dx81920', 'f:Bx81920']);
     });
 
+    test('a $merge retried after a version conflict hands the post-save step and the store a document with Dates', async () => {
+        const request = createRequestWithFlag(true, createSharedMockClients());
+        const id = `retry-dates-${sequence}`;
+        await send(request.put(`/4_0_0/DocumentReference/${id}`)
+            .send(documentWith(id, [['a', 'A']])).set(getHeaders()));
+        const v1 = await readDocumentReferenceFromMongo(id);
+
+        const postSaveDocuments = [];
+        const postSaveProcessor = getTestContainer().postSaveProcessor;
+        const afterSaveAsync = postSaveProcessor.afterSaveAsync.bind(postSaveProcessor);
+        const afterSaveSpy = jest.spyOn(postSaveProcessor, 'afterSaveAsync').mockImplementation(async (args) => {
+            if (args.resourceType === 'DocumentReference' && args.doc.id === id) {
+                postSaveDocuments.push({ date: args.doc.date, lastUpdated: args.doc.meta.lastUpdated });
+            }
+            return afterSaveAsync(args);
+        });
+        const concurrent = commitBeforeNextBulkWrite(id, {
+            status: 'superseded', 'meta.versionId': String(Number(v1.meta.versionId) + 1)
+        });
+        let response;
+        try {
+            response = await send(request.post('/4_0_0/DocumentReference/$merge')
+                .send({ ...documentWith(id, [['a', 'A']]), date: '2026-01-02T08:34:05+05:30', description: 'written by X' })
+                .set(getHeaders()));
+        } finally {
+            concurrent.restore();
+            afterSaveSpy.mockRestore();
+        }
+
+        expect(concurrent.committed()).toBe(true);
+        expect(response.status).toBe(200);
+        expect(postSaveDocuments).toHaveLength(1);
+        expect(postSaveDocuments[0].date).toBeInstanceOf(Date);
+        expect(postSaveDocuments[0].date.toISOString()).toBe('2026-01-02T03:04:05.000Z');
+        expect(postSaveDocuments[0].lastUpdated).toBeInstanceOf(Date);
+        const written = await readDocumentReferenceFromMongo(id);
+        expect(written.description).toBe('written by X');
+        expect(written.date).toBeInstanceOf(Date);
+        expect(written.date.toISOString()).toBe('2026-01-02T03:04:05.000Z');
+    });
+
     // the global flag turned off after writing with it on, and no live bucket as in production: Y removes a, X sends
     // back the body it read (without data); X's retry must not need the live bucket
     test('global flag off without a live bucket: a $merge of the read body retried after a version conflict succeeds', async () => {

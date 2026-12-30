@@ -198,8 +198,8 @@ class AppointmentSerializer extends BaseSerializer {
             }
             return this.#configCache['supportingInformation'];
         },
-        start: null,
-        end: null,
+        start: () => ({ serializeFunction: 'serializeInstant' }),
+        end: () => ({ serializeFunction: 'serializeInstant' }),
         minutesDuration: null,
         slot: () => {
             if (!this.#configCache['slot']) {
@@ -429,8 +429,8 @@ class AppointmentSerializer extends BaseSerializer {
             }
             return this.#configCache['supportingInformation'];
         },
-        start: null,
-        end: null,
+        start: () => ({ serializeFunction: 'serializeInstant' }),
+        end: () => ({ serializeFunction: 'serializeInstant' }),
         minutesDuration: null,
         slot: () => {
             if (!this.#configCache['slot']) {

@@ -10,6 +10,8 @@ const { IMPORT_WRITE_PROFILE, IMPORT_TASK_WRITE_PROFILE } = require('./profile')
 const { ImportResponder } = require('./responder');
 const { ImportTaskFlushRejectedError } = require('./importTaskFlushRejectedError');
 const { ImportTaskAlreadyExistsError } = require('./importTaskAlreadyExistsError');
+const { FhirResourceWriteSerializer } = require('../../../../fhir/fhirResourceWriteSerializer');
+const { STORED_DOCUMENT_SERIALIZE_CONTEXT } = require('../../../../fhir/dates/dateSerializeContexts');
 
 const BASE_VERSION = '4_0_0';
 const PRECONDITION_FAILED_STATUS_CODE = 412;
@@ -88,7 +90,8 @@ class ImportTaskWriter {
      * Writes the Task against the stored Task the caller supplies, with no lookup of its own.
      * @param {import('../../../../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @param {Object} task the Task resource, as JSON, with its updated fields applied
-     * @param {Object|null} stored the stored Task, or null when the Task is new
+     * @param {Object|null} stored the stored Task as read from the database (serialized in place),
+     *   or null when the Task is new
      * @returns {Promise<{written: boolean, failure: Object|null, savedTask: Object|null}>}
      * @throws {ImportTaskFlushRejectedError} when the flush rejected the write
      */
@@ -122,7 +125,8 @@ class ImportTaskWriter {
      * @param {Object} profile
      * @param {import('../../../../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
      * @param {Object} task
-     * @param {Object|null} [stored] set on the item before the pipeline runs
+     * @param {Object|null} [stored] serialized in place as a stored document and set on the item
+     *   before the pipeline runs
      * @returns {Promise<{written: boolean, failure: Object|null, savedTask: Object|null}>}
      */
     async _writeAsync ({ profile, requestInfo, task, stored }) {
@@ -137,7 +141,10 @@ class ImportTaskWriter {
         delete incoming.meta?.versionId;
         const item = new WriteItem({ index: 0, incoming });
         if (stored !== undefined) {
-            item.stored = stored;
+            item.stored = FhirResourceWriteSerializer.serialize({
+                obj: stored,
+                context: STORED_DOCUMENT_SERIALIZE_CONTEXT
+            });
         }
         try {
             await this.writePipeline.processAsync({ profile, context, items: [item] });

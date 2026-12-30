@@ -229,6 +229,37 @@ describe('graphql/resolvers/custom/patient', () => {
             expect(patient.generalPractitioner).toEqual([]);
         });
 
+        test('sends a date-string copy to $merge and leaves the patient it returns unchanged', async () => {
+            const lastUpdated = new Date('2024-01-01T00:00:00.000Z');
+            const patient = {
+                resourceType: 'Patient',
+                id: 'p1',
+                meta: { versionId: '1', lastUpdated },
+                generalPractitioner: null,
+                unmappedField: 'kept'
+            };
+            mockContext.dataApi.getResourcesForMutation.mockResolvedValue([patient]);
+            mockContext.dataApi.getResources.mockResolvedValue([{ id: 'pr-2' }]);
+
+            try {
+                await patientResolvers.Mutation.updateGeneralPractitioner(
+                    null,
+                    { patientId: 'p1', practitionerId: 'pr-2', remove: false },
+                    mockContext,
+                    mockInfo
+                );
+            } catch (e) {
+                // expected
+            }
+
+            const [body] = mockContext.fhirRequestInfo.body;
+            expect(body).not.toBe(patient);
+            expect(body.meta.lastUpdated).toBe('2024-01-01T00:00:00.000Z');
+            expect(patient.meta.lastUpdated).toBe(lastUpdated);
+            expect(patient.unmappedField).toBe('kept');
+            expect(patient.generalPractitioner).toEqual([{ reference: 'Practitioner/pr-2' }]);
+        });
+
         test('returns patient unchanged when remove=true but generalPractitioner is null', async () => {
             const patient = {
                 id: 'p1',

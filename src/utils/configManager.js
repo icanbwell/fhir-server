@@ -956,16 +956,30 @@ class ConfigManager {
     }
 
     /**
+     * whether the write serializer selects date fields by their FHIR field type (instant) instead of
+     * the path rule of fhir/dates/pathDateRule
+     * @return {boolean}
+     */
+    get dateFieldsFromFieldTypes() {
+        return isTrue(env.DATE_FIELDS_FROM_FIELD_TYPES);
+    }
+
+    /**
      * returns list of resources for which Coding element's id needs to be updated in pre save.
-     * Adding 'Resource' to list enables it for all resources
-     * @return {string[]}
+     * Adding 'Resource' to list enables it for all resources.
+     * The write serializer reads this for every Coding, so the parsed list is kept until the env
+     * value changes.
+     * @return {readonly string[]}
      */
     get preSaveCodingIdUpdateResources() {
-        return (
-            (env.PRE_SAVE_CODING_ID_UPDATE_RESOURCES &&
-                env.PRE_SAVE_CODING_ID_UPDATE_RESOURCES.split(',').map((col) => col.trim())) ||
-            []
-        );
+        const raw = env.PRE_SAVE_CODING_ID_UPDATE_RESOURCES;
+        const cached = this._preSaveCodingIdUpdateResourcesCache;
+        if (cached && cached.raw === raw) {
+            return cached.list;
+        }
+        const list = Object.freeze(raw ? raw.split(',').map((col) => col.trim()) : []);
+        this._preSaveCodingIdUpdateResourcesCache = { raw, list };
+        return list;
     }
 
     /**

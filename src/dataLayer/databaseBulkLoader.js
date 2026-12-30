@@ -5,6 +5,7 @@ const { assertTypeEquals } = require('../utils/assertType');
 const { RethrownError } = require('../utils/rethrownError');
 const { RequestSpecificCache } = require('../utils/requestSpecificCache');
 const { FhirResourceWriteSerializer } = require('../fhir/fhirResourceWriteSerializer');
+const { STORED_DOCUMENT_SERIALIZE_CONTEXT } = require('../fhir/dates/dateSerializeContexts');
 
 /**
  * This class loads data from Mongo into memory and allows updates to this cache
@@ -115,7 +116,10 @@ class DatabaseBulkLoader {
              * @type {Resource[]|Object[]}
              */
             let foundResources = await cursor.toArrayAsync();
-            foundResources = FhirResourceWriteSerializer.serializeArray({obj: foundResources});
+            foundResources = FhirResourceWriteSerializer.serializeArray({
+                obj: foundResources,
+                context: STORED_DOCUMENT_SERIALIZE_CONTEXT
+            });
 
             return { resourceType, resources: foundResources };
         } catch (e) {

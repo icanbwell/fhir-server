@@ -3,6 +3,7 @@ const { RethrownError } = require('../utils/rethrownError');
 const { BadRequestError } = require('../utils/httpErrors');
 const { assertIsValid } = require('../utils/assertType');
 const { WRITE_ENRICHMENT, isWriteEnrichmentOn } = require('./writeEnrichments');
+const { DATE_FORM } = require('./dates/dateForm');
 
 // Lazy-load serializers to avoid circular dependency
 let serializerR4B;
@@ -53,12 +54,100 @@ function withSourceAssigningAuthority({ obj, resourceType, context }) {
 }
 
 /**
+ * When the caller asked for dates (`context.enrich` lists them) and gave no `context.dateForm`,
+ * returns the context with the string form; otherwise returns the context as it is.
+ * @param {Object} context
+ * @returns {Object}
+ */
+function withDefaultDateForm(context) {
+    if (!isWriteEnrichmentOn(context, WRITE_ENRICHMENT.DATES) || context.dateForm) {
+        return context;
+    }
+    return { ...context, dateForm: DATE_FORM.STRING };
+}
+
+/**
  * Base class for FHIR resource serializers
  * This abstract class provides common serialization logic that is shared across
  * Write, Read, and Normalize serializers
  */
 class BaseFhirResourceSerializer {
     static serializerMethod = null;
+
+    /**
+     * Returns the context for the walk of a resource that `serialize` or `serializeByResourceType`
+     * was called with. For the root resource it runs the root date step, adds the conversion that
+     * step returns as `convertProperty` and the resource's own `meta` as `rootMeta`, and marks the
+     * context `insideResource`. A resource nested in it (a contained resource, a Bundle entry) keeps
+     * the context of the root.
+     * @param {Object} params
+     * @param {Object} params.obj
+     * @param {string} params.resourceType
+     * @param {Object} params.context
+     * @returns {Object}
+     */
+    static enterResource({ obj, resourceType, context }) {
+        const contextWithAuthority = withSourceAssigningAuthority({ obj, resourceType, context });
+        if (contextWithAuthority.insideResource) {
+            return contextWithAuthority;
+        }
+        const rootContext = withDefaultDateForm(contextWithAuthority);
+        const convertProperty = this.serializeRootDates({ obj, context: rootContext });
+        return {
+            ...rootContext,
+            ...(convertProperty && { convertProperty }),
+            ...(obj.meta && { rootMeta: obj.meta }),
+            insideResource: true
+        };
+    }
+
+    /**
+     * Converts the root dates that are selected by path before the walk, and returns the conversion
+     * the walk runs on each property, if any. Does nothing here; the write serializer overrides it.
+     * @param {Object} params
+     * @param {Object} params.obj
+     * @param {Object} params.context
+     * @returns {(function(string, *): *)|undefined}
+     */
+    static serializeRootDates({ obj, context }) {
+        return undefined;
+    }
+
+    /**
+     * Serializes a value of an `instant` field. Returns it as it is here; the write serializer
+     * overrides it.
+     * @param {Object} params
+     * @param {*} params.obj
+     * @param {Object} params.context
+     * @returns {*}
+     */
+    static serializeInstant({ obj, context }) {
+        return obj;
+    }
+
+    /**
+     * Serializes `Meta.lastUpdated`. Returns it as it is here; the write serializer overrides it.
+     * @param {Object} params
+     * @param {*} params.obj
+     * @param {Object} params.parent the Meta that holds the value
+     * @param {Object} params.context
+     * @returns {*}
+     */
+    static serializeRootLastUpdated({ obj, parent, context }) {
+        return obj;
+    }
+
+    /**
+     * Serializes `_blobMeta.lastUpdated`. Returns it as it is here; the write serializer overrides
+     * it.
+     * @param {Object} params
+     * @param {*} params.obj
+     * @param {Object} params.context
+     * @returns {*}
+     */
+    static serializeBlobMetaLastUpdated({ obj, context }) {
+        return obj;
+    }
 
     /**
      * serializes a resource
@@ -73,7 +162,7 @@ class BaseFhirResourceSerializer {
     static serialize({ obj, SerializerClass, context = {} }) {
         if (!obj) return obj;
         if (!SerializerClass) {
-            context = withSourceAssigningAuthority({ obj, resourceType: obj.resourceType, context });
+            context = this.enterResource({ obj, resourceType: obj.resourceType, context });
         }
 
         try {
@@ -121,7 +210,7 @@ class BaseFhirResourceSerializer {
      */
     static serializeByResourceType({ obj, resourceType, context = {} }) {
         if (!obj) return obj;
-        context = withSourceAssigningAuthority({ obj, resourceType, context });
+        context = this.enterResource({ obj, resourceType, context });
         try {
             const serializer = getSerializer(VERSIONS['4_0_0'], resourceType);
             // Add resourceType to context

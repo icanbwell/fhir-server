@@ -2,9 +2,7 @@ const carePlan1Resource = require('./fixtures/careplan1.json');
 
 const { commonBeforeEach, commonAfterEach, createTestRequest, getTestContainer, getTestRequestInfo } = require('../../../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
-const { PreSaveManager } = require('../../../../../preSaveHandlers/preSave');
 const deepcopy = require('deepcopy');
-const { assertTypeEquals } = require('../../../../../utils/assertType');
 const activityDetails0String = '2023-10-06';
 const activityDetails1StartDate = 'Jan 1, 2023';
 const activityDetails1EndDate = '02/28/2023';
@@ -23,26 +21,33 @@ describe('PreSave Date Tests', () => {
 
     describe('PreSave date with valid and invalid tests', () => {
         const base_version = '4_0_0';
-        test('PreSave date formatted as dates', async () => {
+        test('Only date fields the date rule selects are stored as dates', async () => {
             await createTestRequest();
             /**
              * @type {SimpleContainer}
              */
             const container = getTestContainer();
-            /**
-             * @type {PreSaveManager}
-             */
-            const preSaveManager = container.preSaveManager;
-            assertTypeEquals(preSaveManager, PreSaveManager);
-            const requestInfo = getTestRequestInfo({ requestId: '1234' });
+            const requestId = '1234';
+            const requestInfo = getTestRequestInfo({ requestId });
             const resource = deepcopy(carePlan1Resource);
-            const newResource = await preSaveManager.preSaveAsync({ base_version, requestInfo, resource });
-            expect(newResource.activity[0].detail.scheduledString).toEqual(activityDetails0String);
-            expect(newResource.activity[1].detail.scheduledPeriod.start).toEqual(activityDetails1StartDate);
-            expect(newResource.activity[1].detail.scheduledPeriod.end).toEqual(activityDetails1EndDate);
-            expect(newResource.activity[2].detail.scheduledString).toEqual(activityDetails2String);
-            expect(newResource.meta.lastUpdated).toEqual(metaLastUpdatedDate);
-            expect(newResource.created).toEqual(badDate);
+            delete resource._id;
+
+            await container.fastDatabaseBulkInserter.insertOneAsync({
+                requestInfo,
+                resourceType: 'CarePlan',
+                doc: resource
+            });
+            await container.fastDatabaseBulkInserter.executeAsync({ requestInfo, base_version });
+            await container.postRequestProcessor.waitTillDoneAsync({ requestId });
+
+            const db = await container.mongoDatabaseManager.getClientDbAsync();
+            const storedResource = await db.collection('CarePlan_4_0_0').findOne({ id: carePlan1Resource.id });
+            expect(storedResource.activity[0].detail.scheduledString).toEqual(activityDetails0String);
+            expect(storedResource.activity[1].detail.scheduledPeriod.start).toEqual(activityDetails1StartDate);
+            expect(storedResource.activity[1].detail.scheduledPeriod.end).toEqual(activityDetails1EndDate);
+            expect(storedResource.activity[2].detail.scheduledString).toEqual(activityDetails2String);
+            expect(storedResource.meta.lastUpdated).toEqual(metaLastUpdatedDate);
+            expect(storedResource.created).toEqual(badDate);
         });
     });
 });

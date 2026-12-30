@@ -37,7 +37,7 @@ class SubscriptionStatusNotificationEventSerializer extends BaseSerializer {
             return this.#configCache['modifierExtension'];
         },
         eventNumber: null,
-        timestamp: null,
+        timestamp: () => ({ serializeFunction: 'serializeInstant' }),
         focus: () => {
             if (!this.#configCache['focus']) {
                 if (!ReferenceSerializer) {

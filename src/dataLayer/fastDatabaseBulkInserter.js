@@ -17,6 +17,7 @@ const BundleEntryWriteSerializer = require('../fhir/writeSerializers/4_0_0/backb
 
 const { handleClickHouseGroupPreSave } = require('../utils/clickHouseGroupPreSave');
 const { FhirResourceWriteSerializer } = require('../fhir/fhirResourceWriteSerializer');
+const { STORAGE_DATES_SERIALIZE_CONTEXT } = require('../fhir/dates/dateSerializeContexts');
 const { CustomTracer } = require('../utils/customTracer');
 
 const FALLBACK_WRITE_FAILED_REASON = 'mongo_write_failed';
@@ -843,7 +844,9 @@ class FastDatabaseBulkInserter {
 
     /**
      * Run bulk operations for collection of resourceType.
-     * Delegates to the first matching BulkWriteExecutor.
+     * Delegates to the first matching BulkWriteExecutor, after the date fields of every operation's
+     * resource are turned into Dates in place (access log operations are not FHIR resources and are
+     * left as they are).
      * @param {string} base_version
      * @param {FhirRequestInfo} requestInfo
      * @param {string} resourceType
@@ -872,6 +875,9 @@ class FastDatabaseBulkInserter {
             throw new Error(
                 `No BulkWriteExecutor registered for resourceType=${resourceType}. Available: ${available}`
             );
+        }
+        if (!isAccessLogOperation && !useHistoryCollection) {
+            this.serializeDatesForStorage(operations);
         }
         // Kafka-only history: produce first and write to MongoDB only what Kafka did not accept, so a
         // Kafka outage loses no history. The producer never throws.
@@ -908,6 +914,22 @@ class FastDatabaseBulkInserter {
             });
         }
         return result;
+    }
+
+    /**
+     * Turns the date fields of each operation's resource into Dates, in place, with the write
+     * serializer in the date form. Not called for history operations: a history document holds a
+     * copy of a resource that was already converted when it was written, or of a stored document.
+     * @param {BulkInsertUpdateEntry[]} operations
+     * @returns {void}
+     */
+    serializeDatesForStorage (operations) {
+        for (const operation of operations) {
+            FhirResourceWriteSerializer.serialize({
+                obj: operation.resource,
+                context: STORAGE_DATES_SERIALIZE_CONTEXT
+            });
+        }
     }
 
     /**

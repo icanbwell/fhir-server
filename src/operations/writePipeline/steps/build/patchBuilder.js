@@ -3,7 +3,6 @@ const { validate } = require('fast-json-patch');
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { PreSaveManager } = require('../../../../preSaveHandlers/preSave');
 const { PreSaveOptions } = require('../../../../preSaveHandlers/preSaveOptions');
-const { DateColumnHandler } = require('../../../../preSaveHandlers/handlers/dateColumnHandler');
 const { ResourceMerger } = require('../../../common/resourceMerger');
 const { GroupMemberMerger } = require('../../../common/groupMemberMerger');
 const { unchangedStoredEntries } = require('../../../common/groupMemberDedupe');
@@ -251,8 +250,9 @@ class PatchBuilder {
      * Gives every reference of the patched document its `_uuid`, `_sourceId` and
      * `_sourceAssigningAuthority` again, so a reference the patch changed has the `_uuid` of its
      * new value, then keeps one entry per member of an embedded Group, where an entry the patch
-     * added or changed wins over a stored one. Only the references are enriched here: the rest of
-     * the write serialization happens once the document is built.
+     * added or changed wins over a stored one. Only the references are enriched and the dates put
+     * in the string form here: the rest of the write serialization happens once the document is
+     * built.
      * @param {Object} hydrated
      * @param {Object} resource the patched document
      * @param {import('../../../../utils/fhirRequestInfo').FhirRequestInfo} requestInfo
@@ -261,7 +261,7 @@ class PatchBuilder {
     enrichAndMergeMembers ({ hydrated, resource, requestInfo }) {
         const enriched = FhirResourceWriteSerializer.serialize({
             obj: resource,
-            context: { enrich: [WRITE_ENRICHMENT.REFERENCES] }
+            context: { enrich: [WRITE_ENRICHMENT.REFERENCES, WRITE_ENRICHMENT.DATES] }
         });
         return this.groupMemberMerger.mergeMembers({
             resource: enriched,
@@ -271,8 +271,8 @@ class PatchBuilder {
     }
 
     /**
-     * Checks a copy of the patched document, with its `_` fields removed, its dates as strings and
-     * no `meta.lastUpdated`, against the FHIR schema, as the old PATCH path does before it
+     * Checks a copy of the patched document, with its `_` fields removed and no `meta.lastUpdated`,
+     * against the FHIR schema, as the old PATCH path does before it
      * normalizes the document. So a field the patch added that FHIR does not define is rejected
      * rather than dropped by the normalized copy `validateResult` checks, even when it is the
      * patch's only change. Records a schema validation failure and returns a `RESULT_VALIDATION`
@@ -283,11 +283,8 @@ class PatchBuilder {
      * @returns {Promise<WriteFailure|null>}
      */
     async schemaFailureAsync ({ stored, resource, requestInfo }) {
-        let resourceToValidate = deepcopy(resource);
+        const resourceToValidate = deepcopy(resource);
         removeUnderscoreFieldsRecursive(resourceToValidate);
-        const dateColumnHandler = new DateColumnHandler();
-        dateColumnHandler.setFlag(true);
-        resourceToValidate = await dateColumnHandler.preSaveAsync({ resource: resourceToValidate });
         delete resourceToValidate.meta?.lastUpdated;
         const operationOutcome = validateResource({
             resourceBody: resourceToValidate,
@@ -312,18 +309,16 @@ class PatchBuilder {
 
     /**
      * Returns the JSON Patch operations that turn the hydrated stored document into the patched
-     * one, with dates on both sides as strings and both normalize-serialized. Converts the dates
-     * of the hydrated copy in place; the patched document is not modified.
+     * one, both normalize-serialized. Both hold their dates as strings, except the root
+     * `meta.lastUpdated`: a `Date` on both, equal but not the same object, so the diff of it is
+     * dropped (`ResourceMerger.compareObjects`). Normalizes the hydrated copy in place; the
+     * patched document is not modified.
      * @param {Object} hydrated
      * @param {Object} resource
      * @returns {Promise<Object[]>}
      */
     async appliedPatchAsync ({ hydrated, resource }) {
-        const dateColumnHandler = new DateColumnHandler();
-        dateColumnHandler.setFlag(true);
-        await dateColumnHandler.preSaveAsync({ resource: hydrated });
         const mergedObject = deepcopy(resource);
-        await dateColumnHandler.preSaveAsync({ resource: mergedObject });
         FhirResourceWriteNormalizeSerializer.serialize({ obj: hydrated });
         FhirResourceWriteNormalizeSerializer.serialize({ obj: mergedObject });
         return this.resourceMerger.compareObjects({ currentObject: hydrated, mergedObject });

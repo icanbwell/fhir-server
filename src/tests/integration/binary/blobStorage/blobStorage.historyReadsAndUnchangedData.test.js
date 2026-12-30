@@ -210,6 +210,7 @@ describe('Binary base64 S3 offload — write paths', () => {
             const doc = await readBinaryFromMongo(container, id);
             expect(doc.contentType).toBe('application/xml');
             expect(doc.meta.versionId).toBe('2');
+            expect(doc._blobMeta.lastUpdated).toBeInstanceOf(Date);
             expect(liveKeyOf(doc)).toBe(seededKey);
             expect(uploadSpy).not.toHaveBeenCalled();
             expect(liveClient.uploadedData[seededKey]).toBe(LARGE_DATA);

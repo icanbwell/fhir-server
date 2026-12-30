@@ -87,13 +87,12 @@ class SmartMergeBuilder {
 
     /**
      * Builds the item's new document and sets `candidate` and `writeMode`; returns a failure, or
-     * null. It first converts a non-string `meta.lastUpdated` on the body to an ISO string.
+     * null.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @returns {Promise<WriteFailure|null>}
      */
     async buildAsync ({ item, context }) {
-        this.convertLastUpdatedToIsoString(item.incoming);
         if (item.stored && item.stored.meta && item.incoming.resourceType !== 'AuditEvent') {
             return await this.buildFromStoredAsync({ item, context });
         }
@@ -102,26 +101,17 @@ class SmartMergeBuilder {
     }
 
     /**
-     * Converts a non-string `meta.lastUpdated` on the resource to an ISO string, in place.
-     * @param {Object} resource
-     * @returns {void}
-     */
-    convertLastUpdatedToIsoString (resource) {
-        if (resource.meta && resource.meta.lastUpdated && typeof resource.meta.lastUpdated !== 'string') {
-            resource.meta.lastUpdated = new Date(resource.meta.lastUpdated).toISOString();
-        }
-    }
-
-    /**
      * Runs preSave on the stored document and gives its references their `_uuid`, `_sourceId` and
      * `_sourceAssigningAuthority` (dropping the extensions that carried them), so a stored reference
-     * equals the same reference in the body, merges the entries of a member the stored Group lists
-     * more than once (every stored entry is an older entry, so none counts toward the per-member
-     * entry limit), then merges the body into it with `ResourceMerger.fastMergeResourceAsync`.
-     * Merging the stored entries first keeps a body that changes nothing else equal to the stored
-     * Group, so it writes nothing. Sets `candidate` to the merged document, or null when nothing
-     * changed, and sets `writeMode` to 'update'. Returns a `BUILD` failure, without merging, when
-     * the body sends members for a Group whose members are kept outside the document.
+     * equals the same reference in the body. The stored document is already loaded with its dates
+     * in the string form, so they are not converted again. It then merges the
+     * entries of a member the stored Group lists more than once (every stored entry is an older
+     * entry, so none counts toward the per-member entry limit), then merges the body into it with
+     * `ResourceMerger.fastMergeResourceAsync`. Merging the stored entries first keeps a body that
+     * changes nothing else equal to the stored Group, so it writes nothing. Sets `candidate` to the
+     * merged document, or null when nothing changed, and sets `writeMode` to 'update'. Returns a
+     * `BUILD` failure, without merging, when the body sends members for a Group whose members are
+     * kept outside the document.
      * @param {WriteItem} item
      * @param {WriteContext} context
      * @returns {Promise<WriteFailure|null>}

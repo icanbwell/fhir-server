@@ -115,7 +115,7 @@ describe('BaseFhirResourceSerializer', () => {
 
             const result = TestSerializer.serialize({ obj });
 
-            expect(mockSerializerR4B.patientSerializer.serialize).toHaveBeenCalledWith(obj, { resourceType: 'Patient' });
+            expect(mockSerializerR4B.patientSerializer.serialize).toHaveBeenCalledWith(obj, { resourceType: 'Patient', insideResource: true });
             expect(result).toEqual({ done: true });
         });
 
@@ -183,7 +183,7 @@ describe('BaseFhirResourceSerializer', () => {
 
             const result = TestSerializer.serializeByResourceType({ obj, resourceType: 'Observation' });
 
-            expect(mockSerializerR4B.observationSerializer.serialize).toHaveBeenCalledWith(obj, { resourceType: 'Observation' });
+            expect(mockSerializerR4B.observationSerializer.serialize).toHaveBeenCalledWith(obj, { resourceType: 'Observation', insideResource: true });
             expect(result).toEqual({ typed: true });
         });
 
@@ -199,7 +199,7 @@ describe('BaseFhirResourceSerializer', () => {
 
             expect(mockSerializerR4B.patientSerializer.serialize).toHaveBeenCalledWith(
                 { id: '12' },
-                { user: 'admin', resourceType: 'Patient' }
+                { user: 'admin', resourceType: 'Patient', insideResource: true }
             );
         });
 

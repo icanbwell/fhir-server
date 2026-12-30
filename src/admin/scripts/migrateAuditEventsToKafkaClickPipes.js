@@ -354,9 +354,9 @@ async function main() {
         logInfo('Connected to MongoDB', { db: auditDb.databaseName });
 
         const collection = auditDb.collection(options.collection);
-        // `recorded` is stored as a native Date (see DateColumnHandler in the
-        // preSave pipeline), so --start-from is compared against a Date, not
-        // a string.
+        // `recorded` is stored as a native Date (the write serializer converts
+        // the dates before the write), so --start-from is compared against a
+        // Date, not a string.
         const filter = options.startFrom ? { recorded: { $gte: options.startFrom } } : {};
         // Sort ascending on `recorded` (with `_id` as a stable tiebreaker for ties)
         // so the oldest events are evacuated first. Re-runs after a crash pick up

@@ -45,7 +45,7 @@ class BundleSerializer extends BaseSerializer {
             return this.#configCache['identifier'];
         },
         type: null,
-        timestamp: null,
+        timestamp: () => ({ serializeFunction: 'serializeInstant' }),
         total: null,
         link: () => {
             if (!this.#configCache['link']) {
@@ -115,7 +115,7 @@ class BundleSerializer extends BaseSerializer {
             return this.#configCache['identifier'];
         },
         type: null,
-        timestamp: null,
+        timestamp: () => ({ serializeFunction: 'serializeInstant' }),
         total: null,
         link: () => {
             if (!this.#configCache['link']) {

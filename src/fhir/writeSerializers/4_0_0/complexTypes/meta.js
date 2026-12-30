@@ -25,7 +25,7 @@ class MetaSerializer extends BaseSerializer {
             return this.#configCache['extension'];
         },
         versionId: null,
-        lastUpdated: null,
+        lastUpdated: () => ({ serializeFunction: 'serializeRootLastUpdated' }),
         source: null,
         profile: () => {
             // No serializer class needed for primitive lists

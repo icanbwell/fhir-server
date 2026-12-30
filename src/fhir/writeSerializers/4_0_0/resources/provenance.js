@@ -114,7 +114,7 @@ class ProvenanceSerializer extends BaseSerializer {
             return this.#configCache['occurredPeriod'];
         },
         occurredDateTime: null,
-        recorded: null,
+        recorded: () => ({ serializeFunction: 'serializeInstant' }),
         policy: () => {
             // No serializer class needed for primitive lists
             return {
@@ -284,7 +284,7 @@ class ProvenanceSerializer extends BaseSerializer {
             return this.#configCache['occurredPeriod'];
         },
         occurredDateTime: null,
-        recorded: null,
+        recorded: () => ({ serializeFunction: 'serializeInstant' }),
         policy: () => {
             // No serializer class needed for primitive lists
             return {
