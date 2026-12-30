@@ -122,6 +122,40 @@ module.exports.commonAfterEach = async () => {
 };
 
 /**
+ * Stores an empty Person for each id, so that a patient token carrying that id can authenticate.
+ * It links to no Patient and has its own tenant tag and source id, so it adds nothing to what the
+ * test stores itself.
+ * @param {...string} personIds the `clientFhirPersonId` values of the patient tokens
+ * @returns {Promise<void>}
+ */
+module.exports.createCallerPersonsAsync = async (...personIds) => {
+    const configManager = testContainer?.configManager ?? new ConfigManager();
+    const db = await new TestMongoDatabaseManager({ configManager }).getClientDbAsync();
+    for (const personId of personIds) {
+        const sourceId = `callerFixture-${personId}`;
+        await db.collection('Person_4_0_0').replaceOne(
+            { _uuid: personId },
+            {
+                resourceType: 'Person',
+                id: sourceId,
+                _uuid: personId,
+                _sourceId: sourceId,
+                _sourceAssigningAuthority: 'callerFixture',
+                meta: {
+                    versionId: '1',
+                    lastUpdated: new Date(),
+                    security: ['owner', 'access', 'sourceAssigningAuthority'].map((name) => ({
+                        system: `https://www.icanbwell.com/${name}`,
+                        code: 'callerFixture'
+                    }))
+                }
+            },
+            { upsert: true }
+        );
+    }
+};
+
+/**
  * @param {string} scope
  * @return {string}
  */

@@ -10,6 +10,7 @@ const expectedObservationBySourceAssigningAuthorityResources = require('./fixtur
 
 const {
     commonBeforeEach,
+    createCallerPersonsAsync,
     commonAfterEach,
     getHeaders,
     createTestRequest,
@@ -44,6 +45,7 @@ describe('Observation Tests', () => {
     let requestId;
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
         requestId = mockHttpContext();
     });
 

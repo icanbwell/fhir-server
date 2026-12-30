@@ -5,13 +5,14 @@ const observation1Resource = require('./fixtures/Observation/observation1.json')
 const expectedObservationResources = require('./fixtures/expected/expected_observation.json');
 const expectedObservationResourceWithCountAndNextUrlQuery = require('./fixtures/expected/expected_observation_count_and_next.json');
 
-const { commonBeforeEach, commonAfterEach, getHeaders, getHeadersWithAdmin, createTestRequest, getTestContainer } = require('../../common');
+const { commonBeforeEach, createCallerPersonsAsync, commonAfterEach, getHeaders, getHeadersWithAdmin, createTestRequest, getTestContainer } = require('../../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 const deepcopy = require('deepcopy');
 
 describe('Observation Tests', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
     });
 
     afterEach(async () => {

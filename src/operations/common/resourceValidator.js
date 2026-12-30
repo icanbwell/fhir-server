@@ -8,6 +8,7 @@ const { PatientFilterManager } = require('../../fhir/patientFilterManager');
 const { RemoteFhirValidator } = require('../../utils/remoteFhirValidator');
 const { RethrownError } = require('../../utils/rethrownError');
 const { ScopesManager } = require('../security/scopesManager');
+const { PatientWriteRestrictions } = require('../security/patientWriteRestrictions');
 const { FhirResourceSerializer } = require('../../fhir/fhirResourceSerializer');
 const { FhirResourceWriteSerializer } = require('../../fhir/fhirResourceWriteSerializer');
 const { ALL_WRITE_ENRICHMENTS } = require('../../fhir/writeEnrichments');
@@ -33,6 +34,7 @@ class ResourceValidator {
      * @param {DatabaseUpdateFactory} databaseUpdateFactory
      * @param {ScopesManager} scopesManager
      * @param {PatientFilterManager} patientFilterManager
+     * @param {PatientWriteRestrictions} patientWriteRestrictions
      */
     constructor (
         {
@@ -41,7 +43,8 @@ class ResourceValidator {
             databaseQueryFactory,
             databaseUpdateFactory,
             scopesManager,
-            patientFilterManager
+            patientFilterManager,
+            patientWriteRestrictions
         }
     ) {
         /**
@@ -73,6 +76,12 @@ class ResourceValidator {
          */
         this.scopesManager = scopesManager;
         assertTypeEquals(scopesManager, ScopesManager);
+
+        /**
+         * @type {PatientWriteRestrictions}
+         */
+        this.patientWriteRestrictions = patientWriteRestrictions;
+        assertTypeEquals(patientWriteRestrictions, PatientWriteRestrictions);
 
         /**
          * @type {PatientFilterManager}
@@ -479,6 +488,17 @@ class ResourceValidator {
                 base_version,
                 resourceObj,
                 accessRequested
+            });
+            if (validationOperationOutcome) {
+                validationStage = VALIDATION_STAGE.REFERENCE;
+            }
+        }
+        if (checkPatientReference && !validationOperationOutcome && validationContext !== PATH.VALIDATE) {
+            validationOperationOutcome = await this.patientWriteRestrictions.validateAsync({
+                resource: resourceObj || resourceToValidateJson,
+                currentResource,
+                requestInfo,
+                base_version
             });
             if (validationOperationOutcome) {
                 validationStage = VALIDATION_STAGE.REFERENCE;

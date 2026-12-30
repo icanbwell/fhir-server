@@ -39,6 +39,7 @@ const {
     DelegatedAccessScopeManager
 } = require('../../../operations/security/delegatedAccessScopeManager');
 const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
+const { CallerPersonLoader } = require('../../../utils/callerPersonLoader');
 const { DataSharingManager } = require('../../../operations/search/dataSharingManager');
 const {
     CompositionSectionFilterEnrichmentProvider
@@ -96,6 +97,15 @@ function createCursor(consentResources) {
         explainAsync: jest.fn().mockResolvedValue([]),
         toArrayAsync: jest.fn().mockResolvedValue(consentResources)
     };
+}
+
+/**
+ * A CallerPersonLoader that finds a Person for every caller
+ */
+function createCallerPersonLoader () {
+    const loader = Object.create(CallerPersonLoader.prototype);
+    loader.loadAsync = async () => ({});
+    return loader;
 }
 
 describe('Resource Authorization §10 — Delegated actor access', () => {
@@ -177,7 +187,8 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManagerForAuth
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManagerForAuth,
+                callerPersonLoader: createCallerPersonLoader()
             });
         });
 
@@ -189,9 +200,9 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             sub: 'subject-1'
         };
 
-        test('a valid RelatedPerson `act` claim sets userType=delegatedUser and actor on the context', () => {
+        test('a valid RelatedPerson `act` claim sets userType=delegatedUser and actor on the context', async () => {
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -216,9 +227,9 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             );
         });
 
-        test('`entitlements`, when present, become `purposeOfUse` on the context', () => {
+        test('`entitlements`, when present, become `purposeOfUse` on the context', async () => {
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -272,7 +283,7 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             );
         });
 
-        test('gated by configManager.enableDelegatedAccessDetection: `act` claim is ignored entirely when the flag is off', () => {
+        test('gated by configManager.enableDelegatedAccessDetection: `act` claim is ignored entirely when the flag is off', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', {
                 get: () => false,
                 configurable: true
@@ -282,11 +293,12 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             authService = new AuthService({
                 configManager: mockConfigManager,
                 wellKnownConfigurationManager: mockWellKnownConfigManager,
-                delegatedAccessRulesManager: mockDelegatedAccessRulesManagerForAuth
+                delegatedAccessRulesManager: mockDelegatedAccessRulesManagerForAuth,
+                callerPersonLoader: createCallerPersonLoader()
             });
 
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,
@@ -345,9 +357,9 @@ describe('Resource Authorization §10 — Delegated actor access', () => {
             });
         });
 
-        test('an Organization `act` claim sets userType=delegatedUser and actor on the context, same as RelatedPerson', () => {
+        test('an Organization `act` claim sets userType=delegatedUser and actor on the context, same as RelatedPerson', async () => {
             const done = jest.fn();
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'testuser',
                 subject: 'sub1',
                 isUser: true,

@@ -6,6 +6,7 @@ const { everythingBinarySourceIdsAsync, seedAsync } = require('./binaryEverythin
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 const {
     commonBeforeEach,
+    createCallerPersonsAsync,
     commonAfterEach,
     createTestRequest,
     getHeaders
@@ -14,6 +15,7 @@ const {
 describe('Binary patient $everything by securityContext', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('00000000-0000-4000-8000-000000000000');
     });
 
     afterEach(async () => {
