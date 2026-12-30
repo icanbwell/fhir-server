@@ -18,5 +18,11 @@
       "dataPath": "/content/[]/attachment/data",
       "blobMetaPath": "/content/[]/attachment/_blobMeta"
     }
+  ],
+  "Composition": [
+    {
+      "dataPath": "/section",
+      "blobMetaPath": "/_blobMeta"
+    }
   ]
 }
