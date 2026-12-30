@@ -21,6 +21,7 @@
 const { describe, test, expect, beforeEach, afterEach, jest: jestGlobal } = require('@jest/globals');
 const {
     commonBeforeEach,
+    createCallerPersonsAsync,
     commonAfterEach,
     getHeaders,
     getFullAccessToken,
@@ -87,6 +88,7 @@ describe('/mcp endpoint', () => {
 
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('mcp-t7-cms-person', 'mcp-t7b-cms-person');
     });
 
     test('search_patient tool returns the same Patient a REST search would return', async () => {

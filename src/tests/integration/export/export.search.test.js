@@ -9,7 +9,7 @@ const expectedExportStatusResponseList = require('./fixtures/expected/expected_e
 const deepcopy = require('deepcopy');
 const { generateUUID } = require('../../../../src/utils/uid.util');
 
-const { commonBeforeEach, commonAfterEach, getHeaders, createTestRequest, getTestContainer } = require('../common');
+const { commonBeforeEach, createCallerPersonsAsync, commonAfterEach, getHeaders, createTestRequest, getTestContainer } = require('../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 const { MockK8sClient } = require('./mocks/k8sClient');
 const { MockKafkaClient } = require('../mocks/mockKafkaClient');
@@ -20,6 +20,7 @@ describe('Export Tests', () => {
     beforeEach(async () => {
         process.env.ENABLE_BULK_EXPORT = '1';
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
     });
 
     afterEach(async () => {

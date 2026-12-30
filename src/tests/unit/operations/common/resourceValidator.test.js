@@ -20,6 +20,7 @@ jest.mock('../../../../operations/common/logging', () => ({
 }));
 
 const { ResourceValidator } = require('../../../../operations/common/resourceValidator');
+const { PatientWriteRestrictions } = require('../../../../operations/security/patientWriteRestrictions');
 const { ConfigManager } = require('../../../../utils/configManager');
 const { RemoteFhirValidator } = require('../../../../utils/remoteFhirValidator');
 const { DatabaseQueryFactory } = require('../../../../dataLayer/databaseQueryFactory');
@@ -49,6 +50,15 @@ jest.mock('../../../../operations/common/systemEventLogging', () => ({
     logSystemEventAsync: jest.fn()
 }));
 
+/**
+ * PatientWriteRestrictions that allow every write
+ */
+function createPatientWriteRestrictions () {
+    const restrictions = Object.create(PatientWriteRestrictions.prototype);
+    restrictions.validateAsync = async () => null;
+    return restrictions;
+}
+
 describe('ResourceValidator', () => {
     let resourceValidator;
     let mockConfigManager;
@@ -76,7 +86,8 @@ describe('ResourceValidator', () => {
             databaseQueryFactory: mockDatabaseQueryFactory,
             databaseUpdateFactory: mockDatabaseUpdateFactory,
             scopesManager: mockScopesManager,
-            patientFilterManager: mockPatientFilterManager
+            patientFilterManager: mockPatientFilterManager,
+            patientWriteRestrictions: createPatientWriteRestrictions()
         });
     });
 
@@ -283,7 +294,8 @@ describe('ResourceValidator', () => {
                 databaseQueryFactory: mockDatabaseQueryFactory,
                 databaseUpdateFactory: mockDatabaseUpdateFactory,
                 scopesManager: realScopesManager,
-                patientFilterManager: mockPatientFilterManager
+                patientFilterManager: mockPatientFilterManager,
+                patientWriteRestrictions: createPatientWriteRestrictions()
             });
         });
 

@@ -24,6 +24,7 @@ const subscriptionQuery = fs.readFileSync(path.resolve(__dirname, './fixtures/qu
 
 const {
     commonBeforeEach,
+    createCallerPersonsAsync,
     commonAfterEach,
     getHeaders,
     createTestRequest,
@@ -34,6 +35,7 @@ const {describe, beforeEach, afterEach, test, expect} = require('@jest/globals')
 describe('GraphQL Subscription Tests', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('xyz');
     });
 
     afterEach(async () => {

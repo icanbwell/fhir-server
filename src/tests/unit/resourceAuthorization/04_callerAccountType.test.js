@@ -41,6 +41,7 @@ const { AuthService } = require('../../../strategies/authService');
 const { ConfigManager } = require('../../../utils/configManager');
 const { WellKnownConfigurationManager } = require('../../../utils/wellKnownConfiguration/wellKnownConfigurationManager');
 const { DelegatedAccessRulesManager } = require('../../../utils/delegatedAccessRulesManager');
+const { CallerPersonLoader } = require('../../../utils/callerPersonLoader');
 const { AUTH_USER_TYPES } = require('../../../constants');
 
 function createMockInstance (ClassType) {
@@ -57,6 +58,15 @@ function baseIsUserJwtPayload (overrides = {}) {
         bwellFhirPatientId: 'bwell-patient-1',
         ...overrides
     };
+}
+
+/**
+ * A CallerPersonLoader that finds a Person for every caller
+ */
+function createCallerPersonLoader () {
+    const loader = Object.create(CallerPersonLoader.prototype);
+    loader.loadAsync = async () => ({});
+    return loader;
 }
 
 describe('Resource Authorization §4 — Caller / account type', () => {
@@ -90,7 +100,8 @@ describe('Resource Authorization §4 — Caller / account type', () => {
         authService = new AuthService({
             configManager: mockConfigManager,
             wellKnownConfigurationManager: mockWellKnownConfigurationManager,
-            delegatedAccessRulesManager: mockDelegatedAccessRulesManager
+            delegatedAccessRulesManager: mockDelegatedAccessRulesManager,
+            callerPersonLoader: createCallerPersonLoader()
         });
     });
 
@@ -141,7 +152,7 @@ describe('Resource Authorization §4 — Caller / account type', () => {
     });
 
     describe('processUserInfo — userType from delegated-actor (act) claim', () => {
-        test('sets userType=delegatedUser and actor when a valid act claim is present and detection is enabled', () => {
+        test('sets userType=delegatedUser and actor when a valid act claim is present and detection is enabled', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
 
             const jwt_payload = baseIsUserJwtPayload({
@@ -149,7 +160,7 @@ describe('Resource Authorization §4 — Caller / account type', () => {
             });
             const done = jest.fn();
 
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'grantor-1',
                 subject: 'sub-1',
                 isUser: true,
@@ -167,7 +178,7 @@ describe('Resource Authorization §4 — Caller / account type', () => {
             expect(extra.context.actor).toEqual({ reference: 'RelatedPerson/rp-1', sub: 'actor-sub-1', isOrganizationActor: false });
         });
 
-        test('does not set userType from act claim when enableDelegatedAccessDetection is disabled', () => {
+        test('does not set userType from act claim when enableDelegatedAccessDetection is disabled', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => false, configurable: true });
 
             const jwt_payload = baseIsUserJwtPayload({
@@ -175,7 +186,7 @@ describe('Resource Authorization §4 — Caller / account type', () => {
             });
             const done = jest.fn();
 
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'grantor-1',
                 subject: 'sub-1',
                 isUser: true,
@@ -189,7 +200,7 @@ describe('Resource Authorization §4 — Caller / account type', () => {
             expect(extra.context.userType).toBeUndefined();
         });
 
-        test('rejects the request when the act claim is malformed (missing required actor fields)', () => {
+        test('rejects the request when the act claim is malformed (missing required actor fields)', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
 
             const jwt_payload = baseIsUserJwtPayload({
@@ -197,7 +208,7 @@ describe('Resource Authorization §4 — Caller / account type', () => {
             });
             const done = jest.fn();
 
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'grantor-1',
                 subject: 'sub-1',
                 isUser: true,
@@ -212,11 +223,11 @@ describe('Resource Authorization §4 — Caller / account type', () => {
     });
 
     describe('processUserInfo — userType from user_type claim is allow-list gated', () => {
-        test('adopts userType when user_type is the allow-listed cms-partner value', () => {
+        test('adopts userType when user_type is the allow-listed cms-partner value', async () => {
             const jwt_payload = baseIsUserJwtPayload({ user_type: AUTH_USER_TYPES.cmsPartnerUser });
             const done = jest.fn();
 
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'cms-user-1',
                 subject: 'sub-1',
                 isUser: true,
@@ -237,11 +248,11 @@ describe('Resource Authorization §4 — Caller / account type', () => {
         // 'delegatedUser' or some other privileged value and unlock the mechanisms gated on it
         // (§6b CMS consent restriction bypass, §9/§10 sensitivity-exclusion bypass) without ever
         // going through the actual act-claim/consent-backed delegated-actor flow.
-        test('SECURITY: does NOT adopt an unrecognized/non-allow-listed user_type claim', () => {
+        test('SECURITY: does NOT adopt an unrecognized/non-allow-listed user_type claim', async () => {
             const jwt_payload = baseIsUserJwtPayload({ user_type: 'super-admin' });
             const done = jest.fn();
 
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'attacker-1',
                 subject: 'sub-1',
                 isUser: true,
@@ -256,14 +267,14 @@ describe('Resource Authorization §4 — Caller / account type', () => {
             expect(extra.context.userType).toBeUndefined();
         });
 
-        test('SECURITY: does NOT adopt a self-declared user_type equal to the delegatedUser value without a valid act claim', () => {
+        test('SECURITY: does NOT adopt a self-declared user_type equal to the delegatedUser value without a valid act claim', async () => {
             // Confirms a caller can't shortcut the act-claim/consent-backed delegated flow by
             // simply setting user_type: 'delegatedUser' directly, since 'delegatedUser' is not on
             // AuthService.allowedJWTUserTypes (only 'cms-partner' is).
             const jwt_payload = baseIsUserJwtPayload({ user_type: AUTH_USER_TYPES.delegatedUser });
             const done = jest.fn();
 
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'attacker-2',
                 subject: 'sub-1',
                 isUser: true,
@@ -277,7 +288,7 @@ describe('Resource Authorization §4 — Caller / account type', () => {
             expect(extra.context.userType).toBeUndefined();
         });
 
-        test('rejects the request outright when a userType is set (delegated) but isUser is false (non-patient token)', () => {
+        test('rejects the request outright when a userType is set (delegated) but isUser is false (non-patient token)', async () => {
             Object.defineProperty(mockConfigManager, 'enableDelegatedAccessDetection', { get: () => true, configurable: true });
 
             // isUser: false means the act-claim branch inside `if (isUser) {...}` never runs, so
@@ -288,7 +299,7 @@ describe('Resource Authorization §4 — Caller / account type', () => {
             });
             const done = jest.fn();
 
-            authService.processUserInfo({
+            await authService.processUserInfo({
                 username: 'service-account-1',
                 subject: 'sub-1',
                 isUser: false,

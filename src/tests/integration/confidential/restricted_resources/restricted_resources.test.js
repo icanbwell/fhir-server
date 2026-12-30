@@ -9,6 +9,7 @@ const expectedObservationResources = require('./fixtures/expected/expected_obser
 
 const {
     commonBeforeEach,
+    createCallerPersonsAsync,
     commonAfterEach,
     getHeaders,
     createTestRequest,
@@ -42,6 +43,7 @@ function personScopedHeaders (personUuid) {
 describe('Observation Tests', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('person1');
     });
 
     afterEach(async () => {

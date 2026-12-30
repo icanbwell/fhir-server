@@ -1,4 +1,4 @@
-const { commonBeforeEach, commonAfterEach, getHeaders, createTestRequest, getToken } = require('../common');
+const { commonBeforeEach, createCallerPersonsAsync, commonAfterEach, getHeaders, createTestRequest, getToken } = require('../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
 const validParametersBody = {
@@ -32,6 +32,7 @@ describe('Import Tests', () => {
         process.env.ENABLE_BULK_IMPORT = '1';
         process.env.BULK_IMPORT_ALLOWED_S3_BUCKETS = 'allowed-bucket,another-bucket';
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
     });
 
     afterEach(async () => {
