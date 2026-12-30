@@ -110,7 +110,7 @@ class MongoBulkWriteExecutor extends BulkWriteExecutor {
 
         /**
          * Strategy function to clone a resource for history doc creation.
-         * - FastDatabaseBulkInserter: (resource) => deepcopy(resource)
+         * - FastDatabaseBulkInserter: (resource) => copyDocument(resource)
          * @type {Function}
          */
         this.cloneResource = cloneResource;

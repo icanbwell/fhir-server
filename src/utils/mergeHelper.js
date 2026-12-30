@@ -1,4 +1,4 @@
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('./copyDocument');
 const deepEqual = require('fast-deep-equal');
 const deepmerge = require('deepmerge');
 
@@ -83,7 +83,7 @@ function mergeArraysWithId (oldArray, newArrayItem, resultArray) {
         // check if id column exists and is the same
         //  then recurse down and merge that item
         if (resultArray === null) {
-            resultArray = deepcopy(oldArray); // deep copy so we don't change the original object
+            resultArray = copyDocument(oldArray); // deep copy so we don't change the original object
         }
         // call deepmerge recursively to merge into items in this array
         resultArray[`${matchingOldItemIndex}`] = deepmerge(
@@ -169,7 +169,7 @@ function mergeArrays (oldArray, newArray) {
             } else {
                 // no sequence property is set on this item so just insert at the end
                 if (resultArray === null) {
-                    resultArray = deepcopy(oldArray); // deep copy so we don't change the original object
+                    resultArray = copyDocument(oldArray); // deep copy so we don't change the original object
                 }
                 resultArray.push(newArrayItem);
             }

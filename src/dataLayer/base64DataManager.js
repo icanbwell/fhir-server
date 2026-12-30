@@ -1,5 +1,5 @@
 const deepEqual = require('fast-deep-equal');
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../utils/copyDocument');
 const { assertTypeEquals } = require('../utils/assertType');
 const { ConfigManager } = require('../utils/configManager');
 const { RequestSpecificCache } = require('../utils/requestSpecificCache');
@@ -406,7 +406,7 @@ class Base64DataManager {
             const stored = [];
             this._processPathsSync(currentCopy, dataSegments, [], ({ parent, indices }) => {
                 if (parent && parent[blobMetaLeaf] && parent[blobMetaLeaf].hash) {
-                    const element = deepcopy(this._parentAt(currentCopy, elementSegments, indices));
+                    const element = copyDocument(this._parentAt(currentCopy, elementSegments, indices));
                     this._clearField(this._parentAt(element, leafInElement, []), blobMetaLeaf);
                     stored.push({ element, blobMeta: parent[blobMetaLeaf] });
                 }
@@ -415,7 +415,7 @@ class Base64DataManager {
                 continue;
             }
             if (result === resourceToMerge) {
-                result = deepcopy(resourceToMerge);
+                result = copyDocument(resourceToMerge);
             }
             this._processPathsSync(result, dataSegments, [], ({ parent, value, indices }) => {
                 if (typeof value === 'string') {
@@ -457,7 +457,7 @@ class Base64DataManager {
             const blobMetaSegments = this._parseJsonPointer(entry.blobMetaPath);
             const blobMetaLeaf = blobMetaSegments[blobMetaSegments.length - 1];
             const withoutPointer = (resource, indices) => {
-                const element = deepcopy(this._parentAt(resource, elementSegments, indices));
+                const element = copyDocument(this._parentAt(resource, elementSegments, indices));
                 this._clearField(this._parentAt(element, leafInElement, []), blobMetaLeaf);
                 return element;
             };
@@ -471,7 +471,7 @@ class Base64DataManager {
                 continue;
             }
             if (result === resourceToMerge) {
-                result = deepcopy(resourceToMerge);
+                result = copyDocument(resourceToMerge);
             }
             this._processPathsSync(result, dataSegments, [], ({ parent, value, indices }) => {
                 const blobMeta = parent && parent[blobMetaLeaf];
@@ -1273,7 +1273,7 @@ class Base64DataManager {
             !this._mixesInlineDataAndFile(resource, currentResource)) {
             return null;
         }
-        return deepcopy(resource);
+        return copyDocument(resource);
     }
 
     /**

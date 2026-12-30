@@ -1,5 +1,6 @@
 const moment = require('moment');
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../utils/copyDocument');
+const { FhirResourceWriteSerializer } = require('../../fhir/fhirResourceWriteSerializer');
 const { DatabaseAttachmentManager } = require('../../dataLayer/databaseAttachmentManager');
 const { assertTypeEquals, assertIsValid } = require('../../utils/assertType');
 const { RethrownError } = require('../../utils/rethrownError');
@@ -143,7 +144,7 @@ class RemoveHelper {
                     requestInfo,
                     base_version,
                     resourceType,
-                    doc: deepcopy(resource)
+                    doc: FhirResourceWriteSerializer.serialize({ obj: copyDocument(resource) })
                 });
 
                 deletionResult.push({

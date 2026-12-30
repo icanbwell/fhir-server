@@ -1,5 +1,5 @@
 const { applyOperation } = require('fast-json-patch');
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../../utils/copyDocument');
 const { BadRequestError } = require('../../../utils/httpErrors');
 const { PATCH_OPERATIONS, PATCH_PATHS } = require('../../../constants/groupConstants');
 const { memberUuidOf, referenceUuidOf } = require('../../common/groupMemberDedupe');
@@ -128,7 +128,7 @@ function createMemberUuidResolver(storedEntityByEntity, sourceAssigningAuthority
  */
 function applyStandardOp(group, op) {
     try {
-        const { newDocument } = applyOperation(group, deepcopy(op), true, true);
+        const { newDocument } = applyOperation(group, copyDocument(op), true, true);
         return isObject(newDocument) ? newDocument : null;
     } catch {
         return null;

@@ -17,7 +17,7 @@ const { IdentifierSystem } = require('../../utils/identifierSystem');
 const { SecurityTagSystem } = require('../../utils/securityTagSystem');
 const { GroupMemberMerger } = require('./groupMemberMerger');
 const { unchangedStoredEntries } = require('./groupMemberDedupe');
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../utils/copyDocument');
 const { logInfo } = require('./logging');
 const { FhirResourceWriteNormalizeSerializer } = require('../../fhir/fhirResourceWriteNormalizeSerializer');
 const { DELETE, RETRIEVE } = require('../../constants').GRIDFS;
@@ -341,7 +341,7 @@ class ResourceMerger {
         }
         // If no security tags are provided then use those of the previous entity
         if (!(patched_resource_incoming.meta.security)) {
-            patched_resource_incoming.meta.security = deepcopy(currentMeta.security);
+            patched_resource_incoming.meta.security = copyDocument(currentMeta.security);
         }
 
         return patched_resource_incoming;
@@ -445,7 +445,7 @@ class ResourceMerger {
 
         const { resourceTypesForUnclassifiedTagging } = this.configManager ?? {};
         let currentResourceWithAttachmentData = applyReplacedLabels({
-            resource: deepcopy(currentResource),
+            resource: copyDocument(currentResource),
             options: sensitivityLabelOptions,
             resourceTypesForUnclassifiedTagging
         });
@@ -469,13 +469,13 @@ class ResourceMerger {
         let mergedObject;
         if (smartMerge) {
             const currentResourceWithAttachmentDataObject = this.removeOwnerTagIfDisplayFieldMissing({
-                currentResource: deepcopy(currentResourceWithAttachmentData),
+                currentResource: copyDocument(currentResourceWithAttachmentData),
                 resourceToMerge
             });
             mergedObject = mergeObject(currentResourceWithAttachmentDataObject, resourceToMerge);
         }
         else {
-            mergedObject = deepcopy(resourceToMerge);
+            mergedObject = copyDocument(resourceToMerge);
         }
         // A member can have a second entry here: the sent Group may list it twice, mergeObject
         // appends a member that differs from every stored entry, and two $merge entries for one
@@ -493,7 +493,7 @@ class ResourceMerger {
         if (keepMergedObject || (base64DataManager && base64DataManager.hasPointerInArray(currentResource))) {
             // reconcileLeavesAsync reads each leaf's value from here, and the `_blobMeta` that a
             // stored element keeps through the merge, so taken before the internal fields are removed
-            mergedForLeaves = deepcopy(mergedObject);
+            mergedForLeaves = copyDocument(mergedObject);
         }
 
         // serialize to remove internal fields
@@ -523,11 +523,11 @@ class ResourceMerger {
 
         let patched_resource_incoming = this.fastApplyPatch({
             currentResource: applyReplacedLabels({
-                resource: deepcopy(currentResource),
+                resource: copyDocument(currentResource),
                 options: sensitivityLabelOptions,
                 resourceTypesForUnclassifiedTagging
             }),
-            patchContent: deepcopy(patchContent)
+            patchContent: copyDocument(patchContent)
         });
 
         let base64Patches = [];

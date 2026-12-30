@@ -1,4 +1,4 @@
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../../../utils/copyDocument');
 const { assertTypeEquals } = require('../../../../utils/assertType');
 const { PatientFilterManager } = require('../../../../fhir/patientFilterManager');
 const { DatabaseAttachmentManager } = require('../../../../dataLayer/databaseAttachmentManager');
@@ -161,7 +161,7 @@ class AdminBuilder {
             return await this._buildNewPersonAsync({ item, context });
         }
         const reference = this._referenceTo(item.adminChange.linkTarget);
-        const document = deepcopy(item.stored);
+        const document = copyDocument(item.stored);
         const links = document.link || [];
         const namesLinkTarget = (link) =>
             this._namesReference({ referenceObject: link.target, reference });
@@ -203,7 +203,7 @@ class AdminBuilder {
             meta: {
                 id: generateUUID(),
                 source: patientMeta?.source,
-                security: deepcopy(patientMeta?.security)
+                security: copyDocument(patientMeta?.security)
             },
             link: [{ target: { reference: this._referenceTo(item.adminChange.linkTarget) } }]
         };
@@ -331,7 +331,7 @@ class AdminBuilder {
      */
     async _hydratedStoredAsync ({ item, context }) {
         const hydrated = await this.databaseAttachmentManager.transformAttachments(
-            deepcopy(item.stored), RETRIEVE
+            copyDocument(item.stored), RETRIEVE
         );
         return await this.base64DataManager.transformAsync(
             hydrated, BLOB_OP.RETRIEVE, context.requestInfo

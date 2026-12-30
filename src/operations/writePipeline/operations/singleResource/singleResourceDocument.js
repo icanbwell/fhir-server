@@ -1,4 +1,4 @@
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../../../utils/copyDocument');
 const { FhirResourceSerializer } = require('../../../../fhir/fhirResourceSerializer');
 const { withStoredAuthority } = require('../../../../fhir/rootStep/internalColumns');
 const { GRIDFS, BLOB_OP } = require('../../../../constants');
@@ -65,7 +65,7 @@ async function buildResponseDocumentAsync ({
 }) {
     assertIsValid(patientDataViewControlExclusion, 'patientDataViewControlExclusion is required');
     const unchanged = item.status === WRITE_ITEM_STATUS.UNCHANGED;
-    let document = deepcopy(unchanged ? item.stored : (savedResource ?? item.candidate));
+    let document = copyDocument(unchanged ? item.stored : (savedResource ?? item.candidate));
     document = await databaseAttachmentManager.transformAttachments(document, GRIDFS.RETRIEVE);
     document = await base64DataManager.transformAsync(document, BLOB_OP.RETRIEVE, requestInfo);
     identifierEnrichmentProvider.enrichIdentifierList(document);

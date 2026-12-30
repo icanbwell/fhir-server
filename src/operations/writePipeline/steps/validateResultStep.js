@@ -1,4 +1,4 @@
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../../utils/copyDocument');
 const { assertTypeEquals } = require('../../../utils/assertType');
 const { ConfigManager } = require('../../../utils/configManager');
 const { ResourceValidator } = require('../../common/resourceValidator');
@@ -113,7 +113,7 @@ class ValidateResultStep {
         const candidate = item.candidate;
         let operationOutcome = this.resourceValidator.validateResourceMetaSync(candidate);
 
-        const resourceToValidate = deepcopy(candidate);
+        const resourceToValidate = copyDocument(candidate);
         FhirResourceWriteNormalizeSerializer.serialize({ obj: resourceToValidate });
 
         if (!operationOutcome) {
@@ -146,7 +146,7 @@ class ValidateResultStep {
         const { requestInfo, base_version } = context;
         const candidate = item.candidate;
 
-        const resourceToValidate = deepcopy(candidate);
+        const resourceToValidate = copyDocument(candidate);
         FhirResourceWriteNormalizeSerializer.serialize({ obj: resourceToValidate });
 
         return await this.resourceValidator.validateResourceAsync({

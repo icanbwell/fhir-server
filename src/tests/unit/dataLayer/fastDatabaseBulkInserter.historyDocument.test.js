@@ -10,6 +10,7 @@ const { ConfigManager } = require('../../../utils/configManager');
 const { Base64DataManager } = require('../../../dataLayer/base64DataManager');
 const { FhirRequestInfo } = require('../../../utils/fhirRequestInfo');
 const { CustomTracer } = require('../../../utils/customTracer');
+const { FhirResourceWriteSerializer } = require('../../../fhir/fhirResourceWriteSerializer');
 const BaseSerializer = require('../../../fhir/writeSerializers/4_0_0/customSerializers/baseSerializer');
 
 const BASE_VERSION = '4_0_0';
@@ -196,33 +197,15 @@ describe('FastDatabaseBulkInserter history document', () => {
         expect(historyDoc.resource.member.entity._uuid).toBe('Patient/11111111-1111-5111-9111-111111111111');
     });
 
-    test('an unknown top-level key is dropped', async () => {
-        const historyDoc = await buildHistoryDoc('Patient', patientDoc({ notAFhirField: 'x' }));
+    test('the document is not serialized again, as its caller already did', async () => {
+        const serialize = jest.spyOn(FhirResourceWriteSerializer, 'serialize');
 
-        expect(historyDoc.resource.notAFhirField).toBeUndefined();
-        expect(historyDoc.resource).toStrictEqual(patientDoc());
-    });
+        await buildHistoryDoc('Patient', patientDoc());
 
-    test('an empty array and an empty object are dropped', async () => {
-        const historyDoc = await buildHistoryDoc('Patient', patientDoc({ extension: [], text: {} }));
-
-        expect(historyDoc.resource.extension).toBeUndefined();
-        expect(historyDoc.resource.text).toBeUndefined();
-        expect(historyDoc.resource).toStrictEqual(patientDoc());
-    });
-
-    test.each([
-        ['the type is configured', ['Patient'], 'string'],
-        ['the type is not configured', [], 'undefined']
-    ])('a coding without an id gets a generated id only when %s', async (_name, configuredTypes, expectedIdType) => {
-        BaseSerializer.setConfigManager({ preSaveCodingIdUpdateResources: configuredTypes });
-        const input = patientDoc({
-            maritalStatus: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/v3-MaritalStatus', code: 'M' }] }
-        });
-
-        const historyDoc = await buildHistoryDoc('Patient', input);
-
-        expect(typeof historyDoc.resource.maritalStatus.coding[0].id).toBe(expectedIdType);
+        const serialized = serialize.mock.calls.map(([{ obj }]) => obj);
+        expect(serialized.length).toBeGreaterThan(0);
+        expect(serialized.filter((obj) => obj.resource || obj.resourceType)).toEqual([]);
+        serialize.mockRestore();
     });
 
     test('the history envelope carries the uuid and the request, without a response', async () => {

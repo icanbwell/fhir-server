@@ -1,4 +1,4 @@
-const deepcopy = require('deepcopy');
+const { copyDocument } = require('../../utils/copyDocument');
 const deepEqual = require('fast-deep-equal');
 const { enrichMemberReferences } = require('../../utils/referenceEnricher');
 const { mergeObject } = require('../../utils/mergeHelper');
@@ -19,11 +19,11 @@ const { BadRequestError } = require('../../utils/httpErrors');
  */
 function mergeMemberEntry(olderEntry, newerEntry) {
     if (!olderEntry) {
-        return deepcopy(newerEntry);
+        return copyDocument(newerEntry);
     }
     // mergeObject leaves both inputs as they are but reuses their objects in its result, so the
     // result is copied once
-    return deepcopy(mergeObject(olderEntry, newerEntry));
+    return copyDocument(mergeObject(olderEntry, newerEntry));
 }
 
 /**
