@@ -34,6 +34,7 @@ const getCodeSystemCodesQueryWithFilterWithDefaultValue = fs.readFileSync(
 
 const {
     commonBeforeEach,
+    createCallerPersonsAsync,
     commonAfterEach,
     getHeaders,
     getGraphQLHeaders,
@@ -46,6 +47,7 @@ const { logInfo } = require('../../../../operations/common/logging');
 describe('GraphQL CodeSystem Tests', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
     });
 
     afterEach(async () => {

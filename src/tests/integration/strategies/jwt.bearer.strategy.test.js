@@ -9,12 +9,22 @@ const jwt = require("jsonwebtoken");
 const {AuthService} = require("../../../strategies/authService");
 const {ConfigManager} = require("../../../utils/configManager");
 const {DelegatedAccessRulesManager} = require("../../../utils/delegatedAccessRulesManager");
+const { CallerPersonLoader } = require('../../../utils/callerPersonLoader');
 const {IncomingMessage} = require('http');
 
 
 const {Socket} = require('net');
 const {publicKey, privateKey} = require('../mocks/keys');
 const {createJwksKeyAsync} = require("../mocks/jwks");
+
+/**
+ * A CallerPersonLoader that finds a Person for every caller
+ */
+function createCallerPersonLoader () {
+    const loader = Object.create(CallerPersonLoader.prototype);
+    loader.loadAsync = async () => ({});
+    return loader;
+}
 
 describe('JWT Bearer Strategy', () => {
     let jwtAccessToken;
@@ -66,7 +76,8 @@ describe('JWT Bearer Strategy', () => {
                         configManager
                     }
                 ),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }
         );
         const strategy = new MyJwtStrategy({
@@ -110,7 +121,8 @@ describe('JWT Bearer Strategy', () => {
                         configManager
                     }
                 ),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }
         );
 
@@ -211,7 +223,8 @@ describe('JWT Bearer Strategy', () => {
                             configManager: configManager
                         }
                     ),
-                    delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                    delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                    callerPersonLoader: createCallerPersonLoader()
                 }
             ),
             configManager: configManager
@@ -310,7 +323,8 @@ describe('JWT Bearer Strategy', () => {
                             configManager: configManager
                         }
                     ),
-                    delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                    delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                    callerPersonLoader: createCallerPersonLoader()
                 }
             ),
             configManager: configManager
@@ -437,7 +451,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -541,7 +556,8 @@ describe('JWT Bearer Strategy', () => {
                         wellKnownConfigurationManager: new WellKnownConfigurationManager({
                             configManager: configManager
                         }),
-                        delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                        delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                        callerPersonLoader: createCallerPersonLoader()
                     }),
                     configManager: configManager
                 })
@@ -644,7 +660,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -750,7 +767,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -837,7 +855,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -925,7 +944,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -1013,7 +1033,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -1101,7 +1122,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -1184,7 +1206,8 @@ describe('JWT Bearer Strategy', () => {
                             configManager: configManager
                         }
                     ),
-                    delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                    delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                    callerPersonLoader: createCallerPersonLoader()
                 }
             ),
             configManager: configManager
@@ -1266,7 +1289,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -1346,7 +1370,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -1426,7 +1451,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -1507,7 +1533,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -1588,7 +1615,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -1668,7 +1696,8 @@ describe('JWT Bearer Strategy', () => {
                 wellKnownConfigurationManager: new WellKnownConfigurationManager({
                     configManager: configManager
                 }),
-                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype)
+                delegatedAccessRulesManager: Object.create(DelegatedAccessRulesManager.prototype),
+                callerPersonLoader: createCallerPersonLoader()
             }),
             configManager: configManager
         });
@@ -1705,7 +1734,8 @@ describe('AuthService.processUserInfo - purposeOfUse claim parsing', () => {
         wellKnownConfigurationManager: new WellKnownConfigurationManager({
             configManager: new ConfigManager()
         }),
-        delegatedAccessRulesManager: delegatedAccessRulesManager || makeMockDelegatedAccessRulesManager()
+        delegatedAccessRulesManager: delegatedAccessRulesManager || makeMockDelegatedAccessRulesManager(),
+        callerPersonLoader: createCallerPersonLoader()
     });
 
     const basePayload = () => ({

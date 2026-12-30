@@ -299,6 +299,8 @@ describe('BulkImportHandler - ImportRangeRequested (worker)', () => {
     });
 
     test('handleMessageAsync creates an AuditEvent for a bulk-imported resource', async () => {
+        // $import refuses patient scopes, so the identity these events carry never meets the write rules
+        delete process.env.ENFORCE_PATIENT_SCOPE_ALL_PATIENT_REFERENCES;
         const request = await createTestRequest();
 
         await request

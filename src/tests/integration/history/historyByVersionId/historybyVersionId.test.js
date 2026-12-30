@@ -6,6 +6,7 @@ const expectedObservationResource = require('./fixtures/expected/expected_observ
 
 const {
     commonBeforeEach,
+    createCallerPersonsAsync,
     commonAfterEach,
     getHeaders,
     createTestRequest,
@@ -16,6 +17,7 @@ const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals
 describe('Observation historyByVersionId Tests', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
     });
 
     afterEach(async () => {

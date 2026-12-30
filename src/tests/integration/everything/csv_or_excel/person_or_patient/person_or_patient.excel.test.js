@@ -28,6 +28,7 @@ const XLSX = require("xlsx");
 
 const {
     commonBeforeEach,
+    createCallerPersonsAsync,
     commonAfterEach,
     getHeaders,
     createTestRequest,
@@ -40,6 +41,7 @@ const {fhirContentTypes} = require("../../../../../utils/contentTypes");
 describe('Person and Patient $everything Tests with Excel content', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
     });
 
     afterEach(async () => {

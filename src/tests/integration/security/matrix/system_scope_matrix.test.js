@@ -9,7 +9,7 @@
 // practical, with a positive control proving the withheld resource is reachable
 // to somebody -- so a passing negative is meaningful, not just an empty fixture.
 // =============================================================================
-const { commonBeforeEach, commonAfterEach, getHeaders, getHeadersWithCustomPayload, getHeadersWithCustomToken, createTestRequest } = require('../../common');
+const { commonBeforeEach, createCallerPersonsAsync, commonAfterEach, getHeaders, getHeadersWithCustomPayload, getHeadersWithCustomToken, createTestRequest } = require('../../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 const F = require('./matrixFixtures');
 
@@ -35,6 +35,7 @@ function resIds (resp) {
 describe('SECURITY MATRIX — SMART v2 system/ scope, cross-cutting negatives', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson', 'clientFhirPerson2');
     });
     afterEach(async () => {
         await commonAfterEach();

@@ -21,12 +21,13 @@ const expectedPersonDeletedResourcesType = require('./fixtures/expected/expected
 const expectedPatientEverythingAfterTypeDelete = require('./fixtures/expected/expected_Patient_everything_after_type_delete.json');
 const expectedDeleteEverythingForbidden = require('./fixtures/expected/expected_deleted_everything_forbidden.json');
 
-const { commonBeforeEach, commonAfterEach, getHeaders, createTestRequest } = require('../../common');
+const { commonBeforeEach, createCallerPersonsAsync, commonAfterEach, getHeaders, createTestRequest } = require('../../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
 
 describe('Delete Person and Patient $everything Tests', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson');
     });
 
     afterEach(async () => {

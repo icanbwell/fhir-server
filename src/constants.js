@@ -183,6 +183,8 @@ module.exports = {
     HTTP_CONTEXT_KEYS: {
         LINKED_PATIENTS_FOR_PERSON_PREFIX: 'linkedPatientIdsFor-',
         PERSON_OWNER_PREFIX: 'personOwnerFor-',
+        // the Person document of a patient token, loaded at authentication
+        CALLER_PERSON_PREFIX: 'callerPersonFor-',
         // A marker, not an owner: recorded under PERSON_OWNER_PREFIX (which otherwise holds an owner
         // string or null) when the Person walk ran and found no Person the caller can see. Compare by
         // identity. A key that is still undefined after the walk means no outcome was recorded.

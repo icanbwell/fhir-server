@@ -9,7 +9,8 @@ const expectedLinkageResource = require('./fixtures/expected/expected_linkage.js
 const expctedPaymentNoticeResource = require('./fixtures/expected/expected_payment_notice.json')
 
 const {
- commonBeforeEach, commonAfterEach, createTestRequest, getHeadersWithCustomPayload, getHeaders, getTestContainer,
+ commonBeforeEach,
+    createCallerPersonsAsync, commonAfterEach, createTestRequest, getHeadersWithCustomPayload, getHeaders, getTestContainer,
     mockHttpContext
 } = require('../../common');
 const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals');
@@ -54,6 +55,7 @@ describe('Patient Scope merge Tests', () => {
     let requestId;
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('clientFhirPerson', 'person1');
         requestId = mockHttpContext();
     });
 

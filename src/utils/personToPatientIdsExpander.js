@@ -22,6 +22,23 @@ const patientReferencePlusPersonProxyPrefix = `${patientReferencePrefix}${person
 const maximumRecursionDepth = 4;
 
 /**
+ * wraps an already loaded document in the cursor shape the traversal reads
+ * @param {Object} document
+ * @return {{hasNext: function(): Promise<boolean>, next: function(): Promise<Object>}}
+ */
+function cursorOverOne (document) {
+    let remaining = document;
+    return {
+        hasNext: async () => remaining !== null,
+        next: async () => {
+            const current = remaining;
+            remaining = null;
+            return current;
+        }
+    };
+}
+
+/**
  * resolves the configured Person.link assurance minimum, falling back to
  * DEFAULT_ASSURANCE_MINIMUM_LEVEL (and logging a warning) if it is not a recognized
  * identity-assuranceLevel code -- an unrecognized minimum would otherwise rank 0 (same as a
@@ -436,12 +453,19 @@ class PersonToPatientIdsExpander {
             }
         }
 
-        const personResourceCursor = await databaseQueryManager.findAsync(
-            {
-                query,
-                options: { projection: projectionsMap }
-            }
-        );
+        const callerPerson = hasPatientScope && personIds.length === 1 &&
+            personIds[0] === requestInfo.personIdFromJwtToken
+            ? httpContext.get(`${HTTP_CONTEXT_KEYS.CALLER_PERSON_PREFIX}${personIds[0]}`)
+            : undefined;
+
+        const personResourceCursor = callerPerson
+            ? cursorOverOne(callerPerson)
+            : await databaseQueryManager.findAsync(
+                {
+                    query,
+                    options: { projection: projectionsMap }
+                }
+            );
         /**
          * @type {string[]}
          */
