@@ -490,6 +490,77 @@ describe('KafkaClientV2', () => {
             );
         });
 
+        // No ContextManager is registered in this bare test process (see the receiveMessagesAsync
+        // trace-context tests), so the caller's active span is simulated by stubbing context.active().
+        test('injects the active trace context as a traceparent header and keeps existing headers', async () => {
+            kafkaClient.producerConnected = true;
+            const activeContext = trace.setSpanContext(otelContext.active(), {
+                traceId: '55555555555555555555555555555555',
+                spanId: '6666666666666666',
+                traceFlags: 1
+            });
+            const activeSpy = jestObj.spyOn(otelContext, 'active').mockReturnValue(activeContext);
+
+            await kafkaClient.sendCloudEventMessageHelperAsync({
+                topic,
+                messages: [{ key: 'key1', value: '{"data": 1}', headers: { ce_type: 'TestEvent' } }]
+            });
+            activeSpy.mockRestore();
+
+            const [sentMessage] = mockProducerSend.mock.calls[0][0].messages;
+            expect(sentMessage.headers).toEqual({
+                ce_type: 'TestEvent',
+                traceparent: '00-55555555555555555555555555555555-6666666666666666-01'
+            });
+        });
+
+        test('the consumer of a produced message runs its handler under the producer trace ID', async () => {
+            kafkaClient.producerConnected = true;
+            const producerSpanContext = {
+                traceId: '77777777777777777777777777777777',
+                spanId: '8888888888888888',
+                traceFlags: 1
+            };
+            const activeSpy = jestObj.spyOn(otelContext, 'active')
+                .mockReturnValue(trace.setSpanContext(otelContext.active(), producerSpanContext));
+            await kafkaClient.sendCloudEventMessageHelperAsync({ topic, messages });
+            // The consumer is a separate process with no span active.
+            activeSpy.mockRestore();
+
+            // Deliver exactly what the producer sent, as kafkajs would: header values as Buffers.
+            const [sentMessage] = mockProducerSend.mock.calls[0][0].messages;
+            const consumer = {
+                connect: mockConsumerConnect,
+                disconnect: mockConsumerDisconnect,
+                subscribe: mockConsumerSubscribe,
+                run: jestObj.fn().mockImplementation(async ({ eachMessage }) => {
+                    await eachMessage({
+                        topic,
+                        partition: 0,
+                        message: {
+                            key: Buffer.from(sentMessage.key),
+                            value: Buffer.from(sentMessage.value),
+                            headers: Object.fromEntries(
+                                Object.entries(sentMessage.headers).map(([k, v]) => [k, Buffer.from(v)])
+                            )
+                        },
+                        heartbeat: jestObj.fn(),
+                        pause: jestObj.fn()
+                    });
+                })
+            };
+            const withSpy = jestObj.spyOn(otelContext, 'with');
+            const onMessageAsync = jestObj.fn();
+            await kafkaClient.receiveMessagesAsync({ consumer, topic, onMessageAsync });
+
+            expect(onMessageAsync).toHaveBeenCalledTimes(1);
+            expect(trace.getSpanContext(withSpy.mock.calls[0][0])).toMatchObject({
+                traceId: producerSpanContext.traceId,
+                spanId: producerSpanContext.spanId
+            });
+            withSpy.mockRestore();
+        });
+
         test('throws RethrownError when producer connect fails', async () => {
             kafkaClient.producerConnected = false;
             mockProducerConnect.mockRejectedValue(new Error('Connection refused'));
