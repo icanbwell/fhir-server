@@ -307,7 +307,45 @@ class UnsupportedMediaTypeError extends ServerError {
     }
 }
 
+/**
+ * The server could not complete the request now but may be able to later; the client should retry.
+ * `retryAfterSeconds` is sent as a Retry-After header.
+ */
+class ServiceUnavailableError extends ServerError {
+    constructor (message, options = {}) {
+        super(message, {
+            statusCode: 503,
+            issue: [
+                {
+                    severity: 'error',
+                    code: 'transient',
+                    details: { text: message }
+                }
+            ]
+        });
+        this.retryAfterSeconds = 5;
+
+        for (const [key, value] of Object.entries(options)) {
+            this[`${key}`] = value;
+        }
+    }
+
+    get statusCode () {
+        return 503;
+    }
+}
+
+/**
+ * The `Retry-After` response header for a number of seconds.
+ * @param {number|undefined} seconds
+ * @returns {Object<string, string>} empty when `seconds` is not a whole, non-negative number
+ */
+function retryAfterHeaders (seconds) {
+    return Number.isInteger(seconds) && seconds >= 0 ? { 'Retry-After': String(seconds) } : {};
+}
+
 module.exports = {
+    retryAfterHeaders,
     BadRequestError,
     NotFoundError,
     NotAllowedError,
@@ -318,5 +356,6 @@ module.exports = {
     PreconditionFailedError,
     MethodNotAllowedError,
     PayloadTooLargeError,
-    UnsupportedMediaTypeError
+    UnsupportedMediaTypeError,
+    ServiceUnavailableError
 };
