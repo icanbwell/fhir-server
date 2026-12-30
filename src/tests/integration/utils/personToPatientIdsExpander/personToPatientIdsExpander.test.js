@@ -26,6 +26,8 @@ describe('personToPatientIdsExpanders Test', () => {
     });
 
     test('All patient ids are fetched from person links', async () => {
+        // the fixtures hold proxy patient links, which Persons stored before the block can carry
+        delete process.env.BLOCK_PROXY_PATIENT_PERSON_LINK;
         const request = await createTestRequest();
         const personToPatientIdsExpander = getTestContainer().personToPatientIdsExpander;
         let resp = await request

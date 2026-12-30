@@ -7,6 +7,7 @@ const expectedSinglePatientResource = require('./fixtures/expected/expected_sing
 
 const {
     commonBeforeEach,
+    createCallerPersonsAsync,
     commonAfterEach,
     createTestRequest,
     getUnAuthenticatedHeaders,
@@ -17,6 +18,7 @@ const { describe, beforeEach, afterEach, test, expect } = require('@jest/globals
 describe('PatientReturnIdWithCustomBearerTokenTests', () => {
     beforeEach(async () => {
         await commonBeforeEach();
+        await createCallerPersonsAsync('10');
     });
 
     afterEach(async () => {
