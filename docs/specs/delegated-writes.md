@@ -115,7 +115,7 @@ The Consent decision (check 3) runs before the scope-letter evaluation (check 2)
 ## Patient filter on a write letter
 
 A write letter of a resource type can be limited to some patients. The `action` that names the letter carries an
-extension `https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter` whose
+extension `https://www.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter` whose
 `valueExpression` has the language `application/x-fhir-query` and an expression such as
 `QuestionnaireResponse?patient:exact=Patient/<uuid>,Patient/person.<uuid>`.
 

@@ -55,16 +55,19 @@ const CREATE_OPERATIONS = Object.freeze(['create', 'update', 'merge']);
  * @param {string} params.expression
  * @param {string[]} [params.letters]
  * @param {string} [params.language]
+ * @param {string} [params.url] the url of the filter extension
  * @returns {Object}
  */
 function filteredConsent({
     expression,
     letters = ['c', 'u'],
-    language = FILTER_EXPRESSION_LANGUAGE
+    language = FILTER_EXPRESSION_LANGUAGE,
+    url = FILTER_EXTENSION_URL
 }) {
     return consentWithFilters({
         filters: Object.fromEntries(letters.map((letter) => [letter, expression])),
-        language
+        language,
+        url
     });
 }
 
@@ -75,12 +78,15 @@ function filteredConsent({
  * @param {Object} params
  * @param {Object<string, string>} params.filters the filter expression of each letter
  * @param {string} [params.language]
+ * @param {string} [params.resourceType]
+ * @param {string} [params.url] the url of the filter extension
  * @returns {Object}
  */
 function consentWithFilters({
     filters,
     language = FILTER_EXPRESSION_LANGUAGE,
-    resourceType = 'QuestionnaireResponse'
+    resourceType = 'QuestionnaireResponse',
+    url = FILTER_EXTENSION_URL
 }) {
     const consent = deepcopy(CONSENTS.write);
     consent.id = FILTERED_CONSENT_ID;
@@ -90,7 +96,7 @@ function consentWithFilters({
     for (const action of entry.action) {
         const expression = filters[`${action.coding[0].code}`];
         if (expression) {
-            action.extension = [{ url: FILTER_EXTENSION_URL, valueExpression: { language, expression } }];
+            action.extension = [{ url, valueExpression: { language, expression } }];
         }
     }
     return consent;
@@ -328,6 +334,29 @@ describe('Delegated writes filtered by patient on the Consent', () => {
             expect(writeOutcome('create', created)).toEqual({ status: 403, text: CONSENT_FORBIDDEN_TEXT });
             expect(writeOutcome('update', updated)).toEqual({ status: 403, text: CONSENT_FORBIDDEN_TEXT });
             expect((await readStoredAsync('QuestionnaireResponse', stored.id)).status).toBe('completed');
+        });
+    });
+
+    describe('the canonical url of the filter extension', () => {
+        // Spelled out rather than read from the constant, so a constant that drifts from the
+        // canonical url is caught here instead of leaving the letter silently unfiltered.
+        const CANONICAL_FILTER_EXTENSION_URL =
+            'https://www.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter';
+
+        test('limits a create written under the canonical url', async () => {
+            const consent = filteredConsent({
+                expression: questionnaireResponseFilter([PATIENT_B]),
+                url: CANONICAL_FILTER_EXTENSION_URL
+            });
+            await seedAsync(request, { consent });
+
+            const resp = await writeAsync('create', consent, questionnaireResponseFor(PATIENT_A));
+
+            expect(writeOutcome('create', resp)).toEqual({
+                status: 403,
+                text: CONSENT_FORBIDDEN_TEXT
+            });
+            expect(await countStoredAsync('QuestionnaireResponse')).toBe(0);
         });
     });
 

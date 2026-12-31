@@ -112,7 +112,7 @@
                     {
                         "coding": [
                             {
-                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
                                 "code": "c"
                             }
                         ]
@@ -120,7 +120,7 @@
                     {
                         "coding": [
                             {
-                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
                                 "code": "r"
                             }
                         ]
@@ -128,7 +128,7 @@
                     {
                         "coding": [
                             {
-                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
                                 "code": "u"
                             }
                         ]
@@ -136,7 +136,7 @@
                     {
                         "coding": [
                             {
-                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
                                 "code": "s"
                             }
                         ]
@@ -155,7 +155,7 @@
                     {
                         "coding": [
                             {
-                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
                                 "code": "r"
                             }
                         ]
@@ -163,7 +163,7 @@
                     {
                         "coding": [
                             {
-                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
                                 "code": "s"
                             }
                         ]
@@ -182,7 +182,7 @@
                     {
                         "coding": [
                             {
-                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
                                 "code": "r"
                             }
                         ]
@@ -190,7 +190,7 @@
                     {
                         "coding": [
                             {
-                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
                                 "code": "s"
                             }
                         ]
@@ -209,7 +209,7 @@
                     {
                         "coding": [
                             {
-                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
                                 "code": "r"
                             }
                         ]
@@ -217,7 +217,7 @@
                     {
                         "coding": [
                             {
-                                "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
+                                "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission",
                                 "code": "s"
                             }
                         ]
