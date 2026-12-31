@@ -353,7 +353,7 @@ describe('DelegatedAccessRulesManager', () => {
 
     describe('parseConsentFilteringRules with enableDelegatedConsentResourcePermissions', () => {
         const PERMISSION_SYSTEM =
-            'https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission';
+            'https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission';
         const RESOURCE_TYPE_SYSTEM = 'http://hl7.org/fhir/resource-types';
         const SENSITIVITY_SYSTEM = 'https://www.icanbwell.com/sensitivity-category';
         const CONSENT_ACTION_SYSTEM = 'http://terminology.hl7.org/CodeSystem/consentaction';

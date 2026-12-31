@@ -193,7 +193,7 @@ describe('DelegatedAccessRulesManager Tests', () => {
 
     describe('getFilteringRulesAsync with per-resource permission entries', () => {
         const PERMISSION_SYSTEM =
-            'https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission';
+            'https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission';
         const RESOURCE_TYPE_SYSTEM = 'http://hl7.org/fhir/resource-types';
         const buildActorArgs = () => ({
             actor: {

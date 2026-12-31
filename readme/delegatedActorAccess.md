@@ -154,8 +154,8 @@ Each resource type is its own `permit` provision under `Consent.provision.provis
   "id": "class-questionnaireresponse",
   "type": "permit",
   "action": [
-    { "coding": [{ "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission", "code": "r" }] },
-    { "coding": [{ "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission", "code": "s" }] }
+    { "coding": [{ "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission", "code": "r" }] },
+    { "coding": [{ "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission", "code": "s" }] }
   ],
   "class": [{ "system": "http://hl7.org/fhir/resource-types", "code": "QuestionnaireResponse" }]
 }
@@ -355,13 +355,13 @@ A stored resource with no sensitivity label is allowed. A delegate with no Conse
 
 ### Patient filter on a write letter
 
-An `action` of a per-resource `permit` provision can limit its write letters (`c`, `u`) to some patients with the extension `https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter`:
+An `action` of a per-resource `permit` provision can limit its write letters (`c`, `u`) to some patients with the extension `https://www.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter`:
 
 ```json
 {
-  "coding": [{ "system": "https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission", "code": "c" }],
+  "coding": [{ "system": "https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission", "code": "c" }],
   "extension": [{
-    "url": "https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter",
+    "url": "https://www.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter",
     "valueExpression": {
       "language": "application/x-fhir-query",
       "expression": "QuestionnaireResponse?patient:exact=Patient/<uuid>,Patient/person.<uuid>"

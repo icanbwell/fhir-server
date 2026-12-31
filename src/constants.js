@@ -448,10 +448,10 @@ module.exports = {
          */
         CONSENT_RESOURCE_ACCESS: {
             PERMISSION_SYSTEM:
-                'https://fhir.icanbwell.com/4_0_0/CodeSystem/resource-access-permission',
+                'https://www.icanbwell.com/4_0_0/CodeSystem/resource-access-permission',
             RESOURCE_TYPE_SYSTEM: 'http://hl7.org/fhir/resource-types',
             FILTER_EXTENSION_URL:
-                'https://fhir.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter',
+                'https://www.icanbwell.com/4_0_0/StructureDefinition/resource-access-permission-filter',
             FILTER_EXPRESSION_LANGUAGE: 'application/x-fhir-query'
         }
     }
